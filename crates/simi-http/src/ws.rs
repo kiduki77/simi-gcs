@@ -1,0 +1,138 @@
+//! Authenticated WebSockets. A route serving a socket is registered like any
+//! other, with `Auth::Session` or `Auth::ServiceToken`. A refused handshake
+//! completes and then closes with 4401 (no or ended session) or 4403
+//! (foreign origin, role, scope), because a browser's WebSocket API shows
+//! the close code but not an HTTP status.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::{FromRequestParts, Request};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
+use futures_util::{Stream, StreamExt};
+
+use crate::auth::{Actor, Authenticator, BoxFuture};
+use crate::error::{ApiError, HttpError};
+
+/// A frame the client has not taken within this time ends the connection.
+pub const SEND_DEADLINE: Duration = Duration::from_secs(2);
+pub const CLOSE_UNAUTHORIZED: u16 = 4401;
+pub const CLOSE_FORBIDDEN: u16 = 4403;
+
+#[derive(Clone)]
+pub(crate) struct SessionWatch(pub(crate) Arc<dyn Authenticator>);
+
+pub(crate) async fn refuse(request: Request, error: ApiError) -> Response {
+    let code = if error.status() == StatusCode::FORBIDDEN {
+        CLOSE_FORBIDDEN
+    } else {
+        CLOSE_UNAUTHORIZED
+    };
+    let (mut parts, _) = request.into_parts();
+    match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        Ok(upgrade) => upgrade.on_upgrade(move |mut socket| async move {
+            close(&mut socket, code).await;
+        }),
+        Err(_) => error.into_response(),
+    }
+}
+
+/// Extractor for a handler that serves a socket on an authenticated route.
+pub struct WsUpgrade {
+    upgrade: WebSocketUpgrade,
+    actor: Actor,
+    watch: Arc<dyn Authenticator>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for WsUpgrade {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let upgrade = WebSocketUpgrade::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let actor = Actor::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let SessionWatch(watch) =
+            parts
+                .extensions
+                .get::<SessionWatch>()
+                .cloned()
+                .ok_or_else(|| {
+                    ApiError::from(HttpError::Status(StatusCode::INTERNAL_SERVER_ERROR))
+                        .into_response()
+                })?;
+        Ok(WsUpgrade {
+            upgrade,
+            actor,
+            watch,
+        })
+    }
+}
+
+impl WsUpgrade {
+    pub fn actor(&self) -> &Actor {
+        &self.actor
+    }
+
+    /// Finishes the handshake and hands the socket to `serve`.
+    pub fn on_upgrade<F, Fut>(self, serve: F) -> Response
+    where
+        F: FnOnce(Socket) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let ended = self.watch.session_ended(&self.actor);
+        self.upgrade
+            .on_upgrade(move |socket| serve(Socket { socket, ended }))
+    }
+}
+
+/// An open socket whose session is watched.
+pub struct Socket {
+    socket: WebSocket,
+    ended: BoxFuture<'static, ()>,
+}
+
+impl Socket {
+    /// Sends each frame in turn until `frames` ends, the client leaves, a
+    /// send misses [`SEND_DEADLINE`], or the session ends (close 4401).
+    /// Frames the client sends are read and dropped.
+    pub async fn run<St>(mut self, mut frames: St)
+    where
+        St: Stream<Item = Message> + Unpin,
+    {
+        loop {
+            tokio::select! {
+                () = &mut self.ended => {
+                    close(&mut self.socket, CLOSE_UNAUTHORIZED).await;
+                    return;
+                }
+                frame = frames.next() => {
+                    let Some(frame) = frame else {
+                        let _ = tokio::time::timeout(SEND_DEADLINE, self.socket.send(Message::Close(None))).await;
+                        return;
+                    };
+                    if !matches!(tokio::time::timeout(SEND_DEADLINE, self.socket.send(frame)).await, Ok(Ok(()))) {
+                        return;
+                    }
+                }
+                incoming = self.socket.recv() => match incoming {
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    Some(Ok(_)) => {}
+                },
+            }
+        }
+    }
+}
+
+async fn close(socket: &mut WebSocket, code: u16) {
+    let frame = CloseFrame {
+        code,
+        reason: Utf8Bytes::from_static(""),
+    };
+    let _ = tokio::time::timeout(SEND_DEADLINE, socket.send(Message::Close(Some(frame)))).await;
+}
