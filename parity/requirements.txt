@@ -1,0 +1,9 @@
+colorama==0.4.6 ; sys_platform == "win32"
+fastcrc==0.5.0
+iniconfig==2.3.1
+lxml==6.2.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pymavlink==2.4.50
+pytest==9.2.0

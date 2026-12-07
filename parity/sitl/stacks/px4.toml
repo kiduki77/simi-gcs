@@ -1,0 +1,18 @@
+description = "PX4 v1.18.0 SITL with SIH physics, sysid 1, behind mavp2p (PX4 missions, resume, modes)"
+sysids = [1]
+server = "tcp:127.0.0.1:5761"
+observer = "tcp:127.0.0.1:15761"
+
+# PX4 shares mavp2p's network namespace, so its GCS instance's default target
+# 127.0.0.1:14550 is mavp2p's UDP server. The image entrypoint is bypassed because
+# it rewrites that target to host.docker.internal on Docker Desktop.
+[services.px4]
+image = "px4"
+entrypoint = ["/opt/px4/bin/px4"]
+network_mode = "service:mavp2p"
+environment = { PX4_HOME_LAT = "34.611195370122324", PX4_HOME_LON = "127.2059363287375", PX4_HOME_ALT = "10" }
+
+[services.mavp2p]
+image = "mavp2p"
+command = ["udps:0.0.0.0:14550", "tcps:0.0.0.0:5761", "tcps:0.0.0.0:15761"]
+ports = ["127.0.0.1:5761:5761", "127.0.0.1:15761:15761"]
