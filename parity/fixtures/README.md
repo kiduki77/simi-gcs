@@ -1,0 +1,89 @@
+# Python fixture
+
+Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프 스크립트가 옛 함수를 직접 불러 입력과 출력을 JSON으로 쓰고, Rust 시험은 이 JSON을 읽어 허용오차 안에서 비교한다. 옛 함수를 흉내 낸 재구현은 쓰지 않는다. 판정자는 옛 코드 그 자체다.
+
+## 묶음
+
+| 파일 | 옛 함수 | 사례 | 읽는 PR |
+| --- | --- | --- | --- |
+| `geo/tm_pairs.json` | `backend.spatial.query.to_metric`, `from_metric` | 4326↔5179 점 2000쌍 | G2-16 |
+| `geo/fence_clamp.json` | `backend.spatial.geofence.GeofenceMonitor.clamp_destination` | goto 펜스 클램프 300건 | G2-16 |
+
+## 돌리기
+
+덤프는 옛 저장소가 있는 개발 PC에서만 돈다. CI에는 옛 저장소가 없으므로 CI는 덤프를 돌리지 않고, 만든 JSON을 커밋한다.
+
+```sh
+uv venv parity/fixtures/.venv --python 3.12
+uv pip sync -p parity/fixtures/.venv parity/fixtures/requirements.txt
+parity/fixtures/.venv/Scripts/python parity/fixtures/dump/geo.py
+parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
+```
+
+- 옛 저장소 경로는 환경 변수 `OLD_GCS`로 준다. 없으면 `C:/workspace/01_company/gcs/old/dx-sky_gcs`다.
+- 옛 저장소는 읽기만 한다. `common.py`가 바이트코드 쓰기를 끄고 import하므로 옛 저장소에 `__pycache__`도 남지 않는다.
+- 옛 저장소에 커밋하지 않은 변경이 있으면 덤프가 멈춘다. 머리에 적는 커밋이 실제 코드와 달라지기 때문이다.
+- `requirements.txt`의 판은 옛 저장소 `uv.lock`에서 그대로 옮겼다. 옛 백엔드와 같은 PROJ·GEOS로 계산해야 fixture가 옛 동작을 대표한다. 덤프에 새 패키지가 필요하면 `uv.lock`의 판으로 더한다.
+- `--out 디렉터리`를 주면 그 아래에 쓴다. 주지 않으면 `parity/fixtures/<영역>/`에 쓴다.
+
+## 파일 형식
+
+파일 하나는 JSON 객체 하나다. 머리 네 칸이 이 순서로 먼저 오고 그다음이 `cases`다.
+
+| 칸 | 뜻 |
+| --- | --- |
+| `source` | 출력을 낸 옛 함수 목록. `모듈.함수` 꼴이고 함수 객체에서 뽑는다 |
+| `commit` | 덤프한 옛 저장소의 `git rev-parse HEAD` |
+| `tolerance` | 비교 허용오차. 칸 이름은 묶음마다 다르다 |
+| `generated_by` | 덤프 스크립트 경로, 난수 seed, 계산에 영향을 주는 패키지 판(PROJ, GEOS 등) |
+| `cases` | 사례 목록. 한 줄에 사례 하나 |
+
+- 같은 입력이면 다시 돌려도 바이트가 같다. `dump_is_deterministic` 시험이 덤프를 두 번 돌려 확인한다.
+- 키는 정렬하고 구분자에 공백을 넣지 않는다. 실수는 Python의 최단 왕복 표기(`repr`)로 쓴다. 날짜·시각처럼 돌릴 때마다 바뀌는 값은 넣지 않는다.
+- 입력 좌표는 쓰기 전에 반올림한다(도 단위 소수 9자리, 미터 단위 소수 3자리). JSON에 적힌 값이 옛 함수에 들어간 값 그대로다.
+- 좌표는 `{"lat": .., "lon": ..}`처럼 이름 붙은 칸으로 쓴다. 축 순서를 배열 위치로 정하지 않는다.
+
+## 허용오차 약속
+
+- 기본값은 좌표 1 mm, 고도 1 cm, 판정 섹션 값 1e-6 상대 오차다(`docs/plan/simi-gcs.md` 시험 체계).
+- 도 단위 좌표의 1 mm는 `1e-8`도로 적는다. 위도 1.1 mm, 북위 38도의 경도 0.9 mm에 해당한다.
+- 판정 결과(통과, 클램프, 거절)와 펜스 이름처럼 이산값은 `"exact"`로 적고 그대로 같아야 한다.
+- 사례는 판정선에서 허용오차보다 충분히 떨어뜨려 만든다. `geo.py`는 여유선과 1 m 이동 한계에서 1 cm 이상 떨어뜨린다. 허용오차 안의 오차로 판정이 뒤집히는 사례는 비교할 수 없기 때문이다.
+- 사람이 읽는 문구(`detail`)는 참고로만 싣는다. 비교 대상이 아니다.
+
+## geo 묶음
+
+### `tm_pairs.json`
+
+- 앞 1000건은 `fn: "to_metric"`이다. `lon`, `lat`이 입력이고 `x`, `y`가 출력이다.
+- 뒤 1000건은 `fn: "from_metric"`이다. `x`, `y`가 입력이고 `lon`, `lat`이 출력이다.
+- 범위는 독도와 백령도를 포함한 한국 전역이다. UTM-K 원점(127.5, 38.0)과 서울, 제주, 독도, 백령도, 마라도를 고정점으로 앞에 둔다.
+
+### `fence_clamp.json`
+
+- 사례 칸은 `vehicle_id`, `fences`(이름, `keep_in`·`keep_out`, 꼭짓점, 적용 기체), `fences_loaded`, `from`(기체 위치, 없으면 `null`), `to`(goto 목표), `result`다.
+- `result.outcome`은 `unchanged`, `clamped`, `geofence_blocked`, `geofence_unknown` 중 하나다. 옛 `CommandDispatcher._gate_goto`가 클램프 결과를 오류 코드로 바꾸는 규칙과 같다.
+- `result.point`는 클램프된 목표이고 거절이면 `null`이다. `result.fence`는 막은 펜스 이름이다.
+- `fences_loaded: false`는 저장소를 붙였지만 아직 펜스를 불러오지 못한 상태다. 옛 코드는 이때만 `geofence_unknown`을 낸다. 펜스가 하나도 없으면 옛 코드는 목표를 그대로 통과시킨다(`no_fence`).
+
+| `category` | 건수 | 만드는 상황 |
+| --- | --- | --- |
+| `inside` | 40 | 위치와 목표 모두 허용 구역 안쪽 깊이 |
+| `outside` | 50 | 허용 구역 밖이나 금지 구역 안으로 가는 목표 |
+| `near_edge` | 40 | 목표가 여유선 5 m 근처. 여유 띠 안, 경계 바로 밖, 여유선 바로 안쪽 |
+| `sub_1m` | 30 | 여유선에 붙은 위치에서 바깥으로. 1 m 미만은 거절, 1 m 조금 넘으면 클램프 |
+| `no_fence` | 20 | 펜스 없음. 위치가 있는 경우와 없는 경우 |
+| `already_outside` | 40 | 위치가 이미 펜스 판정선 밖. 그 펜스는 무시된다 |
+| `no_position` | 30 | 기체 위치 없음. 목표만으로 판정. 금지 구역 둥근 모서리 포함 |
+| `vehicle_filter` | 15 | 적용 기체 목록에 있는 기체와 없는 기체 |
+| `fences_unknown` | 10 | 펜스를 불러오지 못한 상태 |
+| `multi_shape` | 25 | 허용 구역 안 금지 구역, ㄱ자 오목 펜스, 육각형을 가로지르는 금지 구역 |
+
+## 새 묶음 더하기
+
+1. 옛 백엔드에서 비교할 함수를 찾는다. 재구현하지 않고 그 함수를 부른다.
+2. `parity/fixtures/dump/<영역>.py`를 만든다. `common.use_old_backend()`를 먼저 부르고 그 뒤에 `backend`를 import한다. 입력은 고정 seed의 `random.Random`으로 만든다.
+3. `common.write_fixture(경로, 머리, 사례)`로 쓴다. 머리는 `source`, `commit`, `tolerance`, `generated_by` 네 칸이고 `source`는 `common.source_of(함수)`로 채운다.
+4. `--out` 인자를 받게 하고 `tests/test_dump.py`의 `DUMPS`에 스크립트와 파일 이름을 더한다.
+5. 이 README의 묶음 표와 묶음 절을 채운다.
+6. 덤프를 돌려 만든 JSON을 커밋한다. 덤프에 쓴 옛 커밋은 파일 머리에 남는다.
