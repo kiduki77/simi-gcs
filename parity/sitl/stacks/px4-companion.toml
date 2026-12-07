@@ -1,0 +1,14 @@
+description = "dx-sky_drone SITL bench: PX4 SIH, the link router and every companion service (pairing, config push, collect, AI, sorties, OTA)"
+sysids = [1]
+# The link router sends the GCS uplink to udp 127.0.0.1:14550, so our server listens there.
+server = "udpin:0.0.0.0:14550"
+# The router's inject output, a separate mavp2p listener from the GCS uplink.
+observer = "tcp:127.0.0.1:14558"
+# Everything runs with host networking; these are the host ports the bench binds.
+host_ports = ["14540/udp", "14541/udp", "14558/tcp", "14560/tcp", "14561/tcp"]
+
+# The drone repository is private, so the images are built from a local checkout
+# at parity/pins.toml drone_commit and tagged with that commit.
+[compose_file]
+repo_env = "SIMI_DRONE_REPO"
+path = "docker-compose-sitl.yml"

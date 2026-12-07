@@ -1,0 +1,49 @@
+description = "Three ArduCopter SITLs, sysid 11, 12, 13, on one mavp2p link (multi-vehicle, sysid collision, pad order)"
+sysids = [11, 12, 13]
+server = "tcp:127.0.0.1:5762"
+observer = "tcp:127.0.0.1:15762"
+
+# Homes sit 0 m, 40 m and 80 m east of the test site so the map does not stack them.
+[services.swarm-1]
+image = "ardupilot"
+working_dir = "/home/docker/ardupilot"
+entrypoint = ["/home/docker/ardupilot/build/sitl/bin/arducopter"]
+command = [
+  "-S", "-I0",
+  "--home", "34.611195370122324,127.2059363287375,10,0",
+  "-w", "--model", "+", "--speedup", "1",
+  "--sysid", "11",
+  "--defaults", "Tools/autotest/default_params/copter.parm",
+]
+
+[services.swarm-2]
+image = "ardupilot"
+working_dir = "/home/docker/ardupilot"
+entrypoint = ["/home/docker/ardupilot/build/sitl/bin/arducopter"]
+command = [
+  "-S", "-I0",
+  "--home", "34.611195370122324,127.2063763287375,10,0",
+  "-w", "--model", "+", "--speedup", "1",
+  "--sysid", "12",
+  "--defaults", "Tools/autotest/default_params/copter.parm",
+]
+
+[services.swarm-3]
+image = "ardupilot"
+working_dir = "/home/docker/ardupilot"
+entrypoint = ["/home/docker/ardupilot/build/sitl/bin/arducopter"]
+command = [
+  "-S", "-I0",
+  "--home", "34.611195370122324,127.2068163287375,10,0",
+  "-w", "--model", "+", "--speedup", "1",
+  "--sysid", "13",
+  "--defaults", "Tools/autotest/default_params/copter.parm",
+]
+
+[services.mavp2p]
+image = "mavp2p"
+command = [
+  "tcpc:swarm-1:5760", "tcpc:swarm-2:5760", "tcpc:swarm-3:5760",
+  "tcps:0.0.0.0:5762", "tcps:0.0.0.0:15762",
+]
+ports = ["127.0.0.1:5762:5762", "127.0.0.1:15762:15762"]

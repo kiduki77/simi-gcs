@@ -1,0 +1,18 @@
+description = "Test RTSP source from dx-sky_drone dev/video: MediaMTX fed a 720p15 test pattern (video control plane)"
+rtsp = "rtsp://127.0.0.1:8654/vehicle-3"
+
+# Host port 8654, not 8554, so the MediaMTX that simi-gcs supervises keeps its own.
+[services.mediamtx]
+image = "mediamtx"
+ports = ["127.0.0.1:8654:8554"]
+
+[services.publisher]
+image = "mediamtx"
+restart = "on-failure"
+entrypoint = ["ffmpeg"]
+command = [
+  "-hide_banner", "-loglevel", "warning", "-re",
+  "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=15",
+  "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "30", "-an",
+  "-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://mediamtx:8554/vehicle-3",
+]

@@ -1,0 +1,11 @@
+# Exact versions of everything parity tooling runs. Change a pin in its own commit.
+
+# dx-sky_drone commit the px4-companion stack builds from (parity/sitl/stacks/px4-companion.toml).
+drone_commit = "6a8b4d12738cd17328269b9124f825f02404edc2"
+
+# SITL images by tag and multi-arch index digest. Stacks name an image by its key here.
+[images]
+ardupilot = "orthuk/ardupilot-sitl-debian:0.2.0@sha256:96c10072145f05c06f39220737a1e27005af9c7ba8b8fff46c36b1d6298583d1"
+px4 = "px4io/px4-sitl:v1.18.0@sha256:2d6aedd3dd89f238b08afc64bcbbcba9150e579549f342e405a8279a4a175c13"
+mavp2p = "bluenviron/mavp2p:1.3.3@sha256:923290e048df39021b63ebe7fadbeb503b0d955ac02ab19d67035e69eda826fd"
+mediamtx = "bluenviron/mediamtx:1.22.1-ffmpeg@sha256:60dfca38d79bdf40b608011396ef4f0ed8435c8d5419d99776dee0d0964d180e"
