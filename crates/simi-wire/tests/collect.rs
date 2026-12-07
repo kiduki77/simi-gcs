@@ -5,8 +5,9 @@ use serde_json::Value;
 use simi_wire::canonical_json;
 use simi_wire::collect::{
     COLLECT_LIVE_SCHEMA_VERSION, ChannelName, ChannelPattern, CollectError, CollectLiveCapability,
-    GapReason, LatestOnly, LineError, MAX_HZ, MAX_SUBSCRIPTIONS, MaxHz, STREAM_PATH, Sample,
-    StreamMessage, Subscribe, UNTHROTTLED_CHANNELS, collect_lines, schema_for, throttled,
+    GapReason, LatestOnly, LineError, MAX_HZ, MAX_LINE_ERRORS, MAX_SUBSCRIPTIONS, MaxHz,
+    STREAM_PATH, Sample, StreamMessage, Subscribe, UNTHROTTLED_CHANNELS, collect_lines, schema_for,
+    throttled,
 };
 
 fn vector(name: &str) -> Value {
@@ -433,4 +434,96 @@ fn collect_live_vectors_capability_and_limits() {
     .map(|reason| serde_json::to_value(reason).expect("word"))
     .collect();
     assert_eq!(&Value::Array(reasons), &limits["gap_reasons"]);
+}
+
+#[test]
+fn channel_names_never_name_a_windows_device() {
+    let refused = [
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        "com0",
+        "com1",
+        "com9",
+        "lpt1",
+        "lpt9",
+        "con.x",
+        "nul.jsonl",
+        "aux.a.b",
+    ];
+    for name in refused {
+        assert!(ChannelName::try_from(name.to_owned()).is_err(), "{name}");
+        assert!(ChannelPattern::try_from(name.to_owned()).is_err(), "{name}");
+        let prefix = format!("{name}.*");
+        assert!(
+            ChannelPattern::try_from(prefix.clone()).is_err(),
+            "{prefix}"
+        );
+    }
+    let accepted = [
+        "a.con",
+        "console",
+        "com10",
+        "lpt",
+        "nul_",
+        "x.nul",
+        "vehicle.position",
+    ];
+    for name in accepted {
+        assert!(ChannelName::try_from(name.to_owned()).is_ok(), "{name}");
+    }
+}
+
+/// The drone takes any positive `max_hz`, so the GCS must too, and thin without panicking.
+#[test]
+fn tiny_rates_thin_without_overflow() {
+    for hz in [1e-5, 1e-10, 1e-19, 5.4e-20, 1e-20, 1e-300, 5e-324] {
+        let rate = MaxHz::try_from(hz).expect("positive rates are legal");
+        let interval = rate.interval();
+        assert!(interval >= Duration::from_secs(100_000), "{hz:e}");
+        let mut thinning = LatestOnly::new(interval);
+        let late = Duration::MAX - Duration::from_secs(1);
+        assert_eq!(thinning.offer(1, late), Some(1), "{hz:e}");
+        let held = late + Duration::from_millis(1);
+        assert_eq!(thinning.offer(2, held), None, "{hz:e}");
+        assert_eq!(thinning.deadline(), Some(Duration::MAX), "{hz:e}");
+        assert_eq!(thinning.release(Duration::MAX), Some(2), "{hz:e}");
+    }
+    let subscribe = serde_json::json!({"type": "subscribe", "schema_version": 1,
+        "channels": [{"channel": "*", "max_hz": 1e-300}]});
+    let subscribe = Subscribe::parse(subscribe).expect("valid");
+    let rate = subscribe
+        .rate_for("vehicle.position")
+        .flatten()
+        .expect("rate");
+    assert_eq!(rate.interval(), Duration::MAX);
+}
+
+#[test]
+fn collect_file_stops_after_too_many_bad_lines() {
+    let good = br#"{"fc_boot_ns":5,"seq":1,"t":{"domain":"fc_boot","method":"fc_telemetry","sigma_ns":null,"t_ns":5},"v":{"x":1}}"#;
+    let mut file = Vec::new();
+    file.extend_from_slice(good);
+    file.push(b'\n');
+    for _ in 0..MAX_LINE_ERRORS + 500 {
+        file.extend_from_slice(b"x\n");
+    }
+    file.extend_from_slice(good);
+    file.push(b'\n');
+    let results: Vec<_> = collect_lines(&file).collect();
+    assert_eq!(results.len(), 1 + MAX_LINE_ERRORS + 1);
+    assert!(results[0].is_ok());
+    let errors: Vec<_> = results[1..]
+        .iter()
+        .map(|result| result.as_ref().expect_err("bad line"))
+        .collect();
+    assert!(
+        errors[..MAX_LINE_ERRORS]
+            .iter()
+            .all(|error| matches!(error.error, LineError::Malformed(_)))
+    );
+    let last = errors[MAX_LINE_ERRORS];
+    assert!(matches!(last.error, LineError::TooManyErrors));
+    assert_eq!(last.line, MAX_LINE_ERRORS + 2);
 }

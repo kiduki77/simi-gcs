@@ -1,9 +1,16 @@
 use serde_json::{Value, json};
 use simi_wire::sortie::{
-    ListingError, MAX_LISTING_BYTES, SortieListing, SortieState, parse_listing,
+    ListingError, MAX_FILE_BYTES, MAX_LISTING_BYTES, MAX_LISTING_FILES, MAX_LISTING_SORTIES,
+    MAX_METADATA_BYTES, SortieFilePath, SortieListing, SortieState, parse_listing, read_listing,
 };
 
 const SHA: &str = "c1f1a2fcbfcd352f0990b3a9b4d9815b9c234fe322232d0093bb90dcd9debf35";
+const ID: &str = "7-20261001T120000Z";
+
+fn file_entry(id: &str, path: &str) -> Value {
+    json!({"role": "photo", "path": path, "sha256": SHA, "bytes": 10,
+           "url": format!("/api/v1/sorties/{id}/files/{path}"), "log_format": null})
+}
 
 /// One sortie as the agent's `as_record` writes it, schema 2.
 fn record(id: &str) -> Value {
@@ -35,6 +42,12 @@ fn record(id: &str) -> Value {
     })
 }
 
+fn with_files(id: &str, paths: &[&str]) -> Value {
+    let mut sortie = record(id);
+    sortie["files"] = paths.iter().map(|path| file_entry(id, path)).collect();
+    sortie
+}
+
 fn listing(sorties: &[Value]) -> Vec<u8> {
     serde_json::to_vec(&json!({"schema_version": 2, "sorties": sorties})).expect("serializes")
 }
@@ -43,12 +56,22 @@ fn parse(document: &Value) -> Result<SortieListing, ListingError> {
     parse_listing(&serde_json::to_vec(document).expect("serializes"))
 }
 
+/// The one sortie of a listing was refused, and why.
+fn refusal(sortie: Value) -> ListingError {
+    let mut read = parse_listing(&listing(&[sortie])).expect("the listing itself reads");
+    assert!(read.sorties.is_empty(), "{:?}", read.sorties);
+    assert_eq!(read.rejected.len(), 1);
+    let rejected = read.rejected.remove(0);
+    assert_eq!(rejected.index, 0);
+    rejected.error
+}
+
 #[test]
 fn sortie_listing_reads_the_agent_record() {
     let uuid = "0192f5a4-1111-7abc-8def-0123456789ab";
-    let read =
-        parse_listing(&listing(&[record(uuid), record("7-20261001T120000Z")])).expect("valid");
+    let read = parse_listing(&listing(&[record(uuid), record(ID)])).expect("valid");
     assert_eq!(read.schema_version, 2);
+    assert!(read.rejected.is_empty(), "{:?}", read.rejected);
     let offer = &read.sorties[0];
     assert_eq!(offer.sortie_id.as_str(), uuid);
     assert_eq!(offer.state, SortieState::Complete);
@@ -69,6 +92,10 @@ fn sortie_listing_reads_the_agent_record() {
         Some("1f0e9c1a-0000-4000-8000-000000000000")
     );
     assert_eq!(
+        offer.vehicle.as_ref().and_then(|v| v.get("device_id")),
+        Some(&json!("dx-CC6WTAB6RGSPD48J"))
+    );
+    assert_eq!(
         offer.files_digest().to_string(),
         "0d150010eff3e713a6de9a648e91c7162c2865cbe3e4f16e852b18b9cf538b8d"
     );
@@ -76,7 +103,7 @@ fn sortie_listing_reads_the_agent_record() {
 
 #[test]
 fn sortie_listing_reads_version_one_defaults() {
-    let mut old = record("7-20261001T120000Z");
+    let mut old = record(ID);
     let fields = old.as_object_mut().expect("record");
     for key in ["state", "generation", "schema_version", "vehicle", "time"] {
         fields.remove(key);
@@ -99,16 +126,18 @@ fn sortie_listing_reads_version_one_defaults() {
 
 #[test]
 fn sortie_listing_refuses_what_the_ground_cannot_trust() {
-    let id = "7-20261001T120000Z";
     type Mutation = fn(&mut Value);
-    let mutations: [(&str, Mutation); 11] = [
+    let mutations: [(&str, Mutation); 22] = [
         ("generation zero", |r| r["generation"] = json!(0)),
         ("generation bool", |r| r["generation"] = json!(true)),
+        ("generation null", |r| r["generation"] = json!(null)),
         ("state", |r| r["state"] = json!("open")),
         ("id shape", |r| r["sortie_id"] = json!("../etc")),
         ("id upper uuid", |r| {
             r["sortie_id"] = json!("0192F5A4-1111-7ABC-8DEF-0123456789AB");
         }),
+        ("id sysid differs", |r| r["sysid"] = json!(8)),
+        ("not an object", |r| *r = json!([1])),
         ("files", |r| r["files"] = json!({})),
         ("path escapes", |r| r["files"][0]["path"] = json!("../../x")),
         ("path absolute", |r| {
@@ -116,14 +145,41 @@ fn sortie_listing_refuses_what_the_ground_cannot_trust() {
         }),
         ("sha256", |r| r["files"][0]["sha256"] = json!("abc")),
         ("bytes", |r| r["files"][0]["bytes"] = json!(-1)),
-        ("url", |r| {
+        ("bytes huge", |r| {
+            r["files"][0]["bytes"] = json!(MAX_FILE_BYTES + 1);
+        }),
+        ("url missing", |r| {
             r["files"][0].as_object_mut().expect("file").remove("url");
+        }),
+        ("url foreign host", |r| {
+            r["files"][0]["url"] = json!("http://evil.example/x");
+        }),
+        ("url traversal", |r| {
+            r["files"][0]["url"] = json!("/api/v1/sorties/../../admin");
+        }),
+        ("url header injection", |r| {
+            r["files"][0]["url"] = json!("/api/v1/sorties/x\r\nHost: evil");
+        }),
+        ("url of another sortie", |r| {
+            r["files"][0]["url"] =
+                json!("/api/v1/sorties/7-20261001T130000Z/files/channels/vehicle.position.jsonl");
+        }),
+        ("url of another file", |r| {
+            r["files"][0]["url"] = json!(format!("/api/v1/sorties/{ID}/files/fc/00000042.BIN"));
+        }),
+        ("url quoted", |r| {
+            r["files"][0]["url"] = json!(format!(
+                "/api/v1/sorties/{ID}/files/channels%2Fvehicle.position.jsonl"
+            ));
+        }),
+        ("vehicle oversize", |r| {
+            r["vehicle"] = json!({"note": "x".repeat(MAX_METADATA_BYTES)});
         }),
     ];
     for (why, mutate) in mutations {
-        let mut sortie = record(id);
+        let mut sortie = record(ID);
         mutate(&mut sortie);
-        let error = parse_listing(&listing(&[sortie])).expect_err(why);
+        let error = refusal(sortie);
         assert!(
             matches!(error, ListingError::Invalid(_)),
             "{why}: {error:?}"
@@ -141,6 +197,10 @@ fn sortie_listing_refuses_what_the_ground_cannot_trust() {
         parse(&json!({"schema_version": 2})),
         Err(ListingError::Invalid("sorties"))
     ));
+    assert!(matches!(
+        parse(&json!({"schema_version": 2, "sorties": {}})),
+        Err(ListingError::Invalid("sorties"))
+    ));
     assert!(matches!(parse(&json!([])), Err(ListingError::NotAnObject)));
     assert!(matches!(
         parse_listing(b"{"),
@@ -149,17 +209,228 @@ fn sortie_listing_refuses_what_the_ground_cannot_trust() {
 }
 
 #[test]
+fn one_bad_sortie_leaves_the_others_readable() {
+    let other = "0192f5a4-1111-7abc-8def-0123456789ab";
+    let mut bad = record("7-20261001T130000Z");
+    bad["files"][0]["path"] = json!("channels/nul.jsonl");
+    let read = parse_listing(&listing(&[record(ID), bad, json!(42), record(other)]))
+        .expect("the listing reads");
+    let ids: Vec<&str> = read.sorties.iter().map(|s| s.sortie_id.as_str()).collect();
+    assert_eq!(ids, [ID, other]);
+    let refused: Vec<usize> = read.rejected.iter().map(|r| r.index).collect();
+    assert_eq!(refused, [1, 2]);
+    assert!(matches!(
+        read.rejected[0].error,
+        ListingError::Invalid("file path")
+    ));
+}
+
+#[test]
+fn a_repeated_sortie_id_refuses_every_copy() {
+    let other = "0192f5a4-1111-7abc-8def-0123456789ab";
+    let read = parse_listing(&listing(&[record(ID), record(other), record(ID)])).expect("reads");
+    let ids: Vec<&str> = read.sorties.iter().map(|s| s.sortie_id.as_str()).collect();
+    assert_eq!(ids, [other]);
+    let refused: Vec<(usize, &str)> = read
+        .rejected
+        .iter()
+        .map(|r| match &r.error {
+            ListingError::DuplicateSortieId(id) => (r.index, id.as_str()),
+            error => panic!("{error:?}"),
+        })
+        .collect();
+    assert_eq!(refused, [(0, ID), (2, ID)]);
+}
+
+#[test]
+fn files_that_share_an_archive_name_refuse_the_sortie() {
+    let clashes: [(&[&str], &str); 5] = [
+        (&["a", "a"], "a"),
+        (&["a.bin", "A.bin"], "A.bin"),
+        (&["Photos/É.jpg", "photos/é.jpg"], "photos/é.jpg"),
+        (&["a", "a/b"], "a"),
+        (&["x/y/z", "X/Y"], "X/Y"),
+    ];
+    for (paths, culprit) in clashes {
+        match refusal(with_files(ID, paths)) {
+            ListingError::DuplicateFile(path) | ListingError::FileUnderFile(path) => {
+                assert_eq!(path.as_str(), culprit, "{paths:?}");
+            }
+            error => panic!("{paths:?}: {error:?}"),
+        }
+    }
+    let distinct = with_files(ID, &["a/b", "a/c", "ab", "a.b/c"]);
+    let read = parse_listing(&listing(&[distinct])).expect("reads");
+    assert_eq!(read.sorties[0].files.len(), 4);
+}
+
+#[test]
+fn file_paths_name_a_plain_file_on_windows() {
+    let refused: &[&str] = &[
+        "channels/con.jsonl",
+        "channels/nul.jsonl",
+        "channels/aux.jsonl",
+        "channels/prn.jsonl",
+        "channels/com1.jsonl",
+        "channels/lpt1.jsonl",
+        "NUL",
+        "nul",
+        "CON",
+        "COM1",
+        "COM0",
+        "LPT9",
+        "NUL.jsonl",
+        "nul.tar.gz",
+        "x/nul",
+        "aux.txt",
+        "CON .txt",
+        "CONIN$",
+        "CONOUT$",
+        "conin$.log",
+        "COM\u{b9}",
+        "lpt\u{b3}.txt",
+        "com\u{b2}",
+        "a.",
+        "a ",
+        "a/b./c",
+        "a/b /c",
+        "...",
+        ".. ",
+        "a/.. /b",
+        ".. /pwn1",
+        "... /pwn2",
+        ".. ./pwn3",
+        ". ./pwn4",
+        "..  /pwn5",
+        "a/.../pwn7",
+        "sub./../pwn8",
+        "a/../b",
+        "a/./b",
+        "a/b/c/../../../etc",
+        "/abs",
+        "a//b",
+        "a/",
+        "",
+        "C:/x",
+        "C:x",
+        "//srv/share/x",
+        r"\\srv\share",
+        r"a\b",
+        "file:stream",
+        "file::$DATA",
+        "a*",
+        "a?",
+        "a<b",
+        "a>b",
+        "a|b",
+        "a\"b",
+        "a\u{0}b",
+        "a\u{1}b",
+        "a\nb",
+        "a\u{1f}b",
+        "a\u{7f}b",
+        "a\u{202a}b",
+        "a\u{202e}b",
+        "\u{2066}x",
+        "x\u{2069}",
+        "PROGRA~1",
+        "LONGFI~12.JPG",
+        "a/b/c/d/e/f/g/h/i",
+    ];
+    let long_component = "a".repeat(241);
+    let many_parts = vec!["a"; 300].join("/");
+    let huge = "a".repeat(100_000);
+    let generated = [long_component.as_str(), many_parts.as_str(), huge.as_str()];
+    for path in refused.iter().copied().chain(generated) {
+        let shown: String = path.chars().take(40).collect();
+        assert!(path.parse::<SortieFilePath>().is_err(), "{shown:?}");
+        let error = refusal(with_files(ID, &[path]));
+        assert!(
+            matches!(error, ListingError::Invalid("file path")),
+            "{shown:?}: {error:?}"
+        );
+    }
+
+    let accepted: &[&str] = &[
+        "channels/vehicle.position.jsonl",
+        "fc/00000042.BIN",
+        "A.bin",
+        " a",
+        ".hidden",
+        "a/.git/config",
+        "a%2e%2e/b",
+        "console.log",
+        "com10",
+        "lpt",
+        "nul_",
+        "x.nul",
+        "\u{ff0f}x",
+        "..\u{2024}",
+        "\u{ff0e}\u{ff0e}/x",
+        "e\u{301}",
+        "\u{e9}",
+        "a~b",
+        "a/b/c/d/e/f/g/h",
+    ];
+    let longest = "a".repeat(240);
+    for path in accepted.iter().copied().chain([longest.as_str()]) {
+        let parsed: SortieFilePath = path.parse().unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        assert_eq!(parsed.as_str(), path);
+    }
+}
+
+#[test]
 fn sortie_listing_cap_16mib() {
-    let body = listing(&[record("7-20261001T120000Z")]);
+    let body = listing(&[record(ID)]);
     let mut at_cap = body.clone();
     at_cap.resize(MAX_LISTING_BYTES, b' ');
     assert_eq!(MAX_LISTING_BYTES, 16 * 1024 * 1024);
     assert_eq!(parse_listing(&at_cap).expect("at the cap").sorties.len(), 1);
+    assert_eq!(
+        read_listing(at_cap.as_slice())
+            .expect("at the cap")
+            .sorties
+            .len(),
+        1
+    );
 
     let mut over = body;
     over.resize(MAX_LISTING_BYTES + 1, b' ');
     assert!(matches!(
         parse_listing(&over),
         Err(ListingError::TooLarge { len }) if len == MAX_LISTING_BYTES + 1
+    ));
+    assert!(matches!(
+        read_listing(std::io::repeat(b' ')),
+        Err(ListingError::TooLarge { len }) if len == MAX_LISTING_BYTES + 1
+    ));
+}
+
+#[test]
+fn listing_counts_are_capped() {
+    let tiny = json!({"sortie_id": ID, "files": []});
+    let sorties = vec![tiny; MAX_LISTING_SORTIES + 1];
+    assert!(matches!(
+        parse_listing(&listing(&sorties)),
+        Err(ListingError::TooManySorties { len }) if len == MAX_LISTING_SORTIES + 1
+    ));
+
+    let zeros = vec![0; MAX_LISTING_FILES + 1];
+    let error = refusal(json!({"sortie_id": ID, "files": zeros}));
+    assert!(
+        matches!(error, ListingError::TooManyFiles { len } if len == MAX_LISTING_FILES + 1),
+        "{error:?}"
+    );
+
+    let half = MAX_LISTING_FILES / 2 + 1;
+    let sortie = |id: &str| {
+        let paths: Vec<String> = (0..half).map(|n| format!("p/{n}.jpg")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        with_files(id, &paths)
+    };
+    let two = [sortie(ID), sortie("0192f5a4-1111-7abc-8def-0123456789ab")];
+    assert!(matches!(
+        parse_listing(&listing(&two)),
+        Err(ListingError::TooManyFiles { len }) if len == 2 * half
     ));
 }

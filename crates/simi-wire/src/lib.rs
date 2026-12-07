@@ -6,6 +6,7 @@ pub mod collect;
 mod decimal;
 pub mod detection;
 mod digest;
+mod file_name;
 pub mod geo;
 pub mod jcs;
 pub mod sortie;

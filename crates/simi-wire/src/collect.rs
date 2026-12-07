@@ -15,6 +15,8 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::file_name::is_reserved_device_name;
+
 pub const COLLECT_LIVE_SCHEMA_VERSION: u64 = 1;
 pub const CHANNEL_SCHEMA_VERSION: u64 = 1;
 pub const STREAM_PATH: &str = "/api/v1/collect/stream";
@@ -26,6 +28,9 @@ pub const MAX_STREAM_MESSAGE_BYTES: usize = 256 * 1024;
 /// One line of a sortie channel file. The drone's spool drops a partial line past 1 MiB
 /// (`dxsky_common/spool.py` `_MAX_PARTIAL_BYTES`), so no longer line is ever filed.
 pub const MAX_COLLECT_LINE_BYTES: usize = 1024 * 1024;
+/// Refused lines reported per channel file before reading stops. A healthy file has none, a torn
+/// write one.
+pub const MAX_LINE_ERRORS: usize = 1000;
 pub const MAX_CHANNEL_NAME_LEN: usize = 96;
 pub const MAX_SUBSCRIPTIONS: usize = 256;
 pub const MAX_HZ: f64 = 200.0;
@@ -33,7 +38,8 @@ pub const MAX_HZ: f64 = 200.0;
 pub const UNTHROTTLED_CHANNELS: [&str; 2] = ["clock", "events"];
 
 /// A channel name: `^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$`, at most 96 characters. It is also a file name
-/// in the sortie bundle (`channels/<name>.jsonl`).
+/// in the sortie bundle (`channels/<name>.jsonl`), so a first part that is a Windows device name
+/// (`nul`, `com1`) is refused.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ChannelName(String);
@@ -53,7 +59,7 @@ fn is_channel_name(name: &str) -> bool {
     let mut parts = name.split('.');
     let head_ok = parts
         .next()
-        .is_some_and(|head| head.bytes().all(|b| word(&b)));
+        .is_some_and(|head| head.bytes().all(|b| word(&b)) && !is_reserved_device_name(head));
     head_ok && parts.all(|part| !part.is_empty() && part.bytes().all(|b| word(&b)))
 }
 
@@ -702,6 +708,8 @@ pub enum LineError {
     /// The last line has no newline: the writer stopped mid-line.
     Unterminated,
     Malformed(serde_json::Error),
+    /// [`MAX_LINE_ERRORS`] lines were already refused. Reading stops here.
+    TooManyErrors,
 }
 
 #[derive(Debug)]
@@ -721,6 +729,11 @@ impl fmt::Display for CollectLineError {
             ),
             LineError::Unterminated => write!(f, "line {} has no newline", self.line),
             LineError::Malformed(error) => write!(f, "line {}: {error}", self.line),
+            LineError::TooManyErrors => write!(
+                f,
+                "line {}: {MAX_LINE_ERRORS} lines refused already, the rest is not read",
+                self.line
+            ),
         }
     }
 }
@@ -729,10 +742,12 @@ impl std::error::Error for CollectLineError {}
 
 /// The samples of one sortie channel file (`channels/<name>.jsonl`, `events.jsonl`, `clock.jsonl`), in
 /// file order. Blank lines are skipped. Each bad line is its own error, so a caller can skip it as the
-/// old GCS did and still read the rest.
+/// old GCS did and still read the rest. After [`MAX_LINE_ERRORS`] bad lines one
+/// [`LineError::TooManyErrors`] ends the file, so a caller that keeps every error holds a bounded list.
 pub fn collect_lines(file: &[u8]) -> impl Iterator<Item = Result<Sample, CollectLineError>> + '_ {
     let mut rest = file;
     let mut number = 0;
+    let mut errors = 0;
     std::iter::from_fn(move || {
         loop {
             if rest.is_empty() {
@@ -751,7 +766,7 @@ pub fn collect_lines(file: &[u8]) -> impl Iterator<Item = Result<Sample, Collect
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let error = if line.len() > MAX_COLLECT_LINE_BYTES {
+            let mut error = if line.len() > MAX_COLLECT_LINE_BYTES {
                 LineError::TooLong { len: line.len() }
             } else if !terminated {
                 LineError::Unterminated
@@ -761,6 +776,11 @@ pub fn collect_lines(file: &[u8]) -> impl Iterator<Item = Result<Sample, Collect
                     Err(error) => LineError::Malformed(error),
                 }
             };
+            if errors == MAX_LINE_ERRORS {
+                rest = &[];
+                error = LineError::TooManyErrors;
+            }
+            errors += 1;
             return Some(Err(CollectLineError {
                 line: number,
                 error,
@@ -828,9 +848,10 @@ impl MaxHz {
         self.0
     }
 
-    /// The thinning interval: at most one sample per `1 / max_hz`.
+    /// The thinning interval: at most one sample per `1 / max_hz`. The drone takes any positive rate,
+    /// so a rate like `1e-300` is legal; its interval outlasts `Duration` and saturates to the longest.
     pub fn interval(self) -> Duration {
-        Duration::from_secs_f64(1.0 / self.0)
+        Duration::try_from_secs_f64(1.0 / self.0).unwrap_or(Duration::MAX)
     }
 }
 
@@ -973,7 +994,7 @@ impl<T> LatestOnly<T> {
     /// `now` is time on one monotonic clock. Returns the item when it may go now.
     pub fn offer(&mut self, item: T, now: Duration) -> Option<T> {
         if self.next_due.is_none_or(|due| now >= due) {
-            self.next_due = Some(now + self.interval);
+            self.next_due = Some(now.saturating_add(self.interval));
             self.pending = None;
             return Some(item);
         }
@@ -987,7 +1008,7 @@ impl<T> LatestOnly<T> {
             return None;
         }
         let item = self.pending.take()?;
-        self.next_due = Some(now + self.interval);
+        self.next_due = Some(now.saturating_add(self.interval));
         Some(item)
     }
 
