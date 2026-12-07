@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>crate 네 층과 의존 규칙</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f7fa;   /* sunken-panel */
+      --color-ink:     #0b1120;   /* ink */
+      --color-muted:   #475569;   /* slate-muted */
+      --color-accent:  #1e6bb8;   /* daylight-sky-blue */
+      --font-sans:     'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1280px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    /* Korean eyebrow: 12px sans 500, no tracking, no uppercase (style-guide Korean labels). */
+    .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    /* Paper has no scrollbar, so the local scroller would clip instead of
+       scroll. Let the diagram scale down to the sheet: smaller but whole
+       beats sharp but cut off. Must come after the svg rule above - a media
+       query adds no specificity, so a later plain rule would win. */
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">레이어 스택 · Simi 아키텍처</p>
+    <h1>crate 네 층과 의존 규칙</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="crate-layers-title crate-layers-desc">
+        <title id="crate-layers-title">crate 네 층과 의존 규칙</title>
+        <desc id="crate-layers-desc">Simi의 crate를 바이너리, 영역 crate, 공개 인터페이스, 기반 네 층으로 쌓고, 각 층은 아래 층만 쓰며 영역 사이는 공개 인터페이스로만 통한다는 규칙을 보여 주는 레이어 스택.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#475569"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1e6bb8"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0e7490"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f7fa"/>
+
+        <!-- Direction column (left margin) -->
+        <text x="40" y="60" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">의존 방향</text>
+        <line x1="72" y1="76" x2="72" y2="508" stroke="#475569" stroke-width="1" marker-end="url(#arrow)"/>
+
+        <!-- Layer bands -->
+        <rect x="104" y="40" width="1136" height="104" fill="#f5f7fa"/>
+        <rect x="104" y="144" width="1136" height="144" fill="#f5f7fa"/>
+        <rect x="104" y="288" width="1136" height="112" fill="#f5f7fa"/>
+        <rect x="104" y="400" width="1136" height="112" fill="#eef2f7"/>
+        <rect x="104" y="288" width="1136" height="112" fill="rgba(30,107,184,0.08)"/>
+
+        <!-- Hairlines: stack silhouette and band dividers -->
+        <line x1="104" y1="40" x2="1240" y2="40" stroke="#cbd5e1" stroke-width="1"/>
+        <line x1="104" y1="144" x2="1240" y2="144" stroke="rgba(11,17,32,0.12)" stroke-width="1"/>
+        <line x1="104" y1="400" x2="1240" y2="400" stroke="rgba(11,17,32,0.12)" stroke-width="1"/>
+        <line x1="104" y1="512" x2="1240" y2="512" stroke="#cbd5e1" stroke-width="1"/>
+        <line x1="104" y1="40" x2="104" y2="512" stroke="#cbd5e1" stroke-width="1"/>
+        <line x1="1240" y1="40" x2="1240" y2="512" stroke="#cbd5e1" stroke-width="1"/>
+        <!-- Focal band outline -->
+        <rect x="104" y="288" width="1136" height="112" fill="none" stroke="#1e6bb8" stroke-width="1"/>
+        <!-- GCS / Studio divider inside the domain layer -->
+        <line x1="892" y1="160" x2="892" y2="272" stroke="#cbd5e1" stroke-width="1"/>
+
+        <!-- 01 바이너리 -->
+        <text x="124" y="72" fill="#526079" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">01</text>
+        <text x="156" y="72" fill="#0b1120" font-size="14" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">바이너리 · 조립</text>
+        <text x="156" y="94" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">여러 영역을 함께 아는 유일한 곳.</text>
+        <text x="156" y="112" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">필요한 영역 라우터를 골라</text>
+        <text x="156" y="130" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">/api/&lt;영역&gt;/v1 아래에 붙인다.</text>
+
+        <rect x="460" y="78" width="80" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="500" y="96" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-gcs</text>
+        <rect x="552" y="78" width="100" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="602" y="96" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-studio</text>
+        <rect x="664" y="78" width="80" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="704" y="96" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-dev</text>
+
+        <!-- 02 영역 crate -->
+        <text x="124" y="176" fill="#526079" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">02</text>
+        <text x="156" y="176" fill="#0b1120" font-size="14" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">영역 crate</text>
+        <text x="156" y="198" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">소유 데이터마다 crate가 따로 있고,</text>
+        <text x="156" y="216" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">각자 API 라우터를 내놓는다.</text>
+
+        <text x="460" y="176" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">Simi GCS<tspan fill="#475569" font-weight="400"> · 현장 운용자</tspan></text>
+        <text x="916" y="176" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">Simi Studio<tspan fill="#475569" font-weight="400"> · 엔지니어</tspan></text>
+
+        <rect x="460" y="192" width="80" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="500" y="210" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ops-link</text>
+        <rect x="552" y="192" width="100" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="602" y="210" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ops-vehicle</text>
+        <rect x="664" y="192" width="100" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="714" y="210" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ops-mission</text>
+        <rect x="776" y="192" width="100" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="826" y="210" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ops-records</text>
+        <rect x="460" y="232" width="88" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="504" y="250" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ops-video</text>
+        <rect x="560" y="232" width="72" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="596" y="250" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">fleet-*</text>
+        <rect x="644" y="232" width="80" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="684" y="250" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">accounts</text>
+        <rect x="736" y="232" width="88" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="780" y="250" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">assistant</text>
+
+        <rect x="916" y="192" width="72" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="952" y="210" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">catalog</text>
+        <rect x="1000" y="192" width="116" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="1058" y="210" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">vehicle-model</text>
+        <rect x="1128" y="192" width="60" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="1158" y="210" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">world</text>
+        <rect x="916" y="232" width="80" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="956" y="250" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">sim-core</text>
+        <rect x="1008" y="232" width="96" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="1056" y="250" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">validation</text>
+
+        <!-- 03 공개 인터페이스 (focal) -->
+        <text x="124" y="320" fill="#1e6bb8" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">03</text>
+        <text x="156" y="320" fill="#0b1120" font-size="14" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">공개 인터페이스 *-api</text>
+        <text x="156" y="342" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">영역 사이의 유일한 통로.</text>
+        <text x="156" y="360" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">다른 영역은 이 crate로만 부른다.</text>
+
+        <rect x="460" y="330" width="72" height="28" rx="4" fill="#ffffff" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="496" y="348" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ops-api</text>
+        <rect x="544" y="330" width="72" height="28" rx="4" fill="#ffffff" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="580" y="348" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">sim-api</text>
+        <rect x="628" y="330" width="100" height="28" rx="4" fill="#ffffff" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="678" y="348" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">catalog-api</text>
+        <rect x="740" y="330" width="96" height="28" rx="4" fill="#ffffff" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="788" y="348" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">design-api</text>
+        <rect x="848" y="330" width="88" height="28" rx="4" fill="#ffffff" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="892" y="348" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">world-api</text>
+
+        <!-- 04 기반 -->
+        <text x="124" y="432" fill="#526079" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">04</text>
+        <text x="156" y="432" fill="#0b1120" font-size="14" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">기반 · 영역을 모른다</text>
+        <text x="156" y="454" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">모든 영역이 가져다 쓰는 바닥.</text>
+
+        <rect x="460" y="442" width="88" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="504" y="460" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-wire</text>
+        <rect x="560" y="442" width="116" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="618" y="460" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-identity</text>
+        <rect x="688" y="442" width="108" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="742" y="460" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-mavlink</text>
+        <rect x="808" y="442" width="80" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="848" y="460" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-geo</text>
+        <rect x="900" y="442" width="96" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="948" y="460" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-store</text>
+        <rect x="1008" y="442" width="88" height="28" rx="4" fill="#ffffff" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="1052" y="460" fill="#0b1120" font-size="11" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">simi-aero</text>
+
+        <!-- Dependency rules strip -->
+        <line x1="40" y1="540" x2="1240" y2="540" stroke="rgba(11,17,32,0.12)" stroke-width="0.8"/>
+        <text x="40" y="576" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">의존 규칙</text>
+
+        <text x="124" y="576" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">층은 아래로만 의존한다</text>
+        <text x="124" y="596" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">위로 향하는 화살표는 없다.</text>
+
+        <text x="460" y="576" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">영역 crate가 쓸 수 있는 것</text>
+        <text x="460" y="596" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">기반 · 자기 영역 · 다른 영역의 *-api</text>
+
+        <text x="860" y="576" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">parity/ crate-graph 검사</text>
+        <text x="860" y="596" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">허용 표 밖의 화살표는 CI를 실패시킨다.</text>
+
+        <!-- Callout -->
+        <text x="124" y="648" fill="#0b1120" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif">ops는 fleet, sim, design, world를 모른다.</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

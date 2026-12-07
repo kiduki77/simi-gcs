@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>만드는 순서: 단계 0–9</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f7fa;   /* sunken-panel */
+      --color-ink:     #0b1120;   /* ink */
+      --color-muted:   #475569;   /* slate-muted */
+      --color-accent:  #1e6bb8;   /* daylight-sky-blue */
+      --font-sans:     'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1280px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    /* Korean eyebrow: Hangul has no tracked uppercase mono register, so this slot
+       switches to 12px sans 500 with no tracking and no uppercase. */
+    .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      letter-spacing: 0;
+      text-transform: none;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    /* Paper has no scrollbar, so the local scroller would clip instead of
+       scroll. Let the diagram scale down to the sheet: smaller but whole
+       beats sharp but cut off. Must come after the svg rule above - a media
+       query adds no specificity, so a later plain rule would win. */
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">만드는 순서: 단계 0–9</p>
+    <h1>위험이 큰 것부터, 단계마다 검사로 끝낸다</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="build-order-title build-order-desc">
+        <title id="build-order-title">만드는 순서: 단계 0–9</title>
+        <desc id="build-order-desc">열 단계가 두 줄로 이어지고, 단계마다 만드는 것과 검사로 판정하는 끝 조건이 있으며, 단계 8은 여덟 개 순서로 펼쳐진다.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#475569"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1e6bb8"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0e7490"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f7fa"/>
+
+        <g aria-hidden="true">
+        <rect x="40" y="40" width="240" height="48" fill="rgba(11,17,32,0.05)"/>
+        <rect x="280" y="40" width="240" height="48" fill="rgba(30,107,184,0.08)"/>
+        <rect x="520" y="40" width="240" height="48" fill="rgba(30,107,184,0.08)"/>
+        <rect x="760" y="40" width="240" height="48" fill="rgba(11,17,32,0.09)"/>
+        <rect x="1000" y="40" width="240" height="48" fill="rgba(11,17,32,0.05)"/>
+        <rect x="40" y="316" width="240" height="48" fill="rgba(11,17,32,0.09)"/>
+        <rect x="280" y="316" width="240" height="48" fill="rgba(11,17,32,0.05)"/>
+        <rect x="520" y="316" width="240" height="48" fill="rgba(11,17,32,0.09)"/>
+        <rect x="760" y="316" width="240" height="48" fill="rgba(11,17,32,0.05)"/>
+        <rect x="1000" y="316" width="240" height="48" fill="rgba(11,17,32,0.09)"/>
+        <line x1="280" y1="40" x2="760" y2="40" stroke="#1e6bb8" stroke-width="1"/>
+        <line x1="280" y1="88" x2="760" y2="88" stroke="#1e6bb8" stroke-width="1"/>
+        </g>
+        <text x="60" y="68" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">00</text>
+        <text x="86" y="68" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">기반 도구</text>
+        <text x="60" y="112" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">workspace, parity 도구,</text>
+        <text x="60" y="130" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">web monorepo, IA 설계</text>
+        <rect x="48" y="144" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="60" y="175" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">시나리오 실행기가 SITL</text>
+        <text x="60" y="193" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">관찰자로 판정, IA 승인</text>
+        <text x="300" y="68" fill="#1e6bb8" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">01</text>
+        <text x="326" y="68" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">드론 계약</text>
+        <text x="300" y="112" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">simi-wire, simi-identity</text>
+        <rect x="288" y="144" width="224" height="72" rx="6" fill="rgba(30,107,184,0.08)" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="300" y="184" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">계약 벡터 전부 바이트 일치</text>
+        <text x="540" y="68" fill="#1e6bb8" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">02</text>
+        <text x="566" y="68" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">실시간 운용</text>
+        <text x="540" y="112" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">저장소, 링크, 기체 actor,</text>
+        <text x="540" y="130" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">명령, 펜스 + GCS 운용 화면</text>
+        <rect x="528" y="144" width="224" height="72" rx="6" fill="rgba(30,107,184,0.08)" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="540" y="175" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">안전 불변식 시험 전부,</text>
+        <text x="540" y="193" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">SITL 시나리오 skip 0</text>
+        <text x="780" y="68" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">03</text>
+        <text x="806" y="68" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">첫 실행·설정·계정</text>
+        <text x="780" y="112" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">PG 이관기</text>
+        <rect x="768" y="144" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="780" y="175" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">깨끗한 PC 첫 실행,</text>
+        <text x="780" y="193" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">실제 PG 백업으로 이관 시험</text>
+        <text x="1020" y="68" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">04</text>
+        <text x="1046" y="68" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">임무 계획</text>
+        <text x="1020" y="112" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">계획 화면, 지형</text>
+        <rect x="1008" y="144" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="1020" y="175" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">임무 시나리오,</text>
+        <text x="1020" y="193" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">계획기 fixture 비교</text>
+        <text x="60" y="344" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">05</text>
+        <text x="86" y="344" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">카탈로그·플릿</text>
+        <text x="60" y="388" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">페어링, 설정 Push, 배포</text>
+        <rect x="48" y="420" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="60" y="451" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">실제 드론 컨테이너와</text>
+        <text x="60" y="469" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">페어링·Push·AI 배포</text>
+        <text x="300" y="344" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">06</text>
+        <text x="326" y="344" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">비행 기록·검토</text>
+        <text x="300" y="388" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">영상</text>
+        <rect x="288" y="420" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="300" y="451" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">판정 fixture 비교,</text>
+        <text x="300" y="469" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">SITL 소티 번들로 검토</text>
+        <text x="540" y="344" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">07</text>
+        <text x="566" y="344" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">도우미·음성</text>
+        <text x="540" y="388" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">도우미 패널</text>
+        <rect x="528" y="420" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="540" y="460" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">도우미 시험, pipe 벡터</text>
+        <text x="780" y="344" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">08</text>
+        <text x="806" y="344" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">Simi Studio</text>
+        <text x="780" y="388" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">Gazebo에서 합성 데이터까지,</text>
+        <text x="780" y="406" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">아래 8개 순서</text>
+        <rect x="768" y="420" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="780" y="442" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">월드 정확도 보고서,</text>
+        <text x="780" y="460" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">두 PC 동반 시나리오,</text>
+        <text x="780" y="478" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">재현 비행 비교</text>
+        <text x="1020" y="344" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">09</text>
+        <text x="1046" y="344" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">설치기·교체</text>
+        <text x="1020" y="388" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12">업그레이드</text>
+        <rect x="1008" y="420" width="224" height="72" rx="6" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="1020" y="451" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">깨끗한 Windows 설치,</text>
+        <text x="1020" y="469" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">PG 설치본 업그레이드</text>
+        <line x1="880" y1="492" x2="880" y2="548" stroke="#475569" stroke-width="1" marker-end="url(#arrow)"/>
+        <path d="M 40 556 V 548 H 1240 V 556" fill="none" stroke="rgba(11,17,32,0.4)" stroke-width="1"/>
+        <text x="40" y="532" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">단계 8 안의 순서</text>
+        <rect x="40" y="556" width="150" height="56" fill="rgba(11,17,32,0.05)"/>
+        <text x="54" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">1</text>
+        <text x="54" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">Gazebo</text>
+        <rect x="190" y="556" width="150" height="56" fill="rgba(11,17,32,0.09)"/>
+        <text x="204" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">2</text>
+        <text x="204" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">월드 촬영 재구성</text>
+        <rect x="340" y="556" width="150" height="56" fill="rgba(11,17,32,0.05)"/>
+        <text x="354" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">3</text>
+        <text x="354" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">바람</text>
+        <rect x="490" y="556" width="150" height="56" fill="rgba(11,17,32,0.09)"/>
+        <text x="504" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">4</text>
+        <text x="504" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">재현 비행</text>
+        <rect x="640" y="556" width="150" height="56" fill="rgba(11,17,32,0.05)"/>
+        <text x="654" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">5</text>
+        <text x="654" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">보정</text>
+        <rect x="790" y="556" width="150" height="56" fill="rgba(11,17,32,0.09)"/>
+        <text x="804" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">6</text>
+        <text x="804" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">Isaac Sim</text>
+        <rect x="940" y="556" width="150" height="56" fill="rgba(11,17,32,0.05)"/>
+        <text x="954" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">7</text>
+        <text x="954" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">자산·AI 검증</text>
+        <rect x="1090" y="556" width="150" height="56" fill="rgba(11,17,32,0.09)"/>
+        <text x="1104" y="578" fill="#475569" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.14em">8</text>
+        <text x="1104" y="598" fill="#0b1120" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="600">합성 데이터</text>
+        <line x1="640" y1="232" x2="640" y2="264" stroke="rgba(11,17,32,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="640" cy="228" r="2" fill="#0b1120"/>
+        <text x="640" y="288" word-spacing="2" fill="#0b1120" font-family="'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif" font-size="14" font-style="italic" text-anchor="middle">vehicle-model과 world는 순수 계산이라 단계 2 이후 언제든 병렬로</text>
+        <line x1="40" y1="636" x2="1240" y2="636" stroke="rgba(11,17,32,0.12)" stroke-width="0.8"/>
+        <rect x="40" y="652" width="16" height="16" rx="2" fill="rgba(11,17,32,0.09)" stroke="none" stroke-width="1"/>
+        <text x="64" y="665" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">단계</text>
+        <rect x="120" y="652" width="16" height="16" rx="2" fill="rgba(30,107,184,0.08)" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="144" y="665" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">위험이 큰 단계</text>
+        <rect x="288" y="652" width="16" height="16" rx="2" fill="#ffffff" stroke="rgba(11,17,32,0.3)" stroke-width="1"/>
+        <text x="312" y="665" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" font-weight="500">끝 조건 (검사로 판정)</text>
+        <text x="1240" y="665" fill="#475569" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="12" text-anchor="end">단계마다 백엔드와 화면을 함께 만든다</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

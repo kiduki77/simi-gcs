@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>실시간 코어: 링크 태스크와 기체 actor</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f7fa;   /* sunken-panel */
+      --color-ink:     #0b1120;   /* ink */
+      --color-muted:   #475569;   /* slate-muted */
+      --color-accent:  #1e6bb8;   /* daylight-sky-blue */
+      --font-sans:     'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1320px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    /* Korean eyebrow: 12px sans 500, no tracking, no uppercase (style-guide Korean labels). */
+    .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    /* Paper has no scrollbar, so the local scroller would clip instead of
+       scroll. Let the diagram scale down to the sheet: smaller but whole
+       beats sharp but cut off. Must come after the svg rule above - a media
+       query adds no specificity, so a later plain rule would win. */
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">아키텍처 · 서버 내부 데이터 흐름</p>
+    <h1>실시간 코어: 링크 태스크와 기체 actor</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="realtime-core-title realtime-core-desc">
+        <title id="realtime-core-title">실시간 코어: 링크 태스크와 기체 actor</title>
+        <desc id="realtime-core-desc">링크 태스크가 받은 메시지를 기체마다 하나인 actor가 한 단계 reduce로 처리해 watch 스냅샷과 broadcast로 내보내고, 명령 API와 시퀀서의 명령이 같은 actor를 거쳐 링크로 나가는 서버 내부 데이터 흐름.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#475569"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1e6bb8"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0e7490"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f7fa"/>
+
+        <!-- ARROWS (drawn before nodes) -->
+        <!-- 1 링크 태스크 -> 기체 actor -->
+        <line x1="232" y1="416" x2="304" y2="416" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 2 기체 actor -> 링크 관리자 (route lookup) -->
+        <line x1="304" y1="316" x2="232" y2="316" stroke="#475569" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <!-- 3 링크 관리자 -> 링크 태스크 -->
+        <line x1="152" y1="332" x2="152" y2="380" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 4 기체 actor -> broadcast -->
+        <line x1="824" y1="252" x2="880" y2="252" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 5 broadcast -> 부수 효과 -->
+        <line x1="1024" y1="252" x2="1096" y2="252" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 6 기체 actor -> watch -->
+        <line x1="824" y1="416" x2="880" y2="416" stroke="#1e6bb8" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+        <!-- 7 watch -> 화면 WS -->
+        <line x1="1024" y1="416" x2="1096" y2="416" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 8 watch -> 시퀀서 -->
+        <line x1="952" y1="452" x2="952" y2="520" stroke="#475569" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <!-- 9 시퀀서 -> 기체 actor -->
+        <path d="M 880,556 H 748 Q 740,556 740,548 V 464" fill="none" stroke="#0e7490" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- 10 명령 API -> 기체 actor -->
+        <line x1="540" y1="120" x2="540" y2="216" stroke="#0e7490" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- 11 기체 actor -> 명령 API (ACK) -->
+        <line x1="588" y1="216" x2="588" y2="120" stroke="#0e7490" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-link)"/>
+
+        <!-- ARROW LABELS -->
+        <rect x="252" y="394" width="32" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="268" y="406" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">수신</text>
+        <rect x="238" y="294" width="60" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="268" y="306" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">경로 조회</text>
+        <rect x="160" y="348" width="32" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="176" y="360" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">전송</text>
+        <rect x="836" y="230" width="32" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="852" y="242" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">발행</text>
+        <rect x="836" y="394" width="32" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="852" y="406" fill="#1e6bb8" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">게시</text>
+        <rect x="1042" y="394" width="36" height="12" rx="2" fill="#f5f7fa"/>
+        <text x="1060" y="403" fill="#526079" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">2 Hz</text>
+        <rect x="960" y="478" width="56" height="12" rx="2" fill="#f5f7fa"/>
+        <text x="988" y="487" fill="#526079" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">changed()</text>
+        <rect x="800" y="534" width="28" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="814" y="546" fill="#0e7490" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">명령</text>
+        <rect x="500" y="160" width="32" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="516" y="172" fill="#0e7490" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">명령</text>
+        <rect x="596" y="162" width="32" height="12" rx="2" fill="#f5f7fa"/>
+        <text x="612" y="171" fill="#0e7490" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ACK</text>
+
+        <!-- NODES -->
+        <!-- 링크 태스크 (stacked: one per link) -->
+        <path d="M 64,394 Q 64,388 70,388 H 218 Q 224,388 224,394 V 454 Q 224,460 218,460 H 70 Q 64,460 64,454 Z" fill="#ffffff" stroke="#0b1120" stroke-opacity="0.45" stroke-width="1"/>
+        <path d="M 68,390 Q 68,384 74,384 H 222 Q 228,384 228,390 V 450 Q 228,456 222,456 H 74 Q 68,456 68,450 Z" fill="#ffffff" stroke="#0b1120" stroke-opacity="0.45" stroke-width="1"/>
+        <rect x="72" y="380" width="160" height="72" rx="6" fill="#f5f7fa"/>
+        <rect x="72" y="380" width="160" height="72" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <rect x="200" y="386" width="24" height="12" rx="2" fill="transparent" stroke="#0b1120" stroke-opacity="0.40" stroke-width="0.8"/>
+        <text x="212" y="395" fill="#475569" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">×N</text>
+        <text x="152" y="408" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">링크 태스크</text>
+        <text x="152" y="426" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">tokio task per link</text>
+        <text x="152" y="440" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HB 1 Hz · dead 5 s</text>
+
+        <!-- 링크 관리자 -->
+        <rect x="72" y="268" width="160" height="64" rx="6" fill="#f5f7fa"/>
+        <rect x="72" y="268" width="160" height="64" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <text x="152" y="294" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">링크 관리자 actor</text>
+        <text x="152" y="314" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">sysid → link route table</text>
+
+        <!-- 기체 actor (focal) -->
+        <rect x="304" y="216" width="520" height="248" rx="6" fill="#f5f7fa"/>
+        <rect x="304" y="216" width="520" height="248" rx="6" fill="rgba(30,107,184,0.08)" stroke="#1e6bb8" stroke-width="1.2"/>
+        <text x="320" y="248" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">기체 actor</text>
+        <text x="808" y="248" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">one per vehicle · owns state</text>
+
+        <text x="320" y="284" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">명령 처리</text>
+        <rect x="320" y="292" width="488" height="48" rx="6" fill="#ffffff" stroke="#0e7490" stroke-width="1"/>
+        <text x="564" y="312" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">최신 스냅샷으로 안전 검증 → 인코딩 → 전송 → ACK 대기</text>
+        <text x="564" y="329" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">oneshot ACK · no shared mutable state</text>
+
+        <text x="320" y="376" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">메시지 한 건을 한 단계 reduce, 코드 순서</text>
+        <rect x="320" y="388" width="88" height="56" rx="6" fill="#ffffff" stroke="#1e6bb8" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="364" y="404" fill="#1e6bb8" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.18em">01</text>
+        <text x="364" y="426" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">디코드</text>
+        <rect x="420" y="388" width="88" height="56" rx="6" fill="#ffffff" stroke="#1e6bb8" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="464" y="404" fill="#1e6bb8" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.18em">02</text>
+        <text x="464" y="426" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">원천 병합</text>
+        <rect x="520" y="388" width="88" height="56" rx="6" fill="#ffffff" stroke="#1e6bb8" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="564" y="404" fill="#1e6bb8" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.18em">03</text>
+        <text x="564" y="426" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">경보</text>
+        <rect x="620" y="388" width="88" height="56" rx="6" fill="#ffffff" stroke="#1e6bb8" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="664" y="404" fill="#1e6bb8" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.18em">04</text>
+        <text x="664" y="426" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">지오펜스</text>
+        <rect x="720" y="388" width="88" height="56" rx="6" fill="#ffffff" stroke="#1e6bb8" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="764" y="404" fill="#1e6bb8" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.18em">05</text>
+        <text x="764" y="426" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">스냅샷 게시</text>
+
+        <!-- broadcast (store) -->
+        <rect x="880" y="216" width="144" height="72" rx="6" fill="#f5f7fa"/>
+        <rect x="880" y="216" width="144" height="72" rx="6" fill="rgba(11,17,32,0.05)" stroke="#475569" stroke-width="1"/>
+        <text x="952" y="240" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">broadcast</text>
+        <text x="952" y="258" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">reduce를 막지 않음</text>
+        <text x="952" y="274" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">느리면 버리고 집계</text>
+
+        <!-- 부수 효과 (consumer) -->
+        <rect x="1096" y="216" width="144" height="72" rx="6" fill="#f5f7fa"/>
+        <rect x="1096" y="216" width="144" height="72" rx="6" fill="rgba(11,17,32,0.03)" stroke="#0b1120" stroke-opacity="0.30" stroke-width="1"/>
+        <text x="1168" y="240" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">부수 효과</text>
+        <text x="1168" y="258" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">사건 기록 · 지표</text>
+        <text x="1168" y="274" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">회수 트리거</text>
+
+        <!-- watch 스냅샷 (store) -->
+        <rect x="880" y="380" width="144" height="72" rx="6" fill="#f5f7fa"/>
+        <rect x="880" y="380" width="144" height="72" rx="6" fill="rgba(11,17,32,0.05)" stroke="#475569" stroke-width="1"/>
+        <text x="952" y="410" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">watch 스냅샷</text>
+        <text x="952" y="430" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">tokio::sync::watch</text>
+
+        <!-- 화면 WS (consumer) -->
+        <rect x="1096" y="380" width="144" height="72" rx="6" fill="#f5f7fa"/>
+        <rect x="1096" y="380" width="144" height="72" rx="6" fill="rgba(11,17,32,0.03)" stroke="#0b1120" stroke-opacity="0.30" stroke-width="1"/>
+        <text x="1168" y="410" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">화면 WS</text>
+        <text x="1168" y="430" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">full snapshot</text>
+
+        <!-- 시퀀서 -->
+        <rect x="880" y="520" width="144" height="72" rx="6" fill="#f5f7fa"/>
+        <rect x="880" y="520" width="144" height="72" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <text x="952" y="550" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">시퀀서</text>
+        <text x="952" y="570" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">land_here · pad order</text>
+
+        <!-- 명령 API -->
+        <rect x="484" y="48" width="160" height="72" rx="6" fill="#f5f7fa"/>
+        <rect x="484" y="48" width="160" height="72" rx="6" fill="rgba(14,116,144,0.06)" stroke="#0e7490" stroke-width="1"/>
+        <text x="564" y="78" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">명령 API</text>
+        <text x="564" y="98" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">command in · ACK out</text>
+
+        <!-- CALLOUT -->
+        <text x="1240" y="84" fill="#0b1120" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif" text-anchor="end">락 없음, 스레드 간 큐 없음</text>
+        <path d="M 1100,94 Q 940,100 796,214" fill="none" stroke="#0b1120" stroke-opacity="0.40" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="796" cy="216" r="2" fill="#0b1120"/>
+
+        <!-- LEGEND -->
+        <line x1="40" y1="644" x2="1240" y2="644" stroke="#0b1120" stroke-opacity="0.12" stroke-width="0.8"/>
+        <text x="40" y="676" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">범례</text>
+
+        <rect x="104" y="666" width="14" height="10" rx="2" fill="rgba(30,107,184,0.08)" stroke="#1e6bb8" stroke-width="1"/>
+        <text x="124" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">기체 actor</text>
+
+        <rect x="212" y="666" width="14" height="10" rx="2" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <text x="232" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">태스크 · actor</text>
+
+        <rect x="348" y="666" width="14" height="10" rx="2" fill="rgba(11,17,32,0.05)" stroke="#475569" stroke-width="1"/>
+        <text x="368" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">채널</text>
+
+        <rect x="424" y="666" width="14" height="10" rx="2" fill="rgba(11,17,32,0.03)" stroke="#0b1120" stroke-opacity="0.30" stroke-width="1"/>
+        <text x="444" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">소비자</text>
+
+        <line x1="540" y1="671" x2="568" y2="671" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="576" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">메시지 흐름</text>
+
+        <line x1="692" y1="671" x2="720" y2="671" stroke="#1e6bb8" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+        <text x="728" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">스냅샷 게시</text>
+
+        <line x1="844" y1="671" x2="872" y2="671" stroke="#0e7490" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="880" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">명령 경로</text>
+
+        <line x1="976" y1="671" x2="1004" y2="671" stroke="#475569" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <text x="1012" y="676" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">조회 · 대기 · 응답</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

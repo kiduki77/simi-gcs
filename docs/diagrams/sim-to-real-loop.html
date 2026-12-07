@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>sim-to-real 고리: 촬영에서 신뢰 범위까지</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap" rel="stylesheet"/>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --paper: #f5f7fa; --paper-2: #eef2f7; --ink: #0b1120; --muted: #475569; --soft: #526079;
+      --rule: rgba(11,17,32,0.12); --rule-solid: #cbd5e1;
+      --accent: #1e6bb8; --accent-tint: rgba(30,107,184,0.08); --link: #0e7490;
+      --sans: 'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+      --serif: 'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --mono: 'Geist Mono', ui-monospace, monospace;
+    }
+    body { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; background: var(--paper); color: var(--ink); font-family: var(--sans); }
+    .frame { width: 100%; max-width: 1280px; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow { margin-bottom: 0.5rem; color: var(--muted); font: 500 12px var(--sans); }
+    h1 { margin-bottom: 1.5rem; color: var(--ink); font: 400 clamp(1.5rem, 2.4vw + 0.75rem, 2rem)/1.15 var(--serif); letter-spacing: -0.02em; }
+    svg { display: block; width: 100%; min-width: 1280px; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+    .ring { fill: none; stroke: var(--muted); stroke-width: 1.2; }
+    .spoke { fill: none; stroke: var(--soft); stroke-width: 1; stroke-dasharray: 5 4; }
+    .station { fill: var(--paper); stroke: var(--ink); stroke-width: 1; }
+    .zone { fill: var(--paper-2); stroke: var(--rule-solid); stroke-width: 1; }
+    .hub { fill: var(--accent); }
+    .chip { fill: none; stroke: rgba(11,17,32,0.40); stroke-width: 0.8; }
+    .chip-text { fill: var(--muted); font: 500 7px var(--mono); letter-spacing: 0.08em; text-anchor: middle; }
+    .node-name { fill: var(--ink); font: 600 12px var(--sans); text-anchor: middle; }
+    .sublabel { fill: var(--soft); font: 400 9px var(--mono); text-anchor: middle; }
+    .zone-label { fill: var(--muted); font: 500 12px var(--sans); }
+    .arrow-label { fill: var(--soft); font: 400 8px var(--mono); letter-spacing: 0.06em; text-anchor: middle; }
+    .arrow-label-ko { fill: var(--soft); font: 500 12px var(--sans); text-anchor: middle; }
+    .hub-name { fill: var(--paper); font: 600 16px var(--sans); text-anchor: middle; }
+    .hub-ko { fill: var(--paper); font: 500 12px var(--sans); text-anchor: middle; }
+    .hub-sub { fill: var(--paper); font: 400 9px var(--mono); text-anchor: middle; }
+  </style>
+</head>
+<body>
+  <main class="frame">
+    <p class="eyebrow">Sim-to-Real · 고리</p>
+    <h1>sim-to-real 고리: 촬영에서 신뢰 범위까지</h1>
+
+    <div class="diagram-container">
+    <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sim-to-real-loop-title sim-to-real-loop-desc">
+      <title id="sim-to-real-loop-title">sim-to-real 고리: 촬영에서 신뢰 범위까지</title>
+      <desc id="sim-to-real-loop-desc">현장 촬영과 월드 재구성은 현장마다 한 번 거쳐 시뮬 비행으로 들어가고, 시뮬 비행, 실비행, 재현 비행 비교, 보정이 고리를 돌며 신뢰 범위 표를 쌓는다.</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#475569"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1e6bb8"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0e7490"/></marker>
+        <marker id="arrow-soft" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#526079"/></marker>
+      </defs>
+      <rect width="1280" height="720" fill="#f5f7fa"/>
+
+      <!-- Entry lead-in: one-time per site -->
+      <rect class="zone" x="40" y="40" width="424" height="132" rx="8"/>
+      <text x="60" y="60" class="zone-label">현장마다 한 번</text>
+      <path class="ring" d="M236 112 H266.8" marker-end="url(#arrow)"/>
+      <path class="ring" d="M444 88 H582.8" marker-end="url(#arrow)"/>
+      <rect x="488" y="70" width="72" height="12" rx="2" fill="#f5f7fa"/><text x="524" y="79" class="arrow-label">WORLDPACKAGE</text>
+      <!-- Solid clockwise ring: four arcs on one r=264 circle, stages 3 to 6 -->
+      <path class="ring" d="M760 119.098 A264 264 0 0 1 932.768 326.814" marker-end="url(#arrow)"/>
+      <path class="ring" d="M932.952 408 A264 264 0 0 1 761.13 616.499" marker-end="url(#arrow)"/>
+      <path class="ring" d="M584 616.902 A264 264 0 0 1 411.232 409.186" marker-end="url(#arrow)"/>
+      <path class="ring" d="M411.048 328 A264 264 0 0 1 582.87 119.501" marker-end="url(#arrow)"/>
+      <!-- Dashed write-backs into the hub -->
+      <path class="spoke" d="M672 144 V310" marker-end="url(#arrow-soft)"/>
+      <path class="spoke" d="M848 368 H786" marker-end="url(#arrow-soft)"/>
+      <path class="spoke" d="M672 592 V426" marker-end="url(#arrow-soft)"/>
+      <path class="spoke" d="M496 368 H558" marker-end="url(#arrow-soft)"/>
+      <!-- Labels on opaque masks -->
+      <rect x="801" y="521" width="64" height="16" rx="4" fill="#f5f7fa"/><text x="833" y="533" class="arrow-label-ko">비행 기록</text>
+      <rect x="476" y="518" width="76" height="16" rx="4" fill="#f5f7fa"/><text x="514" y="530" class="arrow-label-ko">체계적 차이</text>
+      <rect x="476" y="202" width="76" height="16" rx="4" fill="#f5f7fa"/><text x="514" y="214" class="arrow-label-ko">보정값 갱신</text>
+      <rect x="680" y="501" width="64" height="16" rx="4" fill="#f5f7fa"/><text x="712" y="513" class="arrow-label-ko">검증 기록</text>
+      <!-- Stations -->
+      <rect class="station" x="60" y="72" width="176" height="80" rx="6"/>
+      <rect class="chip" x="68" y="80" width="52" height="12" rx="2"/>
+      <text x="94.0" y="89" class="chip-text">01 · GCS</text>
+      <text x="148" y="112" class="node-name">현장 촬영</text>
+      <text x="148" y="128" class="sublabel">capture mission MIS-34</text>
+      <text x="148" y="140" class="sublabel">nadir + oblique + orbit</text>
+      <rect class="station" x="268" y="72" width="176" height="80" rx="6"/>
+      <rect class="chip" x="276" y="80" width="68" height="12" rx="2"/>
+      <text x="310.0" y="89" class="chip-text">02 · STUDIO</text>
+      <text x="356" y="112" class="node-name">월드 재구성</text>
+      <text x="356" y="128" class="sublabel">COLMAP · dense · gsplat</text>
+      <text x="356" y="140" class="sublabel">accuracy report</text>
+      <rect class="station" x="584" y="64" width="176" height="80" rx="6"/>
+      <rect class="chip" x="592" y="72" width="68" height="12" rx="2"/>
+      <text x="626.0" y="81" class="chip-text">03 · STUDIO</text>
+      <text x="672" y="104" class="node-name">시뮬 비행</text>
+      <text x="672" y="120" class="sublabel">Gazebo, then Isaac Sim</text>
+      <text x="672" y="132" class="sublabel">wind A1 param, A2 replay</text>
+      <rect class="station" x="848" y="328" width="176" height="80" rx="6"/>
+      <rect class="chip" x="856" y="336" width="52" height="12" rx="2"/>
+      <text x="882.0" y="345" class="chip-text">04 · GCS</text>
+      <text x="936" y="368" class="node-name">실비행</text>
+      <text x="936" y="384" class="sublabel">repeated flights</text>
+      <text x="936" y="396" class="sublabel">FC log · sortie archive</text>
+      <rect class="station" x="584" y="592" width="176" height="80" rx="6"/>
+      <rect class="chip" x="592" y="600" width="68" height="12" rx="2"/>
+      <text x="626.0" y="609" class="chip-text">05 · STUDIO</text>
+      <text x="672" y="632" class="node-name">재현 비행 비교</text>
+      <text x="672" y="648" class="sublabel">auto scenario, N seeds</text>
+      <text x="672" y="660" class="sublabel">same world/wind/mission</text>
+      <rect class="station" x="320" y="328" width="176" height="80" rx="6"/>
+      <rect class="chip" x="328" y="336" width="68" height="12" rx="2"/>
+      <text x="362.0" y="345" class="chip-text">06 · STUDIO</text>
+      <text x="408" y="368" class="node-name">보정</text>
+      <text x="408" y="384" class="sublabel">SysID · STU-47</text>
+      <text x="408" y="396" class="sublabel">design + calibration</text>
+      <!-- Hub: accumulated state, the focal element -->
+      <rect class="hub" x="564" y="316" width="216" height="104" rx="8"/>
+      <text x="672" y="350.0" class="hub-name">신뢰 범위 표</text>
+      <text x="672" y="374.0" class="hub-ko">어디까지 시뮬을 믿을 수 있나</text>
+      <text x="672" y="396.0" class="hub-sub">validated on held-out flights</text>
+    </svg>
+    </div>
+  </main>
+</body>
+</html>
