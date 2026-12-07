@@ -1,0 +1,26 @@
+name: vectors
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  vectors-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python parity/check_vectors.py
+      # float_repr.py needs only the standard library, so CI can prove the committed file is its output.
+      - run: python parity/fixtures/dump/float_repr.py --out "$RUNNER_TEMP"
+      - run: cmp "$RUNNER_TEMP/float_repr.json" parity/fixtures/wire/float_repr.json

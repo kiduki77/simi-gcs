@@ -1,5 +1,5 @@
 # Versions copied from the old repo's uv.lock so the dump runs the same numerics as the old backend.
-# Only what importing backend.spatial needs, plus pytest.
+# Only what importing backend.spatial and the old rfc8785 canonicalizer needs, plus pytest.
 annotated-types==0.7.0
 certifi==2026.10.19
 colorama==0.4.6
@@ -16,6 +16,7 @@ pygments==2.20.0
 pymavlink==2.4.50
 pyproj==3.8.0
 pytest==9.1.1
+rfc8785==0.1.4
 shapely==2.2.0
 typing-extensions==4.16.0
 typing-inspection==0.4.4
