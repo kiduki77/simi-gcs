@@ -1,0 +1,66 @@
+name: sitl-e2e
+
+on:
+  pull_request:
+    paths:
+      - "parity/sitl/**"
+      - "parity/observer/**"
+      - "parity/e2e/**"
+      - "parity/pins.toml"
+      - "parity/requirements.txt"
+      - ".github/workflows/sitl-e2e.yml"
+      - "crates/ops-*/**"
+      - "crates/fleet-*/**"
+      - "crates/records-*/**"
+      - "apps/**"
+  schedule:
+    - cron: "0 18 * * *" # 03:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # px4-companion builds from the private dx-sky_drone checkout, which CI does not have.
+      SIMI_SITL_STACKS: ardupilot,px4,swarm,video
+      # Leave containers up so the failure step can print their logs.
+      SIMI_SITL_KEEP: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: parity/requirements.txt
+      - run: pip install -r parity/requirements.txt
+      - name: runner meta tests
+        run: python -m pytest parity/e2e/tests -p no:cacheprovider -rA
+      # Digest-pinned references do not survive docker save/load, so images are pulled, not cached.
+      - name: pull pinned images
+        run: |
+          python - <<'EOF' | xargs -n1 -P4 docker pull -q
+          import tomllib
+          print("\n".join(tomllib.load(open("parity/pins.toml", "rb"))["images"].values()))
+          EOF
+      - name: scenarios
+        run: python parity/e2e/runner.py --junit sitl-e2e-junit.xml
+      - name: container logs
+        if: failure()
+        run: |
+          for c in $(docker ps -a --filter label=com.docker.compose.project --format '{{.Names}}' | grep '^simi-sitl-'); do
+            echo "::group::$c"; docker logs --tail 200 "$c" 2>&1; echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sitl-e2e-junit
+          path: sitl-e2e-junit.xml
+          if-no-files-found: warn

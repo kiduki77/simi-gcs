@@ -1,0 +1,23 @@
+description = "ArduCopter 4.5.7 SITL, sysid 1, behind mavp2p (goto, land_here, missions, fences, setup wizard)"
+sysids = [1]
+server = "tcp:127.0.0.1:5760"
+observer = "tcp:127.0.0.1:15760"
+
+# The binary runs in the foreground; sim_vehicle.py would exit with --no-mavproxy.
+# serial0 is a single-client TCP server, so mavp2p holds it and fans it out.
+[services.ardupilot]
+image = "ardupilot"
+working_dir = "/home/docker/ardupilot"
+entrypoint = ["/home/docker/ardupilot/build/sitl/bin/arducopter"]
+command = [
+  "-S", "-I0",
+  "--home", "34.611195370122324,127.2059363287375,10,0",
+  "-w", "--model", "+", "--speedup", "1",
+  "--sysid", "1",
+  "--defaults", "Tools/autotest/default_params/copter.parm",
+]
+
+[services.mavp2p]
+image = "mavp2p"
+command = ["tcpc:ardupilot:5760", "tcps:0.0.0.0:5760", "tcps:0.0.0.0:15760"]
+ports = ["127.0.0.1:5760:5760", "127.0.0.1:15760:15760"]
