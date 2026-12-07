@@ -1,0 +1,6 @@
+/*
+ * OpenLayers base styles and Tailwind scanning for this package. Import after @simi/ui/tokens.css:
+ *   @import '@simi/map/map.css';
+ */
+@import 'ol/ol.css';
+@source './**/*.{ts,tsx}';

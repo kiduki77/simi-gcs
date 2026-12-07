@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@simi/i18n": "workspace:*",
+    "@simi/map": "workspace:*",
+    "@simi/scene3d": "workspace:*",
     "@simi/ui": "workspace:*",
     "@tanstack/react-query": "5.107.1",
     "react": "18.3.1",
