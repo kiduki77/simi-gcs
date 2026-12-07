@@ -111,6 +111,10 @@ AREA_BY_MAP: dict[tuple[str, str], str] = {
     ("backend/api/errors.py", "SIM_ERR_STATUS"): "sim",
 }
 
+# Domain refusals built as `Error(code, message)` or as a coded exception. Routers pass their
+# `.code` through to HTTP unread (`api_error(503, result.error.code)`), so the status is `dyn`.
+DOMAIN_ERROR_TYPES = frozenset({"Error", "AssistantError", "BackupError", "BundleError", "RestoreError", "StorageSwitchError"})
+
 STATUS_MAP_NAME = re.compile(r"STATUS")
 CODE_SHAPE = re.compile(r"^[a-z][a-z0-9_]*$")
 DYNAMIC = "dyn"
@@ -124,7 +128,7 @@ class ExtractError(Exception):
 class Site:
     """One place in the old code that fixes an error code together with an HTTP status."""
 
-    kind: str  # status_map | api_error | http_exception | json_response
+    kind: str  # status_map | api_error | http_exception | json_response | domain_error
     code: str
     status: str  # an HTTP status, or DYNAMIC when the code picks it at run time
     path: str  # relative to the old repo root, posix separators
@@ -303,6 +307,8 @@ class FileVisitor(ast.NodeVisitor):
             self.json_response(node)
         elif name == "fail":
             self.fail_inline_map(node)
+        elif name in DOMAIN_ERROR_TYPES:
+            self.domain_error(node)
         self.generic_visit(node)
 
     def api_error(self, node: ast.Call) -> None:
@@ -338,6 +344,12 @@ class FileVisitor(ast.NodeVisitor):
                 if code is not None:
                     for status in self.status_values(status_arg):
                         self.add("json_response", code, status, inner)
+
+    def domain_error(self, node: ast.Call) -> None:
+        """A code that is not a literal here is another error's code passed on, so it is not a site."""
+        code = self.code_of(node.args[0]) if node.args else None
+        if code is not None:
+            self.add("domain_error", code, DYNAMIC, node)
 
     def fail_inline_map(self, node: ast.Call) -> None:
         table = node.args[1] if len(node.args) > 1 else None
@@ -396,6 +408,9 @@ def extract(root: Path) -> tuple[list[Situation], list[Unresolved]]:
         sites.extend(visitor.sites)
         unresolved.extend(visitor.unresolved)
 
+    # A domain code that an HTTP site already names is covered there; only the rest reach HTTP unseen.
+    named = {s.code for s in sites if s.kind != "domain_error"}
+    sites = [s for s in sites if s.kind != "domain_error" or s.code not in named]
     sites.sort(key=lambda s: (s.path, s.line, s.kind, s.code, s.status))
     ordinal: collections.Counter[str] = collections.Counter()
     situations = []

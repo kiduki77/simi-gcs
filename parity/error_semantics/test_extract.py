@@ -105,6 +105,30 @@ def test_json_response_with_an_error_body_is_a_situation(tmp_path):
     assert found == [("json_response", "not_found", "404", "platform")]
 
 
+def test_domain_error_codes_are_sites_only_when_no_http_site_names_them(tmp_path):
+    found, unresolved = situations_of(
+        tmp_path,
+        """
+        BUSY = "link_busy"
+
+        def plan(result):
+            Error("route_conflict", "두 경로가 겹친다")
+            Error(BUSY, "")
+            AssistantError("assistant_unreachable", "timeout", reason="timeout")
+            Error("unknown_vehicle", "")
+            Error(result.error.code, "passed on")
+            api_error(404, "unknown_vehicle")
+        """,
+    )
+    assert sorted(f for f in found if f[0] == "domain_error") == [
+        ("domain_error", "assistant_unreachable", "dyn", "platform"),
+        ("domain_error", "link_busy", "dyn", "platform"),
+        ("domain_error", "route_conflict", "dyn", "platform"),
+    ]
+    assert ("api_error", "unknown_vehicle", "404", "platform") in found
+    assert unresolved == []
+
+
 def test_identical_sites_in_one_function_get_distinct_signatures(tmp_path):
     file = tmp_path / ROUTER
     file.parent.mkdir(parents=True)

@@ -20,10 +20,12 @@
 | `api_error` | `api_error(상태, "코드")` 호출 | 호출에 적힌 값 |
 | `http_exception` | `HTTPException(status_code=…, detail=…)` | 호출에 적힌 값 |
 | `json_response` | `JSONResponse(error_body("코드"), status_code=…)` | 호출에 적힌 값 |
+| `domain_error` | `Error("코드", …)`와 코드를 가진 예외(`AssistantError`, `BackupError`, `BundleError`, `RestoreError`, `StorageSwitchError`). 위 네 종류가 이름 붙이지 않은 코드만 줄이 된다 | `dyn` |
 
 - 한 줄은 코드에서 한 자리다. 같은 `(코드, 상태)`가 여러 자리에 있으면 줄도 여러 개다.
 - `old_status`가 `dyn`이면 상태를 코드가 실행 중에 고른다(`COMMAND_ERR_STATUS.get(코드, 502)` 같은 조회). 같은 코드의 확정 상태는 `status_map` 줄에 있다.
 - 코드나 상태가 변수라서 읽지 못하는 호출(`api_error(503, result.error.code)`처럼 도메인 `Error`의 코드를 그대로 넘기는 곳)은 표에 넣지 않는다. `--report`가 목록을 보여 준다.
+- 그런 호출로 HTTP에 나가는 코드는 `domain_error` 줄이 덮는다. 영역 코드가 만들어지는 자리마다 한 줄이다. 어느 라우터가 넘기는지는 따라가지 않으므로 상태는 `dyn`이다. HTTP 자리(`status_map` 등)가 이미 이름 붙인 코드는 거기서 덮이므로 줄을 만들지 않는다. 안에서만 쓰이고 HTTP에 나가지 않는 코드가 섞여 있을 수 있다. 영역 enum이 그런 상황을 덮을 때는 그 상황을 내는 변형이 없어도 된다.
 - `area`는 새 도메인이다. 옛 파일 경로에서 `extract.py`의 `AREA_BY_PREFIX`(가장 긴 접두어가 이긴다)와 `AREA_BY_MAP`(`errors.py`처럼 한 파일에 여러 도메인의 표가 있을 때)로 정한다. 새 경로가 매핑에 없으면 추출이 실패한다.
 
 ## 이름은 어떻게 안정되는가
