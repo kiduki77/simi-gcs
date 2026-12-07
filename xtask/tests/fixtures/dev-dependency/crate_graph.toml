@@ -1,0 +1,7 @@
+[ops-vehicle]
+allow = []
+dev = ["fleet-registry"]
+
+[fleet-registry]
+allow = []
+dev = []

@@ -1,0 +1,120 @@
+# crate 의존 허용 표. docs/plan/simi-gcs.md 저장소 레이아웃 표의 쓸 수 있는 의존 칸을 그대로 옮긴 것이다.
+# `cargo xtask graph`가 workspace 안 crate끼리의 의존만 이 표와 맞춰 본다. 외부 crate는 적지 않는다.
+# allow는 normal·build 의존, dev는 allow 밖에서 dev-dependency로만 더 허용하는 crate다.
+# 아직 없는 crate도 적어 둔다. 새 crate를 만드는 PR이 자기 줄을 함께 더하거나 고친다.
+
+[simi-wire]
+allow = []
+dev = []
+
+[simi-identity]
+allow = ["simi-wire"]
+dev = []
+
+[simi-mavlink]
+allow = []
+dev = []
+
+[simi-geo]
+allow = []
+dev = []
+
+[simi-store]
+allow = []
+dev = []
+
+[simi-http]
+allow = ["simi-store"]
+dev = []
+
+[cli-sandbox]
+allow = []
+dev = []
+
+[accounts]
+allow = ["simi-store", "simi-http"]
+dev = []
+
+[ops-api]
+allow = ["simi-mavlink", "simi-geo"]
+dev = []
+
+[world-api]
+allow = ["simi-wire", "simi-geo"]
+dev = []
+
+[catalog-api]
+allow = ["simi-wire"]
+dev = []
+
+[design-api]
+allow = ["simi-wire", "catalog-api"]
+dev = []
+
+[sim-api]
+allow = ["simi-wire"]
+dev = []
+
+[record-api]
+allow = ["simi-wire"]
+dev = []
+
+[model-api]
+allow = ["simi-wire"]
+dev = []
+
+[ops-link]
+allow = ["ops-api", "simi-mavlink", "simi-store"]
+dev = []
+
+[ops-vehicle]
+allow = ["ops-api", "simi-mavlink", "simi-geo", "simi-store", "simi-http"]
+dev = []
+
+[ops-records]
+allow = ["ops-api", "record-api", "simi-geo", "simi-store", "simi-http"]
+dev = []
+
+[ops-mission]
+allow = ["ops-api", "world-api", "design-api", "simi-geo", "simi-mavlink", "simi-store", "simi-http"]
+dev = []
+
+[ops-video]
+allow = ["ops-api", "cli-sandbox", "simi-http"]
+dev = []
+
+[catalog]
+allow = ["catalog-api", "simi-store", "simi-http"]
+dev = []
+
+[fleet-agent]
+allow = ["simi-wire", "simi-identity", "ops-api", "simi-http"]
+dev = []
+
+[fleet-registry]
+allow = ["ops-api", "catalog-api", "design-api", "simi-store", "simi-http"]
+dev = []
+
+[fleet-config]
+allow = ["ops-api", "simi-wire", "simi-mavlink", "simi-store", "simi-http"]
+dev = []
+
+[fleet-setup]
+allow = ["ops-api", "simi-mavlink", "design-api", "simi-store", "simi-http"]
+dev = []
+
+[fleet-models]
+allow = ["simi-wire", "record-api", "cli-sandbox", "simi-store", "simi-http"]
+dev = []
+
+[fleet-deploy]
+allow = ["ops-api", "simi-wire", "simi-store", "simi-http"]
+dev = []
+
+[assistant]
+allow = ["cli-sandbox", "simi-store", "simi-http"]
+dev = []
+
+[xtask]
+allow = []
+dev = []
