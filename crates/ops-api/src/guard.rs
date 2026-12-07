@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
-use crate::time::{Clock, Fresh};
+use crate::time::{Clock, Freshness};
 use crate::vehicle::{Armed, ArmedBasis, IdentityState, Sysid, VehicleSnapshot, VehicleStates};
 
 /// Config paths a push may change while armed, when every changed path is under one of them.
@@ -27,7 +27,8 @@ pub enum GuardPolicy {
     /// `Maintenance`, except a change confined to these path prefixes is always allowed.
     AirborneKeys(&'static [&'static str]),
     /// The old flight log retrieval rule: trust a disarm for 120 s, and allow a vehicle whose link
-    /// is lost unless the last armed value came from an arm ACK.
+    /// is lost and whose armed sample is no longer fresh, unless that sample came from an arm ACK.
+    /// Identity conflict still refuses.
     GroundRetrieval,
 }
 
@@ -84,9 +85,47 @@ guard_sites! {
     Upgrade => GuardPolicy::Maintenance,
 }
 
+/// A dotted config path such as `ai.model`. Never empty, every segment non-empty with no
+/// leading or trailing whitespace, no `/` and no NUL.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConfigPath(String);
+
+impl ConfigPath {
+    pub fn new(value: &str) -> Option<Self> {
+        let valid = !value.contains(['/', '\0'])
+            && value
+                .split('.')
+                .all(|segment| !segment.is_empty() && segment.trim() == segment);
+        valid.then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A set of vehicles that is never empty, so a scope always names at least one vehicle.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SysidSet(BTreeSet<Sysid>);
+
+impl SysidSet {
+    pub fn one(sysid: Sysid) -> Self {
+        Self(BTreeSet::from([sysid]))
+    }
+
+    pub fn new(sysids: impl IntoIterator<Item = Sysid>) -> Option<Self> {
+        let set: BTreeSet<Sysid> = sysids.into_iter().collect();
+        (!set.is_empty()).then_some(Self(set))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Sysid> + '_ {
+        self.0.iter().copied()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GuardScope {
-    Vehicles(BTreeSet<Sysid>),
+    Vehicles(SysidSet),
     /// Every vehicle the core knows at the moment of the check.
     AllVehicles,
 }
@@ -110,6 +149,10 @@ pub struct Blocker {
 }
 
 /// `Blocked` lists every refused vehicle in sysid order, never empty.
+///
+/// A decision is not a permit. It describes the fleet at the moment of the check, and a vehicle
+/// can arm before the write lands. Check right before each write, and re-check during a long
+/// operation (OTA re-checks before every step that touches the vehicle).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GuardDecision {
     Clear,
@@ -128,17 +171,15 @@ impl ArmedGuard {
     }
 
     pub fn check(&self, site: GuardSite, scope: &GuardScope) -> GuardDecision {
-        let rule = match site.policy() {
-            GuardPolicy::Maintenance | GuardPolicy::AirborneKeys(_) => maintenance,
-            GuardPolicy::GroundRetrieval => ground_retrieval,
-        };
+        let policy = site.policy();
         let fleet = self.states.subscribe().borrow().clone();
         let now = self.clock.now().mono;
         let block = |sysid: Sysid| {
-            rule(fleet.get(&sysid).map(Arc::as_ref), now).map(|reason| Blocker { sysid, reason })
+            refusal(policy, fleet.get(&sysid).map(Arc::as_ref), now)
+                .map(|reason| Blocker { sysid, reason })
         };
         let blockers: Vec<Blocker> = match scope {
-            GuardScope::Vehicles(sysids) => sysids.iter().copied().filter_map(block).collect(),
+            GuardScope::Vehicles(sysids) => sysids.iter().filter_map(block).collect(),
             GuardScope::AllVehicles => fleet.keys().copied().filter_map(block).collect(),
         };
         if blockers.is_empty() {
@@ -151,18 +192,22 @@ impl ArmedGuard {
     /// [`ArmedGuard::check`] for a change described by the config paths it touches. A site with an
     /// `AirborneKeys` policy is clear when there is at least one path and every path is under its
     /// prefixes. Any other change, or any other site, gets the plain check.
-    pub fn check_changed_keys<S: AsRef<str>>(
+    ///
+    /// A live-only change does not read vehicle state at all. Armed, unknown, stale, lost and
+    /// conflicted vehicles all pass, on purpose. Those paths are the ones appendix B allows to
+    /// change in flight.
+    pub fn check_changed_keys(
         &self,
         site: GuardSite,
         scope: &GuardScope,
-        changed: &[S],
+        changed: &[ConfigPath],
     ) -> GuardDecision {
         if let GuardPolicy::AirborneKeys(prefixes) = site.policy()
             && !changed.is_empty()
             && changed.iter().all(|path| {
                 prefixes
                     .iter()
-                    .any(|prefix| path.as_ref().starts_with(prefix))
+                    .any(|prefix| path.as_str().starts_with(prefix))
             })
         {
             return GuardDecision::Clear;
@@ -171,16 +216,32 @@ impl ArmedGuard {
     }
 }
 
-fn maintenance(vehicle: Option<&VehicleSnapshot>, now: Instant) -> Option<BlockReason> {
+/// Why `policy` refuses `vehicle` at `now`, or `None` when it may proceed. A vehicle the core does
+/// not know and an identity conflict are unknown under every policy.
+fn refusal(
+    policy: GuardPolicy,
+    vehicle: Option<&VehicleSnapshot>,
+    now: Instant,
+) -> Option<BlockReason> {
     let Some(vehicle) = vehicle else {
         return Some(BlockReason::ArmedUnknown);
     };
+    if let IdentityState::Conflict { .. } = vehicle.identity {
+        return Some(BlockReason::ArmedUnknown);
+    }
+    match policy {
+        GuardPolicy::Maintenance | GuardPolicy::AirborneKeys(_) => maintenance(vehicle, now),
+        GuardPolicy::GroundRetrieval => ground_retrieval(vehicle, now),
+    }
+}
+
+fn maintenance(vehicle: &VehicleSnapshot, now: Instant) -> Option<BlockReason> {
     let armed = vehicle.armed.as_of(now);
-    if let Fresh::Fresh {
+    if let Freshness::Fresh {
         value: (Armed::Armed, _),
         ..
     }
-    | Fresh::Stale {
+    | Freshness::Stale {
         value: (Armed::Armed, _),
         ..
     } = armed
@@ -190,36 +251,31 @@ fn maintenance(vehicle: Option<&VehicleSnapshot>, now: Instant) -> Option<BlockR
     if !matches!(vehicle.link, LinkState::Alive { .. }) {
         return Some(BlockReason::LinkLost);
     }
-    if let IdentityState::Conflict { .. } = vehicle.identity {
-        return Some(BlockReason::ArmedUnknown);
-    }
     match armed {
-        Fresh::Unknown => Some(BlockReason::ArmedUnknown),
-        Fresh::Stale { .. } => Some(BlockReason::Stale),
-        Fresh::Fresh { .. } => None,
+        Freshness::Unknown => Some(BlockReason::ArmedUnknown),
+        Freshness::Stale { .. } => Some(BlockReason::Stale),
+        Freshness::Fresh { .. } => None,
     }
 }
 
-fn ground_retrieval(vehicle: Option<&VehicleSnapshot>, now: Instant) -> Option<BlockReason> {
-    let Some(vehicle) = vehicle else {
-        return Some(BlockReason::ArmedUnknown);
-    };
+/// A lost link counts as down only once the armed sample has gone stale too, as in the old GCS, so
+/// a vehicle still reporting armed is never cleared by a link drop.
+fn ground_retrieval(vehicle: &VehicleSnapshot, now: Instant) -> Option<BlockReason> {
     let observed = vehicle.armed.value().copied();
     if observed == Some((Armed::Armed, ArmedBasis::CommandAck)) {
         return Some(BlockReason::Armed);
     }
-    if let LinkState::Lost { .. } = vehicle.link {
+    let link_down = matches!(vehicle.link, LinkState::Lost { .. })
+        && !matches!(vehicle.armed.as_of(now), Freshness::Fresh { .. });
+    if link_down {
         return None;
     }
     match observed {
         None => Some(BlockReason::ArmedUnknown),
         Some((Armed::Armed, _)) => Some(BlockReason::Armed),
-        Some((Armed::Disarmed, _)) => {
-            let too_old = vehicle
-                .armed
-                .age(now)
-                .is_some_and(|age| age > GROUND_RETRIEVAL_TRUST);
-            too_old.then_some(BlockReason::Stale)
-        }
+        Some((Armed::Disarmed, _)) => match vehicle.armed.age(now) {
+            Some(age) if age <= GROUND_RETRIEVAL_TRUST => None,
+            _ => Some(BlockReason::Stale),
+        },
     }
 }

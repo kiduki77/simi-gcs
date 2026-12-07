@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ops_api::{
-    Armed, ArmedBasis, ArmedGuard, BlockReason, Blocker, Clock, FleetSnapshot, Fresh,
+    Armed, ArmedBasis, ArmedGuard, BlockReason, Blocker, Clock, ConfigPath, FleetSnapshot, Fresh,
     GuardDecision, GuardPolicy, GuardScope, GuardSite, IdentityState, LinkId, LinkState, Priority,
-    Profile, RouteSummary, Stamp, Sysid, VehicleOrigin, VehicleSnapshot, VehicleStates,
+    Profile, RouteSummary, Stamp, Sysid, SysidSet, VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::watch;
 
@@ -87,11 +87,13 @@ impl World {
         }
     }
 
+    /// Observed now, by the clock.
     fn fresh(&self, armed: Armed, basis: ArmedBasis) -> Fresh<(Armed, ArmedBasis)> {
-        Fresh::Fresh {
-            value: (armed, basis),
-            at: self.t0,
-        }
+        Fresh::observed((armed, basis), self.clock.now())
+    }
+
+    fn seen_at(&self, armed: Armed, basis: ArmedBasis, secs: f64) -> Fresh<(Armed, ArmedBasis)> {
+        Fresh::observed((armed, basis), self.at(secs))
     }
 
     fn vehicle(
@@ -107,7 +109,7 @@ impl World {
             link,
             identity: IdentityState::Ok,
             armed,
-            mode: Fresh::Unknown,
+            mode: Fresh::unknown(),
             updated: self.t0,
         }
     }
@@ -131,7 +133,14 @@ fn sysid(id: u8) -> Sysid {
 }
 
 fn one(id: u8) -> GuardScope {
-    GuardScope::Vehicles(BTreeSet::from([sysid(id)]))
+    GuardScope::Vehicles(SysidSet::one(sysid(id)))
+}
+
+fn paths(paths: &[&str]) -> Vec<ConfigPath> {
+    paths
+        .iter()
+        .map(|path| ConfigPath::new(path).unwrap())
+        .collect()
 }
 
 fn blocked(id: u8, reason: BlockReason) -> GuardDecision {
@@ -147,17 +156,11 @@ const ACK: ArmedBasis = ArmedBasis::CommandAck;
 #[test]
 fn b_armed_blocks() {
     let w = World::new();
+    w.advance_to(10.0);
     w.put(vec![
         w.vehicle(1, w.fresh(Armed::Armed, TELEMETRY), w.alive()),
         w.vehicle(2, w.fresh(Armed::Armed, ACK), w.alive()),
-        w.vehicle(
-            3,
-            Fresh::Stale {
-                value: (Armed::Armed, TELEMETRY),
-                at: w.t0,
-            },
-            w.alive(),
-        ),
+        w.vehicle(3, w.seen_at(Armed::Armed, TELEMETRY, 0.0), w.alive()),
         w.vehicle(4, w.fresh(Armed::Armed, TELEMETRY), w.lost()),
         w.vehicle(5, w.fresh(Armed::Disarmed, TELEMETRY), w.alive()),
     ]);
@@ -186,7 +189,7 @@ fn b_unknown_blocks() {
     conflicted.identity = IdentityState::Conflict {
         links: vec![LinkId::new(1), LinkId::new(2)],
     };
-    w.put(vec![w.vehicle(1, Fresh::Unknown, w.alive()), conflicted]);
+    w.put(vec![w.vehicle(1, Fresh::unknown(), w.alive()), conflicted]);
 
     assert_eq!(
         w.check(GuardSite::ParamWrite, 1),
@@ -208,19 +211,13 @@ fn b_unknown_blocks() {
 fn b_stale_blocks() {
     let w = World::new();
     w.put(vec![
-        w.vehicle(
-            1,
-            Fresh::Stale {
-                value: (Armed::Disarmed, TELEMETRY),
-                at: w.t0,
-            },
-            w.alive(),
-        ),
         w.vehicle(2, w.fresh(Armed::Disarmed, TELEMETRY), w.alive()),
+        w.vehicle(3, w.seen_at(Armed::Disarmed, TELEMETRY, 0.5), w.alive()),
     ]);
     assert_eq!(
-        w.check(GuardSite::ParamWrite, 1),
-        blocked(1, BlockReason::Stale)
+        w.check(GuardSite::ParamWrite, 3),
+        blocked(3, BlockReason::Stale),
+        "a stamp later than the clock is a clock fault, not a fresh value"
     );
 
     w.advance_to(2.9);
@@ -260,7 +257,7 @@ fn b_airborne_keys_exception() {
         w.alive(),
     )]);
     let scope = one(1);
-    let push = |site, keys: &[&str]| w.guard.check_changed_keys(site, &scope, keys);
+    let push = |site, keys: &[&str]| w.guard.check_changed_keys(site, &scope, &paths(keys));
     let armed = blocked(1, BlockReason::Armed);
 
     assert_eq!(
@@ -308,85 +305,166 @@ fn b_ground_retrieval_policy_table() {
     enum Armedness {
         Missing,
         Unknown,
+        /// Observed this many seconds before the check. Negative is stamped after the check.
         Seen(Armed, ArmedBasis, f64),
+    }
+    #[derive(Clone, Copy)]
+    enum Link {
+        Alive,
+        Lost,
+        NeverSeen,
+    }
+    #[derive(Clone, Copy)]
+    enum Identity {
+        Single,
+        Conflict,
     }
     use Armedness::{Missing, Seen, Unknown};
     use BlockReason as R;
+    use Identity::{Conflict, Single};
+    use Link::{Alive, Lost, NeverSeen};
 
-    let rows: &[(&str, Armedness, bool, Option<BlockReason>)] = &[
-        ("vehicle not known", Missing, true, Some(R::ArmedUnknown)),
+    let rows: &[(&str, Armedness, Link, Identity, Option<BlockReason>)] = &[
+        (
+            "vehicle not known",
+            Missing,
+            Alive,
+            Single,
+            Some(R::ArmedUnknown),
+        ),
         (
             "fresh disarm",
             Seen(Armed::Disarmed, TELEMETRY, 0.0),
-            true,
+            Alive,
+            Single,
             None,
         ),
         (
             "disarm 60 s old is trusted",
             Seen(Armed::Disarmed, TELEMETRY, 60.0),
-            true,
+            Alive,
+            Single,
             None,
         ),
         (
             "disarm exactly 120 s old is trusted",
             Seen(Armed::Disarmed, TELEMETRY, 120.0),
-            true,
+            Alive,
+            Single,
             None,
         ),
         (
             "disarm past 120 s",
             Seen(Armed::Disarmed, TELEMETRY, 121.0),
-            true,
+            Alive,
+            Single,
+            Some(R::Stale),
+        ),
+        (
+            "disarm stamped after the clock",
+            Seen(Armed::Disarmed, TELEMETRY, -1.0),
+            Alive,
+            Single,
             Some(R::Stale),
         ),
         (
             "armed",
             Seen(Armed::Armed, TELEMETRY, 0.0),
-            true,
+            Alive,
+            Single,
             Some(R::Armed),
         ),
         (
             "arm ACK",
             Seen(Armed::Armed, ACK, 0.0),
-            true,
+            Alive,
+            Single,
             Some(R::Armed),
         ),
-        ("armed unknown", Unknown, true, Some(R::ArmedUnknown)),
         (
-            "link lost, last armed by telemetry",
+            "armed unknown",
+            Unknown,
+            Alive,
+            Single,
+            Some(R::ArmedUnknown),
+        ),
+        (
+            "link lost, armed sample still fresh",
             Seen(Armed::Armed, TELEMETRY, 0.0),
-            false,
+            Lost,
+            Single,
+            Some(R::Armed),
+        ),
+        (
+            "link lost, armed sample stale",
+            Seen(Armed::Armed, TELEMETRY, 3.0),
+            Lost,
+            Single,
             None,
         ),
         (
             "link lost, last armed by ACK",
-            Seen(Armed::Armed, ACK, 0.0),
-            false,
+            Seen(Armed::Armed, ACK, 600.0),
+            Lost,
+            Single,
             Some(R::Armed),
         ),
-        ("link lost, armed unknown", Unknown, false, None),
+        ("link lost, armed unknown", Unknown, Lost, Single, None),
         (
             "link lost, disarm 600 s old",
             Seen(Armed::Disarmed, TELEMETRY, 600.0),
-            false,
+            Lost,
+            Single,
             None,
+        ),
+        (
+            "link never seen is not lost",
+            Unknown,
+            NeverSeen,
+            Single,
+            Some(R::ArmedUnknown),
+        ),
+        (
+            "identity conflict, fresh disarm",
+            Seen(Armed::Disarmed, TELEMETRY, 0.0),
+            Alive,
+            Conflict,
+            Some(R::ArmedUnknown),
+        ),
+        (
+            "identity conflict, link lost, armed sample stale",
+            Seen(Armed::Armed, TELEMETRY, 600.0),
+            Lost,
+            Conflict,
+            Some(R::ArmedUnknown),
         ),
     ];
 
-    for (case, armedness, link_alive, expected) in rows {
+    for (case, armedness, link, identity, expected) in rows {
         let w = World::new();
-        let link = if *link_alive { w.alive() } else { w.lost() };
+        let link = match link {
+            Alive => w.alive(),
+            Lost => w.lost(),
+            NeverSeen => LinkState::NeverSeen,
+        };
         let (armed, now) = match armedness {
             Missing => (None, 0.0),
-            Unknown => (Some(Fresh::Unknown), 0.0),
-            Seen(armed, basis, age) => (Some(w.fresh(*armed, *basis)), *age),
+            Unknown => (Some(Fresh::unknown()), 0.0),
+            Seen(armed, basis, age) => (
+                Some(w.seen_at(*armed, *basis, (-age).max(0.0))),
+                age.max(0.0),
+            ),
         };
-        w.put(
-            armed
-                .map(|armed| w.vehicle(1, armed, link))
-                .into_iter()
-                .collect(),
-        );
+        let vehicle = armed.map(|armed| {
+            let mut vehicle = w.vehicle(1, armed, link);
+            if let Conflict = identity {
+                vehicle.identity = IdentityState::Conflict {
+                    links: vec![LinkId::new(1), LinkId::new(2)],
+                };
+            }
+            vehicle
+        });
+        w.put(vehicle.into_iter().collect());
         w.advance_to(now);
 
         let expected = expected.map_or(GuardDecision::Clear, |reason| blocked(1, reason));
@@ -396,6 +474,56 @@ fn b_ground_retrieval_policy_table() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn identity_conflict_blocks_every_site() {
+    let w = World::new();
+    let mut conflicted = w.vehicle(1, w.fresh(Armed::Disarmed, TELEMETRY), w.alive());
+    conflicted.identity = IdentityState::Conflict {
+        links: vec![LinkId::new(1), LinkId::new(2)],
+    };
+    w.put(vec![conflicted]);
+
+    for &site in GuardSite::ALL {
+        assert_eq!(
+            w.check(site, 1),
+            blocked(1, BlockReason::ArmedUnknown),
+            "{site:?} trusts an armed value mixed from two devices"
+        );
+    }
+}
+
+#[test]
+fn config_path_rejects_malformed_paths() {
+    for bad in [
+        "",
+        ".",
+        "ai.",
+        ".ai",
+        "ai..model",
+        "..",
+        "ai/model",
+        "ai.\0",
+        " ai.model",
+        "ai.model ",
+        "ai. model",
+    ] {
+        assert_eq!(ConfigPath::new(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        ConfigPath::new("payload.camera.zoom").map(|path| path.as_str().to_owned()),
+        Some("payload.camera.zoom".to_owned())
+    );
+}
+
+#[test]
+fn vehicle_scope_is_never_empty() {
+    assert_eq!(SysidSet::new([]), None);
+    assert_eq!(
+        SysidSet::new([sysid(2), sysid(1), sysid(2)]).map(|set| set.iter().collect::<Vec<_>>()),
+        Some(vec![sysid(1), sysid(2)])
+    );
 }
 
 #[test]
@@ -410,7 +538,7 @@ fn all_vehicles_scope_reports_each_blocked_vehicle_in_sysid_order() {
     w.put(vec![
         w.vehicle(12, w.fresh(Armed::Armed, TELEMETRY), w.alive()),
         w.vehicle(11, w.fresh(Armed::Disarmed, TELEMETRY), w.alive()),
-        w.vehicle(13, Fresh::Unknown, w.alive()),
+        w.vehicle(13, Fresh::unknown(), w.alive()),
     ]);
     assert_eq!(
         w.guard.check(GuardSite::Upgrade, &GuardScope::AllVehicles),

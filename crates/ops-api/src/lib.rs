@@ -8,8 +8,8 @@ pub mod time;
 pub mod vehicle;
 
 pub use guard::{
-    AI_PROFILE_LIVE_PREFIXES, ArmedGuard, BlockReason, Blocker, CONFIG_LIVE_PREFIXES,
-    GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite,
+    AI_PROFILE_LIVE_PREFIXES, ArmedGuard, BlockReason, Blocker, CONFIG_LIVE_PREFIXES, ConfigPath,
+    GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite, SysidSet,
 };
 pub use link::{
     Baud, Host, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole,
@@ -17,7 +17,7 @@ pub use link::{
     ParamName, ParamReading, Priority, RouteSummary, SendError, SerialDevice, SigningKey,
     TargetComponent, VehicleResult, VersionedKey,
 };
-pub use time::{Clock, Fresh, STALE_AFTER, Stamp, SystemClock};
+pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Armed, ArmedBasis, FleetSnapshot, IdentityState, Sysid, VehicleOrigin,
     VehicleSnapshot, VehicleStates,

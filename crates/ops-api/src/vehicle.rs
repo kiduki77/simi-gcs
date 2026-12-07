@@ -76,6 +76,10 @@ pub struct VehicleSnapshot {
 /// Every vehicle the core knows, published as one value so a reader sees one consistent moment.
 pub type FleetSnapshot = Arc<BTreeMap<Sysid, Arc<VehicleSnapshot>>>;
 
+/// Contract for implementors. The fleet snapshot holds every vehicle the core is responsible for,
+/// including one that is registered or routed but has not sent telemetry yet, with its unknown
+/// fields left unknown. `ArmedGuard` with `GuardScope::AllVehicles` checks exactly the vehicles in
+/// the snapshot, so a vehicle missing from it is never refused.
 pub trait VehicleStates: Send + Sync {
     fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>>;
 
