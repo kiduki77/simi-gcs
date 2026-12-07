@@ -7,6 +7,7 @@
   - 이 조건은 작업마다 `if:`로 적는다. 라벨을 붙이는 일 자체로는 실행하지 않는다. 그렇게 하면 Windows가 두 번 돌고, 건너뛴 Ubuntu 결과가 앞선 실제 결과를 가린다.
   - PR을 만들 때 `windows` 라벨을 붙이면 첫 실행부터 Windows가 돈다. 나중에 붙이면 다음 push부터 돈다. 바로 보려면 그 브랜치로 `workflow_dispatch`를 실행한다.
 - `rust.yml`의 단계는 checkout, `rust-toolchain.toml`에 고정한 toolchain 설치, `Swatinem/rust-cache` 캐시, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`다. `deny` 작업은 Ubuntu에서만 `cargo deny check`를 돌린다.
+- `parity.yml`은 Ubuntu에서 `pytest parity -m "not needs_old_repo"`를 돈다. 옛 저장소가 있어야 하는 시험에는 `needs_old_repo` 표식을 붙인다. CI에는 옛 저장소가 없어서 뺀다.
 - 외부 action은 주 판 태그(`@v5` 등)로 고정한다.
 - workspace의 `members`는 `xtask` 하나로 시작한다. Cargo는 맞는 경로가 없는 `crates/*` glob을 실패로 내므로 glob을 쓰지 않는다. crate를 만드는 PR이 `Cargo.toml`의 `members`에 자기 줄을 더한다.
 - 로컬에서는 같은 명령을 그대로 돌린다. `cargo xtask <gen|graph>`는 `.cargo/config.toml`의 별칭이다.
