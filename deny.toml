@@ -20,6 +20,7 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+unused-allowed-license = "allow"
 
 [licenses.private]
 ignore = true
