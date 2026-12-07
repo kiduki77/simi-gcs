@@ -3,12 +3,14 @@
 //! UTF-8, then sha256. Config digests and model release digests hash these bytes. It is not RFC 8785.
 
 use std::fmt::{self, Write as _};
+use std::str::FromStr;
 
 use serde::Serialize;
 use serde_json::{Number, Value};
 use sha2::{Digest, Sha256};
 
 use crate::decimal::{Shortest, push_zeros, shortest};
+use crate::digest::{ParseDigestError, parse_hex, write_hex};
 use crate::writer::{Dialect, write_json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +20,10 @@ pub enum CanonicalError {
     /// A map key that does not serialize as a string. Python sorts such keys by their original value,
     /// which a string-keyed JSON object cannot reproduce.
     NonStringKey,
+    /// An `f32`. Widening it to `f64` changes its digits (`0.1f32` writes as `0.10000000149011612`), so
+    /// the bytes would not match the `0.1` a serializer puts on the wire. Wire types use `f64`, as the
+    /// drone's pydantic models do.
+    F32,
     /// The value's `Serialize` impl failed.
     Serialize(String),
 }
@@ -27,6 +33,7 @@ impl fmt::Display for CanonicalError {
         match self {
             Self::NonFiniteFloat => f.write_str("NaN and infinities have no canonical JSON form"),
             Self::NonStringKey => f.write_str("canonical JSON object keys must be strings"),
+            Self::F32 => f.write_str("f32 has no canonical JSON form; use f64"),
             Self::Serialize(message) => write!(f, "value does not serialize: {message}"),
         }
     }
@@ -54,20 +61,44 @@ pub fn to_canonical(value: &Value) -> Result<String, CanonicalError> {
     write_json(&PYTHON, value)
 }
 
+/// Canonical JSON of any `Serialize` value, refusing what Python's `json.dumps` refuses: NaN,
+/// infinities, non-string map keys, and `f32`.
+///
+/// Map order never matters. Every object is sorted by the writer, so a `HashMap<String, _>` gives the
+/// same bytes as a `BTreeMap`, as a Python `dict` does under `sort_keys`. Two shapes still produce bytes
+/// where Python raises `TypeError`, because serde hands them over as plain sequences: a `HashSet` or
+/// `BTreeSet` becomes an array (in a `HashSet`'s per-run iteration order), and `&[u8]`, `Vec<u8>`, or
+/// serde bytes become an array of integers. Keep sets and raw bytes out of wire types.
+pub fn canonical_json<T: Serialize + ?Sized>(value: &T) -> Result<String, CanonicalError> {
+    to_canonical(&crate::strict::to_value(value)?)
+}
+
 /// sha256 of a value's canonical JSON bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContentHash([u8; 32]);
 
 impl ContentHash {
+    /// Hashes [`canonical_json`], with the same input rules.
     pub fn of<T: Serialize + ?Sized>(value: &T) -> Result<Self, CanonicalError> {
-        let canonical = to_canonical(&crate::strict::to_value(value)?)?;
-        Ok(Self(Sha256::digest(canonical.as_bytes()).into()))
+        Ok(Self(Sha256::digest(canonical_json(value)?).into()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
 impl fmt::Display for ContentHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+        write_hex(f, &self.0)
+    }
+}
+
+impl FromStr for ContentHash {
+    type Err = ParseDigestError;
+
+    fn from_str(text: &str) -> Result<Self, ParseDigestError> {
+        parse_hex(text).map(Self)
     }
 }
 

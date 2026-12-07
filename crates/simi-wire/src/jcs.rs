@@ -3,6 +3,7 @@
 //! units, and integers outside ±(2^53 − 1) are refused rather than rounded.
 
 use std::fmt::{self, Write as _};
+use std::str::FromStr;
 
 use serde::Serialize;
 use serde_json::{Number, Value};
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::canonical::CanonicalError;
 use crate::decimal::{Shortest, push_zeros, shortest};
+use crate::digest::{ParseDigestError, parse_hex, write_hex};
 use crate::writer::{Dialect, write_json};
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -46,8 +48,18 @@ const ECMASCRIPT: Dialect<JcsError> = Dialect {
     write_number,
 };
 
+/// Bytes match `rfc8785` for every `Value`. Parsing JSON text into a `Value` can lose what Python keeps:
+/// serde_json reads integers beyond 64 bits as floats and the integer `-0` as the float `-0.0`. So
+/// `100000000000000000000000` parsed here writes `1e+23`, where `rfc8785` raises `IntegerDomainError`
+/// on the Python `int`.
 pub fn to_jcs(value: &Value) -> Result<String, JcsError> {
     write_json(&ECMASCRIPT, value)
+}
+
+/// JCS of any `Serialize` value, with the input rules of [`crate::canonical_json`] plus the safe integer
+/// range.
+pub fn jcs_json<T: Serialize + ?Sized>(value: &T) -> Result<String, JcsError> {
+    to_jcs(&crate::strict::to_value(value)?)
 }
 
 /// sha256 of a mission payload's JCS bytes, the old `payload_sha256`.
@@ -55,15 +67,27 @@ pub fn to_jcs(value: &Value) -> Result<String, JcsError> {
 pub struct PayloadHash([u8; 32]);
 
 impl PayloadHash {
+    /// Hashes [`jcs_json`], with the same input rules.
     pub fn of<T: Serialize + ?Sized>(value: &T) -> Result<Self, JcsError> {
-        let jcs = to_jcs(&crate::strict::to_value(value)?)?;
-        Ok(Self(Sha256::digest(jcs.as_bytes()).into()))
+        Ok(Self(Sha256::digest(jcs_json(value)?).into()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
 impl fmt::Display for PayloadHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+        write_hex(f, &self.0)
+    }
+}
+
+impl FromStr for PayloadHash {
+    type Err = ParseDigestError;
+
+    fn from_str(text: &str) -> Result<Self, ParseDigestError> {
+        parse_hex(text).map(Self)
     }
 }
 

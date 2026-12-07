@@ -1,9 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use simi_wire::{CanonicalError, ContentHash, JcsError, PayloadHash, to_canonical, to_jcs};
+use sha2::{Digest, Sha256};
+use simi_wire::{
+    CanonicalError, ContentHash, JcsError, ParseDigestError, PayloadHash, canonical_json, jcs_json,
+    to_canonical, to_jcs,
+};
+
+const VECTOR_FILES: [&str; 5] = [
+    "contract-vectors.json",
+    "vectors-ai.json",
+    "vectors-collect-live.json",
+    "vectors-collect.json",
+    "vectors-geo.json",
+];
 
 const DRONE_RULE: &str = "json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False) -> UTF-8 -> sha256 hex";
 
@@ -79,6 +91,109 @@ fn canonical_matches_python_vectors() {
     }
 }
 
+/// Every canonical string the drone wrote into its vectors: `canonical_json.cases[].canonical` and each
+/// string under a key ending in `canonical_json`.
+fn canonical_strings(value: &Value, key: &str, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if key.ends_with("canonical_json") => out.push(text.clone()),
+        Value::Object(map) => {
+            if key == "canonical_json" {
+                for case in map["cases"].as_array().expect("cases") {
+                    out.push(str_at(case, "/canonical").to_owned());
+                }
+            }
+            for (child_key, child) in map {
+                canonical_strings(child, child_key, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                canonical_strings(item, key, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn every_vector_canonical_string_is_a_fixed_point() {
+    let mut strings = Vec::new();
+    for file in VECTOR_FILES {
+        canonical_strings(&vector(file), "", &mut strings);
+    }
+    assert_eq!(strings.len(), 27);
+    for text in strings {
+        let parsed: Value = serde_json::from_str(&text).expect(&text);
+        assert_eq!(to_canonical(&parsed).as_deref(), Ok(text.as_str()));
+    }
+}
+
+#[derive(Serialize)]
+struct RenderedProfile {
+    profile_id: String,
+    revision: u32,
+    body: ProfileBody,
+}
+
+#[derive(Serialize)]
+struct ProfileBody {
+    classes: Vec<String>,
+    score_threshold: f64,
+    top_k: u32,
+    nms_iou: f64,
+    max_hz: f64,
+    roi: Option<Vec<f64>>,
+    outputs: HashMap<String, bool>,
+}
+
+#[test]
+fn typed_value_writes_the_drone_rendered_file() {
+    let ai = vector("vectors-ai.json");
+    let profile = RenderedProfile {
+        profile_id: "0192f5a4-1111-7abc-8def-0123456789ab".to_owned(),
+        revision: 7,
+        body: ProfileBody {
+            classes: vec!["person".to_owned()],
+            score_threshold: 0.35,
+            top_k: 100,
+            nms_iou: 0.45,
+            max_hz: 5.0,
+            roi: None,
+            outputs: HashMap::from([
+                ("tracking".to_owned(), false),
+                ("record".to_owned(), true),
+                ("overlay".to_owned(), true),
+            ]),
+        },
+    };
+    let expected = str_at(&ai, "/task_profile/rendered_file_canonical_json");
+    assert_eq!(canonical_json(&profile).as_deref(), Ok(expected));
+    assert_eq!(
+        ContentHash::of(&profile).map(|hash| *hash.as_bytes()),
+        Ok(Sha256::digest(expected).into())
+    );
+}
+
+#[test]
+fn keys_sort_by_code_point_for_canonical_and_utf16_for_jcs() {
+    // U+FF61 sorts before U+10000 by code point, after it by UTF-16 unit (0xFF61 > 0xD800).
+    let value = json!({"\u{ff61}": 1, "\u{10000}": 2});
+    assert_eq!(
+        to_canonical(&value).as_deref(),
+        Ok("{\"\u{ff61}\":1,\"\u{10000}\":2}")
+    );
+    assert_eq!(
+        ContentHash::of(&value)
+            .map(|hash| hash.to_string())
+            .as_deref(),
+        Ok("7d223b709a32f962124f12bdf9987354d5fa7b9ea0d0191b99f213adfa018099")
+    );
+    assert_eq!(
+        to_jcs(&value).as_deref(),
+        Ok("{\"\u{10000}\":2,\"\u{ff61}\":1}")
+    );
+}
+
 #[test]
 fn nested_arrays_and_non_ascii_keep_python_bytes() {
     let value = json!({
@@ -138,7 +253,7 @@ fn float_repr_matches_python() {
 #[derive(Serialize)]
 struct Telemetry {
     altitude: f64,
-    heading: Option<f32>,
+    heading: Option<f64>,
 }
 
 #[test]
@@ -169,18 +284,58 @@ fn nan_rejected() {
             Err(JcsError::Value(CanonicalError::NonFiniteFloat))
         );
     }
-    let f32_nan = Telemetry {
+    let heading_nan = Telemetry {
         altitude: 1.0,
-        heading: Some(f32::NAN),
+        heading: Some(f64::NAN),
     };
     assert_eq!(
-        ContentHash::of(&f32_nan),
+        ContentHash::of(&heading_nan),
         Err(CanonicalError::NonFiniteFloat)
     );
 
     // Python reads these as nan or inf and then refuses to dump them. serde_json refuses to read them.
     for text in ["NaN", "Infinity", "-Infinity", "1e400", "-1e400"] {
         assert!(serde_json::from_str::<Value>(text).is_err(), "{text}");
+    }
+}
+
+#[derive(Serialize)]
+struct Gimbal {
+    heading: f32,
+}
+
+#[test]
+fn f32_rejected() {
+    // Widened, 0.1f32 is 0.10000000149011612: the hash would cover digits the wire text does not carry.
+    let gimbal = Gimbal { heading: 0.1 };
+    assert_eq!(canonical_json(&gimbal), Err(CanonicalError::F32));
+    assert_eq!(ContentHash::of(&gimbal), Err(CanonicalError::F32));
+    assert_eq!(jcs_json(&gimbal), Err(JcsError::Value(CanonicalError::F32)));
+    assert_eq!(
+        PayloadHash::of(&gimbal),
+        Err(JcsError::Value(CanonicalError::F32))
+    );
+}
+
+#[test]
+fn digests_parse_from_lowercase_hex() {
+    let value = json!({"b": 1, "a": [true, null]});
+    let content = ContentHash::of(&value).expect("hashes");
+    assert_eq!(content.to_string().parse(), Ok(content));
+    let payload = PayloadHash::of(&value).expect("hashes");
+    assert_eq!(payload.to_string().parse(), Ok(payload));
+
+    let hex = content.to_string();
+    for bad in [
+        hex.to_uppercase(),
+        hex[..63].to_owned(),
+        format!("{hex}0"),
+        format!("{}g", &hex[..63]),
+        format!("0x{}", &hex[2..]),
+        String::new(),
+    ] {
+        assert_eq!(bad.parse::<ContentHash>(), Err(ParseDigestError), "{bad}");
+        assert_eq!(bad.parse::<PayloadHash>(), Err(ParseDigestError), "{bad}");
     }
 }
 

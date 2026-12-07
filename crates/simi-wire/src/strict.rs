@@ -1,6 +1,7 @@
-//! `serde_json::to_value` writes NaN and infinities as `null` and turns integer map keys into strings.
-//! Hashing that output would silently disagree with Python, which refuses non-finite floats and sorts
-//! integer keys numerically. This pass walks the value first and refuses both.
+//! `serde_json::to_value` writes NaN and infinities as `null`, turns integer map keys into strings, and
+//! widens `f32` to the nearest `f64`. Hashing that output would silently disagree with Python, which
+//! refuses non-finite floats, sorts integer keys numerically, and has no `f32`. This pass walks the value
+//! first and refuses all three.
 
 use serde::Serialize;
 use serde::ser::{self, Impossible};
@@ -69,8 +70,8 @@ impl ser::Serializer for Check {
     fn serialize_u128(self, _: u128) -> Done {
         Ok(())
     }
-    fn serialize_f32(self, value: f32) -> Done {
-        finite(value.into())
+    fn serialize_f32(self, _: f32) -> Done {
+        Err(CanonicalError::F32)
     }
     fn serialize_f64(self, value: f64) -> Done {
         finite(value)
