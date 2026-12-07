@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/simi-store", "crates/simi-http", "xtask"]
+members = [
+    "crates/simi-http",
+    "crates/simi-mavlink",
+    "crates/simi-store",
+    "crates/simi-wire",
+    "xtask",
+]
 
 [workspace.package]
 edition = "2024"

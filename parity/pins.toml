@@ -1,7 +1,11 @@
 # Exact versions of everything parity tooling runs. Change a pin in its own commit.
 
 # dx-sky_drone commit the px4-companion stack builds from (parity/sitl/stacks/px4-companion.toml).
+# The drone wire vectors in crates/simi-wire/vectors/ come from this commit too.
 drone_commit = "6a8b4d12738cd17328269b9124f825f02404edc2"
+
+# dx-sky_gcs commit the GCS-side vector copies and the fixture dumps come from.
+old_gcs_commit = "5bd79025bcedf13f6cf532cebe77bb729cc9e802"
 
 # SITL images by tag and multi-arch index digest. Stacks name an image by its key here.
 [images]
@@ -9,3 +13,29 @@ ardupilot = "orthuk/ardupilot-sitl-debian:0.2.0@sha256:96c10072145f05c06f3922073
 px4 = "px4io/px4-sitl:v1.18.0@sha256:2d6aedd3dd89f238b08afc64bcbbcba9150e579549f342e405a8279a4a175c13"
 mavp2p = "bluenviron/mavp2p:1.3.3@sha256:923290e048df39021b63ebe7fadbeb503b0d955ac02ab19d67035e69eda826fd"
 mediamtx = "bluenviron/mediamtx:1.22.1-ffmpeg@sha256:60dfca38d79bdf40b608011396ef4f0ed8435c8d5419d99776dee0d0964d180e"
+
+# Drone wire vectors, byte for byte: crates/simi-wire/vectors/<name> and its sha256.
+# `drone` is the file's path in dx-sky_drone at drone_commit, `gcs` its byte-identical copy in dx-sky_gcs
+# at old_gcs_commit. parity/check_vectors.py compares all three.
+[vectors."contract-vectors.json"]
+sha256 = "4793bc8657e78e316dc25b98c6b86ca23ad510d63932863a8c7d70f63c73c47a"
+drone = "tests/contract-vectors.json"
+gcs = "tests/platform/contract-vectors.json"
+
+[vectors."vectors-ai.json"]
+sha256 = "dd25a545f5d3b741d491f8e3f7d1cdbc6c1ba8bf7d64cd71f20b9322d73234f0"
+drone = "tests/vectors-ai.json"
+gcs = "tests/model_registry/vectors-ai.json"
+
+[vectors."vectors-collect.json"]
+sha256 = "2b6e54de2f2c67b08786eede5e44b4a8867d3ee5d01d46fd488762f58238200e"
+drone = "tests/vectors-collect.json"
+
+[vectors."vectors-collect-live.json"]
+sha256 = "381dab2353594a6c15873daac4d9953fb232b1f8681a811e964a58e5fbc501d0"
+drone = "tests/vectors-collect-live.json"
+gcs = "tests/fleet/vectors-collect-live.json"
+
+[vectors."vectors-geo.json"]
+sha256 = "058a62a4275873f614eb613a4fcc96816e1abff30d824800ab869c14f58da14a"
+drone = "tests/vectors-geo.json"

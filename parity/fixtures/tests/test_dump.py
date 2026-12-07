@@ -7,7 +7,12 @@ from pathlib import Path
 import pytest
 
 DUMP_DIR = Path(__file__).resolve().parents[1] / "dump"
-DUMPS = {"geo.py": ("tm_pairs.json", "fence_clamp.json")}
+DUMPS = {
+    "geo.py": ("tm_pairs.json", "fence_clamp.json"),
+    "float_repr.py": ("float_repr.json",),
+    "jcs.py": ("jcs.json",),
+    "mavlink.py": ("modes.json", "commands.json", "params.json"),
+}
 
 
 def _dump(script: str, out: Path) -> None:
