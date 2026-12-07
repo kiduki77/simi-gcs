@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>두 PC와 드론: 배포 구성</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f7fa;   /* sunken-panel */
+      --color-ink:     #0b1120;   /* ink */
+      --color-muted:   #475569;   /* slate-muted */
+      --color-accent:  #1e6bb8;   /* daylight-sky-blue */
+      --font-sans:     'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1280px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    /* Korean eyebrow: 12px sans 500, no tracking, no uppercase (style-guide, Korean labels). */
+    .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    /* Paper has no scrollbar, so the local scroller would clip instead of
+       scroll. Let the diagram scale down to the sheet: smaller but whole
+       beats sharp but cut off. Must come after the svg rule above - a media
+       query adds no specificity, so a later plain rule would win. */
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">배포 구성 · Simi GCS와 Simi Studio</p>
+    <h1>두 PC와 드론: 무엇이 어디서 돌고 어떻게 잇는가</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="deployment-title deployment-desc">
+        <title id="deployment-title">두 PC와 드론: 배포 구성</title>
+        <desc id="deployment-desc">현장 PC의 simi-gcs와 MediaMTX, 시뮬 PC의 simi-studio와 엔진 슬롯과 작업 컨테이너, 기체가 같은 Wi-Fi/LAN에서 어떤 포트와 경로로 이어지는지 보여주는 배포도.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#475569"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#1e6bb8"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#0e7490"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f7fa"/>
+
+        <!-- Zones (drawn first) -->
+        <rect x="40" y="56" width="176" height="448" rx="8" fill="rgba(11,17,32,0.02)" stroke="rgba(11,17,32,0.20)" stroke-width="0.8" stroke-dasharray="4,4"/>
+        <rect x="56" y="48" width="32" height="16" fill="#f5f7fa"/>
+        <text x="60" y="60" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">기체</text>
+
+        <rect x="376" y="56" width="272" height="448" rx="8" fill="rgba(11,17,32,0.02)" stroke="rgba(11,17,32,0.20)" stroke-width="0.8" stroke-dasharray="4,4"/>
+        <rect x="392" y="48" width="128" height="16" fill="#f5f7fa"/>
+        <text x="396" y="60" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">현장 PC · Windows</text>
+
+        <rect x="816" y="56" width="424" height="448" rx="8" fill="rgba(11,17,32,0.02)" stroke="rgba(11,17,32,0.20)" stroke-width="0.8" stroke-dasharray="4,4"/>
+        <rect x="832" y="48" width="176" height="16" fill="#f5f7fa"/>
+        <text x="836" y="60" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">시뮬 PC · Ubuntu · GPU</text>
+
+        <!-- Shared Wi-Fi / LAN context under both PC zones -->
+        <path d="M 376 512 V 520 H 1240 V 512" fill="none" stroke="rgba(11,17,32,0.30)" stroke-width="0.8"/>
+        <text x="808" y="544" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">같은 Wi-Fi / LAN</text>
+
+        <!-- Network paths (behind nodes) -->
+        <!-- 드론 <-> simi-gcs -->
+        <line x1="200" y1="256" x2="392" y2="256" stroke="#0e7490" stroke-width="1.2" marker-start="url(#arrow-link)" marker-end="url(#arrow-link)"/>
+        <!-- 드론 -> MediaMTX (영상) -->
+        <line x1="200" y1="384" x2="392" y2="384" stroke="#0e7490" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- simi-studio -> simi-gcs (focal API) -->
+        <line x1="832" y1="140" x2="632" y2="140" stroke="#1e6bb8" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+        <!-- simi-studio <-> simi-gcs (files) -->
+        <line x1="632" y1="188" x2="832" y2="188" stroke="#0e7490" stroke-width="1.2" stroke-dasharray="5,4" marker-start="url(#arrow-link)" marker-end="url(#arrow-link)"/>
+        <!-- simi-gcs <-> 엔진 슬롯 n -->
+        <path d="M 632,236 H 668 Q 676,236 676,244 V 336 Q 676,344 684,344 H 832" fill="none" stroke="#0e7490" stroke-width="1.2" marker-start="url(#arrow-link)" marker-end="url(#arrow-link)"/>
+        <!-- 엔진 슬롯 n -> MediaMTX (영상) -->
+        <line x1="832" y1="408" x2="632" y2="408" stroke="#0e7490" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- simi-studio -> 엔진 슬롯 n -->
+        <line x1="944" y1="224" x2="944" y2="316" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- simi-studio -> 작업 컨테이너 -->
+        <line x1="1152" y1="224" x2="1152" y2="316" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- Path labels -->
+        <rect x="272" y="236" width="48" height="12" rx="2" fill="#f5f7fa"/>
+        <text x="296" y="245" fill="#526079" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">MAVLINK</text>
+        <rect x="260" y="264" width="72" height="12" rx="2" fill="#f5f7fa"/>
+        <text x="296" y="273" fill="#526079" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">14600–14849</text>
+
+        <rect x="260" y="360" width="72" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="296" y="372" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">영상 RTSP</text>
+
+        <rect x="668" y="118" width="128" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="732" y="130" fill="#1e6bb8" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">시뮬 기체 연결 API</text>
+        <rect x="662" y="146" width="140" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="732" y="158" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">서비스 토큰 · HTTPS</text>
+
+        <rect x="656" y="168" width="152" height="12" rx="2" fill="#f5f7fa"/>
+        <text x="732" y="177" fill="#526079" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">VehicleDesign·WorldPackage</text>
+        <rect x="700" y="196" width="64" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="732" y="208" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">비행 기록</text>
+
+        <rect x="704" y="320" width="108" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="758" y="332" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">실기체와 같은 길</text>
+
+        <rect x="668" y="384" width="128" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="732" y="396" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">영상 RTSP 47102+4n</text>
+
+        <rect x="954" y="262" width="32" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="970" y="274" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">기동</text>
+        <rect x="1162" y="262" width="44" height="16" rx="2" fill="#f5f7fa"/>
+        <text x="1184" y="274" fill="#526079" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">스케줄</text>
+
+        <!-- Node: 드론 -->
+        <rect x="56" y="232" width="144" height="176" rx="6" fill="#f5f7fa"/>
+        <rect x="56" y="232" width="144" height="176" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <rect x="64" y="240" width="48" height="12" rx="2" fill="transparent" stroke="rgba(11,17,32,0.40)" stroke-width="0.8"/>
+        <text x="88" y="249" fill="#0b1120" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">VEHICLE</text>
+        <text x="128" y="284" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">Simi 드론</text>
+        <rect x="64" y="312" width="128" height="24" rx="4" fill="rgba(11,17,32,0.05)" stroke="#475569" stroke-width="0.8"/>
+        <text x="72" y="328" fill="#0b1120" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">FC</text>
+        <rect x="64" y="352" width="128" height="24" rx="4" fill="rgba(11,17,32,0.05)" stroke="#475569" stroke-width="0.8"/>
+        <text x="72" y="368" fill="#0b1120" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">동반 컴퓨터</text>
+
+        <!-- Node: simi-gcs -->
+        <rect x="392" y="104" width="240" height="168" rx="6" fill="#f5f7fa"/>
+        <rect x="392" y="104" width="240" height="168" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <rect x="400" y="112" width="48" height="12" rx="2" fill="transparent" stroke="rgba(11,17,32,0.40)" stroke-width="0.8"/>
+        <text x="424" y="121" fill="#0b1120" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SERVICE</text>
+        <text x="512" y="164" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">simi-gcs</text>
+        <text x="512" y="186" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">운용 · 플릿 · 도우미</text>
+        <text x="512" y="210" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HTTP 8000 · TLS 8010</text>
+
+        <!-- Node: MediaMTX -->
+        <rect x="392" y="360" width="240" height="96" rx="6" fill="#f5f7fa"/>
+        <rect x="392" y="360" width="240" height="96" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <rect x="400" y="368" width="48" height="12" rx="2" fill="transparent" stroke="rgba(11,17,32,0.40)" stroke-width="0.8"/>
+        <text x="424" y="377" fill="#0b1120" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">PROCESS</text>
+        <text x="512" y="400" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">MediaMTX</text>
+        <text x="512" y="422" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">영상</text>
+        <text x="512" y="442" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">RTSP 8554</text>
+
+        <!-- Node: simi-studio -->
+        <rect x="832" y="104" width="392" height="120" rx="6" fill="#f5f7fa"/>
+        <rect x="832" y="104" width="392" height="120" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <rect x="840" y="112" width="48" height="12" rx="2" fill="transparent" stroke="rgba(11,17,32,0.40)" stroke-width="0.8"/>
+        <text x="864" y="121" fill="#0b1120" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">PROCESS</text>
+        <text x="1028" y="152" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">simi-studio</text>
+        <text x="1028" y="174" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">Vehicle · World · Sim · Validation</text>
+        <text x="1028" y="198" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HTTP</text>
+
+        <!-- Node: 엔진 슬롯 n -->
+        <rect x="832" y="316" width="224" height="160" rx="6" fill="#f5f7fa"/>
+        <rect x="832" y="316" width="224" height="160" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <rect x="840" y="324" width="48" height="12" rx="2" fill="transparent" stroke="rgba(11,17,32,0.40)" stroke-width="0.8"/>
+        <text x="864" y="333" fill="#0b1120" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">PROCESS</text>
+        <rect x="1020" y="324" width="28" height="12" rx="2" fill="transparent" stroke="rgba(11,17,32,0.40)" stroke-width="0.8"/>
+        <text x="1034" y="333" fill="#0b1120" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">×n</text>
+        <text x="944" y="380" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">엔진 슬롯 n</text>
+        <text x="944" y="404" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">링크 에뮬레이터 · 동반 컨테이너</text>
+        <text x="944" y="430" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Gazebo · SITL</text>
+        <text x="944" y="446" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">UDP 47100+4n</text>
+
+        <!-- Node: 작업 컨테이너 -->
+        <rect x="1080" y="316" width="144" height="112" rx="6" fill="#f5f7fa"/>
+        <rect x="1080" y="316" width="144" height="112" rx="6" fill="#ffffff" stroke="#0b1120" stroke-width="1"/>
+        <rect x="1088" y="324" width="56" height="12" rx="2" fill="transparent" stroke="rgba(11,17,32,0.40)" stroke-width="0.8"/>
+        <text x="1116" y="333" fill="#0b1120" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CONTAINER</text>
+        <text x="1152" y="368" fill="#0b1120" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">작업 컨테이너</text>
+        <text x="1152" y="392" fill="#475569" font-size="12" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">재구성</text>
+        <text x="1152" y="414" fill="#475569" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">COLMAP · gsplat</text>
+
+        <!-- Callout -->
+        <text x="808" y="588" fill="#0b1120" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif" text-anchor="middle">시뮬 기체는 네트워크에서 실기체와 똑같이 보인다.</text>
+
+        <!-- Legend strip -->
+        <line x1="40" y1="624" x2="1240" y2="624" stroke="rgba(11,17,32,0.10)" stroke-width="0.8"/>
+        <text x="40" y="648" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">범례</text>
+
+        <line x1="120" y1="644" x2="148" y2="644" stroke="#1e6bb8" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+        <text x="156" y="648" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">제품 사이 실시간 API</text>
+
+        <line x1="360" y1="644" x2="388" y2="644" stroke="#0e7490" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="396" y="648" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">구역 사이 네트워크 경로</text>
+
+        <line x1="600" y1="644" x2="628" y2="644" stroke="#0e7490" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <text x="636" y="648" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">파일 교환 (USB 가능)</text>
+
+        <line x1="820" y1="644" x2="848" y2="644" stroke="#475569" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="856" y="648" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">PC 안 기동·스케줄</text>
+
+        <rect x="1040" y="637" width="24" height="14" rx="2" fill="rgba(11,17,32,0.02)" stroke="rgba(11,17,32,0.20)" stroke-width="0.8" stroke-dasharray="4,4"/>
+        <text x="1072" y="648" fill="#475569" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">구역 (환경·망 경계)</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>
