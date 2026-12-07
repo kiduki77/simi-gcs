@@ -2,7 +2,6 @@ name: rust
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   schedule:
@@ -13,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -21,7 +20,7 @@ env:
 
 jobs:
   ubuntu:
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'labeled')
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     steps: &rust-steps
       - uses: actions/checkout@v5
@@ -32,15 +31,12 @@ jobs:
       - run: cargo test --workspace
 
   windows:
-    if: >-
-      github.event_name != 'pull_request' ||
-      (contains(github.event.pull_request.labels.*.name, 'windows') &&
-      (github.event.action != 'labeled' || github.event.label.name == 'windows'))
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'windows')
     runs-on: windows-latest
     steps: *rust-steps
 
   deny:
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'labeled')
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

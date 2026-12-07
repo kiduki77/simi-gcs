@@ -4,7 +4,8 @@
 - 비공개 저장소라 GitHub Actions 시간이 한정되어 있다. 그래서 운영체제마다 도는 때가 다르다.
   - Ubuntu 작업은 모든 PR과 `main` push에서 돈다.
   - Windows 작업은 `main` push, 매일 밤(03:00 KST), 수동 실행(`workflow_dispatch`), `windows` 라벨이 붙은 PR에서 돈다.
-  - 이 조건은 작업마다 `if:`로 적는다. PR에 `windows` 라벨을 붙이면 그 순간 Windows 작업만 돈다.
+  - 이 조건은 작업마다 `if:`로 적는다. 라벨을 붙이는 일 자체로는 실행하지 않는다. 그렇게 하면 Windows가 두 번 돌고, 건너뛴 Ubuntu 결과가 앞선 실제 결과를 가린다.
+  - PR을 만들 때 `windows` 라벨을 붙이면 첫 실행부터 Windows가 돈다. 나중에 붙이면 다음 push부터 돈다. 바로 보려면 그 브랜치로 `workflow_dispatch`를 실행한다.
 - `rust.yml`의 단계는 checkout, `rust-toolchain.toml`에 고정한 toolchain 설치, `Swatinem/rust-cache` 캐시, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`다. `deny` 작업은 Ubuntu에서만 `cargo deny check`를 돌린다.
 - 외부 action은 주 판 태그(`@v5` 등)로 고정한다.
 - workspace의 `members`는 `xtask` 하나로 시작한다. Cargo는 맞는 경로가 없는 `crates/*` glob을 실패로 내므로 glob을 쓰지 않는다. crate를 만드는 PR이 `Cargo.toml`의 `members`에 자기 줄을 더한다.
