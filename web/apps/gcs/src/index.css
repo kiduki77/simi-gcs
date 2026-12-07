@@ -1,3 +1,4 @@
 @import 'tailwindcss' source(none);
 @import '@simi/ui/tokens.css';
+@import '@simi/map/map.css';
 @source './**/*.{ts,tsx}';
