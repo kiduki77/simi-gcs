@@ -5,7 +5,7 @@ use super::wgs84::{Geodetic, LocalNed, ecef_to_geodetic, up_ecef};
 use super::{GeoError, Vec3};
 
 // Farther than this the ray counts as grazing and has no intersection.
-pub(super) const MAX_RANGE_M: f64 = 50_000.0;
+const MAX_RANGE_M: f64 = 50_000.0;
 
 /// `flat_home`: a level surface at `height_m` that follows the ellipsoid.
 #[derive(Debug, Clone, Copy, PartialEq)]

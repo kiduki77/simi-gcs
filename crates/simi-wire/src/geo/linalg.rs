@@ -5,7 +5,7 @@ use super::{GeoError, Mat3, Quat, Vec3};
 pub(super) const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 pub(super) const ZERO: Vec3 = [0.0, 0.0, 0.0];
 // A unit quaternion this far off is a wrong value, not lost bits, so it is refused, not normalised.
-pub(super) const QUAT_NORM_TOLERANCE: f64 = 1e-3;
+const QUAT_NORM_TOLERANCE: f64 = 1e-3;
 
 pub(super) fn add(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]

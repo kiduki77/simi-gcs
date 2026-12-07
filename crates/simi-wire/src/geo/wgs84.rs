@@ -90,7 +90,7 @@ pub(super) fn ecef_to_geodetic(x: Vec3) -> Result<Geodetic, GeoError> {
     Geodetic::new(lat.to_degrees(), lon_deg, h)
 }
 
-pub(super) fn ecef_to_ned_rotation(lat_deg: f64, lon_deg: f64) -> Mat3 {
+fn ecef_to_ned_rotation(lat_deg: f64, lon_deg: f64) -> Mat3 {
     let (sl, cl) = lat_deg.to_radians().sin_cos();
     let (so, co) = lon_deg.to_radians().sin_cos();
     [
