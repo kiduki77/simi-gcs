@@ -8,6 +8,8 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | --- | --- | --- | --- |
 | `geo/tm_pairs.json` | `backend.spatial.query.to_metric`, `from_metric` | 4326↔5179 점 2000쌍 | G2-16 |
 | `geo/fence_clamp.json` | `backend.spatial.geofence.GeofenceMonitor.clamp_destination` | goto 펜스 클램프 300건 | G2-16 |
+| `wire/float_repr.json` | `json.dumps`(드론 정규 JSON 규칙) | 실수 2000개 | G1-01 |
+| `wire/jcs.json` | `backend.platform.storage.canonical_json.canonical_bytes` | 문서 27건, 실수 2000개 | G1-01 |
 
 ## 돌리기
 
@@ -78,6 +80,26 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 | `vehicle_filter` | 15 | 적용 기체 목록에 있는 기체와 없는 기체 |
 | `fences_unknown` | 10 | 펜스를 불러오지 못한 상태 |
 | `multi_shape` | 25 | 허용 구역 안 금지 구역, ㄱ자 오목 펜스, 육각형을 가로지르는 금지 구역 |
+
+## wire 묶음
+
+- 드론과 바이트까지 같아야 하는 정규화 두 가지를 잰다. 허용오차는 없다(`"exact"`).
+- 실수 칸 `bits`는 IEEE 754 binary64 비트를 16진 16자리로 쓴다. 십진 문자열을 다시 읽는 과정이 시험에 끼지 않게 하려는 것이다.
+
+### `float_repr.json`
+
+- 드론 `dxsky_common/canonical_json.py`의 규칙은 표준 라이브러리 `json.dumps` 그 자체다. 그래서 이 덤프는 옛 저장소 없이 돈다. `commit`은 `null`이다.
+- `repr`은 실수 하나를 그 규칙으로 쓴 문자열이다. `1e+16`, `1e-05`, `-0.0`, `5e-324`처럼 Python `repr` 표기를 따른다.
+- 사례는 경계값 목록, 10의 거듭제곱과 그 양옆 값 중 600개, 그다음 seed 8785의 난수 값이다. 난수는 임의 비트, 비정규수, 소수 자릿수를 자른 값, 위경도, 큰 정수 실수, 넓은 지수 범위를 섞는다.
+- CI의 `vectors-sync` 작업이 덤프를 다시 돌려 커밋한 파일과 바이트를 비교한다.
+
+### `jcs.json`
+
+- 옛 GCS가 임무 문서 해시(`gcs-canonical-json/v1`)에 쓴 RFC 8785 정규화다. `rfc8785` 패키지 0.1.4로 계산한다.
+- 옛 `canonical_json.py`의 패키지 `__init__`은 데이터베이스 층을 import한다. 덤프는 그 파일 하나만 불러 `rfc8785` 말고는 필요 없게 한다.
+- 문서 사례는 `document`와 `jcs`, `sha256`이다. 옛 코드가 거절한 문서는 `jcs` 대신 `error`에 예외 이름을 쓴다(`IntegerDomainError`).
+- 문서는 옛 `tests/storage/test_canonical_json.py`의 벡터, UTF-16 키 순서·이스케이프·정수 범위 사례, 옛 `tests/flight_records/fixtures/`의 실제 임무 payload 3건이다.
+- 실수 사례는 `float_repr.py`와 같은 2000개를 `bits`와 `jcs`로 쓴다.
 
 ## 새 묶음 더하기
 

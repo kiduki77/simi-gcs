@@ -1,0 +1,1574 @@
+{
+  "schema_version": 1,
+  "stream_path": "/api/v1/collect/stream",
+  "capability_word": "collect_live",
+  "limits": {
+    "max_datagram_bytes": 61440,
+    "max_hz": 200,
+    "max_subscriptions": 256,
+    "flush_interval_s": 0.05,
+    "descriptor_resend_s": 10,
+    "unthrottled_channels": [
+      "clock",
+      "events"
+    ],
+    "gap_reasons": [
+      "agent_drop",
+      "collect_drop",
+      "reconnect"
+    ]
+  },
+  "datagrams": [
+    {
+      "id": "descriptor",
+      "valid": true,
+      "message": {
+        "type": "descriptor",
+        "descriptor": {
+          "schema_version": 1,
+          "name": "vehicle.position",
+          "schema": {
+            "lat": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "lon": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "alt_amsl_m": {
+              "unit": "m",
+              "reference": "AMSL (MSL geoid)",
+              "type": "float"
+            },
+            "alt_rel_m": {
+              "unit": "m",
+              "reference": "above home",
+              "type": "float"
+            }
+          },
+          "source": {
+            "implementation": "dxsky_collect.fc.ardupilot",
+            "version": "1",
+            "autopilot": "ardupilot",
+            "autopilot_version": "4.5.7"
+          },
+          "clock_domain": "fc_boot",
+          "nominal_rate_hz": 10.0
+        }
+      }
+    },
+    {
+      "id": "descriptor_rate_null",
+      "valid": true,
+      "message": {
+        "type": "descriptor",
+        "descriptor": {
+          "schema_version": 1,
+          "name": "battery.0",
+          "schema": {
+            "voltage_v": {
+              "unit": "V",
+              "reference": null,
+              "type": "float"
+            },
+            "current_a": {
+              "unit": "A",
+              "reference": "positive = discharge",
+              "type": "float"
+            },
+            "remaining_pct": {
+              "unit": "%",
+              "reference": "0..100",
+              "type": "float"
+            }
+          },
+          "source": {
+            "implementation": "dxsky_collect.fc.ardupilot",
+            "version": "1",
+            "autopilot": "ardupilot",
+            "autopilot_version": "4.5.7"
+          },
+          "clock_domain": "fc_boot",
+          "nominal_rate_hz": null
+        }
+      }
+    },
+    {
+      "id": "samples_batch",
+      "valid": true,
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          },
+          {
+            "seq": 42,
+            "t": {
+              "t_ns": 1759300812445000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812445000000,
+            "v": {
+              "lat": 37.56651,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "samples_events",
+      "valid": true,
+      "message": {
+        "type": "samples",
+        "channel": "events",
+        "samples": [
+          {
+            "seq": 7,
+            "t": {
+              "t_ns": 812000000,
+              "domain": "fc_boot",
+              "method": "fc_arrival_bracketed",
+              "sigma_ns": 5000000
+            },
+            "fc_boot_ns": 812000000,
+            "v": {
+              "schema_version": 1,
+              "name": "fc.mode_changed",
+              "at": {
+                "t_ns": 812000000,
+                "domain": "fc_boot",
+                "method": "fc_arrival_bracketed",
+                "sigma_ns": 5000000
+              },
+              "detail": {
+                "previous": "loiter",
+                "current": "rtl"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown_type",
+      "valid": false,
+      "why": "type is not descriptor or samples",
+      "message": {
+        "type": "sample",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          },
+          {
+            "seq": 42,
+            "t": {
+              "t_ns": 1759300812445000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812445000000,
+            "v": {
+              "lat": 37.56651,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "extra_key",
+      "valid": false,
+      "why": "closed key set",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          },
+          {
+            "seq": 42,
+            "t": {
+              "t_ns": 1759300812445000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812445000000,
+            "v": {
+              "lat": 37.56651,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ],
+        "schema_version": 1
+      }
+    },
+    {
+      "id": "descriptor_without_source",
+      "valid": false,
+      "why": "source key is required on the wire",
+      "message": {
+        "type": "descriptor",
+        "descriptor": {
+          "schema_version": 1,
+          "name": "vehicle.position",
+          "schema": {
+            "lat": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "lon": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "alt_amsl_m": {
+              "unit": "m",
+              "reference": "AMSL (MSL geoid)",
+              "type": "float"
+            },
+            "alt_rel_m": {
+              "unit": "m",
+              "reference": "above home",
+              "type": "float"
+            }
+          },
+          "clock_domain": "fc_boot",
+          "nominal_rate_hz": 10.0
+        }
+      }
+    },
+    {
+      "id": "descriptor_bad_version",
+      "valid": false,
+      "why": "channel schema_version must be 1",
+      "message": {
+        "type": "descriptor",
+        "descriptor": {
+          "schema_version": 2,
+          "name": "vehicle.position",
+          "schema": {
+            "lat": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "lon": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "alt_amsl_m": {
+              "unit": "m",
+              "reference": "AMSL (MSL geoid)",
+              "type": "float"
+            },
+            "alt_rel_m": {
+              "unit": "m",
+              "reference": "above home",
+              "type": "float"
+            }
+          },
+          "source": {
+            "implementation": "dxsky_collect.fc.ardupilot",
+            "version": "1",
+            "autopilot": "ardupilot",
+            "autopilot_version": "4.5.7"
+          },
+          "clock_domain": "fc_boot",
+          "nominal_rate_hz": 10.0
+        }
+      }
+    },
+    {
+      "id": "descriptor_bad_name",
+      "valid": false,
+      "why": "channel name shape",
+      "message": {
+        "type": "descriptor",
+        "descriptor": {
+          "schema_version": 1,
+          "name": "Vehicle.Position",
+          "schema": {
+            "lat": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "lon": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "alt_amsl_m": {
+              "unit": "m",
+              "reference": "AMSL (MSL geoid)",
+              "type": "float"
+            },
+            "alt_rel_m": {
+              "unit": "m",
+              "reference": "above home",
+              "type": "float"
+            }
+          },
+          "source": {
+            "implementation": "dxsky_collect.fc.ardupilot",
+            "version": "1",
+            "autopilot": "ardupilot",
+            "autopilot_version": "4.5.7"
+          },
+          "clock_domain": "fc_boot",
+          "nominal_rate_hz": 10.0
+        }
+      }
+    },
+    {
+      "id": "samples_empty",
+      "valid": false,
+      "why": "a batch has at least one sample",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": []
+      }
+    },
+    {
+      "id": "samples_seq_not_increasing",
+      "valid": false,
+      "why": "seq strictly increases within a batch",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 42,
+            "t": {
+              "t_ns": 1759300812445000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812445000000,
+            "v": {
+              "lat": 37.56651,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          },
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "samples_seq_zero",
+      "valid": false,
+      "why": "seq is a positive integer",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 0,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "samples_bool_seq",
+      "valid": false,
+      "why": "true is not an integer",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": true,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "samples_missing_fc_boot_ns",
+      "valid": false,
+      "why": "sample keys are exactly seq,t,fc_boot_ns,v",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "samples_bad_stamp",
+      "valid": false,
+      "why": "t keys are exactly t_ns,domain,method,sigma_ns",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1,
+              "domain": "fc_boot"
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "samples_bad_channel",
+      "valid": false,
+      "why": "channel name shape",
+      "message": {
+        "type": "samples",
+        "channel": "vehicle..position",
+        "samples": [
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          },
+          {
+            "seq": 42,
+            "t": {
+              "t_ns": 1759300812445000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812445000000,
+            "v": {
+              "lat": 37.56651,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "stream": [
+    {
+      "id": "hello",
+      "valid": true,
+      "message": {
+        "type": "hello",
+        "schema_version": 1,
+        "sysid": 7,
+        "device_id": "dx-CC6WTAB6RGSPD48J",
+        "descriptors": [
+          {
+            "schema_version": 1,
+            "name": "battery.0",
+            "schema": {
+              "voltage_v": {
+                "unit": "V",
+                "reference": null,
+                "type": "float"
+              },
+              "current_a": {
+                "unit": "A",
+                "reference": "positive = discharge",
+                "type": "float"
+              },
+              "remaining_pct": {
+                "unit": "%",
+                "reference": "0..100",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": null
+          },
+          {
+            "schema_version": 1,
+            "name": "vehicle.position",
+            "schema": {
+              "lat": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "lon": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "alt_amsl_m": {
+                "unit": "m",
+                "reference": "AMSL (MSL geoid)",
+                "type": "float"
+              },
+              "alt_rel_m": {
+                "unit": "m",
+                "reference": "above home",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": 10.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "hello_unpaired_identity",
+      "valid": true,
+      "message": {
+        "type": "hello",
+        "schema_version": 1,
+        "sysid": null,
+        "device_id": null,
+        "descriptors": []
+      }
+    },
+    {
+      "id": "descriptor",
+      "valid": true,
+      "message": {
+        "type": "descriptor",
+        "descriptor": {
+          "schema_version": 1,
+          "name": "vehicle.position",
+          "schema": {
+            "lat": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "lon": {
+              "unit": "deg",
+              "reference": "WGS84",
+              "type": "float"
+            },
+            "alt_amsl_m": {
+              "unit": "m",
+              "reference": "AMSL (MSL geoid)",
+              "type": "float"
+            },
+            "alt_rel_m": {
+              "unit": "m",
+              "reference": "above home",
+              "type": "float"
+            }
+          },
+          "source": {
+            "implementation": "dxsky_collect.fc.ardupilot",
+            "version": "1",
+            "autopilot": "ardupilot",
+            "autopilot_version": "4.5.7"
+          },
+          "clock_domain": "fc_boot",
+          "nominal_rate_hz": 10.0
+        }
+      }
+    },
+    {
+      "id": "samples",
+      "valid": true,
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 41,
+            "t": {
+              "t_ns": 1759300812345000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812345000000,
+            "v": {
+              "lat": 37.5665,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          },
+          {
+            "seq": 42,
+            "t": {
+              "t_ns": 1759300812445000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812445000000,
+            "v": {
+              "lat": 37.56651,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "samples_throttled_single",
+      "valid": true,
+      "message": {
+        "type": "samples",
+        "channel": "vehicle.position",
+        "samples": [
+          {
+            "seq": 42,
+            "t": {
+              "t_ns": 1759300812445000000,
+              "domain": "gps_utc",
+              "method": "fc_telemetry",
+              "sigma_ns": null
+            },
+            "fc_boot_ns": 812445000000,
+            "v": {
+              "lat": 37.56651,
+              "lon": 126.978,
+              "alt_amsl_m": 52.3,
+              "alt_rel_m": 12.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "gap_collect_drop",
+      "valid": true,
+      "message": {
+        "type": "gap",
+        "channel": "vehicle.position",
+        "reason": "collect_drop",
+        "from_seq": 43,
+        "to_seq": 57
+      }
+    },
+    {
+      "id": "gap_agent_drop",
+      "valid": true,
+      "message": {
+        "type": "gap",
+        "channel": "vehicle.position",
+        "reason": "agent_drop",
+        "from_seq": 58,
+        "to_seq": 90
+      }
+    },
+    {
+      "id": "gap_reconnect",
+      "valid": true,
+      "message": {
+        "type": "gap",
+        "channel": "vehicle.position",
+        "reason": "reconnect",
+        "from_seq": null,
+        "to_seq": null
+      }
+    },
+    {
+      "id": "hello_wrong_version",
+      "valid": false,
+      "why": "schema_version must be 1",
+      "message": {
+        "type": "hello",
+        "schema_version": 2,
+        "sysid": 7,
+        "device_id": "dx-CC6WTAB6RGSPD48J",
+        "descriptors": [
+          {
+            "schema_version": 1,
+            "name": "battery.0",
+            "schema": {
+              "voltage_v": {
+                "unit": "V",
+                "reference": null,
+                "type": "float"
+              },
+              "current_a": {
+                "unit": "A",
+                "reference": "positive = discharge",
+                "type": "float"
+              },
+              "remaining_pct": {
+                "unit": "%",
+                "reference": "0..100",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": null
+          },
+          {
+            "schema_version": 1,
+            "name": "vehicle.position",
+            "schema": {
+              "lat": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "lon": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "alt_amsl_m": {
+                "unit": "m",
+                "reference": "AMSL (MSL geoid)",
+                "type": "float"
+              },
+              "alt_rel_m": {
+                "unit": "m",
+                "reference": "above home",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": 10.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "hello_sysid_zero",
+      "valid": false,
+      "why": "sysid 1..255 or null",
+      "message": {
+        "type": "hello",
+        "schema_version": 1,
+        "sysid": 0,
+        "device_id": "dx-CC6WTAB6RGSPD48J",
+        "descriptors": [
+          {
+            "schema_version": 1,
+            "name": "battery.0",
+            "schema": {
+              "voltage_v": {
+                "unit": "V",
+                "reference": null,
+                "type": "float"
+              },
+              "current_a": {
+                "unit": "A",
+                "reference": "positive = discharge",
+                "type": "float"
+              },
+              "remaining_pct": {
+                "unit": "%",
+                "reference": "0..100",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": null
+          },
+          {
+            "schema_version": 1,
+            "name": "vehicle.position",
+            "schema": {
+              "lat": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "lon": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "alt_amsl_m": {
+                "unit": "m",
+                "reference": "AMSL (MSL geoid)",
+                "type": "float"
+              },
+              "alt_rel_m": {
+                "unit": "m",
+                "reference": "above home",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": 10.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "hello_duplicate_descriptor",
+      "valid": false,
+      "why": "one descriptor per channel",
+      "message": {
+        "type": "hello",
+        "schema_version": 1,
+        "sysid": 7,
+        "device_id": "dx-CC6WTAB6RGSPD48J",
+        "descriptors": [
+          {
+            "schema_version": 1,
+            "name": "vehicle.position",
+            "schema": {
+              "lat": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "lon": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "alt_amsl_m": {
+                "unit": "m",
+                "reference": "AMSL (MSL geoid)",
+                "type": "float"
+              },
+              "alt_rel_m": {
+                "unit": "m",
+                "reference": "above home",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": 10.0
+          },
+          {
+            "schema_version": 1,
+            "name": "vehicle.position",
+            "schema": {
+              "lat": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "lon": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "alt_amsl_m": {
+                "unit": "m",
+                "reference": "AMSL (MSL geoid)",
+                "type": "float"
+              },
+              "alt_rel_m": {
+                "unit": "m",
+                "reference": "above home",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": 10.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "hello_missing_device_id",
+      "valid": false,
+      "why": "closed key set",
+      "message": {
+        "type": "hello",
+        "schema_version": 1,
+        "sysid": 7,
+        "descriptors": [
+          {
+            "schema_version": 1,
+            "name": "battery.0",
+            "schema": {
+              "voltage_v": {
+                "unit": "V",
+                "reference": null,
+                "type": "float"
+              },
+              "current_a": {
+                "unit": "A",
+                "reference": "positive = discharge",
+                "type": "float"
+              },
+              "remaining_pct": {
+                "unit": "%",
+                "reference": "0..100",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": null
+          },
+          {
+            "schema_version": 1,
+            "name": "vehicle.position",
+            "schema": {
+              "lat": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "lon": {
+                "unit": "deg",
+                "reference": "WGS84",
+                "type": "float"
+              },
+              "alt_amsl_m": {
+                "unit": "m",
+                "reference": "AMSL (MSL geoid)",
+                "type": "float"
+              },
+              "alt_rel_m": {
+                "unit": "m",
+                "reference": "above home",
+                "type": "float"
+              }
+            },
+            "source": {
+              "implementation": "dxsky_collect.fc.ardupilot",
+              "version": "1",
+              "autopilot": "ardupilot",
+              "autopilot_version": "4.5.7"
+            },
+            "clock_domain": "fc_boot",
+            "nominal_rate_hz": 10.0
+          }
+        ]
+      }
+    },
+    {
+      "id": "gap_unknown_reason",
+      "valid": false,
+      "why": "reason is agent_drop|collect_drop|reconnect",
+      "message": {
+        "type": "gap",
+        "channel": "vehicle.position",
+        "reason": "throttle",
+        "from_seq": 43,
+        "to_seq": 57
+      }
+    },
+    {
+      "id": "gap_reversed",
+      "valid": false,
+      "why": "from_seq after to_seq",
+      "message": {
+        "type": "gap",
+        "channel": "vehicle.position",
+        "reason": "collect_drop",
+        "from_seq": 57,
+        "to_seq": 43
+      }
+    },
+    {
+      "id": "gap_zero_seq",
+      "valid": false,
+      "why": "seq is positive or null",
+      "message": {
+        "type": "gap",
+        "channel": "vehicle.position",
+        "reason": "collect_drop",
+        "from_seq": 0,
+        "to_seq": 57
+      }
+    },
+    {
+      "id": "subscribe_is_not_a_stream_message",
+      "valid": false,
+      "why": "agent never sends subscribe",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": []
+      }
+    }
+  ],
+  "subscribe": [
+    {
+      "id": "subscribe",
+      "valid": true,
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "vehicle.position",
+            "max_hz": 10
+          },
+          {
+            "channel": "battery.*",
+            "max_hz": 1.5
+          },
+          {
+            "channel": "events",
+            "max_hz": null
+          },
+          {
+            "channel": "*",
+            "max_hz": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_nothing",
+      "valid": true,
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": []
+      }
+    },
+    {
+      "id": "subscribe_max_rate",
+      "valid": true,
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "*",
+            "max_hz": 200
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_rate_zero",
+      "valid": false,
+      "why": "0 < max_hz",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "*",
+            "max_hz": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_rate_over",
+      "valid": false,
+      "why": "max_hz <= 200",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "*",
+            "max_hz": 200.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_rate_bool",
+      "valid": false,
+      "why": "true is not a number",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "*",
+            "max_hz": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_rate_string",
+      "valid": false,
+      "why": "max_hz is a number or null",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "*",
+            "max_hz": "10"
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_missing_max_hz",
+      "valid": false,
+      "why": "entry keys are exactly channel,max_hz",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "*"
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_repeated_pattern",
+      "valid": false,
+      "why": "one entry per pattern",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "*",
+            "max_hz": 1
+          },
+          {
+            "channel": "*",
+            "max_hz": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_bad_pattern",
+      "valid": false,
+      "why": "a name, prefix.* or *",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "vehicle*",
+            "max_hz": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_wrong_version",
+      "valid": false,
+      "why": "schema_version must be 1",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 2,
+        "channels": [
+          {
+            "channel": "vehicle.position",
+            "max_hz": 10
+          },
+          {
+            "channel": "battery.*",
+            "max_hz": 1.5
+          },
+          {
+            "channel": "events",
+            "max_hz": null
+          },
+          {
+            "channel": "*",
+            "max_hz": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_wrong_type",
+      "valid": false,
+      "why": "type is subscribe",
+      "message": {
+        "type": "hello",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "vehicle.position",
+            "max_hz": 10
+          },
+          {
+            "channel": "battery.*",
+            "max_hz": 1.5
+          },
+          {
+            "channel": "events",
+            "max_hz": null
+          },
+          {
+            "channel": "*",
+            "max_hz": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "subscribe_extra_key",
+      "valid": false,
+      "why": "closed key set",
+      "message": {
+        "type": "subscribe",
+        "schema_version": 1,
+        "channels": [
+          {
+            "channel": "vehicle.position",
+            "max_hz": 10
+          },
+          {
+            "channel": "battery.*",
+            "max_hz": 1.5
+          },
+          {
+            "channel": "events",
+            "max_hz": null
+          },
+          {
+            "channel": "*",
+            "max_hz": 2
+          }
+        ],
+        "client": "gcs"
+      }
+    }
+  ],
+  "patterns": [
+    {
+      "pattern": "*",
+      "channel": "vehicle.position",
+      "match": true
+    },
+    {
+      "pattern": "vehicle.*",
+      "channel": "vehicle.position",
+      "match": true
+    },
+    {
+      "pattern": "vehicle.*",
+      "channel": "vehicle",
+      "match": false
+    },
+    {
+      "pattern": "vehicle.*",
+      "channel": "vehicles.position",
+      "match": false
+    },
+    {
+      "pattern": "gnss.*",
+      "channel": "gnss.1.quality",
+      "match": true
+    },
+    {
+      "pattern": "gnss.1.*",
+      "channel": "gnss.10.quality",
+      "match": false
+    },
+    {
+      "pattern": "battery.0",
+      "channel": "battery.0",
+      "match": true
+    },
+    {
+      "pattern": "battery.0",
+      "channel": "battery.01",
+      "match": false
+    }
+  ],
+  "precedence": {
+    "subscribe": {
+      "type": "subscribe",
+      "schema_version": 1,
+      "channels": [
+        {
+          "channel": "vehicle.position",
+          "max_hz": 10
+        },
+        {
+          "channel": "battery.*",
+          "max_hz": 1.5
+        },
+        {
+          "channel": "events",
+          "max_hz": null
+        },
+        {
+          "channel": "*",
+          "max_hz": 2
+        }
+      ]
+    },
+    "expect": [
+      {
+        "channel": "vehicle.position",
+        "max_hz": 10
+      },
+      {
+        "channel": "battery.0",
+        "max_hz": 1.5
+      },
+      {
+        "channel": "events",
+        "max_hz": null
+      },
+      {
+        "channel": "vehicle.attitude",
+        "max_hz": 2
+      }
+    ]
+  },
+  "throttle": {
+    "channel": "vehicle.position",
+    "max_hz": 10,
+    "arrivals": [
+      {
+        "at_s": 0.0,
+        "seqs": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      {
+        "at_s": 0.05,
+        "seqs": [
+          6,
+          7,
+          8,
+          9,
+          10
+        ]
+      },
+      {
+        "at_s": 0.08,
+        "seqs": [
+          11,
+          12
+        ]
+      },
+      {
+        "at_s": 0.15,
+        "seqs": [
+          13
+        ]
+      },
+      {
+        "at_s": 0.5,
+        "seqs": [
+          14
+        ]
+      }
+    ],
+    "forwarded": [
+      {
+        "at_s": 0.0,
+        "seqs": [
+          5
+        ]
+      },
+      {
+        "at_s": 0.1,
+        "seqs": [
+          12
+        ]
+      },
+      {
+        "at_s": 0.2,
+        "seqs": [
+          13
+        ]
+      },
+      {
+        "at_s": 0.5,
+        "seqs": [
+          14
+        ]
+      }
+    ]
+  },
+  "capability_block": {
+    "available": true,
+    "schema_version": 1,
+    "channels": 9,
+    "received": 18234,
+    "rejected": 0,
+    "dropped": 0,
+    "undescribed": 0,
+    "last_rejection": null
+  }
+}

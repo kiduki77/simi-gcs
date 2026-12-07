@@ -1,0 +1,1041 @@
+{
+ "cases": [
+  {
+   "autopilot": "ardupilot",
+   "expect": {
+    "battery.0": [
+     {
+      "fc_boot_ns": 10125000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10125000000
+      },
+      "v": {
+       "current_a": 15.2,
+       "remaining_pct": 87.0,
+       "voltage_v": 12.6
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 2,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "current_a": 15.0,
+       "remaining_pct": 86.0,
+       "voltage_v": 12.6
+      }
+     }
+    ],
+    "events": [
+     {
+      "fc_boot_ns": 10000000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": null,
+       "t_ns": 10000000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": null,
+        "t_ns": 10000000000
+       },
+       "detail": {
+        "base_mode": 1,
+        "current": "loiter",
+        "custom_mode": 5,
+        "previous": null
+       },
+       "name": "fc.mode_changed",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 2,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "active": true,
+        "battery": 0,
+        "evidence": "battery_status",
+        "kind": "battery_low"
+       },
+       "name": "fc.failsafe",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 3,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "current": "active",
+        "previous": null,
+        "seq": 3
+       },
+       "name": "mission.state",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 4,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "chunks": 1,
+        "flushed": null,
+        "missing_chunks": false,
+        "severity": 4,
+        "severity_name": "warning",
+        "text": "Radio Failsafe"
+       },
+       "name": "fc.message",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 5,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "active": true,
+        "evidence": "statustext",
+        "kind": "rc",
+        "text": "Radio Failsafe"
+       },
+       "name": "fc.failsafe",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 6,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "command": 400,
+        "command_name": "component_arm_disarm",
+        "confirmation": 0,
+        "message": "COMMAND_LONG",
+        "params": [
+         1.0,
+         0.0,
+         0.0,
+         0.0,
+         0.0,
+         0.0,
+         0.0
+        ],
+        "source_component": 190,
+        "source_system": 255,
+        "target_component": 1,
+        "target_system": 1
+       },
+       "name": "fc.command_seen",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 7,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "chunks": 2,
+        "flushed": null,
+        "missing_chunks": false,
+        "severity": 3,
+        "severity_name": "error",
+        "text": "PreArm: this is a long message that fills the field completely"
+       },
+       "name": "fc.message",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 8,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "seq": 3
+       },
+       "name": "mission.item_reached",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 9,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "command": 400,
+        "command_name": "component_arm_disarm",
+        "progress": 0,
+        "result": "accepted",
+        "result_code": 0,
+        "result_param2": 0,
+        "target_component": 190,
+        "target_system": 255
+       },
+       "name": "fc.command_ack",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 10,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "at": {
+        "domain": "fc_boot",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 125000000,
+        "t_ns": 10375000000
+       },
+       "detail": {
+        "base_mode": 129,
+        "current": "auto_mission",
+        "custom_mode": 3,
+        "previous": "loiter"
+       },
+       "name": "fc.mode_changed",
+       "schema_version": 1
+      }
+     }
+    ],
+    "gnss.0.quality": [
+     {
+      "fc_boot_ns": 10200000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 10200000000
+      },
+      "v": {
+       "fix_type": "rtk_fixed",
+       "h_acc_m": 0.014,
+       "hdop": 0.65,
+       "satellites": 18,
+       "source_field": "mavlink:GPS_RAW_INT",
+       "v_acc_m": null
+      }
+     }
+    ],
+    "mission.current": [
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "seq": 3,
+       "state": "active",
+       "total": 7
+      }
+     }
+    ],
+    "vehicle.attitude": [
+     {
+      "fc_boot_ns": 10000000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 10000000000
+      },
+      "v": {
+       "pitch_rate": -0.20000000298023224,
+       "q": [
+        0.7071067657322372,
+        0.0,
+        0.0,
+        0.7071067966408575
+       ],
+       "roll_rate": 0.10000000149011612,
+       "yaw_rate": 0.30000001192092896
+      }
+     },
+     {
+      "fc_boot_ns": 10500000000,
+      "seq": 2,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 10500000000
+      },
+      "v": {
+       "pitch_rate": 0.0,
+       "q": [
+        0.9984381671474286,
+        0.04996355233715632,
+        -0.024966156050031368,
+        0.0012493491189616796
+       ],
+       "roll_rate": 0.0,
+       "yaw_rate": 0.0
+      }
+     }
+    ],
+    "vehicle.position": [
+     {
+      "fc_boot_ns": 10250000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 10250000000
+      },
+      "v": {
+       "alt_amsl_m": 45.0,
+       "alt_rel_m": 12.345,
+       "lat": 37.5665,
+       "lon": 126.978
+      }
+     },
+     {
+      "fc_boot_ns": 10600000000,
+      "seq": 2,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 10600000000
+      },
+      "v": {
+       "alt_amsl_m": 1.0,
+       "alt_rel_m": 0.0,
+       "lat": null,
+       "lon": null
+      }
+     }
+    ],
+    "vehicle.status": [
+     {
+      "fc_boot_ns": 10000000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": null,
+       "t_ns": 10000000000
+      },
+      "v": {
+       "armed": false,
+       "mode": "loiter",
+       "system_status": "standby"
+      }
+     },
+     {
+      "fc_boot_ns": 10375000000,
+      "seq": 2,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 125000000,
+       "t_ns": 10375000000
+      },
+      "v": {
+       "armed": true,
+       "mode": "auto_mission",
+       "system_status": "active"
+      }
+     }
+    ],
+    "vehicle.velocity": [
+     {
+      "fc_boot_ns": 10250000000,
+      "seq": 1,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 10250000000
+      },
+      "v": {
+       "vd": 0.2,
+       "ve": -0.5,
+       "vn": 1.5
+      }
+     },
+     {
+      "fc_boot_ns": 10600000000,
+      "seq": 2,
+      "t": {
+       "domain": "fc_boot",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 10600000000
+      },
+      "v": {
+       "vd": 0.0,
+       "ve": 0.0,
+       "vn": 0.0
+      }
+     }
+    ]
+   },
+   "messages": [
+    {
+     "hex": "fd0900000001010000000500000002030103034fdb",
+     "host_ns": 1000000000
+    },
+    {
+     "hex": "fd1c00000001011e0000102700000000000000000000db0fc93fcdcccc3dcdcc4cbe9a99993e9895",
+     "host_ns": 1010000000
+    },
+    {
+     "hex": "fd1f000000010101000000000000000000000000000000003831f00500000000000000000000000057c8e6",
+     "host_ns": 1020000000
+    },
+    {
+     "hex": "fd1c00000001012100000a28000068316416204eaf4bc8af0000393000009600ceff1400ffffa44e",
+     "host_ns": 1030000000
+    },
+    {
+     "hex": "fd230000000101180000c0a39b000000000068316416204eaf4bc8af000041005a00000000000612000000000ed41c",
+     "host_ns": 1040000000
+    },
+    {
+     "hex": "fd2900000001019300002c010000ffffffffc409681068106810ffffffffffffffffffffffffffffdc05000000560000000002d78d",
+     "host_ns": 1050000000
+    },
+    {
+     "hex": "fd0500000001012a000003000700038762",
+     "host_ns": 1060000000
+    },
+    {
+     "hex": "fd0f0000000101fd000004526164696f204661696c73616665c876",
+     "host_ns": 1070000000
+    },
+    {
+     "hex": "fd20000000ffbe4c00000000803f000000000000000000000000000000000000000000000000900101019e4e",
+     "host_ns": 1075000000
+    },
+    {
+     "hex": "fd340000000101fd00000350726541726d3a20746869732069732061206c6f6e67206d65737361676520746861742066696c6c7320746865206669656c076167",
+     "host_ns": 1080000000
+    },
+    {
+     "hex": "fd360000000101fd0000036420636f6d706c6574656c7900000000000000000000000000000000000000000000000000000000000000000000000000000700015a63",
+     "host_ns": 1081000000
+    },
+    {
+     "hex": "fd0100000001012e000003d6ab",
+     "host_ns": 1090000000
+    },
+    {
+     "hex": "fd0a00000001014d00009001000000000000ffbe6a53",
+     "host_ns": 1095000000
+    },
+    {
+     "hex": "fd090000000101000000030000000203810403f692",
+     "host_ns": 1100000000
+    },
+    {
+     "hex": "fd0c00000001011e000004290000cdcccc3dcdcc4cbd5132",
+     "host_ns": 1110000000
+    },
+    {
+     "hex": "fd1c0000000101210000682900000000000000000000e803000000000000000000000000ffff299d",
+     "host_ns": 1120000000
+    }
+   ],
+   "name": "ardupilot_copter_basic",
+   "note": "time fields, arrival brackets, 0,0 position sentinel, BATTERY_STATUS taking over battery.0 from SYS_STATUS, STATUSTEXT reassembly, ArduPilot mode names and failsafe wording, command seen/ack, wire mission seq",
+   "sysid": 1,
+   "version": "4.5.7"
+  },
+  {
+   "autopilot": "px4",
+   "expect": {
+    "battery.1": [
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 1,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "current_a": null,
+       "remaining_pct": null,
+       "voltage_v": 16.8
+      }
+     }
+    ],
+    "events": [
+     {
+      "fc_boot_ns": 20000000000,
+      "seq": 1,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": null,
+       "t_ns": 1787803953000000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": null,
+        "t_ns": 1787803953000000000
+       },
+       "detail": {
+        "base_mode": 1,
+        "current": "position_hold",
+        "custom_mode": 196608,
+        "previous": null
+       },
+       "name": "fc.mode_changed",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 2,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 146000000,
+        "t_ns": 1787803953255000000
+       },
+       "detail": {
+        "chunks": 2,
+        "flushed": null,
+        "missing_chunks": false,
+        "severity": 4,
+        "severity_name": "warning",
+        "text": "Arming denied: Resolve system health failures first"
+       },
+       "name": "fc.message",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 3,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 146000000,
+        "t_ns": 1787803953255000000
+       },
+       "detail": {
+        "chunks": 1,
+        "flushed": null,
+        "missing_chunks": false,
+        "severity": 2,
+        "severity_name": "critical",
+        "text": "Failsafe activated"
+       },
+       "name": "fc.message",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 4,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 146000000,
+        "t_ns": 1787803953255000000
+       },
+       "detail": {
+        "active": true,
+        "evidence": "statustext",
+        "kind": "unspecified",
+        "text": "Failsafe activated"
+       },
+       "name": "fc.failsafe",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 5,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 146000000,
+        "t_ns": 1787803953255000000
+       },
+       "detail": {
+        "base_mode": 129,
+        "current": "auto_mission",
+        "custom_mode": 67371008,
+        "previous": "position_hold"
+       },
+       "name": "fc.mode_changed",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 6,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 146000000,
+        "t_ns": 1787803953255000000
+       },
+       "detail": {
+        "active": true,
+        "evidence": "heartbeat",
+        "kind": "system_critical"
+       },
+       "name": "fc.failsafe",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 7,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 146000000,
+        "t_ns": 1787803953255000000
+       },
+       "detail": {
+        "current": "active",
+        "previous": null,
+        "seq": 1
+       },
+       "name": "mission.state",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 8,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 146000000,
+        "t_ns": 1787803953255000000
+       },
+       "detail": {
+        "count": 5,
+        "evidence": "mission_current",
+        "opaque_id": null
+       },
+       "name": "mission.loaded",
+       "schema_version": 1
+      }
+     },
+     {
+      "fc_boot_ns": 20450000000,
+      "seq": 9,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 51000000,
+       "t_ns": 1787803953450000000
+      },
+      "v": {
+       "at": {
+        "domain": "gps_utc",
+        "method": "fc_arrival_bracketed",
+        "sigma_ns": 51000000,
+        "t_ns": 1787803953450000000
+       },
+       "detail": {
+        "seq": 1
+       },
+       "name": "mission.item_reached",
+       "schema_version": 1
+      }
+     }
+    ],
+    "gnss.0.quality": [
+     {
+      "fc_boot_ns": 20050000000,
+      "seq": 1,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 1787803953050000000
+      },
+      "v": {
+       "fix_type": "3d",
+       "h_acc_m": 1.5,
+       "hdop": null,
+       "satellites": null,
+       "source_field": "mavlink:GPS_RAW_INT",
+       "v_acc_m": 2.5
+      }
+     }
+    ],
+    "mission.current": [
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 1,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "seq": 0,
+       "state": "unknown",
+       "total": null
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 2,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "seq": 1,
+       "state": "active",
+       "total": 5
+      }
+     }
+    ],
+    "rc.input": [
+     {
+      "fc_boot_ns": 20400000000,
+      "seq": 1,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 1787803953400000000
+      },
+      "v": {
+       "channels_us": [
+        1500,
+        1500,
+        1000,
+        1500
+       ],
+       "rssi_pct": 78.74015748031496
+      }
+     }
+    ],
+    "vehicle.attitude": [
+     {
+      "fc_boot_ns": 20100000000,
+      "seq": 1,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 1787803953100000000
+      },
+      "v": {
+       "pitch_rate": 0.019999999552965164,
+       "q": [
+        0.7071067690849304,
+        0.0,
+        0.0,
+        0.7071067690849304
+       ],
+       "roll_rate": 0.009999999776482582,
+       "yaw_rate": 0.029999999329447746
+      }
+     },
+     {
+      "fc_boot_ns": 20500000000,
+      "seq": 2,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_telemetry",
+       "sigma_ns": null,
+       "t_ns": 1787803953500000000
+      },
+      "v": {
+       "pitch_rate": 0.0,
+       "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+       ],
+       "roll_rate": 0.0,
+       "yaw_rate": 0.0
+      }
+     }
+    ],
+    "vehicle.status": [
+     {
+      "fc_boot_ns": 20000000000,
+      "seq": 1,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": null,
+       "t_ns": 1787803953000000000
+      },
+      "v": {
+       "armed": false,
+       "mode": "position_hold",
+       "system_status": "standby"
+      }
+     },
+     {
+      "fc_boot_ns": 20255000000,
+      "seq": 2,
+      "t": {
+       "domain": "gps_utc",
+       "method": "fc_arrival_bracketed",
+       "sigma_ns": 146000000,
+       "t_ns": 1787803953255000000
+      },
+      "v": {
+       "armed": true,
+       "mode": "auto_mission",
+       "system_status": "critical"
+      }
+     }
+    ]
+   },
+   "messages": [
+    {
+     "hex": "fd09000000020100000000000300020c010303a67f",
+     "host_ns": 1000000000
+    },
+    {
+     "hex": "fd0a000000020102000040ee8b8bff590600204e32c4",
+     "host_ns": 1010000000
+    },
+    {
+     "hex": "fd2000000002011f0000844e0000f304353f0000000000000000f304353f0ad7233c0ad7a33c8fc2f53cadb1",
+     "host_ns": 1020000000
+    },
+    {
+     "hex": "fd1000000002011e00008e4e000000000000000000000000803f461f",
+     "host_ns": 1030000000
+    },
+    {
+     "hex": "fd0400000002012a00000000ffff62c3",
+     "host_ns": 1040000000
+    },
+    {
+     "hex": "fd28000000020118000050f0310100000000000000000000000000000000ffffffff0000000003ff00000000dc050000c409f886",
+     "host_ns": 1050000000
+    },
+    {
+     "hex": "fd340000000201fd00000441726d696e672064656e6965643a205265736f6c76652073797374656d206865616c7468206661696c7572657320666972731f9077",
+     "host_ns": 1060000000
+    },
+    {
+     "hex": "fd360000000201fd00000474000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001f00017b9f",
+     "host_ns": 1061000000
+    },
+    {
+     "hex": "fd130000000201fd0000024661696c7361666520616374697661746564c5b1",
+     "host_ns": 1070000000
+    },
+    {
+     "hex": "fd09000000020100000000000404020c8105036977",
+     "host_ns": 1080000000
+    },
+    {
+     "hex": "fd240000000201930000ffffffffffffffff0000a041ffffffffffffffffffffffffffffffffffffffff010000ffbbcb",
+     "host_ns": 1090000000
+    },
+    {
+     "hex": "fd0500000002012a0000010005000314ad",
+     "host_ns": 1100000000
+    },
+    {
+     "hex": "fd2a0000000201410000b04f0000dc05dc05e803dc05ffffffffffffffffffffffffffffffffffffffffffffffffffffffff04c879ff",
+     "host_ns": 1110000000
+    },
+    {
+     "hex": "fd0100000002012e0000010830",
+     "host_ns": 1120000000
+    },
+    {
+     "hex": "fd0800000002011f0000145000000000803fff1a",
+     "host_ns": 1130000000
+    }
+   ],
+   "name": "px4_quad_anchored",
+   "note": "SYSTEM_TIME anchor -> GPS UTC with fc_boot_ns kept, PX4 custom_mode decoding, ATTITUDE_QUATERNION preferred over ATTITUDE, MISSION_CURRENT no-mission sentinels (measured 1.15.4), split STATUSTEXT (measured), heartbeat critical as failsafe, cell-0 total voltage",
+   "sysid": 2,
+   "version": "1.15.4"
+  }
+ ],
+ "schema_version": 1
+}
