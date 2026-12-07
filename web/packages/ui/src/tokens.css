@@ -1,0 +1,411 @@
+/*
+ * Simi design tokens (from the old DESIGN.md and globals.css). Import after tailwindcss:
+ *   @import 'tailwindcss';
+ *   @import '@simi/ui/tokens.css';
+ * The @source line makes Tailwind scan this package's sources wherever the package sits (workspace or submodule).
+ */
+@import 'tw-animate-css';
+@source './**/*.{ts,tsx}';
+@custom-variant dark (&:is(.dark *));
+
+/**
+ * 주간 운용 팔레트(기본값이자 .dark가 없을 때). 햇빛 아래 현장 태블릿용 고대비라 다크보다 대비를 세게 잡았다.
+ * 위험색은 다크 #ef4444가 흰 바탕에서 3.7:1이라 라이트는 #b91c1c(6.47:1)를 따로 쓴다.
+ * 표면은 셸 --background, 패널/창 --card·--popover, 융기 --secondary, 호버 --accent. --font-size·--radius는 테마 값이 아니라 한 벌만 둔다.
+ * .dark 블록은 이 블록보다 아래에 있어야 한다(:root와 .dark는 명시도가 같아 순서가 승부).
+ */
+:root {
+  /* 브라우저 기본값(16px). 14px로 줄이면 rem 유틸이 같이 줄어 운용 화면 글씨가 읽기 어려웠다. */
+  --font-size: 16px;
+  --radius: 0.625rem;
+
+  --background: #eef2f7;
+  --foreground: #0b1120;
+  --card: #ffffff;
+  --card-foreground: #0b1120;
+  --popover: #ffffff;
+  --popover-foreground: #0b1120;
+  /* 다크와 같은 브랜드 블루. 흰 바탕에서 5.45:1이라 채움색·글자색 둘 다 쓴다. */
+  --primary: #1e6bb8;
+  --primary-foreground: #ffffff;
+  --secondary: #e2e8f0;
+  --secondary-foreground: #0b1120;
+  --muted: #e2e8f0;
+  /* 흰 패널 위 7.58:1 */
+  --muted-foreground: #475569;
+  --accent: #f1f5f9;
+  --accent-foreground: #0b1120;
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
+  /* 주의·정상. 위험(--destructive)과 함께 상태색 전부. 흰 바탕에서 5.06:1, 5.02:1. */
+  --caution: #b45309;
+  --ok: #047857;
+  /* 칸막이용 장식이라 3:1을 요구하지 않는다. */
+  --border: #cbd5e1;
+  /* 패널 안 한 단 가라앉은 면(로그·표 머리글·코드 칸)과 약한 보조 글자. 힌트는 흰 패널 위 4.76:1. */
+  --surface: #f5f7fa;
+  --hint: #64748b;
+  /* 3D 자세·계기창처럼 테마와 무관하게 어두운 면. 그 위 글자(ink)와 눈금선(line)을 같이 둔다. */
+  --instrument: #0b1322;
+  --instrument-raised: #131e33;
+  --instrument-line: #22304a;
+  --instrument-ink: #8ea3c2;
+  --instrument-ink-strong: #e6edf7;
+  /* 입력칸 테두리는 컨트롤 경계라 3:1 이상이어야 한다(WCAG 1.4.11). #94a3b8는 2.56:1이라 #64748b(4.76:1) 사용. */
+  --input: #64748b;
+  --input-background: #ffffff;
+  --switch-background: #94a3b8;
+  /* 알림 표면(토스트·알림함). 주간 팔레트는 흰 바탕에서 글자로 읽히는 짙은 색(위험 #b91c1c 6.47:1, 링크 #1e6bb8 5.45:1). */
+  --notice: #ffffff;
+  --notice-rule: #cbd5e1;
+  --notice-link: #1e6bb8;
+  --alarm: #b91c1c;
+  --alarm-soft: #b91c1c;
+  --caution-soft: #b45309;
+  --foreground-soft: #1e293b;
+  /* AI 표적 정보 색. 흰 바탕에서 표적 #c2410c 5.2:1, 시선 #0e7490 5.4:1, 핀 #6d28d9 7.1:1. */
+  --target: #c2410c;
+  --target-soft: #9a3412;
+  --target-ink: #ffffff;
+  --sightline: #0e7490;
+  --sightline-soft: #155e75;
+  --pin: #6d28d9;
+  --pin-soft: #5b21b6;
+  --notice-shadow: 0 8px 24px rgb(15 23 42 / 0.18);
+  --notice-panel-shadow: 0 16px 40px rgb(15 23 42 / 0.22);
+  /*
+   * 토스트와 알림함의 폭(한 값). 둘이 같은 오른쪽 끝에서 같은 폭이어야 토스트에서 열린 알림함이 펼쳐진 것으로 읽힌다.
+   * 테마와 무관.
+   */
+  --notice-surface-width: 550px;
+  --ring: #1e6bb8;
+  --font-weight-medium: 500;
+  --font-weight-normal: 400;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #0b1120;
+  --sidebar-primary: #1e6bb8;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f1f5f9;
+  --sidebar-accent-foreground: #0b1120;
+  --sidebar-border: #cbd5e1;
+  --sidebar-ring: #1e6bb8;
+}
+
+/**
+ * 야간·실내 운용 팔레트. 표면은 셸 #020617(--background), 패널/창 #0b1120(--card·--popover), 융기 #1e293b(--secondary), 호버 --accent.
+ * --muted-foreground는 slate-400(#94a3b8)로 #0b1120 위 7.34:1. slate-500(3.96:1), slate-600(2.48:1)은 AA 미달이라 토큰으로 안 쓴다.
+ */
+.dark {
+  --background: #020617;
+  --foreground: #e2e8f0;
+  --card: #0b1120;
+  --card-foreground: #e2e8f0;
+  --popover: #0b1120;
+  --popover-foreground: #e2e8f0;
+  /*
+   * 브랜드 블루의 밝은 파생색. 원색 #1e6bb8은 패널 위 3.45:1이라 글자로 못 쓴다. 한 칸 밝히면 글자 6.4:1, 채움색일 때 --primary-foreground와도 6.4:1.
+   * 주간 팔레트는 흰 바탕이라 원색이 5.45:1로 그대로 쓸 수 있다.
+   */
+  --primary: #4a9be8;
+  --primary-foreground: #0b1120;
+  --secondary: #1e293b;
+  --secondary-foreground: #e2e8f0;
+  --muted: #1e293b;
+  --muted-foreground: #94a3b8;
+  --accent: #1e293b;
+  --accent-foreground: #f1f5f9;
+  /* 주의·정상 토큰. 야간용 밝은 색(text-amber-300 등)은 흰 바탕에서 3:1도 안 되므로 테마마다 따로 잡는다. #0b1120 위 10.4:1, 9.6:1. */
+  --caution: #fbbf24;
+  --ok: #34d399;
+  --destructive: #ef4444;
+  /* 스톡 shadcn 다크는 이 값을 빨강으로 두어 위험 버튼 글자가 안 읽힌다. */
+  --destructive-foreground: #ffffff;
+  --border: #1e293b;
+  /* surface는 셸과 패널 사이 가라앉은 면, hint는 단위·개수 같은 3순위 글자(#0b1120 위 4.8:1, 판독값에는 쓰지 않음). */
+  --surface: #070d1b;
+  --hint: #6f819e;
+  --instrument: #050a15;
+  --instrument-raised: #0c1527;
+  --instrument-line: #1a2640;
+  --instrument-ink: #8195b5;
+  --instrument-ink-strong: #e6edf7;
+  --input: #334155;
+  /* 스톡 다크 블록에 없던 값. Input·SelectTrigger·Checkbox가 bg-input-background를 쓰므로 빠지면 다크에 밝은 회색 입력칸이 남는다. */
+  --input-background: #0f172a;
+  --switch-background: #334155;
+  /* 알림 표면. 토스트·알림함 배경은 패널(--card)보다 한 단 밝은 #0f172a(지도·창 위에서 경계가 서야 함). 링크 #60a5fa(6.9:1), 위험 #f87171. */
+  --notice: #0f172a;
+  --notice-rule: #334155;
+  --notice-link: #60a5fa;
+  --alarm: #f87171;
+  --alarm-soft: #fca5a5;
+  --caution-soft: #fcd34d;
+  --foreground-soft: #cbd5e1;
+  /*
+   * AI 표적 정보 세 색은 심각도가 아니라 대상을 가리킨다. 표적 주황(잠긴 표적·위치·꼬리), 시선 청록(자동 짐벌 시선·지도 지향점, 운용자 조준은 회색), 핀 보라(영상 픽셀 핀).
+   * OL 레이어는 CSS 변수를 못 읽어 같은 값을 target_intel/target_map_styles.ts가 가진다.
+   */
+  --target: #fb923c;
+  --target-soft: #fdba74;
+  --target-ink: #1a0d03;
+  --sightline: #67e8f9;
+  --sightline-soft: #a5f3fc;
+  --pin: #a78bfa;
+  --pin-soft: #c4b5fd;
+  --notice-shadow: 0 8px 24px #00000073;
+  --notice-panel-shadow: 0 16px 40px #00000080;
+  --ring: #4a9be8;
+  --font-weight-medium: 500;
+  --font-weight-normal: 400;
+  --sidebar: #0b1120;
+  --sidebar-foreground: #e2e8f0;
+  --sidebar-primary: #1e6bb8;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #1e293b;
+  --sidebar-accent-foreground: #f1f5f9;
+  --sidebar-border: #1e293b;
+  --sidebar-ring: #4a9be8;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-caution: var(--caution);
+  --color-ok: var(--ok);
+  --color-border: var(--border);
+  --color-surface: var(--surface);
+  --color-hint: var(--hint);
+  --color-instrument: var(--instrument);
+  --color-instrument-raised: var(--instrument-raised);
+  --color-instrument-line: var(--instrument-line);
+  --color-instrument-ink: var(--instrument-ink);
+  --color-instrument-ink-strong: var(--instrument-ink-strong);
+  --color-input: var(--input);
+  --color-input-background: var(--input-background);
+  --color-switch-background: var(--switch-background);
+  --color-notice: var(--notice);
+  --color-notice-rule: var(--notice-rule);
+  --color-notice-link: var(--notice-link);
+  --color-alarm: var(--alarm);
+  --color-alarm-soft: var(--alarm-soft);
+  --color-caution-soft: var(--caution-soft);
+  --color-foreground-soft: var(--foreground-soft);
+  --color-target: var(--target);
+  --color-target-soft: var(--target-soft);
+  --color-target-ink: var(--target-ink);
+  --color-sightline: var(--sightline);
+  --color-sightline-soft: var(--sightline-soft);
+  --color-pin: var(--pin);
+  --color-pin-soft: var(--pin-soft);
+  --shadow-notice: var(--notice-shadow);
+  --shadow-notice-panel: var(--notice-panel-shadow);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+/**
+ * 화면 글꼴 G마켓 산스. font-mono는 그대로 고정폭이다. 파일은 번들에 넣는다(CDN이면 인터넷 없는 현장에서 시스템 글꼴로 떨어짐).
+ * 굵기는 300·500·700뿐이라 400은 500, 600은 700으로 그려진다.
+ */
+@font-face {
+  font-family: 'GMarketSans';
+  src: url('./fonts/GmarketSansLight.woff') format('woff');
+  font-weight: 300;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'GMarketSans';
+  src: url('./fonts/GmarketSansMedium.woff') format('woff');
+  font-weight: 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'GMarketSans';
+  src: url('./fonts/GmarketSansBold.woff') format('woff');
+  font-weight: 700;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: 'GMarketSans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+  /*
+   * 보조 글자 크기. text-[9px]처럼 px로 박으면 --font-size를 바꿔도 그 글자만 제자리라 역할 이름으로 둔다.
+   * 루트 --font-size는 올리지 않는다(rem 여백까지 커져 정보 밀도가 떨어짐). --text-note(12px)는 shadcn text-sm과 맞췄다.
+   */
+  --text-label: 0.6875rem; /* 보조 라벨 */
+  --text-caption: 0.75rem; /* 계기 판독값·mono 수치 */
+  --text-note: 0.8125rem; /* 한 줄 설명·보조 문장 */
+  /* 26px 카드 하나가 내세우는 대표 수치 한 개(임무 진행 n / N) */
+  --text-metric: 1.625rem;
+  /* Tailwind 기본 눈금도 1px씩 내려 shadcn 프리미티브와 역할 크기가 같이 움직이게 한다. */
+  --text-xs: 0.625rem;
+  --text-sm: 0.75rem;
+  --text-base: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.125rem;
+  --text-2xl: 1.375rem;
+  --text-3xl: 1.75rem;
+}
+
+/** 알림의 한 번짜리 움직임. 전부 1회다(무한 깜빡임·펄스는 다른 경보를 가린다). 감소 모션이면 맨 아래 블록이 1ms로 줄인다. */
+@theme {
+  --animate-notice-flash: notice-border-flash 400ms ease-in-out 160ms 1;
+  --animate-notice-row-flash: notice-row-flash 1200ms ease-out 1;
+  --animate-bell-shake: bell-shake 400ms ease-in-out 1;
+
+  @keyframes notice-border-flash {
+    0%,
+    100% {
+      border-color: color-mix(in srgb, var(--alarm) 35%, transparent);
+      box-shadow: var(--notice-shadow);
+    }
+    50% {
+      border-color: var(--alarm);
+      box-shadow: var(--notice-shadow), 0 0 0 1px var(--alarm);
+    }
+  }
+
+  @keyframes notice-row-flash {
+    0% {
+      background-color: color-mix(in srgb, var(--primary) 24%, transparent);
+    }
+    100% {
+      background-color: transparent;
+    }
+  }
+
+  @keyframes bell-shake {
+    0%,
+    100% {
+      transform: rotate(0deg);
+    }
+    20% {
+      transform: rotate(-12deg);
+    }
+    45% {
+      transform: rotate(12deg);
+    }
+    70% {
+      transform: rotate(-6deg);
+    }
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    /* 한국어는 낱말 중간에서 줄을 바꾸지 않는다. 띄어쓰기 없는 긴 문자열(경로·식별자)은 그 자리에서 끊는다. */
+    word-break: keep-all;
+    overflow-wrap: break-word;
+    text-wrap: pretty;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+@layer utilities {
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+
+  *::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  /* 스크롤바도 테마를 탄다(하드코딩 남색이면 주간 화면의 흰 패널 옆에 검은 띠가 남음) */
+  *::-webkit-scrollbar-track {
+    background: var(--background);
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: var(--input);
+    border-radius: 2px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--muted-foreground);
+  }
+  
+  /**
+   * 은은한 후광(임무 진행 강조용). 색은 --glow로 받고 호출부가 시맨틱 토큰을 넣는다(밝은 rgba를 박으면 주간 팔레트에서 얼룩).
+   * 아이콘은 획에 후광이 붙어야 해서 filter를 따로 쓴다.
+   */
+  .glow {
+    box-shadow: 0 0 6px color-mix(in srgb, var(--glow) 45%, transparent);
+  }
+
+  .glow-strong {
+    box-shadow: 0 0 12px color-mix(in srgb, var(--glow) 70%, transparent);
+  }
+
+  .glow-icon {
+    filter: drop-shadow(0 0 5px color-mix(in srgb, var(--glow) 70%, transparent));
+  }
+
+  .font-mono-nums {
+    font-feature-settings: "tnum";
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer base {
+  :where(:not(:has([class*=' text-']), :not(:has([class^='text-'])))) {
+    h1, h2, h3, h4, p, label, button, input {
+      line-height: 1.4;
+    }
+    
+    h1 { font-size: 1.375rem; font-weight: 600; }
+    h2 { font-size: 1.125rem; font-weight: 600; }
+    h3 { font-size: 1rem; font-weight: 500; }
+    h4 { font-size: 0.875rem; font-weight: 500; }
+    p { font-size: 0.75rem; }
+  }
+}
+
+html {
+  font-size: var(--font-size);
+}
+
+/** 움직임 줄이기를 켠 사용자에게는 줄인다. animation: none으로 지우면 onAnimationComplete·AnimatePresence 콜백이 안 불려 노드가 남으므로 1ms로 줄인다. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
