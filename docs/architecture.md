@@ -126,7 +126,7 @@ new/
 | 프로세스 | 포트 | 비고 |
 | --- | --- | --- |
 | `simi-gcs` (Windows 서비스) | HTTP 8000, 전송 8010(TLS), MAVLink 14600–14849, 비컨 14549 | GCS 앱 정적 파일 포함 |
-| MediaMTX | 8554, 8889, 8189/udp, 9997 | 그대로 |
+| MediaMTX | 8554, 8889, 8189/udp, 9997(루프백) | `simi-gcs`의 자식 프로세스(Job Object). 설정은 Rust가 만들고 판은 `deploy/windows/mediamtx.version`에 고정한다. `webrtcAllowOrigins`는 GCS 출처 하나다. HTTP 인증 훅은 남긴다 |
 | Tauri 데스크톱 셸 | | 유지. 서비스 순서 기동에서 PG 단계가 빠진다 |
 
 - 시뮬 PC (Ubuntu, GPU 전용 PC. GCS PC와 같은 Wi-Fi/LAN. 자세한 설계는 [`design/sim-to-real.md`](design/sim-to-real.md)):
@@ -255,6 +255,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 
 ## 단계
 
+- 실제 순서와 PR 단위는 [`plan/`](plan/README.md)이 정한다. 아래 표는 처음 세운 큰 줄기다. GCS는 G0~G8, Studio는 S0~S8로 다시 나눴고, 옛 단계 9(설치기)는 G8이 맡는다.
 - 위험이 큰 것부터. 단계마다 백엔드와 화면을 함께 만들고 끝 조건은 검사로 판정한다.
 
 | 단계 | 백엔드 | 화면 | 끝 조건 |
@@ -272,7 +273,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 
 - `vehicle-model`과 `world`는 순수 계산이라 단계 2 이후 언제든 병렬로 할 수 있다.
 - 단계 8은 실험용 PoC 없이 완성형을 목표로 만든다. Gazebo를 먼저, Isaac Sim을 다음에 만들고 합성 데이터가 맨 마지막이다. 단계 8 안의 만드는 순서와 끝 조건은 [`design/sim-to-real.md`](design/sim-to-real.md).
-- 단계 2~7 동안 시뮬 기체는 `simi-dev`에서 지금 방식(SITL 기동)으로 띄워 시험에 쓴다. Studio 화면은 단계 8에서 만든다.
+- GCS 단계의 시뮬 기체는 `parity/sitl`이 `dx-sky_drone` compose로 띄운다. `simi-dev`는 Studio 저장소의 S0에서 생긴다.
 - Simi는 새 제품이다. 기존 Python GCS를 쓰는 설치본이 없어서 데이터 이관과 교체 기간이 없다(사용자, 2026-12-07). 기존 저장소는 행동의 참고와 Python fixture·시험 벡터의 원천으로만 쓴다.
 - 실제 만드는 순서와 PR 단위는 [`plan/README.md`](plan/README.md)가 정한다. GCS를 끝까지 만들고, 그다음 Studio, 그다음 드론이다.
 
@@ -284,7 +285,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 - 지형 온라인 폴백(GLO-30) 유지 여부.
 - ~~COLMAP 빠른 재구성이 제품에 들어가는가.~~ 들어간다. 월드를 현장 촬영으로 만든다(STU-24).
 - 소티 아카이브를 백업 번들에 넣을지. 지금은 빠져 있어서 다른 PC로 복원하면 경로만 남은 행이 생긴다.
-- MediaMTX를 `simi-gcs`의 자식으로 둘지 서비스로 둘지.
+- ~~MediaMTX를 `simi-gcs`의 자식으로 둘지 서비스로 둘지.~~ 자식 프로세스다. 인증 훅이 GCS를 부르므로 GCS 없이 따로 돌 이유가 없다.
 - ~~드론 wire 계약 문자열과 드론 저장소의 Simi 이름 전환 시점.~~ `simi-drone`을 만들 때 GCS와 함께 바꾼다. 두 판을 함께 받는 기간은 없다.
 - 월드의 기본 원천은 현장 촬영이다. 공개 데이터(국토지리정보원 공개 DEM, GLO-30, VWorld 건물)는 촬영 범위 밖 바탕이다(STU-53).
 - ~~시뮬 카메라 영상 relay 위치.~~ GCS가 시뮬 PC의 슬롯 영상 포트에서 당긴다. 실기체 동반 relay와 같은 방향이다(STU-33).
