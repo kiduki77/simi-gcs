@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 DUMP_DIR = Path(__file__).resolve().parents[1] / "dump"
 DUMPS = {"geo.py": ("tm_pairs.json", "fence_clamp.json")}
 
@@ -12,6 +14,7 @@ def _dump(script: str, out: Path) -> None:
     subprocess.run([sys.executable, str(DUMP_DIR / script), "--out", str(out)], check=True)
 
 
+@pytest.mark.needs_old_repo
 def test_dump_is_deterministic(tmp_path: Path) -> None:
     for script, files in DUMPS.items():
         first, second = tmp_path / script / "1", tmp_path / script / "2"
