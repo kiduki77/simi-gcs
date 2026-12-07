@@ -1,0 +1,19 @@
+[package]
+name = "ops-link"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ops-api = { path = "../ops-api" }
+simi-mavlink = { path = "../simi-mavlink" }
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-serial = { version = "5.5.0", default-features = false }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt", "test-util", "time"] }
+
+[lints]
+workspace = true
