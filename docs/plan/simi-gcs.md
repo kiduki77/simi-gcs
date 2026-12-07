@@ -79,7 +79,7 @@ simi-gcs/
 | `fleet-deploy` | rollout·job·ticket 엔진, 드론 SW 라이브러리, AI 상태 | `ops-api`, `simi-wire`, `simi-store`, `simi-http` | G5-24 |
 | `assistant` | 턴, 근거 대조, 도구 등록부, 승인 카드, 음성 | `cli-sandbox`, `simi-store`, `simi-http` | G7-01 |
 
-- Studio가 태그로 가져오는 crate: `simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`, `accounts`, `catalog-api`, `catalog`, `design-api`, `world-api`, `sim-api`, `record-api`. 화면 패키지 `@simi/ui`, `map`, `scene3d`, `i18n`, `auth`는 태그마다 `pnpm pack` 묶음으로 릴리스에 붙는다(G0-07).
+- Studio가 태그로 가져오는 crate: `simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`, `accounts`, `catalog-api`, `catalog`, `design-api`, `world-api`, `sim-api`, `record-api`. 화면 패키지 `@simi/ui`, `map`, `scene3d`, `i18n`, `auth`는 묶음을 따로 내지 않는다. Studio가 이 저장소를 git submodule로 붙여 태그 커밋의 `web/packages/` 원천을 그대로 빌드한다(G0-07).
 
 ## 핵심 데이터 모양
 
