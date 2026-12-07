@@ -79,7 +79,7 @@ simi-gcs/
 | `fleet-deploy` | rollout·job·ticket 엔진, 드론 SW 라이브러리, AI 상태 | `ops-api`, `simi-wire`, `simi-store`, `simi-http` | G5-24 |
 | `assistant` | 턴, 근거 대조, 도구 등록부, 승인 카드, 음성 | `cli-sandbox`, `simi-store`, `simi-http` | G7-01 |
 
-- Studio가 태그로 가져오는 crate: `simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`, `accounts`, `catalog-api`, `catalog`, `design-api`, `world-api`, `sim-api`, `record-api`. 화면 패키지 `@simi/ui`, `map`, `scene3d`, `i18n`, `auth`는 태그마다 `pnpm pack` 묶음으로 릴리스에 붙는다(G0-07).
+- Studio가 태그로 가져오는 crate: `simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`, `accounts`, `catalog-api`, `catalog`, `design-api`, `world-api`, `sim-api`, `record-api`. 화면 패키지 `@simi/ui`, `map`, `scene3d`, `i18n`, `auth`는 묶음을 따로 내지 않는다. Studio가 이 저장소를 git submodule로 붙여 태그 커밋의 `web/packages/` 원천을 그대로 빌드한다(G0-07).
 
 ## 핵심 데이터 모양
 
@@ -583,6 +583,7 @@ pub enum GcsStreamMessage {
 - **만든다.** `crates/simi-http/src/`
   - `route.rs`. `RouteSpec { method, path, auth: Auth /* Public | Session(Role) | ServiceToken(Scope) */, audit: Audit /* Audited(EventKind) | NotAudited(&'static str) */, assistant: AssistantClass /* Read | Proposal | Forbidden */ }`. 세 칸이 빠지면 컴파일되지 않는다.
   - `error.rs`. `DomainError` trait, 봉투 `{ code, status, params }`. 문장은 보내지 않는다.
+  - `parity/error_semantics/extract.py`에 `domain_error` 원천을 더한다. 옛 코드가 `api_error(503, result.error.code)`처럼 영역 `Error` 코드를 그대로 내보내는 31곳과, 표에 없는 literal `Error("code")` 81개가 그 대상이다. 그래야 영역 enum의 `situations()`가 옛 서버가 구별한 상황을 모두 덮는다.
   - `origin.rs`. 쓰기 요청의 Origin이 GCS 출처가 아니면 403 `origin_mismatch`.
   - `audit.rs`. `audit_events` 표(`at`, `actor`, `kind`, `target`, `params_json`, `result`). 두 단계 기록(`result_unknown` → `accepted`/`rejected`). 설정 쓰기는 감사 실패 시 503 `audit_unavailable`. 비행 명령은 감사 실패와 독립이다(REC-27 폐기 대신).
   - `openapi.rs`(utoipa 조각 합치기), `ws.rs`(인증된 WS 업그레이드, 4401·4403 닫기 코드, 송신 기한 2 s).
@@ -698,7 +699,7 @@ pub enum GcsStreamMessage {
 - **의존.** G2-14, G0-05
 - **만든다.**
   - `crates/simi-geo/src/`(`tm.rs` Krüger 4326↔5179, `polygon.rs` `ValidPolygon::try_from(geojson)`(자기 교차·면적 0 거부), `geos` crate 감싸기), `datum.rs`(옛 `backend/contracts/geo.py`의 계약. `HorizontalCrs`, `VerticalDatum { EllipsoidalWgs84, OrthometricKngeoid18 }`, `AltitudeReference`. 고도 값은 이 셋을 싣지 않으면 만들 수 없다).
-  - `ops-vehicle/src/fence/`(표 `fences(name, kind, polygon_geojson, applies_to_json, revision, updated_by, updated_at)`. `clamp(target, fences) -> ClampResult`. 여유 5 m, 1 m 미만 이동이나 금지 목표는 `geofence_blocked`, 펜스 없음은 `geofence_unknown`, 이미 밖에 있는 펜스는 무시. 침범 판정 히스테리시스 3 m, `basis`와 GPS fix를 싣는다).
+  - `ops-vehicle/src/fence/`(표 `fences(name, kind, polygon_geojson, applies_to_json, revision, updated_by, updated_at)`. `clamp(target, fences) -> ClampResult`. 여유 5 m, 1 m 미만 이동이나 금지 목표는 `geofence_blocked`, 펜스 등록부를 아직 읽지 못했으면 `geofence_unknown`이다. 등록된 펜스가 하나도 없으면 목표를 그대로 통과시킨다(옛 동작, fixture `no_fence`). 이미 밖에 있는 펜스는 무시. 침범 판정 히스테리시스 3 m, `basis`와 GPS fix를 싣는다).
   - `/api/ops/v1/fences`(`GET`, `PUT /{name}`, `DELETE /{name}`), `POST /api/ops/v1/vehicles/{sysid}/clamp-preview`. 변경은 스트림 `FenceChanged`.
 - **검증.** 계산, 안전·계약. `tm_matches_python`(1 mm), `clamp_matches_python`(fixture), `a06_*` 5개.
 - **끝.** goto 목표가 펜스 안 5 m로 당겨지고 응답에 `adjusted`가 실린다.
