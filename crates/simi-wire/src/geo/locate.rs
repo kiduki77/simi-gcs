@@ -480,10 +480,13 @@ pub fn locate(
     for (source, components) in random_sources(budget, ground.sigma_m()) {
         let (mut nn, mut ne, mut ee, mut dd) = (0.0, 0.0, 0.0, 0.0);
         for Component { unit, sigma } in components {
-            if sigma == 0.0 {
+            let h = probe_step(sigma);
+            // A zero or subnormal step divides to infinity and the difference to NaN. Such a sigma
+            // moves the point by nothing measurable, so it adds nothing.
+            if !h.is_normal() {
                 continue;
             }
-            let Some(j) = chain.point_derivative(&target, unit, probe_step(sigma))? else {
+            let Some(j) = chain.point_derivative(&target, unit, h)? else {
                 (nn, ee, dd) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
                 continue;
             };

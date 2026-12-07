@@ -641,3 +641,83 @@ fn geo_vectors_uncertainty() {
         }
     }
 }
+
+#[test]
+fn geodetic_height_is_bounded() {
+    assert!(Geodetic::new(37.5, 127.0, 1e6).is_ok());
+    assert!(Geodetic::new(37.5, 127.0, -1e6).is_ok());
+    for h in [1e6 + 1.0, -1e6 - 1.0, 1e154, -1e308] {
+        assert_eq!(
+            Geodetic::new(37.5, 127.0, h),
+            Err(GeoError::HeightOutOfRange(h))
+        );
+    }
+}
+
+fn looking_down(pitch_deg: f64) -> Platform {
+    let half = pitch_deg.to_radians() / 2.0;
+    Platform {
+        vehicle: VehicleState {
+            position: Geodetic::new(37.5, 127.0, 100.0).expect("valid"),
+            q_body_to_ned: UnitQuat::IDENTITY,
+        },
+        gimbal: GimbalState {
+            q: UnitQuat::new([half.cos(), 0.0, half.sin(), 0.0]).expect("unit"),
+            frame: GimbalFrame::Body,
+        },
+        mounting: Mounting::default(),
+    }
+}
+
+#[test]
+fn subnormal_sigma_adds_nothing() {
+    let camera = CameraModel::fov_only(70.0, 1920, 1080).expect("camera");
+    let ground = LevelGround::new(0.0, 2.0).expect("ground");
+    let pixel = ImagePoint {
+        nx: 0.3,
+        ny: 0.7,
+        width: 1920,
+        height: 1080,
+    };
+    let budget = |tiny: f64| ErrorBudget {
+        vehicle_attitude_sigma_rad: [0.01, 0.01, tiny],
+        gimbal_attitude_sigma_rad: [tiny; 3],
+        horizontal_sigma_m: 1.5,
+        vertical_sigma_m: tiny,
+        time_sigma_s: tiny,
+        velocity_ned_mps: [10.0, 0.0, 0.0],
+        angular_rate_ned_rps: [0.1; 3],
+        mount_sigma_rad: [tiny; 3],
+        lever_arm_sigma_m: [tiny; 3],
+        pixel_sigma_px: tiny,
+        ..ErrorBudget::default()
+    };
+    let platform = looking_down(-60.0);
+    let zero = locate(&platform, &camera, None, pixel, &ground, &budget(0.0)).expect("locates");
+    for tiny in [5e-324, 1e-310, f64::MIN_POSITIVE / 2.0] {
+        let located =
+            locate(&platform, &camera, None, pixel, &ground, &budget(tiny)).expect("locates");
+        assert_eq!(located, zero, "sigma {tiny:e}");
+        let (h_acc, v_acc) = located.geo_status_accuracy().expect("reportable");
+        assert!(h_acc.is_finite() && v_acc.is_finite(), "sigma {tiny:e}");
+    }
+}
+
+#[test]
+fn near_nadir_yaw_follows_a_millimetre() {
+    let vehicle = VehicleState {
+        position: Geodetic::new(37.5, 127.0, 100.0).expect("valid"),
+        q_body_to_ned: UnitQuat::IDENTITY,
+    };
+    let frame = LocalNed::new(vehicle.position);
+    for (north, east, yaw) in [(1e-3, 0.0, 0.0), (0.0, 1e-3, 90.0), (0.0, -1e-3, -90.0)] {
+        let target = frame
+            .to_geodetic([north, east, 100.0])
+            .expect("below the vehicle");
+        let solution =
+            point_at(&vehicle, target, GimbalFrame::Earth, &Mounting::default()).expect("solves");
+        assert!((solution.yaw_deg - yaw).abs() < 1e-3, "{solution:?}");
+        assert!((solution.pitch_deg + 90.0).abs() < 1e-3, "{solution:?}");
+        assert!(!solution.out_of_range, "{solution:?}");
+    }
+}

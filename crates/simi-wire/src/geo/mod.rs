@@ -30,7 +30,7 @@ pub use locate::{
 };
 pub use pointing::{PointingSolution, point_at};
 pub use pose::{CameraPose, GimbalState, Mounting, Platform, Ray, VehicleState, camera_pose};
-pub use wgs84::{Geodetic, LocalNed, RangeBearing, range_bearing};
+pub use wgs84::{Geodetic, LocalNed, MAX_ABS_HEIGHT_M, RangeBearing, range_bearing};
 
 pub type Vec3 = [f64; 3];
 /// Row-major. `R_a_to_b` maps a vector in frame a to frame b.
@@ -43,6 +43,7 @@ pub enum GeoError {
     NonFinite,
     LatitudeOutOfRange(f64),
     LongitudeOutOfRange(f64),
+    HeightOutOfRange(f64),
     NotUnitQuaternion {
         norm: f64,
     },
@@ -64,6 +65,9 @@ impl fmt::Display for GeoError {
             Self::NonFinite => f.write_str("coordinates must be finite"),
             Self::LatitudeOutOfRange(lat) => write!(f, "latitude {lat} outside [-90, 90]"),
             Self::LongitudeOutOfRange(lon) => write!(f, "longitude {lon} outside [-180, 180]"),
+            Self::HeightOutOfRange(h) => {
+                write!(f, "height {h} m outside +-{MAX_ABS_HEIGHT_M} m")
+            }
             Self::NotUnitQuaternion { norm } => write!(f, "not a unit quaternion (norm {norm:.6})"),
             Self::ZeroVector => f.write_str("cannot normalise a zero or non-finite vector"),
             Self::UnknownFrame(value) => {

@@ -8,8 +8,8 @@ use super::pose::{Mounting, VehicleState, camera_origin};
 use super::wgs84::{Geodetic, LocalNed};
 use super::{GeoError, Vec3};
 
-pub(super) const YAW_LIMIT_DEG: f64 = 180.0;
-pub(super) const PITCH_LIMIT_DEG: f64 = 90.0;
+const YAW_LIMIT_DEG: f64 = 180.0;
+const PITCH_LIMIT_DEG: f64 = 90.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointingSolution {
@@ -21,6 +21,11 @@ pub struct PointingSolution {
 
 /// Gimbal angles that put `target` on the optical axis, roll fixed at 0. earth yaw is from true north,
 /// mixed yaw from the vehicle heading, body angles relative to the vehicle.
+///
+/// Near nadir and zenith the yaw follows the target's horizontal offset however small, so a gimbal
+/// following a target that passes under the vehicle swings through a half turn, and rounding residue
+/// can pick the yaw for a target straight below. Only an exactly vertical line of sight reads yaw 0.
+/// The drone does the same, and the GCS keeps it so its preview matches what the drone commands.
 pub fn point_at(
     vehicle: &VehicleState,
     target: Geodetic,
@@ -59,7 +64,7 @@ pub fn point_at(
 
 /// With roll 0 a sideways-tilted boresight cannot reach a cone around zenith and nadir; there it
 /// returns the nearest pitch and `reachable = false`.
-pub(super) fn solve_boresight(axis: Vec3, v: Vec3) -> (f64, f64, bool) {
+fn solve_boresight(axis: Vec3, v: Vec3) -> (f64, f64, bool) {
     let [ax, _, az] = axis;
     let horizontal = v[0].hypot(v[1]);
     let pitch0 = (-v[2]).atan2(horizontal);

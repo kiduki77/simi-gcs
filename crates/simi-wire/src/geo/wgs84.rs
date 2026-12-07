@@ -3,9 +3,12 @@
 use super::linalg::{add, mat_vec, norm, scale, sub, transpose};
 use super::{GeoError, Mat3, Vec3};
 
-pub(super) const WGS84_A: f64 = 6_378_137.0;
-pub(super) const WGS84_F: f64 = 1.0 / 298.257_223_563;
-pub(super) const WGS84_E2: f64 = WGS84_F * (2.0 - WGS84_F);
+const WGS84_A: f64 = 6_378_137.0;
+const WGS84_F: f64 = 1.0 / 298.257_223_563;
+const WGS84_E2: f64 = WGS84_F * (2.0 - WGS84_F);
+/// The drone accepts any finite height. Past this the ECEF sums lose every metre of precision (and
+/// overflow near 1e154), and no aircraft flies there, so the GCS refuses it.
+pub const MAX_ABS_HEIGHT_M: f64 = 1e6;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Geodetic {
@@ -24,6 +27,9 @@ impl Geodetic {
         }
         if !(-180.0..=180.0).contains(&lon_deg) {
             return Err(GeoError::LongitudeOutOfRange(lon_deg));
+        }
+        if !(-MAX_ABS_HEIGHT_M..=MAX_ABS_HEIGHT_M).contains(&h_m) {
+            return Err(GeoError::HeightOutOfRange(h_m));
         }
         Ok(Self {
             lat_deg,
