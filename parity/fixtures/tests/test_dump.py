@@ -11,6 +11,7 @@ DUMPS = {
     "geo.py": ("tm_pairs.json", "fence_clamp.json"),
     "float_repr.py": ("float_repr.json",),
     "jcs.py": ("jcs.json",),
+    "mavlink.py": ("modes.json", "commands.json", "params.json"),
 }
 
 
