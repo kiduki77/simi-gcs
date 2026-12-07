@@ -8,6 +8,9 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | --- | --- | --- | --- |
 | `geo/tm_pairs.json` | `backend.spatial.query.to_metric`, `from_metric` | 4326↔5179 점 2000쌍 | G2-16 |
 | `geo/fence_clamp.json` | `backend.spatial.geofence.GeofenceMonitor.clamp_destination` | goto 펜스 클램프 300건 | G2-16 |
+| `mavlink/modes.json` | `backend.telemetry.mavlink_telemetry_decoder.decode`, `backend.contracts.mavlink_flight_modes.mode_category`, `backend.commands.dispatch._encode` | HEARTBEAT 모드 해석 1398건, set_mode 108건 | G2-05 |
+| `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
+| `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
 
 ## 돌리기
 
@@ -78,6 +81,30 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 | `vehicle_filter` | 15 | 적용 기체 목록에 있는 기체와 없는 기체 |
 | `fences_unknown` | 10 | 펜스를 불러오지 못한 상태 |
 | `multi_shape` | 25 | 허용 구역 안 금지 구역, ㄱ자 오목 펜스, 육각형을 가로지르는 금지 구역 |
+
+## mavlink 묶음
+
+- 세 파일 모두 이산값이라 허용오차가 없다. 실수는 float32로 반올림한 뒤 비트가 같아야 한다. JSON에 NaN이 없으므로 `null` 실수는 wire의 NaN이다.
+- 덤프는 pymavlink 2.4.50 판에 기댄다. ArduPilot 모드 이름은 그 판의 `mode_string_v10` 표에서 나온다.
+
+### `modes.json`
+
+- `kind: "heartbeat"`는 HEARTBEAT 하나를 옛 디코더에 넣은 결과다. 칸은 `autopilot`, `type`, `base_mode`, `custom_mode`, `mode`, `category`다.
+- ArduPilot은 pymavlink가 모드 표를 주는 MAV_TYPE 12개(멀티콥터 8, 고정익 1, VTOL 3)에 `custom_mode` 0~32를 넣는다. PX4는 MAV_TYPE 3개에 main·sub 0~9 조합과 하위 16비트를 채운 값 하나를 넣는다. `base_mode`는 사용자 정의 모드 표시가 있는 것과 없는 것 둘이다.
+- 옛 `mode`가 `UNKNOWN`이거나 `Mode(`로 시작하면 표에 없는 모드다. Rust는 `Mode::Unknown`을 낸다.
+- `kind: "set_mode"`는 쿼드콥터 상태에서 옛 `set_mode` 명령 인코딩이다. 요청 이름은 세 모드 표의 이름, 별칭, 틀린 이름 셋(`WARP`, 소문자 `guided`, 빈 문자열)이다. 실패는 `{"error": "unknown_mode"}`다.
+
+### `commands.json`
+
+- `kind: "command"`는 동사 하나를 옛 `_encode`에 넣은 결과다. 기체 상태는 쿼드콥터 하나이고 펌웨어(ArduPilot, PX4)와 home 해발 고도(있음, 없음)만 바꾼다. 위치는 `here`, 기수는 `heading_deg`다.
+- `result`는 `long`(명령 번호와 param 7개), `int`(명령 번호, frame, param 4개, `x`, `y`, `z`), `error`(옛 오류 코드) 중 하나다. 오류는 펌웨어 때문에 생기는 `home_unknown`, `unsupported_firmware`만 싣는다. 입력 범위 검사는 ops 명령 타입이 맡는다.
+- `kind: "point_gimbal_at"`는 `_encode_point_gimbal_at`에 고도·오차를 주고 뺀 세 건이다.
+
+### `params.json`
+
+- `kind: "encode"`는 값 하나를 관례(`cast`, `bytewise`)와 타입별로 옛 인코더에 넣은 결과다. `wire_bits`는 float32 비트이고 거절이면 `null`이다. `decoded`는 그 wire를 다시 해석한 값이다.
+- 옛 인코더는 float64를 돌려주고 보낼 때 float32로 반올림된다. 덤프는 float32로 반올림한 wire를 해석한다. 그래서 `cast`의 큰 정수는 왕복하지 않는다.
+- `kind: "decode"`는 wire 비트 하나의 해석이다. `cast`의 `.5` 사례가 반올림 규칙(짝수 쪽)을 고정한다.
 
 ## 새 묶음 더하기
 
