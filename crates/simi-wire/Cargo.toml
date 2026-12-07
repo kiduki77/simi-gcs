@@ -6,14 +6,19 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
+crc32fast = "1"
+ed25519-dalek = "3"
+lzma-rs = "0.3"
 # Shortest digits with ties to even, as Python's repr. std's `{:e}` rounds exact ties up instead.
 ryu = "1"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 # float_roundtrip parses every float literal to the nearest f64, as Python's float() does. Without it a
 # re-canonicalized float can be one ulp off and print different digits.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-# 0.10 is the line ed25519-dalek and the other RustCrypto crates G1-02 and G1-04 bring in still use.
-sha2 = "0.10"
+# The line ed25519-dalek 3 uses, so the workspace builds one sha2.
+sha2 = "0.11"
+tar = "0.4"
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
