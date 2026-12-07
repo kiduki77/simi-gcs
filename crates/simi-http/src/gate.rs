@@ -1,11 +1,15 @@
-//! The middleware every registered route runs in: Origin, then auth, then
-//! audit, then the handler. Any error response leaves as an envelope.
+//! The middleware every registered route runs in: method, then Origin, then
+//! auth, then audit, then the handler. Any error response leaves as an
+//! envelope, and a handler that panics answers 500 `internal_error`.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, RawPathParams, Request, State};
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use futures_util::FutureExt;
 
 use crate::ApiContext;
 use crate::audit::{self, AuditResult, AuditRow};
@@ -16,6 +20,8 @@ use crate::route::{Audit, EventKind, OnAuditFailure, RouteSpec};
 use crate::ws::{self, SessionWatch};
 
 pub(crate) struct Gate {
+    /// The method the route's `#[utoipa::path]` declares.
+    pub(crate) method: Method,
     pub(crate) spec: RouteSpec,
     pub(crate) ctx: ApiContext,
 }
@@ -25,7 +31,13 @@ pub(crate) async fn gate(State(gate): State<Arc<Gate>>, request: Request, next: 
 }
 
 async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
-    if !origin_allowed(request.method(), request.headers()) {
+    // axum sends a method no route on this path declares to the fallback of
+    // whichever route it merged last, so the gate it meets may be another
+    // route's. It must not authenticate or audit under that route's spec.
+    if !declared(&gate.method, request.method()) {
+        return status(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    if !origin_allowed(&request) {
         return refuse(request, HttpError::OriginMismatch.into()).await;
     }
     let actor = match authorize(gate.spec.auth, &gate.ctx.authenticator, request.headers()).await {
@@ -39,9 +51,30 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
             .insert(SessionWatch(Arc::clone(&gate.ctx.authenticator)));
     }
     match gate.spec.audit {
-        Audit::NotAudited(_) => next.run(request).await,
+        Audit::NotAudited(_) => run(next, request).await.unwrap_or_else(panicked),
         Audit::Audited(kind) => audited(gate, kind, actor.as_ref(), request, next).await,
     }
+}
+
+fn declared(route: &Method, request: &Method) -> bool {
+    request == route || (*route == Method::GET && *request == Method::HEAD)
+}
+
+fn status(status: StatusCode) -> Response {
+    ApiError::from(HttpError::Status(status)).into_response()
+}
+
+/// The handler's response, or `None` when it panicked.
+async fn run(next: Next, request: Request) -> Option<Response> {
+    AssertUnwindSafe(next.run(request))
+        .catch_unwind()
+        .await
+        .ok()
+}
+
+fn panicked() -> Response {
+    tracing::error!("handler panicked");
+    status(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn refuse(request: Request, error: ApiError) -> Response {
@@ -52,6 +85,8 @@ async fn refuse(request: Request, error: ApiError) -> Response {
     }
 }
 
+/// A handler that panicked leaves its row at `result_unknown`, since it may
+/// have changed something before it did.
 async fn audited(
     gate: &Gate,
     kind: EventKind,
@@ -68,33 +103,39 @@ async fn audited(
     };
     let request = Request::from_parts(parts, body);
     let store = &gate.ctx.store;
-    let opened = audit::open(store, row);
     match kind.on_audit_failure() {
         OnAuditFailure::Refuse => {
-            let id = match opened.await {
+            let id = match audit::open(store, row, kind.durability()).await {
                 Ok(id) => id,
                 Err(error) => {
                     tracing::error!(kind = kind.name(), %error, "audit row not written, write refused");
                     return ApiError::from(HttpError::AuditUnavailable).into_response();
                 }
             };
-            let response = next.run(request).await;
+            let Some(response) = run(next, request).await else {
+                return panicked();
+            };
             audit::close(store, id, AuditResult::of(response.status()));
             response
         }
         OnAuditFailure::Proceed => {
-            let response = next.run(request).await;
-            let result = AuditResult::of(response.status());
+            let opened = audit::open(store, row, kind.durability());
+            let response = run(next, request).await;
+            let result = response.as_ref().map(|r| AuditResult::of(r.status()));
             let store = store.clone();
             tokio::spawn(async move {
                 match opened.await {
-                    Ok(id) => audit::close(&store, id, result),
+                    Ok(id) => {
+                        if let Some(result) = result {
+                            audit::close(&store, id, result);
+                        }
+                    }
                     Err(error) => {
                         tracing::error!(kind = kind.name(), %error, "audit row not written, command ran");
                     }
                 }
             });
-            response
+            response.unwrap_or_else(panicked)
         }
     }
 }

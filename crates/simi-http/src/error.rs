@@ -96,8 +96,10 @@ pub enum HttpError {
     Unauthorized,
     /// The credentials do not grant the route's role or scope.
     Forbidden,
-    /// A refusal that carries only a status, such as an extractor rejecting
-    /// a body or a handler panicking. The code comes from the status.
+    /// A refusal that carries only a status. This crate makes these for an
+    /// extractor's plain-text rejection, an unknown path (404), a method the
+    /// route does not declare (405), and a handler that panicked (500). The
+    /// code comes from the status.
     Status(StatusCode),
 }
 

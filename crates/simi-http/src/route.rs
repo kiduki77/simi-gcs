@@ -1,5 +1,6 @@
 use axum::http::Method;
-use axum::routing::MethodRouter;
+use axum::routing::{MethodFilter, MethodRouter};
+use simi_store::Durability;
 use utoipa::openapi::path::{Operation, PathItem};
 use utoipa::openapi::schema::Schema;
 use utoipa::openapi::{HttpMethod, RefOr};
@@ -76,6 +77,15 @@ impl EventKind {
         self.on_audit_failure
     }
 
+    /// A setting's first phase must survive a power cut, since the change
+    /// runs only once it is written. A flight command never waits for it.
+    pub(crate) const fn durability(&self) -> Durability {
+        match self.on_audit_failure {
+            OnAuditFailure::Refuse => Durability::Critical,
+            OnAuditFailure::Proceed => Durability::Normal,
+        }
+    }
+
     const fn new(name: &'static str, on_audit_failure: OnAuditFailure) -> EventKind {
         let bytes = name.as_bytes();
         assert!(!bytes.is_empty(), "event kind must not be empty");
@@ -118,6 +128,56 @@ pub struct RouteInfo {
     pub assistant: AssistantClass,
 }
 
+/// One handler and the method, path, and OpenAPI operation its
+/// `#[utoipa::path]` declares. Made only by [`handler!`](crate::handler),
+/// which routes the declared method and nothing else to the function.
+pub struct Handler<S> {
+    method: Method,
+    openapi_method: HttpMethod,
+    path: String,
+    operation: Operation,
+    schemas: Vec<(String, RefOr<Schema>)>,
+    router: MethodRouter<S>,
+}
+
+impl<S: Clone + Send + Sync + 'static> Handler<S> {
+    /// Used by [`handler!`](crate::handler). The router `utoipa_axum`
+    /// built is dropped, so the only method routed is the one documented.
+    ///
+    /// # Panics
+    ///
+    /// When `doc` has more or fewer than one method and path, or the path
+    /// does not start with `/`. These are mistakes in code, so any test that
+    /// builds the routes finds them.
+    #[doc(hidden)]
+    pub fn __new<H, T>(doc: UtoipaMethodRouter<S>, handler: H) -> Handler<S>
+    where
+        H: axum::handler::Handler<T, S>,
+        T: 'static,
+    {
+        let (schemas, paths, _) = doc;
+        let mut items = paths.paths.into_iter();
+        let (Some((path, item)), None) = (items.next(), items.next()) else {
+            panic!("handler! takes exactly one function carrying #[utoipa::path]");
+        };
+        let (method, openapi_method, operation) = only_operation(&path, item);
+        assert!(
+            path.starts_with('/'),
+            "route path {path:?} must start with '/'"
+        );
+        let filter = MethodFilter::try_from(method.clone())
+            .unwrap_or_else(|_| panic!("{method} {path}: axum cannot route this method"));
+        Handler {
+            method,
+            openapi_method,
+            path,
+            operation,
+            schemas,
+            router: axum::routing::on(filter, handler),
+        }
+    }
+}
+
 pub(crate) struct Entry<S> {
     pub(crate) method: Method,
     pub(crate) openapi_method: HttpMethod,
@@ -147,28 +207,23 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
         Self::default()
     }
 
-    /// Adds one handler. `handler` is [`routes!`](crate::routes) over a
-    /// single function carrying `#[utoipa::path]`; its method and path come
-    /// from that attribute, the only place they are written. The path is
-    /// relative to the prefix [`Api::nest`](crate::Api::nest) gives.
+    /// Adds one handler, made by [`handler!`](crate::handler) over a
+    /// function carrying `#[utoipa::path]`. Its method and path come from
+    /// that attribute, the only place they are written. The path is relative
+    /// to the prefix [`Api::nest`](crate::Api::nest) gives.
     ///
     /// # Panics
     ///
-    /// When `handler` has more or fewer than one method and path, the path
-    /// does not start with `/`, or a write is marked [`AssistantClass::Read`].
-    /// These are mistakes in code, so any test that builds the routes finds
-    /// them.
-    pub fn route(mut self, handler: UtoipaMethodRouter<S>, spec: RouteSpec) -> Self {
-        let (schemas, paths, router) = handler;
-        let mut items = paths.paths.into_iter();
-        let (Some((path, item)), None) = (items.next(), items.next()) else {
-            panic!("Routes::route takes routes!(handler) over exactly one handler");
-        };
-        let (method, openapi_method, operation) = only_operation(&path, item);
-        assert!(
-            path.starts_with('/'),
-            "route path {path:?} must start with '/'"
-        );
+    /// When a write is marked [`AssistantClass::Read`].
+    pub fn route(mut self, handler: Handler<S>, spec: RouteSpec) -> Self {
+        let Handler {
+            method,
+            openapi_method,
+            path,
+            operation,
+            schemas,
+            router,
+        } = handler;
         assert!(
             spec.assistant != AssistantClass::Read
                 || method == Method::GET

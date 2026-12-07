@@ -2,7 +2,9 @@
 //! other, with `Auth::Session` or `Auth::ServiceToken`. A refused handshake
 //! completes and then closes with 4401 (no or ended session) or 4403
 //! (foreign origin, role, scope), because a browser's WebSocket API shows
-//! the close code but not an HTTP status.
+//! the close code but not an HTTP status. Any other refusal, such as the
+//! session store being down, closes with 1011 so the screen does not send
+//! the user to the login page for it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,15 +23,16 @@ use crate::error::{ApiError, HttpError};
 pub const SEND_DEADLINE: Duration = Duration::from_secs(2);
 pub const CLOSE_UNAUTHORIZED: u16 = 4401;
 pub const CLOSE_FORBIDDEN: u16 = 4403;
+pub const CLOSE_SERVER_ERROR: u16 = 1011;
 
 #[derive(Clone)]
 pub(crate) struct SessionWatch(pub(crate) Arc<dyn Authenticator>);
 
 pub(crate) async fn refuse(request: Request, error: ApiError) -> Response {
-    let code = if error.status() == StatusCode::FORBIDDEN {
-        CLOSE_FORBIDDEN
-    } else {
-        CLOSE_UNAUTHORIZED
+    let code = match error.status() {
+        StatusCode::UNAUTHORIZED => CLOSE_UNAUTHORIZED,
+        StatusCode::FORBIDDEN => CLOSE_FORBIDDEN,
+        _ => CLOSE_SERVER_ERROR,
     };
     let (mut parts, _) = request.into_parts();
     match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {

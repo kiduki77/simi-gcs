@@ -92,10 +92,37 @@ async fn attach() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+#[utoipa::path(get, path = "/things/{id}", params(("id" = u32, Path)))]
+async fn get_thing(State(probe): State<Probe>) -> &'static str {
+    probe.runs.fetch_add(1, Ordering::SeqCst);
+    "{}"
+}
+
+#[utoipa::path(post, path = "/explode")]
+async fn explode() -> StatusCode {
+    panic!("handler bug");
+}
+
 fn routes(probe: Probe) -> Routes {
     Routes::new()
         .route(
-            simi_http::routes!(list_things),
+            simi_http::handler!(get_thing),
+            RouteSpec {
+                auth: Auth::Public,
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .route(
+            simi_http::handler!(explode),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::Audited(EventKind::setting("test.explode")),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(list_things),
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::NotAudited("read only"),
@@ -103,7 +130,7 @@ fn routes(probe: Probe) -> Routes {
             },
         )
         .route(
-            simi_http::routes!(set_thing),
+            simi_http::handler!(set_thing),
             RouteSpec {
                 auth: Auth::Session(Role::Admin),
                 audit: Audit::Audited(EventKind::setting("test.thing.set")),
@@ -111,7 +138,7 @@ fn routes(probe: Probe) -> Routes {
             },
         )
         .route(
-            simi_http::routes!(command),
+            simi_http::handler!(command),
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::Audited(EventKind::flight_command("test.vehicle.command")),
@@ -119,7 +146,7 @@ fn routes(probe: Probe) -> Routes {
             },
         )
         .route(
-            simi_http::routes!(attach),
+            simi_http::handler!(attach),
             RouteSpec {
                 auth: Auth::ServiceToken(Scope::SimAttach),
                 audit: Audit::NotAudited("test"),
@@ -401,4 +428,138 @@ async fn flight_command_is_audited_with_its_actor() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undeclared_method_is_405_before_auth_and_audit() {
+    let (api, runs) = api().await;
+    // /things/{id} declares a public GET and an audited admin PUT. axum runs
+    // any other method through one of those routes' gates.
+    let cases = [
+        ("DELETE", "/api/test/v1/things/7", None),
+        ("DELETE", "/api/test/v1/things/7", Some("admin")),
+        ("PATCH", "/api/test/v1/things/7", None),
+        ("PATCH", "/api/test/v1/things/7", Some("admin")),
+        ("DELETE", "/api/test/v1/things", None),
+        ("POST", "/api/test/v1/things", Some("operator")),
+    ];
+    for (method, path, actor) in cases {
+        let mut builder = request(method, path);
+        if let Some(actor) = actor {
+            builder = builder.header("x-test-actor", actor);
+        }
+        let (status, body) = send(&api.router, builder.body(Body::empty()).unwrap()).await;
+        assert_eq!(
+            (status, envelope(&body).code.as_str()),
+            (StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
+            "{method} {path} as {actor:?}"
+        );
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "no handler ran");
+    assert!(
+        audit_rows(&api.store).await.is_empty(),
+        "an undeclared method leaves no audit row"
+    );
+
+    let head = request("HEAD", "/api/test/v1/things").header("x-test-actor", "operator");
+    assert_eq!(
+        send(&api.router, head.body(Body::empty()).unwrap()).await.0,
+        StatusCode::OK,
+        "HEAD is served by the GET route"
+    );
+
+    api.store.clone().close().await.unwrap();
+    let patch = request("PATCH", "/api/test/v1/things/7").header("x-test-actor", "admin");
+    assert_eq!(
+        send(&api.router, patch.body(Body::empty()).unwrap())
+            .await
+            .0,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "not 503 when the audit store is down"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_path_is_a_404_envelope() {
+    let (api, _) = api().await;
+    for path in [
+        "/nope",
+        "/api/test/v1/nope",
+        "/api/test/v1/things/",
+        "/api/test/v1//things",
+        "/api//test/v1/things",
+        "/api/test/v1/./things",
+    ] {
+        let unknown = request("GET", path).header("x-test-actor", "operator");
+        let (status, body) = send(&api.router, unknown.body(Body::empty()).unwrap()).await;
+        assert_eq!(
+            (status, envelope(&body)),
+            (
+                StatusCode::NOT_FOUND,
+                simi_http::ErrorEnvelope {
+                    code: "not_found".to_owned(),
+                    status: 404,
+                    params: Params::new()
+                }
+            ),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panicking_handler_answers_500_and_leaves_its_audit_row_unknown() {
+    let (api, _) = api().await;
+    let boom = request("POST", "/api/test/v1/explode").header("x-test-actor", "admin");
+    let (status, body) = send(&api.router, boom.body(Body::empty()).unwrap()).await;
+    assert_eq!(
+        (status, envelope(&body).code.as_str()),
+        (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+    );
+    let rows = audit_rows(&api.store).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].4, "result_unknown",
+        "it may have changed something before it panicked"
+    );
+
+    let after = request("GET", "/api/test/v1/things").header("x-test-actor", "operator");
+    assert_eq!(
+        send(&api.router, after.body(Body::empty()).unwrap())
+            .await
+            .0,
+        StatusCode::OK,
+        "the server keeps serving"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn origin_falls_back_to_the_uri_authority_without_host() {
+    let (api, runs) = api().await;
+    for (origin, expect) in [
+        ("http://gcs.local:8000", StatusCode::OK),
+        ("http://evil.example", StatusCode::FORBIDDEN),
+    ] {
+        let h2 = axum::http::Request::builder()
+            .method("POST")
+            .uri("http://gcs.local:8000/api/test/v1/vehicles/3/command")
+            .header("x-test-actor", "operator")
+            .header("origin", origin)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(send(&api.router, h2).await.0, expect, "origin {origin}");
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let forwarded = request("POST", "/api/test/v1/vehicles/3/command")
+        .header("x-test-actor", "operator")
+        .header("origin", "http://evil.example")
+        .header("x-forwarded-host", "evil.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        send(&api.router, forwarded).await.0,
+        StatusCode::FORBIDDEN,
+        "X-Forwarded-Host is ignored"
+    );
 }

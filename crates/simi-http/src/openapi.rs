@@ -2,10 +2,16 @@
 //! out. Every route is wrapped in the gate here, so a domain cannot ship a
 //! route that skips Origin, auth, or audit.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::middleware::from_fn_with_state;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::middleware::{from_fn_with_state, map_response};
+use axum::response::IntoResponse;
+use axum::routing::{MethodRouter, get_service};
+use tower_service::Service;
 use utoipa::openapi::path::Operation;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme};
 use utoipa::openapi::{Components, Content, OpenApi, Ref, RefOr, Response, SecurityRequirement};
@@ -13,16 +19,21 @@ use utoipa::{PartialSchema, ToSchema};
 
 use crate::ApiContext;
 use crate::auth::SESSION_COOKIE;
-use crate::error::ErrorEnvelope;
+use crate::error::{ApiError, ErrorEnvelope, HttpError, envelope_stray_error};
 use crate::gate::{Gate, gate};
 use crate::route::{Auth, Entry, RouteInfo, Routes};
 
 const SESSION_SCHEME: &str = "session";
 const SERVICE_TOKEN_SCHEME: &str = "service_token";
 
+/// Everything the binary serves. API routes come in through [`Api::nest`]
+/// and an app's built files through [`Api::static_files`]. Nothing else
+/// should be added to the router [`Api::into_parts`] returns, since a route
+/// added there skips the gate.
 pub struct Api {
     ctx: ApiContext,
     entries: Vec<Entry<()>>,
+    files: Vec<(&'static str, MethodRouter)>,
 }
 
 impl Api {
@@ -30,6 +41,7 @@ impl Api {
         Api {
             ctx,
             entries: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -40,10 +52,7 @@ impl Api {
     /// When `prefix` does not start with `/` or ends with `/`, or a method
     /// and path are already mounted.
     pub fn nest(mut self, prefix: &'static str, routes: Routes) -> Api {
-        assert!(
-            prefix.starts_with('/') && !prefix.ends_with('/'),
-            "prefix {prefix:?} must start with '/' and not end with '/'"
-        );
+        assert_prefix(prefix);
         for mut entry in routes.entries {
             entry.path = format!("{prefix}{}", entry.path);
             assert!(
@@ -57,6 +66,24 @@ impl Api {
             );
             self.entries.push(entry);
         }
+        self
+    }
+
+    /// Serves an app's built files under `prefix`, such as `/gcs`. Only GET
+    /// and HEAD reach `files`, with no auth or audit. An error status it
+    /// answers leaves as an envelope.
+    ///
+    /// # Panics
+    ///
+    /// When `prefix` does not start with `/` or ends with `/`.
+    pub fn static_files<T>(mut self, prefix: &'static str, files: T) -> Api
+    where
+        T: Service<Request, Error = Infallible> + Clone + Send + Sync + 'static,
+        T::Response: IntoResponse + 'static,
+        T::Future: Send + 'static,
+    {
+        assert_prefix(prefix);
+        self.files.push((prefix, get_service(files)));
         self
     }
 
@@ -81,6 +108,7 @@ impl Api {
         for entry in self.entries {
             let gated = entry.router.layer(from_fn_with_state(
                 Arc::new(Gate {
+                    method: entry.method,
                     spec: entry.spec,
                     ctx: self.ctx.clone(),
                 }),
@@ -94,6 +122,10 @@ impl Api {
             );
             components.schemas.extend(entry.schemas);
         }
+        for (prefix, files) in self.files {
+            router = router.nest_service(prefix, files.layer(map_response(envelope_stray)));
+        }
+        let router = router.fallback(not_found);
         components
             .schemas
             .insert(ErrorEnvelope::name().into_owned(), ErrorEnvelope::schema());
@@ -108,6 +140,21 @@ impl Api {
         openapi.components = Some(components);
         (router, openapi)
     }
+}
+
+fn assert_prefix(prefix: &str) {
+    assert!(
+        prefix.starts_with('/') && !prefix.ends_with('/'),
+        "prefix {prefix:?} must start with '/' and not end with '/'"
+    );
+}
+
+async fn not_found() -> ApiError {
+    HttpError::Status(StatusCode::NOT_FOUND).into()
+}
+
+async fn envelope_stray(response: axum::response::Response) -> axum::response::Response {
+    envelope_stray_error(response)
 }
 
 /// Adds the envelope as every operation's 4XX and 5XX response and the

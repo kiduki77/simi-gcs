@@ -12,7 +12,7 @@
 //!
 //! pub fn routes(ops: Ops) -> Routes {
 //!     Routes::new()
-//!         .route(simi_http::routes!(add_link), RouteSpec {
+//!         .route(simi_http::handler!(add_link), RouteSpec {
 //!             auth: Auth::Session(Role::Admin),
 //!             audit: Audit::Audited(EventKind::setting("ops.link.add")),
 //!             assistant: AssistantClass::Proposal,
@@ -39,11 +39,25 @@ pub use auth::{Actor, Authenticator, BoxFuture, Role, SESSION_COOKIE, Scope};
 pub use error::{ApiError, DomainError, ErrorEnvelope, HttpError, Params};
 pub use openapi::Api;
 pub use origin::origin_allowed;
-pub use route::{AssistantClass, Audit, Auth, EventKind, RouteInfo, RouteSpec, Routes};
-/// Collects one `#[utoipa::path]` handler for [`Routes::route`]. The calling
-/// crate needs `axum` and `utoipa` as dependencies.
-pub use utoipa_axum::routes;
-pub use ws::{CLOSE_FORBIDDEN, CLOSE_UNAUTHORIZED, SEND_DEADLINE, Socket, WsUpgrade};
+pub use route::{AssistantClass, Audit, Auth, EventKind, Handler, RouteInfo, RouteSpec, Routes};
+pub use ws::{
+    CLOSE_FORBIDDEN, CLOSE_SERVER_ERROR, CLOSE_UNAUTHORIZED, SEND_DEADLINE, Socket, WsUpgrade,
+};
+
+#[doc(hidden)]
+pub mod __private {
+    pub use utoipa_axum::routes;
+}
+
+/// Wraps one function carrying `#[utoipa::path]` into a [`Handler`] for
+/// [`Routes::route`]. Only the method the attribute declares reaches the
+/// function. The calling crate needs `axum` and `utoipa` as dependencies.
+#[macro_export]
+macro_rules! handler {
+    ($handler:path) => {
+        $crate::Handler::__new($crate::__private::routes!($handler), $handler)
+    };
+}
 
 /// What the gate needs at run time. Cheap to clone.
 #[derive(Clone)]

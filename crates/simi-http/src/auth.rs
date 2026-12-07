@@ -69,6 +69,21 @@ impl<S: Send + Sync> FromRequestParts<S> for Actor {
 
 /// Turns request credentials into an [`Actor`]. The accounts crate
 /// implements it over its session cookie and service tokens.
+///
+/// The Origin check lets a write without `Origin` through. That is safe
+/// only while an implementation keeps these true:
+///
+/// - A user session rides only in the [`SESSION_COOKIE`] cookie, set
+///   `SameSite=Strict`, so a foreign page cannot make the browser send it.
+/// - A service token rides only in an `Authorization: Bearer` header, which
+///   a browser never adds on its own.
+/// - No GET or HEAD route changes state, since reads are not Origin checked.
+///
+/// The check compares `Origin` with `Host` (or the URI authority) and
+/// ignores `X-Forwarded-Host`. A DNS rebinding page shares the host it
+/// names, so it passes. It still has no session cookie for that name, so it
+/// reaches only `Auth::Public` routes such as `/login` and `/first-admin`,
+/// and those must hold up on their own (login rate limit, install token).
 pub trait Authenticator: Send + Sync + 'static {
     /// The actor behind the request's credentials, or `Ok(None)` when it
     /// carries none. `Err` refuses the request with that error, such as 403
