@@ -1,0 +1,26 @@
+//! What the realtime core (`ops-link`, `ops-vehicle`) shows the rest of Simi GCS: vehicle
+//! snapshots, link control, and `ArmedGuard`, the one place that decides whether a maintenance or
+//! write operation may touch a vehicle (spec appendix B).
+
+pub mod guard;
+pub mod link;
+pub mod time;
+pub mod vehicle;
+
+pub use guard::{
+    AI_PROFILE_LIVE_PREFIXES, ArmedGuard, BlockReason, Blocker, CONFIG_LIVE_PREFIXES, ConfigPath,
+    GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite, SysidSet,
+};
+pub use link::{
+    Baud, Host, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole,
+    LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame, ParamError,
+    ParamName, ParamReading, Priority, RouteSummary, SendError, SerialDevice, SigningKey,
+    TargetComponent, VehicleResult, VersionedKey,
+};
+pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
+pub use vehicle::{
+    Airborne, Armed, ArmedBasis, FleetSnapshot, IdentityState, Sysid, VehicleOrigin,
+    VehicleSnapshot, VehicleStates,
+};
+
+pub use simi_mavlink::{Firmware, Mode, Profile, VehicleClass};
