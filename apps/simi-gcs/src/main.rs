@@ -81,6 +81,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_records::MIGRATIONS,
+            assembly::platform::settings::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());

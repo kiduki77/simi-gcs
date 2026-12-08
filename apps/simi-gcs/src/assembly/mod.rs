@@ -3,6 +3,7 @@
 
 mod links;
 pub mod ops;
+pub mod platform;
 mod stream;
 
 use std::collections::HashSet;
@@ -38,6 +39,7 @@ pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
 pub const FLEET_API: &str = "/api/fleet/v1";
 pub const OPS_API: &str = "/api/ops/v1";
+pub const PLATFORM_API: &str = "/api/platform/v1";
 pub const APP: &str = "/gcs";
 
 /// Every domain whose routes the server serves.
@@ -70,6 +72,7 @@ pub fn assemble(
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let settings = platform::settings::Settings::new(store.clone());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
@@ -83,6 +86,7 @@ pub fn assemble(
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(OPS_API, records)
+        .nest(PLATFORM_API, platform::settings::routes(settings))
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
