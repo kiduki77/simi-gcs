@@ -596,8 +596,8 @@ pub enum GcsStreamMessage {
 - **만든다.** `crates/accounts/src/`
   - 표 `users(id, username, password_hash, role, must_change, created_at)`, `sessions(id_hash, user_id, created_at, last_seen, revoked)`.
   - `/api/auth/v1`: `POST /login`, `POST /logout`, `GET /me`, `GET /first-admin`(필요 여부), `POST /first-admin`(설치 토큰 필수).
-  - 쿠키 하나(HttpOnly, SameSite=Strict, Secure는 TLS일 때). 로그인 제한은 옛 값을 그대로(계정·주소별 실패 횟수와 잠금 시간).
-  - 비밀번호 해시는 scrypt N=2^14. 옛 해시 형식을 그대로 검증한다.
+  - 쿠키 하나(HttpOnly, SameSite=Strict, Secure는 TLS일 때). 로그인 제한은 계정·주소 쌍에 건다(실패 5번 뒤 2 s부터 두 배씩 300 s까지). 주소별 제한은 실패 20번 뒤 900 s까지다. 한 계정의 실패가 50번을 넘으면 이미 실패한 주소는 실패마다 잠긴다. 실패가 없는 주소는 막지 않는다. 시도는 해시 전에 센다.
+  - 비밀번호 해시는 scrypt다. 새 해시는 N=2^17이고, 매개변수는 저장된 문자열에서 읽어 해시마다 올릴 수 있다. 옛 형식(N=2^14) fixture도 검증한다.
   - `AuthError`(`invalid_credentials`, `locked { retry_after_s }`, `first_admin_exists`, `install_token_invalid`, `session_expired`).
 - **검증.** 안전·계약. `scrypt_verifies_python_hash`(fixture), `login_lockout`, `first_admin_once`, `session_revoked_closes_ws`.
 - **끝.** curl로 첫 관리자를 만들고 로그인해 `/me`를 읽는다.
