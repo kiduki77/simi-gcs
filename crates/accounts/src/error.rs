@@ -26,6 +26,15 @@ pub enum AuthError {
     /// characters.
     InvalidUsername,
     UsernameTaken,
+    /// The `Authorization` header is not one `Bearer` service token, or the
+    /// token is unknown, revoked, or expired.
+    ServiceTokenInvalid,
+    ServiceTokenNotFound,
+    /// A live token already has this name.
+    ServiceTokenNameTaken,
+    /// The name is empty, longer than 64 characters, or has control
+    /// characters.
+    InvalidServiceTokenName,
     /// The accounts tables could not be read or written.
     StorageUnavailable,
 }
@@ -41,19 +50,27 @@ impl DomainError for AuthError {
             AuthError::WeakPassword => "weak_password",
             AuthError::InvalidUsername => "invalid_username",
             AuthError::UsernameTaken => "username_taken",
+            AuthError::ServiceTokenInvalid => "service_token_invalid",
+            AuthError::ServiceTokenNotFound => "service_token_not_found",
+            AuthError::ServiceTokenNameTaken => "service_token_name_taken",
+            AuthError::InvalidServiceTokenName => "invalid_service_token_name",
             AuthError::StorageUnavailable => "storage_unavailable",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            AuthError::InvalidCredentials | AuthError::SessionExpired => StatusCode::UNAUTHORIZED,
+            AuthError::InvalidCredentials
+            | AuthError::SessionExpired
+            | AuthError::ServiceTokenInvalid => StatusCode::UNAUTHORIZED,
+            AuthError::ServiceTokenNotFound => StatusCode::NOT_FOUND,
+            AuthError::ServiceTokenNameTaken => StatusCode::CONFLICT,
             AuthError::Locked { .. } => StatusCode::TOO_MANY_REQUESTS,
             AuthError::FirstAdminExists | AuthError::UsernameTaken => StatusCode::CONFLICT,
             AuthError::InstallTokenInvalid => StatusCode::FORBIDDEN,
-            AuthError::WeakPassword | AuthError::InvalidUsername => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
+            AuthError::WeakPassword
+            | AuthError::InvalidUsername
+            | AuthError::InvalidServiceTokenName => StatusCode::UNPROCESSABLE_ENTITY,
             AuthError::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
