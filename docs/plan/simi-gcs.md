@@ -544,7 +544,7 @@ pub enum GcsStreamMessage {
 #### G1-04 `simi-identity` 키, scrypt 페어링, 봉투 암호화
 - **기능.** 없음(부록 B)
 - **의존.** G1-02
-- **만든다.** `crates/simi-identity/src/key.rs`(`GcsIdentity` Ed25519. 파일은 `O_EXCL`로 처음 한 번만 만든다), `src/pairing.rs`(scrypt log2N 15, r 8, p 1, 32 바이트. 6자리 코드에서 키 유도), `src/envelope.rs`(X25519 → HKDF-SHA256 → AES-256-GCM, `seal`/`open`).
+- **만든다.** `crates/simi-identity/src/key.rs`(`GcsIdentity` Ed25519. 파일은 `O_EXCL`로 처음 한 번만 만든다), `src/pairing.rs`(scrypt log2N 15, r 8, p 1, 32 바이트. 10자 Crockford base32 페어링 코드에서 키 유도(계약 벡터 `pairing_code_length` 10)), `src/envelope.rs`(X25519 → HKDF-SHA256 → AES-256-GCM, `seal`/`open`).
 - **검증.** 안전·계약. `pairing_vectors`, `envelope_vectors`, `identity_file_created_once`.
 - **끝.** 계약 벡터의 페어링·봉투 항목 전부가 통과한다.
 
@@ -1007,7 +1007,7 @@ pub enum GcsStreamMessage {
 - **의존.** G5-03, G5-04
 - **만든다.** `fleet-registry/src/enroll.rs`(장치 id로 멱등. 하드웨어 입력 폼 하나. sysid 회수 규칙(#435)), `fleet-agent/src/discovery.rs`(비컨 후보. DB에 숨김 표시만, 목록은 스트림 `Fleet(Candidates)`), `fleet-agent/src/identity_alert.rs`(응답 서명 실패, 암호화 키 변경). `POST /api/fleet/v1/enrollments`(`{ device_id, pairing_code, sysid, hardware }`), `GET /api/ops/v1/vehicles/{sysid}/identity-alert`, `POST .../identity-alert/ack`(body `{code}`). 준비 상태에 `identity_authentication` 검사를 조립 코드가 더한다.
 - **검증.** 안전·계약. `enroll_idempotent_by_device`, `sysid_reclaim_cases`, `ack_does_not_bypass_auth`, 운용 시나리오 `enroll_px4_companion.py`.
-- **끝.** 6자리 코드로 실제 컨테이너 기체를 등록하고 sysid가 링크와 맞는다.
+- **끝.** 10자 페어링 코드로 실제 컨테이너 기체를 등록하고 sysid가 링크와 맞는다.
 
 #### G5-06 기체 팀과 플릿 준비 상태
 - **기능.** FLT-09, FLT-10
