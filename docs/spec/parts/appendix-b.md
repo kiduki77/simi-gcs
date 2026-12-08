@@ -25,7 +25,7 @@
 
 ### 적용 위치
 
-- `GuardSite` 29개다(`guard.rs:56-86`). 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
+- 지금 `guard.rs`(`:56-86`)에 `GuardSite` 29개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 33개가 된다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
 - 옛 위치 칸은 그 작업의 옛 코드와 옛 판정이다. "검사 없음"이면 새 판이 처음 막는다.
 
 | `GuardSite` | 작업 | 정책 | 호출부 동작 | 옛 위치와 옛 판정 | 시험 | PR |
@@ -41,6 +41,9 @@
 | `ProfileFanOut` | 설정 일괄 적용 | `Maintenance` | 거부 | `fleet/vehicle_config_fanout.py:605-607`. `is_armed`(`vehicle_config_push.py:270-273`)가 모름을 시동 아님으로 읽어 모름 기체가 다음 단계로 간다 | `b_site_profile_fan_out` | G5-13 |
 | `SigningStage` | 서명 키 단계 적용 | `Maintenance` | 거부 | `fleet/mavlink_signing_stage.py:253-284`(`_grounded`), `fleet/mavlink_signing_operations.py:282-297`. armed·모름 모두 `vehicle_armed`, 상태 없는 기체 통과. `82b5fb7abe` | `b_site_signing_stage` | G5-13 |
 | `SigningEnforce` | 서명 강제 | `Maintenance` | 거부 | 같은 곳. 사이트 전체 강제 미리보기 `mavlink_signing_operations.py:261-267` | `b_site_signing_enforce` | G5-13 |
+| `SigningRelax` | 서명 강제 풀기 | `Maintenance` | 거부 | `mavlink_signing_operations.py:72-80`, `:267`, `:291`(`relax_control`). `armed_of`라 상태 없는 기체 통과. 결정 4로 새로 둔다 | `b_site_signing_relax` | G5-13 |
+| `SigningRotate` | 서명 키 교체 | `Maintenance` | 거부 | `mavlink_signing_operations.py:104-116`, `:292`(`rotate_control`). `armed_of`. 결정 4로 새로 둔다 | `b_site_signing_rotate` | G5-13 |
+| `SigningRotateResume` | 서명 키 교체 자동 재개 | `Maintenance` | 미룸, 통과하면 이어 감 | `mavlink_signing_operations.py:157-172`, `fleet/vehicle_signed_links.py:352-360`. armed=false가 될 때까지 미루는 내부 트리거. 결정 3으로 새로 둔다 | `b_site_signing_rotate_resume` | G5-13 |
 | `CompanionProvisioning` | 동반 컴퓨터 프로비저닝 | `Maintenance` | 거부 | `api/routers/companion_provisioning.py:48-53`, `:75`, `:88`. 상태 없음·모름·stale은 `telemetry_stale`, 시동은 `vehicle_armed`. 링크 끊긴 disarmed도 막아 옛 정본보다 엄격. 드론 쪽도 `vehicle_armed`로 거부할 수 있다(`fleet/adapters/http_companion_provisioning.py:205`) | `b_site_companion_provisioning` | G5-14 |
 | `ParamWrite` | 파라미터 하나 쓰기 | `Maintenance` | 거부 | `api/routers/vehicle_parameters.py:105-112`, `fleet/vehicle_parameter_service.py:165` 검사 없음. 옛 계약은 "막음은 화면에서만"(`docs/core/contracts.md:177`) | `b_site_param_write` | G5-16 |
 | `EscCalibration` | ESC 보정 | `Maintenance` | 거부 | 화면의 파라미터 쓰기만 있고 서버 검사 없음 | `b_site_esc_calibration` | G5-16 |
@@ -48,30 +51,36 @@
 | `CalibrationRcApply` | RC 보정 적용(파라미터 쓰기) | `Maintenance` | 거부 | 같은 파일 `:237` 검사 없음 | `b_site_calibration_rc_apply` | G5-17 |
 | `AutopilotReboot` | 오토파일럿 재부팅 | `Maintenance` | 거부 | 같은 파일 `:290-293`. armed=true만, 모름·stale 통과 | `b_site_autopilot_reboot` | G5-17 |
 | `SetupWizardApply` | 기체 설정 마법사 적용 | `Maintenance` | 거부 | `fleet/vehicle_setup_wizard/vehicle_setup_wizard_service.py:179-189`. 상태·armed 모름은 `vehicle_state_unknown`, 시동은 `vehicle_armed`. 그리고 줄마다 `vehicle_setup_plan_writer.py:55-89`가 armed 관측 3.0 s 미만, 링크 연결, 신원 충돌 없음을 본다. 중간 거부는 `wizard_apply_partial`. 옛 판정 중 가장 엄격. `706fe7f9` | `b_site_setup_wizard_apply` | G5-18 |
-| `SetupWizardReset` | 기체 설정 마법사 초기화 | `Maintenance` | 거부 | 옛 끝점을 찾지 못했다. 아래 결정 필요 | `b_site_setup_wizard_reset` | G5-18 |
+| `SetupWizardReset` | 기체 설정 마법사 초기화 | `Maintenance` | 거부 | 옛 끝점을 찾지 못했다. 결정 2로 지울 예정 | `b_site_setup_wizard_reset`(위치와 함께 지운다) | G3-07이 지운다 |
 | `BaselineApply` | 기준 설정 적용 | `Maintenance` | 거부 | `vehicle_setup_wizard_service.py:248-257`. 줄마다 같은 writer 검사 | `b_site_baseline_apply` | G5-18 |
 | `AiProfileApply` | AI 작업 프로필 적용 | `AirborneKeys(ai.)` | 거부, `ai.` 예외 | `fleet/ai_task_profiles/ai_task_profile_applier.py:236-238`. 설정 Push를 지나므로 `ai.`만 바뀌면 시동 중에도 적용. `fleet/vehicle_desired_config.py:55` | `b_site_ai_profile_apply` | G5-25 |
-| `AiRollout` | AI 모델 배포 | `Maintenance` | 보류(`armed_state_unknown` 포함), 착륙 뒤 이어 감 | 미리보기 `fleet/ai_deployment/ai_deployment_service.py:687-691`, `:725-726`, `ai_rollout_plan.py:184-186`, `:237`. 송신 관문 `ai_rollout_waves.py:180-197`, `:222`. 모델 배포는 armed 모름이거나 (시동이고 `allow_armed_download`가 아니면) `waiting_landing`으로 보류. 롤백은 armed=false일 때만. 시기 없는 롤백과 프로필 job은 검사 없음. 상태 없는 기체 통과. `a7852b52` | `b_site_ai_rollout` | G5-26 |
+| `AiActivate` | AI 모델 활성화·교체·되돌리기 | `Maintenance` | 보류(`armed_state_unknown` 포함), 착륙 뒤 활성화. 내려받기와 준비는 이 위치를 지나지 않는다 | 결정 1로 `AiRollout`을 대신한다. 옛 판정은 미리보기 `fleet/ai_deployment/ai_deployment_service.py:687-691`, `:725-726`, `ai_rollout_plan.py:184-186`, `:237`. 송신 관문 `ai_rollout_waves.py:180-197`, `:222`. 모델 배포는 armed 모름이거나 (시동이고 `allow_armed_download`가 아니면) `waiting_landing`으로 보류. 롤백은 armed=false일 때만. 시기 없는 롤백과 프로필 job은 검사 없음. 상태 없는 기체 통과. `a7852b52` | `b_site_ai_activate` | G5-26 |
 | `Ota` | 드론 SW 업데이트 | `Maintenance` | 거부, 기체에 닿는 단계마다 다시 판정 | `fleet/software_deployment/software_update_service.py:321`, `:342`, `:431-439`, `:585-590`. 시동 `vehicle_armed`, 모름 `telemetry_stale`, 상태 없는 기체 통과. `82b5fb7abe` | `b_site_ota` | G5-29 |
+| `BackgroundDefer` | 배경 작업 미룸(파생 데이터 채우기, 판정 미리 계산) | `Maintenance`, `AllVehicles` | 미룸, 통과하면 이어 감 | `api/startup_loads.py:256`(파생 데이터 채우기), `api/judgment_prefetch.py:53`(판정 미리 받기). `flight_possible`이라 armed 모름과 stale disarmed는 미루지 않았다. 결정 3으로 새로 둔다 | `b_site_background_defer` | G6-01(G6-09도 부른다) |
 | `FlightLogRetrieval` | 비행 로그 받기 | `GroundRetrieval` | 시작 전 거부, 받는 중 막히면 일시정지, 재개는 사람이 | `flight_records/companion_retrieval.py:263-282`(`arm_block`), 120 s(`:120`, `config.py:93`, `app.py:1321`). 라우터 409(`api/routers/companion_retrieval.py:153-156`), 넣기 거부(`:308`), 시작 `paused_armed`(`:388-390`), 조각마다 일시정지(`:432-445`), 재개 거부(`:777`), 착륙 뒤 감시는 읽기만(`after_landing_retrieval.py:158-163`). `8fc11477` | `b_site_flight_log_retrieval` | G6-02 |
 | `AssistantCardExecute` | 도우미 카드 실행 | `Maintenance` | 카드 안 요청마다 그 요청의 위치를 그대로 지난다 | 화면 비활성화만(`docs/core/contracts.md:177`) | `b_site_assistant_card_execute` | G7-03 |
 | `BackupRun` | DB 백업 | `Maintenance` | 정기 백업은 미룸, 지금 실행·내보내기는 거부 | `platform/storage/database_backup_service.py:217-239`(미룸), `:250`, `:271`, `:370-394`. 옛 정본. 판정이 예외를 내면 `telemetry_stale`. 409 매핑 `api/routers/database_backups.py:36-37`. `7b31347be9` | `b_site_backup_run` | G8-01 |
 | `RestoreRestart` | 복원 확인 뒤 재시작 | `Maintenance` | 거부 | `api/routers/setup_restore.py` 시동 검사 없음(명세 README 결정 8) | `b_site_restore_restart` | G8-03 |
+| `ListenerLostHold` | 주 API 리스너를 잃었을 때 종료 보류 | `Maintenance`, `AllVehicles` | 막히면 종료를 보류하고 상태에 보류를 싣는다. 통과하면 종료해 서비스가 다시 띄운다 | `__main__.py:128-158`(`_stop_when_listener_closes`). `flight_possible`이라 armed 모름과 stale disarmed는 보류하지 않았다. 결정 3으로 새로 둔다 | `b_site_listener_lost_hold` | G3-07 |
 | `ShellQuit` | 데스크톱 셸 종료 | `Maintenance` | 확인 받기 | `frontend/src/app/shell_quit_probe.ts:43-45`, `deploy/windows/desktop_app/shell/src/quit_probe.rs:81-108`, `quit_decision.rs:48-54`. armed=true, 비행·복귀 중, armed 모름이면서 링크 연결이면 확인. 스트림이 stale이거나 답이 없으면 "확인 못 함" 확인. armed 모름이면서 링크 끊김, stale disarmed는 조용히 종료. `44370efd` | `b_site_shell_quit` | G8-05 |
 | `Upgrade` | 설치기 업그레이드 | `Maintenance` | 거부 | `deploy/windows/gcs_installer/upgrade_checks.py:67-125`, `__main__.py:223-240`, `deploy/windows/scripts/upgrade_gcs.ps1:43`. `GET /api/v1/vehicles`의 armed 값을 신선도 없이 읽어 stale disarmed가 통과하고, 텔레메트리 없는 기체는 목록에 없다. GCS가 안 돌면 허용(`gcs_not_running`). 옛 시험 `tests/deploy/test_windows_upgrade_checks.py:23-94`. `7b31347be9` | `b_site_upgrade` | G8-06 |
 
 ### GuardSite가 없는 옛 위치
 
 - 저장소 전환(`platform/storage/storage_switch.py:316-325`, 옛 정본, `vehicles_armed`). 새 판은 SQLite 하나라 저장소 전환이 없다. 위치도 없다.
-- 서명 키 교체 자동 재개(`fleet/mavlink_signing_operations.py:172`, `fleet/vehicle_signed_links.py:352-360`). armed=false가 될 때까지 미루는 내부 트리거다.
-- 리스너 상실 시 종료 보류(`__main__.py:128-158`, `flight_possible`). armed 모름과 stale disarmed는 통과했다.
-- 배경 작업 미룸. 판정 미리 받기(`api/judgment_prefetch.py:53`), 파생 데이터 채우기(`api/startup_loads.py:256`). `flight_possible`로 미뤘다.
-- 임무 재개(`missions/mission_resume/resume_plan.py:46-51`, `api/routers/mission_resume.py:124-126`). armed 관측이 신선하지 않거나 모르면 `resume_state_unknown`, 시동이면 `resume_vehicle_armed`. 임무 영역의 자체 판정이다(MIS-26).
+- 임무 재개(`missions/mission_resume/resume_plan.py:46-51`, `api/routers/mission_resume.py:124-126`). armed 관측이 신선하지 않거나 모르면 `resume_state_unknown`, 시동이면 `resume_vehicle_armed`. 임무 영역의 자체 판정이다(MIS-26). 재개는 비행 명령이라 부록 A의 A-11과 A-22가 덮는다. 부록 B 위치가 아니다(결정 3).
+- 옛 서명 키 교체 자동 재개, 리스너 상실 시 종료 보류, 배경 작업 미룸은 결정 3으로 위치가 생겼다(`SigningRotateResume`, `ListenerLostHold`, `BackgroundDefer`).
 
-### 결정 필요
+### 결정(2026-12-08)
 
-1. AI 배포의 시동 중 다운로드. 옛 코드는 `allow_armed_download`(`api/routers/ai_deploy.py:108`)인 job이 시동 기체에 모델을 받게 했다. `dep.md`(영역 요약)는 "부록 B의 비행 중 예외(`ai.` 프로필, 다운로드만 허용)는 그대로 둔다"고 적었다. `guard.rs`의 `AiRollout`은 예외 없는 `Maintenance`다. 예외를 둘지, 두면 어떤 정책 모양인지 G5-26 전에 정해야 한다.
-2. `SetupWizardReset`이 지키는 작업. 옛 기체 설정 마법사에는 미리보기, 적용, 기준 목록, 기준 적용만 있고 초기화 끝점이 없다. 구조 문서의 "설정 마법사 초기화"는 첫 실행 초기화(`FirstRunReset`)를 뜻했을 수 있다. 계획 G5-18은 새 `/setup-wizard/reset`을 만든다. 그 끝점이 무엇을 되돌리는지 정하거나, 필요 없으면 위치를 지운다.
-3. 위치 없는 옛 판정. 리스너 상실 종료 보류, 배경 작업 미룸, 임무 재개, 서명 교체 자동 재개를 `GuardSite`로 올릴지, 각 영역의 자체 판정으로 둘지 정해야 한다.
-4. 서명 relax·rotate. 옛 서명 조작은 enforce, relax, rotate 셋이다. 계획은 `SigningStage`, `SigningEnforce` 둘만 둔다. relax와 rotate가 어느 위치를 지나는지 G5-13이 정한다.
-5. 이미 열린 결정. 명세 README 결정 1(파라미터 쓰기 차단), 3(기록 받기의 120 s 신뢰와 링크 끊김 예외), 8(복원 뒤 재시작), 그리고 `AllVehicles`에서 오프라인 기체가 백업·업그레이드·복원 재시작을 계속 막는 문제(G8 계획 결정)는 여기서 다시 정하지 않는다. 기록 받기의 시동 근거는 옛 코드가 "arm 명령 수락"이고 새 정책은 `ArmedBasis::CommandAck`다. 보냈지만 ACK를 못 받은 arm의 처리는 G6-02가 확인한다.
+- 사용자가 맡겨 조정자가 안전을 먼저 두고 정했다. 바꾸면 이 문서와 계획을 같은 PR에서 고친다.
+
+1. AI 배포. 시동 기체도 모델을 내려받고 준비해 둘 수 있다(`dep.md`의 "다운로드만 허용" 예외를 그대로 둔다). 내려받기와 준비는 비행 컨트롤러에 닿지 않아 위치를 지나지 않는다. 돌고 있는 모델의 활성화, 교체, 되돌리기는 시동 중이거나 모르면 막는다. 위치는 `AiActivate`(`Maintenance`)이고 `AiRollout`을 대신한다. G5-26이 `guard.rs`에서 `AiRollout`을 `AiActivate`로 바꾸고 `b_site_ai_activate`를 둔다.
+   - 옛 동작: `allow_armed_download`(`api/routers/ai_deploy.py:108`)인 job만 시동 기체에 모델을 받게 했다. 롤백은 armed=false일 때만이었다.
+   - `guard.rs`의 `AiRollout`은 예외 없는 `Maintenance`였다.
+2. `SetupWizardReset`. 이 위치에 맞는 명세 기능이 없다. `guard.rs`를 다음에 고치는 PR(G3-07, `ListenerLostHold`를 더한다)이 이 위치와 `b_site_setup_wizard_reset`을 지운다. 그 PR이 맞는 명세 기능을 찾으면 지우지 않고 이 표에 그 기능을 적는다. 그때는 G5-18이 끝점을 만든다.
+   - 옛 기체 설정 마법사에는 미리보기, 적용, 기준 목록, 기준 적용만 있고 초기화 끝점이 없다. 구조 문서의 "설정 마법사 초기화"는 첫 실행 초기화(`FirstRunReset`)를 뜻했을 수 있다. 계획 G5-18은 새 `/setup-wizard/reset`을 만들기로 했었다.
+3. 위치 없는 옛 판정. 리스너 상실 시 종료 보류(`ListenerLostHold`, G3-07), 배경 작업 미룸(`BackgroundDefer`, G6-01), 서명 키 교체 자동 재개(`SigningRotateResume`, G5-13)를 위치로 올린다. 셋 다 `Maintenance`라 옛 `flight_possible`보다 엄격하다. armed 모름과 stale disarmed도 보류하거나 미룬다. 임무 재개는 비행 명령이라 A-11과 A-22가 덮고 위치를 두지 않는다.
+4. 서명 relax·rotate. `SigningRelax`, `SigningRotate`를 두고 둘 다 시동 중이거나 모르면 거부한다(`Maintenance`). G5-13이 더하고 `b_site_signing_relax`, `b_site_signing_rotate`를 둔다.
+   - 옛 서명 조작은 enforce, relax, rotate 셋이었다. 계획은 `SigningStage`, `SigningEnforce` 둘만 두었다.
+5. 이미 열린 결정. 명세 README 결정 1(파라미터 쓰기 차단), 3(기록 받기의 120 s 신뢰와 링크 끊김 예외), 8(복원 뒤 재시작), 그리고 `AllVehicles`에서 오프라인 기체가 백업·업그레이드·복원 재시작을 계속 막는 문제(G8 계획 결정)는 여기서 다시 정하지 않는다. 새 `AllVehicles` 위치 둘(`ListenerLostHold`, `BackgroundDefer`)도 그 G8 결정을 따른다. 기록 받기의 시동 근거는 옛 코드가 "arm 명령 수락"이고 새 정책은 `ArmedBasis::CommandAck`다. 보냈지만 ACK를 못 받은 arm의 처리는 G6-02가 확인한다.

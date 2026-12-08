@@ -1,7 +1,7 @@
 ## 부록 A. 명령 안전 불변식
 
 - 이 문서가 부록 A의 정본이다. 구조 문서([`../../architecture.md`](../../architecture.md) 부록 A)는 한 줄 요약이다. 부록 B는 [`appendix-b.md`](appendix-b.md), 부록 C는 [`appendix-c.md`](appendix-c.md).
-- 규칙 문장은 옛 코드가 실제로 하는 일이다. 구조 문서나 계획([`../../plan/simi-gcs.md`](../../plan/simi-gcs.md))과 다르면 둘 다 적고 **결정 필요**로 표시했다. 결정이 나면 이 문서와 계획을 같은 PR에서 고친다.
+- 규칙 문장은 옛 코드가 실제로 하는 일이다. 구조 문서나 계획([`../../plan/simi-gcs.md`](../../plan/simi-gcs.md))과 다른 곳은 **결정(2026-12-08)**에 새 규칙을 적었다. 옛 동작과 계획 문장은 맥락으로 남겼다. 결정이 규칙 문장과 다르면 결정을 따르고, 시험은 결정을 고정한다. 결정은 사용자가 맡겨 조정자가 안전을 먼저 두고 정했다. 결정을 바꾸면 이 문서와 계획을 같은 PR에서 고친다.
 - 옛 출처는 `dx-sky_gcs`의 고정 커밋 `5bd79025bc`(`parity/pins.toml`의 `old_gcs_commit`)에서 `파일:행`이다. 경로는 저장소 뿌리 기준이고, 같은 칸에서 반복되는 파일은 파일 이름만 쓴다.
 - 커밋은 옛 저장소 커밋 앞 10자리다. 옛 GitHub 이슈는 열 수 없어서 커밋 메시지와 옛 이슈 보드(`docs/core/issue_resolved.md`, `a117b34219`에서 지움)에 적힌 번호만 적었다. ISS-번호는 그 보드의 번호다.
 - 시험 이름과 PR은 계획의 안전 불변식 시험 표와 같다. 시험은 `crates/ops-vehicle/tests/appendix_a.rs`와 `crates/ops-link/tests/appendix_a.rs`에 둔다. Rust 칸은 이미 합쳐진 코드의 위치다.
@@ -57,7 +57,9 @@
 - 옛 시험: `test_commands.py`의 `test_goto_blocked_when_certainly_disarmed`, `test_goto_blocked_on_the_ground_instead_of_silently_doing_nothing`, `test_goto_passes_when_altitude_unknown`, `test_change_altitude_blocked_on_the_ground`, `test_yaw_commands_blocked_on_the_ground`.
 - 시험: `a03_airborne_only_verbs_rejected_on_ground`
 - PR: G2-14
-- **결정 필요**: 구조 문서는 "disarmed이거나 alt ≤ 1 m면 거부"다. 옛 코드는 고도 검사를 armed=true일 때만 한다. armed 모름에 고도 0.3 m면 통과한다. Rust `Airborne`은 armed와 고도를 한 값으로 접는다. armed 모름일 때 이 verb들을 통과시킬지(옛 동작) G2-14가 정하고, 시험은 통과하는 경우(stale, 고도 모름, armed 모름)도 고정한다.
+- **결정(2026-12-08)**: armed를 모르면(관측한 적 없음) 이 다섯 verb를 고도와 상관없이 거부한다. 구조 문서가 옛 1 m 예외를 이긴다. 신선한 armed=false와 armed=true에 고도 1.0 m 이하는 그대로 거부한다. stale(A-2)과 armed=true에 고도 모름은 통과한다. `a03_airborne_only_verbs_rejected_on_ground`가 armed 모름 거부와 통과하는 두 경우를 함께 고정한다.
+  - 옛 동작: 고도 검사를 armed=true일 때만 한다. armed 모름에 고도 0.3 m면 통과한다.
+  - 결정 전 구조 문서: "disarmed이거나 alt ≤ 1 m면 거부". Rust `Airborne`은 armed와 고도를 한 값으로 접는다.
 
 ### A-4 관측을 싣는 verb
 
@@ -105,11 +107,16 @@
 - 출처: `backend/spatial/geofence.py:44`(5.0 m), `:49`(3.0 m), `:52`(1.0 m), `:242-287`(`clamp_destination`), `:318-327`. `backend/spatial/query.py:89-108`. `dispatch.py:1096-1126`(`_gate_goto`, `_position_of`). 운용 조립은 `backend/app.py:644-648`, `:676`.
 - 옛 시험: `test_commands.py`의 `test_goto는_지오펜스_경계_앞에서_잘려_나간다`, `test_펜스를_모르면_이동_명령을_보내지_않는다`, `test_묵은_위치로는_경로를_긋지_않고_목표만_본다`. `tests/spatial/test_spatial.py`의 `test_이미_금지_구역_안에_있으면_그_펜스는_제한하지_않는다`, `test_판정선에_붙어_있으면_그_방향으로는_못_간다`, `test_keep_in_clear_requires_safe_margin_after_breach`.
 - Rust: 클램프 fixture 첫 묶음은 `parity/fixtures`(G0-05). 판정은 G2-16.
-- 시험: `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m`
+- 시험: `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m`, `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`
 - PR: G2-16
-- **결정 필요**
-  1. 짧은 이동. 구조 문서와 계획 G2-16은 "1 m 미만 이동은 `geofence_blocked`"다. 옛 코드는 펜스에 잘린 이동만 1 m로 본다. 펜스와 상관없는 0.3 m goto는 보낸다. `a06_short_move_blocked`가 어느 쪽을 고정할지 정해야 한다.
-  2. 이미 넘어선 펜스. 계획은 "이미 밖에 있는 펜스는 무시"다. 옛 코드는 경계 안쪽 5 m 여유 띠에 있는 기체도 그 펜스를 통째로 무시한다. 그래서 금지 구역 경계에서 3 m 떨어진 기체가 금지 구역 안쪽을 목표로 한 goto는 잘리지 않고 나간다. 옛 동작을 지킬지, 띠 안에서는 펜스에서 멀어지는 이동만 허용할지 정해야 한다.
+- **결정(2026-12-08)**
+  1. 짧은 이동. 펜스 클램프가 1.0 m 미만으로 자른 이동만 `geofence_blocked`다(옛 동작). 운용자가 일부러 보낸 짧은 이동은 보낸다. `a06_short_move_blocked`는 이 뜻으로 고정한다.
+     - 결정 전 구조 문서와 계획 G2-16: "1 m 미만 이동은 `geofence_blocked`".
+     - 옛 동작: 펜스에 잘린 이동만 1 m로 본다. 펜스와 상관없는 0.3 m goto는 보낸다.
+  2. 여유 띠 안이나 경계 너머의 기체. 펜스를 건너뛰지 않는다. 목표는 늘 클램프한다. 현재 위치에서 목표까지의 직선이 금지 구역을 가로지르거나 허용 구역 밖으로 나가면 `geofence_blocked`로 거부한다. 이미 여유 띠 안이거나 경계를 넘은 기체는 넘은 경계에서 멀어지는 목표로만 움직일 수 있다. 그 밖의 목표는 `geofence_blocked`다. 시험은 `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`다. 위치를 모르거나 묵었으면 경로를 긋지 않고 목표점만 보는 규칙은 그대로다.
+     - 결정 전 계획 G2-16: "이미 밖에 있는 펜스는 무시".
+     - 옛 동작: 경계 안쪽 5 m 여유 띠에 있는 기체도 그 펜스를 통째로 무시한다. 그래서 금지 구역 경계에서 3 m 떨어진 기체가 금지 구역 안쪽을 목표로 한 goto는 잘리지 않고 나간다.
+     - `clamp_matches_python` fixture 중 옛 코드가 펜스를 건너뛰었거나 가로지르는 경로를 잘라 보낸 건은 대조에서 빼고 위 두 시험이 맡는다.
 
 ### A-7 펌웨어 모름
 
@@ -155,7 +162,10 @@
 - 옛 시험: `test_commands.py`의 `test_motor_test_is_refused_while_armed`, `test_motor_stop_is_not_gated_on_arming`, `test_motor_test_caps_throttle_and_duration`, `test_px4_motor_test_requires_fresh_explicitly_disarmed_telemetry`, `test_px4_motor_stop_without_a_motor_is_refused_not_silent`.
 - 시험: `a10_motor_test_limits_and_disarmed`, `a10_motor_stop_unconditional`
 - PR: G2-14
-- **결정 필요**: 구조 문서와 시험 이름은 "motor_stop은 조건 없음"이다. 옛 코드는 펌웨어를 모르면 `unsupported_firmware`로, PX4에서 모터 번호가 없으면 `invalid_param`으로 거부한다. 펌웨어 모름으로 정지가 막혀도 되는지, PX4에서 번호 없이 모든 모터를 멈출 인코딩이 있는지 정해야 한다. G2-05 후속(MotorStop의 모터 번호)과 같은 질문이다. 참고로 새 `ops.md`의 `duration_s`는 옛 필드 `timeout_s`다.
+- **결정(2026-12-08)**: motor_stop은 기체 상태 조건이 없다. armed, 비행 중, 링크 신선도는 막지 않는다. 입력은 맞아야 한다. 펌웨어를 모르면 인코딩을 몰라서 `unsupported_firmware`로 거부하고, PX4는 모터 번호가 있어야 한다(없으면 `invalid_param`). 그래서 `Command::MotorStop`은 `motor: Option<MotorNo>`를 싣는다. `a10_motor_stop_unconditional`의 "조건 없음"은 상태에 대한 말이다. G2-05 후속(MotorStop의 모터 번호)도 이것으로 닫는다.
+  - 결정 전 구조 문서와 시험 이름: "motor_stop은 조건 없음".
+  - 옛 동작: 펌웨어를 모르면 `unsupported_firmware`, PX4에서 모터 번호가 없으면 `invalid_param`. 시동 조건은 없다.
+  - 참고로 새 `ops.md`의 `duration_s`는 옛 필드 `timeout_s`다.
 
 ### A-11 임무 시작(mission_start)
 
@@ -211,7 +221,10 @@
 - Rust: `IdentityState::Conflict`(`crates/ops-api/src/vehicle.rs:56`), `LinkUnavailable::IdentityConflict`(`crates/ops-api/src/link.rs:226`). `ArmedGuard`는 충돌 기체를 모름으로 막는다(`crates/ops-api/src/guard.rs:229-231`). 판정과 송신 거부는 G2-08이 만든다.
 - 시험: `a15_identity_conflict_blocks_all_sends`
 - PR: G2-08
-- **결정 필요**: 구조 문서와 시험 이름은 "모든 전송 거부"다. 옛 코드는 요청 경로만 막는다. 1 Hz GCS HEARTBEAT, 30 s 주기 요청(REQUEST_DATA_STREAM, SET_MESSAGE_INTERVAL 셋, REQUEST_AUTOPILOT_CAPABILITIES), 이미 시작한 임무·파라미터 트랜잭션의 재전송은 계속 나간다. 새 구현이 어느 송신까지 막을지 정해야 한다. 계획 메모의 "신원 충돌 sysid에 대한 자기 링크 명령 mute"도 같은 질문이다. 비컨의 호스트 충돌(`backend/comms/vehicle_beacon_listener.py:300-320`)은 경고와 준비 상태만 남기고 송신을 막지 않는다.
+- **결정(2026-12-08)**: 신원 충돌 중에는 그 sysid를 대상으로 하는 모든 프레임을 막는다. 운용자 명령, 파라미터·임무 요청, 링크 태스크의 주기 요청(REQUEST_DATA_STREAM, SET_MESSAGE_INTERVAL, REQUEST_AUTOPILOT_CAPABILITIES), 진행 중 트랜잭션의 재전송까지다. 진행 중 트랜잭션과 대기 중 명령은 `identity_conflict`로 실패한다. 대상이 없는 broadcast GCS HEARTBEAT는 계속 나간다. 계획 메모의 "신원 충돌 sysid에 대한 자기 링크 명령 mute"도 이것으로 닫는다. AUTOPILOT_VERSION 재요청도 막히므로 해제는 경로 만료, 재연결, 링크 제거로만 온다(위 규칙).
+  - 결정 전 구조 문서와 시험 이름: "모든 전송 거부".
+  - 옛 동작: 요청 경로만 막는다. 1 Hz GCS HEARTBEAT, 30 s 주기 요청, 이미 시작한 임무·파라미터 트랜잭션의 재전송은 계속 나간다.
+  - 비컨의 호스트 충돌(`backend/comms/vehicle_beacon_listener.py:300-320`)은 경고와 준비 상태만 남기고 송신을 막지 않는다. 이 결정은 비컨 충돌에 닿지 않는다.
 
 ### A-16 서명 링크는 FC 시각을 알기 전 거부
 
@@ -243,7 +256,9 @@
 - Rust: `SendError::RequestInFlight`(`crates/ops-api/src/link.rs:243`), `ParamError::RequestInFlight`(`link.rs:252`). 키 관리는 G2-08, 임무 트랜잭션은 G2-10.
 - 시험: `a17_single_flight_command_param_mission`
 - PR: G2-08
-- **결정 필요**: 구조 문서는 중복을 모두 `request_in_flight`로 적었고, 계획 G2-08은 파라미터 전체 받기의 단일 비행을 적지 않았다. 옛 코드는 임무에 `mission_busy`, 전체 받기에 `param_list_busy`를 쓴다. 새 오류 enum에서 셋을 나눌지 합칠지, 전체 받기를 단일 비행에 넣을지 정해야 한다.
+- **결정(2026-12-08)**: 코드 셋을 나눠 둔다. 임무 트랜잭션 중복은 `mission_busy`, 파라미터 전체 받기 중복은 `param_list_busy`, 그 밖의 중복은 `request_in_flight`다. 화면이 무엇이 바쁜지 더 잘 설명하기 때문이다. 파라미터 전체 받기는 sysid마다 하나다. 펜스 올리기·받기·지우기도 임무 트랜잭션 자리를 쓰므로 `mission_busy`다.
+  - 결정 전 구조 문서: 중복을 모두 `request_in_flight`로 적었다. 계획 G2-08은 파라미터 전체 받기의 단일 비행을 적지 않았다.
+  - 옛 동작: 위 규칙과 같다.
 
 ### A-18 ACK 상관 키에 대상 컴포넌트
 
@@ -310,9 +325,10 @@
 - 이유: 화면 안내대로 모두 ARM하면 순서 제어가 풀려 3대가 동시에 떴다(ISS-182). 운용자 arm과 mission_start는 순서를 지키게 고쳤다. 첫 구현은 `e661a3c2ec`(2026-10-27), 수정은 `fc089b51f0`, `aa081ff182`(2026-11-04, PR #306)다.
 - 출처: `backend/commands/pad_order_sequencer.py:36-40`(`ORDER_NEUTRAL_VERBS`, `ORDER_START_VERBS`), `:243-254`, `:305`. `dispatch.py:905-909`.
 - 옛 시험: `tests/commands/test_pad_order_sequencer.py`의 `test_a_mission_start_to_a_drone_held_for_landing_is_refused`, `test_a_mission_start_while_the_pause_is_in_flight_is_refused`, `test_camera_gimbal_speed_and_ground_only_commands_keep_the_pad_order`, `test_a_flight_command_the_gcs_refused_does_not_release_the_drone`, `test_any_flight_command_that_goes_out_releases_the_drone`.
-- 시험: `a22_pad_order_held_rejects_mission_start`, `a22_operator_command_releases_hold`
-- PR: G2-18
-- **결정 필요**: 옛 `CommandRequest.params`는 자유 dict다. HTTP 사용자가 `params.source="pad_order"`를 넣으면 대기 검사를 건너뛴다(`backend/api/routers/vehicle_commands.py:39-41`, `:192-199`). 같은 방법으로 `source=land_here`, `operator_override`도 꾸밀 수 있다. 새 `Command` 타입에서 명령 출처를 서버만 붙이게 할지 정해야 한다. 이 문서의 안은 서버 전용이다.
+- 시험: `a22_pad_order_held_rejects_mission_start`, `a22_operator_command_releases_hold`, `a22_client_cannot_set_source`
+- PR: G2-18, G2-15(`a22_client_cannot_set_source`)
+- **결정(2026-12-08)**: 명령 출처는 서버만 붙인다. HTTP body `Command`에는 출처 칸이 없다. 클라이언트가 보낸 `source`(예 `pad_order`)는 HTTP 경계에서 모르는 칸으로 400 거부한다. 시퀀서, 지정 착륙, 운용자 짐벌 덮기는 서버 안에서 출처를 붙여 발행한다. 시험은 `a22_client_cannot_set_source`(G2-15)다.
+  - 옛 동작: `CommandRequest.params`는 자유 dict다. HTTP 사용자가 `params.source="pad_order"`를 넣으면 대기 검사를 건너뛴다(`backend/api/routers/vehicle_commands.py:39-41`, `:192-199`). 같은 방법으로 `source=land_here`, `operator_override`도 꾸밀 수 있다.
 
 ### A-23 ArduPilot arm은 로그 양보를 2 s까지 기다린다
 
@@ -337,7 +353,9 @@
 - Rust: 아직 없다. G2-10 `crates/simi-mavlink/src/mission_codec.rs`.
 - 시험: `a24_px4_codec_rejects_unverified`, `a24_ardupilot_codec_rejects_seq_gap_and_bad_home`
 - PR: G2-10
-- **결정 필요**: 옛 앱은 PX4 코덱을 늘 `px4_verified=True`로 만든다(`vehicle_missions.py:101`). `ac13886cdf`가 "px4_verified 운영 게이트를 두지 않는다"며 일부러 뺐다. 그래서 "PX4는 verified 아니면 거부"는 운영에서 발동한 적이 없다. 계획 G2-10의 "PX4는 확인된 항목만"에 해당하는 항목별 검사도 옛 코덱에 없다. Simi에서 verified가 무엇인지(코덱 속성으로만 둘지, 운영 관문으로 둘지) 정해야 `a24_px4_codec_rejects_unverified`의 뜻이 정해진다.
+- **결정(2026-12-08)**: PX4 verified는 기체의 PX4 펌웨어 판(AUTOPILOT_VERSION, major.minor)이 `simi-mavlink` 프로필의 지원 판 표에 있다는 뜻이다. 표는 SITL e2e가 도는 판으로 시작한다(지금 v1.18, `parity/pins.toml`의 `px4`). 판은 그 판의 SITL 임무 시나리오가 통과하는 PR에서만 더한다. 표에 없거나 판을 모르는 PX4는 임무·펜스 올리기를 `codec_unverified { version }`으로 거부한다. 관리자 우회는 없다. 받기 디코딩은 위 규칙대로 실패시키지 않고 `decoded=false`로 돌려준다. `a24_px4_codec_rejects_unverified`가 이 뜻을 고정한다.
+  - 옛 동작: 앱은 PX4 코덱을 늘 `px4_verified=True`로 만든다(`vehicle_missions.py:101`). `ac13886cdf`가 "px4_verified 운영 게이트를 두지 않는다"며 일부러 뺐다. 그래서 "PX4는 verified 아니면 거부"는 운영에서 발동한 적이 없다.
+  - 결정 전 계획 G2-10: "PX4는 확인된 항목만". 이런 항목별 검사는 옛 코덱에 없다.
 
 ### A-25 비컨 포트는 송신하지 않는다
 
@@ -352,9 +370,11 @@
 - 이유: pymavlink `udpbcast`는 처음 답한 상대에 묶이고 broadcast를 꺼서, 한 번 답하면 주소가 바뀐 뒤 다시 찾지 못한다(`7a93fb4695`, 2026-09-07). 같은 랜의 누구나 sysid를 위조할 수 있어서 비컨 한 번으로 링크를 옮기지 않는다. 15 s는 링크 침묵 기준의 3배다(`7fe09a7edd`, 2026-09-11). 서명 비컨은 `82b5fb7abe`(2026-09-28)가 넣었다.
 - 출처: `backend/comms/vehicle_beacon_listener.py:37-46`, `:117-142`, `:217-258`, `:296-298`, `:330-401`, `:426-460`, `:474-519`. `backend/platform/bootstrap_config.py:40-43`, `:351-352`. `backend/config.py:84`.
 - 옛 시험: `tests/comms/test_vehicle_discovery.py`의 `test_listener_never_answers_the_beacon`, `test_new_address_replaces_link_only_when_the_old_one_is_dead`, `test_one_unauthenticated_beacon_never_moves_a_link`, `test_relay_own_gcs_heartbeat_is_not_a_vehicle`, `test_서명_기체의_무서명_위조_비컨은_발견에_안_쓰고_거절을_남긴다`.
-- 시험: `a25_beacon_port_never_sends`, `a25_discovered_switch_needs_15s_silence_3_beacons`
-- PR: G2-08
-- **결정 필요**: 옛 기본값은 발견을 끈다(`GCS_MAVLINK_DISCOVERY_PORT=0`). 계획 G2-08은 포트 14549만 적었다. 기본으로 켤지 정해야 한다. 서명 비컨 검증은 구조 문서와 계획 G2-08에 없다. 이 문서의 안은 옛 동작을 지키는 것이다.
+- 시험: `a25_beacon_port_never_sends`, `a25_discovered_switch_needs_15s_silence_3_beacons`, `a25_discovery_off_by_default`, `a25_first_add_needs_3_beacons`, `a25_signed_vehicle_unsigned_beacon_dropped`
+- PR: G2-08, G5-13(`a25_signed_vehicle_unsigned_beacon_dropped`)
+- **결정(2026-12-08)**: 비컨 발견은 설정으로 켜고 기본은 끈다. 켜면 처음 보는 sysid의 발견 링크도 같은 호스트에서 신뢰할 수 있는 비컨이 연속 3개 와야 만든다(위 규칙의 "문턱이 없다"를 바꾼다). 비컨 포트는 어느 경우에도 보내지 않는다. 서명 기체의 비컨 검증(위 규칙의 HMAC, 타임스탬프, 거부 기록)은 필수이고 키링을 가진 G5-13이 만든다. 그 전에는 서명을 요구하는 기체의 비컨을 발견에 쓰지 않는다.
+  - 옛 동작: 기본값은 발견을 끈다(`GCS_MAVLINK_DISCOVERY_PORT=0`). 처음 본 sysid는 비컨 하나로 링크를 만든다.
+  - 결정 전 계획 G2-08: 포트 14549만 적었다. 서명 비컨 검증은 구조 문서와 계획 G2-08에 없었다.
 
 ### A-26 비행 중 일부러 막지 않는 명령
 

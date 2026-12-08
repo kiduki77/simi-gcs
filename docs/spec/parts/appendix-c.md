@@ -30,7 +30,9 @@
 - 옛 시험: `tests/missions/test_mission_api.py:450`, `:485`, `:497`.
 - 시험: `c2_capture_unsupported`
 - PR: G5-30
-- **결정 필요**: 다시 받기가 시간을 넘기거나 동반 컴퓨터에 닿지 않으면 옛 서비스는 메모리의 마지막 관측을 `stale=True`로 돌려준다(`backend/fleet/vehicle_ai_observation_service.py:195-197`). 관문은 `stale`을 보지 않아서 예전 능력으로 통과한다. 주석의 "확인하지 못하면 거부"와 어긋난다. 계획은 "실시간으로 확인"이다. 묵은 관측을 거부할지 정해야 한다. 이 문서의 안은 거부다.
+- **결정(2026-12-08)**: 동반 컴퓨터를 다시 묻지 못하면(5.0 s 기한 초과, 닿지 않음) 관문은 `capture_capability_unknown { vehicle_id, reason }`으로 거부한다. 메모리의 묵은 관측으로 통과시키지 않는다. `c2_capture_unsupported`가 이 경우도 본다.
+  - 옛 동작: 다시 받기가 시간을 넘기거나 동반 컴퓨터에 닿지 않으면 옛 서비스는 메모리의 마지막 관측을 `stale=True`로 돌려준다(`backend/fleet/vehicle_ai_observation_service.py:195-197`). 관문은 `stale`을 보지 않아서 예전 능력으로 통과한다. 주석의 "확인하지 못하면 거부"와 어긋난다.
+  - 구조 문서: "AI 관측 갱신으로 실시간 확인". 결정은 이 문장을 묵은 관측에도 적용한다.
 
 ### C-3 촬영 트리거를 읽지 못함(`capture_trigger_unreadable`)
 
