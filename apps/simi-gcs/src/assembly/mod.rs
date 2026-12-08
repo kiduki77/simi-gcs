@@ -3,6 +3,7 @@
 
 mod links;
 pub mod ops;
+pub mod platform;
 mod stream;
 pub mod studio_link;
 
@@ -75,6 +76,7 @@ pub fn assemble(
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let settings = platform::settings::Settings::new(store.clone());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
@@ -88,6 +90,7 @@ pub fn assemble(
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(OPS_API, records)
+        .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, accounts.service_token_routes())
         .nest(PLATFORM_API, studio_link.admin_routes())
         .static_files(APP, app_files(web_dir));

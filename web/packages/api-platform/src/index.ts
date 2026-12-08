@@ -41,6 +41,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/settings/{section}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A section's saved document, or its defaults at version 0. */
+        get: operations["get_settings"];
+        /** Saves a section whole. Answers the saved document, normalized, and its version. */
+        put: operations["put_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/settings/{section}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** What saving the section would change, and the fields that are not valid, without saving. */
+        post: operations["preview_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/studio-link/code": {
         parameters: {
             query?: never;
@@ -69,6 +104,16 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        GeneralSettings: {
+            /** @description What operators and vehicles call this GCS. Trimmed, 1 to 64 characters. */
+            gcs_name: string;
+        };
+        /** @description The `params` of a 422 `invalid_settings` envelope. */
+        InvalidSettings: {
+            errors: components["schemas"]["SettingsFieldError"][];
+        };
+        /** @description The document of a section whose owner has not added fields yet: `{}`. */
+        NoSettingsYet: Record<string, unknown>;
         /**
          * @description A freshly opened pairing code. It is shown to the admin and never
          *     stored or logged. `Debug` does not print the code.
@@ -83,6 +128,56 @@ export interface components {
              *     what the Studio shows.
              */
             gcs_fingerprint: string;
+        };
+        /** @description One section's document, tagged with its section. */
+        SectionSettings: {
+            doc: components["schemas"]["GeneralSettings"];
+            /** @enum {string} */
+            section: "general";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "network";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "map";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "video";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "notifications";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "rtk-site";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "payload";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "security";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "assistant";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "backup";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "audit";
+        } | {
+            doc: components["schemas"]["NoSettingsYet"];
+            /** @enum {string} */
+            section: "diagnostics";
         };
         /** @description A token as the security screen lists it. Never carries the value. */
         ServiceToken: {
@@ -101,6 +196,48 @@ export interface components {
             /** Format: int64 */
             revoked_at_ms?: number | null;
             scope: components["schemas"]["TokenScope"];
+        };
+        /**
+         * @description A field whose value the change sets: its path, as in [`SettingsFieldError`], and both values.
+         *     `before` is `null` for a field the saved document did not have.
+         */
+        SettingsChange: {
+            after: Record<string, unknown>;
+            before: Record<string, unknown>;
+            field: string;
+        };
+        /**
+         * @description One field that is not valid. `field` is its path in the document, such as `gcs_name` or
+         *     `profiles.0.host`; empty for the document itself.
+         */
+        SettingsFieldError: {
+            code: components["schemas"]["SettingsFieldErrorCode"];
+            field: string;
+            params: Record<string, unknown>;
+        };
+        /** @enum {string} */
+        SettingsFieldErrorCode: "malformed" | "required" | "too_long" | "invalid_characters";
+        /** @description What saving would do, without saving. `changes` is empty when `errors` is not. */
+        SettingsPreview: {
+            changes: components["schemas"]["SettingsChange"][];
+            errors: components["schemas"]["SettingsFieldError"][];
+        };
+        /** @description A section as saved. Version 0 is a section nobody has saved: its defaults. */
+        SettingsView: {
+            settings: components["schemas"]["SectionSettings"];
+            /** Format: int64 */
+            version: number;
+        };
+        /** @description A section to save, or to preview saving. */
+        SettingsWrite: {
+            /**
+             * Format: int64
+             * @description The version the document was read at. The save is refused when the section has changed
+             *     since.
+             */
+            base_version: number;
+            /** @description Its `section` must be the one in the path. */
+            settings: components["schemas"]["SectionSettings"];
         };
         /**
          * @description What a token may call. Only `sim_attach` exists.
@@ -171,6 +308,154 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ServiceToken"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                section: "general" | "network" | "map" | "video" | "notifications" | "rtk-site" | "payload" | "security" | "assistant" | "backup" | "audit" | "diagnostics";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                section: "general" | "network" | "map" | "video" | "notifications" | "rtk-site" | "payload" | "security" | "assistant" | "backup" | "audit" | "diagnostics";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsWrite"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            /** @description `settings_version_conflict`; `params.current_version` is the saved version */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_settings`; `params` holds the field errors */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvalidSettings"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                section: "general" | "network" | "map" | "video" | "notifications" | "rtk-site" | "payload" | "security" | "assistant" | "backup" | "audit" | "diagnostics";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsWrite"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsPreview"];
+                };
+            };
+            /** @description `settings_version_conflict`; `params.current_version` is the saved version */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
