@@ -245,7 +245,7 @@ mod tests {
         let newest = slot.open(admin, now).code.clone();
         match slot.admit(now) {
             Admission::Open(active) => {
-                assert!(active.code == newest, "a new code replaces the old")
+                assert!(active.code == newest, "a new code replaces the old");
             }
             Admission::Closed => panic!("the newest code is open"),
         }
