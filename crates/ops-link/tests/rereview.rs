@@ -97,8 +97,7 @@ fn probes_sent(fake: &FakeLink, mark: usize) -> usize {
         .into_iter()
         .skip(mark)
         .filter(|(_, header, m)| {
-            #[expect(deprecated, reason = "the probe is sent the way both firmwares answer")]
-            let probe = MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES;
+            let probe = MavCmd::MAV_CMD_REQUEST_MESSAGE;
             header.component_id == LINK_TASK_COMPONENT_ID
                 && matches!(m, MavMessage::COMMAND_LONG(c) if c.command == probe)
         })

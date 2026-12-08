@@ -11,6 +11,7 @@ mavlink = { version = "0.21", default-features = false, features = ["std", "dial
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+num-traits = "0.2"
 
 [lints]
 workspace = true

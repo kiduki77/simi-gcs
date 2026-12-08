@@ -1223,6 +1223,7 @@ name = "ops-link"
 version = "0.0.0"
 dependencies = [
  "ops-api",
+ "serde_json",
  "simi-mavlink",
  "tokio",
  "tokio-serial",
@@ -1230,17 +1231,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "ops-records"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "ops-api",
+ "serde",
+ "serde_json",
+ "simi-http",
+ "simi-store",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "ops-vehicle"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "ops-api",
  "ops-link",
  "proptest",
  "serde",
  "serde_json",
+ "simi-http",
  "simi-mavlink",
  "tokio",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -1753,14 +1774,18 @@ dependencies = [
  "axum",
  "catalog",
  "fleet-models",
+ "futures-util",
  "getrandom 0.4.4",
  "hex",
+ "ops-api",
+ "ops-vehicle",
  "serde",
  "serde_json",
  "simi-http",
  "simi-store",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "tracing",
@@ -1819,6 +1844,7 @@ name = "simi-mavlink"
 version = "0.0.0"
 dependencies = [
  "mavlink",
+ "num-traits",
  "serde",
  "serde_json",
 ]

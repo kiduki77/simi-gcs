@@ -1,4 +1,6 @@
-use mavlink::dialects::ardupilotmega::{HEARTBEAT_DATA, MavAutopilot, MavType};
+use mavlink::dialects::ardupilotmega::{
+    AUTOPILOT_VERSION_DATA, HEARTBEAT_DATA, MavAutopilot, MavType,
+};
 
 use crate::modes::{self, ModeTable};
 
@@ -42,6 +44,36 @@ impl Profile {
             Self::Resolved { firmware, class } => Some(modes::mode_table(firmware, class)),
         }
     }
+}
+
+/// A flight controller's software version, from AUTOPILOT_VERSION `flight_sw_version`
+/// (major, minor and patch in the top three bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FirmwareVersion {
+    pub major: u8,
+    pub minor: u8,
+    pub patch: u8,
+}
+
+impl FirmwareVersion {
+    /// `None` when the vehicle leaves the field zero, as it does before it knows its version.
+    pub fn from_autopilot_version(version: &AUTOPILOT_VERSION_DATA) -> Option<Self> {
+        let [major, minor, patch, _] = version.flight_sw_version.to_be_bytes();
+        (version.flight_sw_version != 0).then_some(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+}
+
+/// PX4 releases (major, minor) whose mission and fence round trip passed the SITL scenario
+/// `parity/e2e/scenarios/mission_roundtrip_wire.py`. Add a release only in the PR that runs that
+/// scenario on it. Uploads to any other PX4 release are refused (spec A-24).
+pub const PX4_VERIFIED_RELEASES: &[(u8, u8)] = &[(1, 18)];
+
+pub fn px4_release_verified(version: FirmwareVersion) -> bool {
+    PX4_VERIFIED_RELEASES.contains(&(version.major, version.minor))
 }
 
 fn firmware_of(autopilot: MavAutopilot) -> Option<Firmware> {

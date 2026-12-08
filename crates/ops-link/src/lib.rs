@@ -1,7 +1,7 @@
 //! MAVLink links for the realtime core. Each link runs as one tokio task that owns its transport,
 //! keeps itself known to the vehicles, and reports frames, link phase, and per-vehicle route
 //! liveness. The link manager owns every link, picks each vehicle's route, and is the only way a
-//! frame reaches a vehicle.
+//! frame reaches a vehicle. Mission and fence transfers run on top of it.
 
 mod ack;
 pub mod beacon;
@@ -9,6 +9,7 @@ mod codec;
 mod identity;
 pub mod link_task;
 pub mod manager;
+mod mission_tx;
 mod params;
 mod route_expiry;
 mod routes;
@@ -29,6 +30,9 @@ pub use link_task::{
 pub use manager::{
     DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, SIGNING_SAVE_EVERY,
     VehicleLink, VehicleLinks,
+};
+pub use mission_tx::{
+    Downloaded, MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT, MissionError, Onboard,
 };
 pub use params::PARAM_TIMEOUT;
 pub use signing::{

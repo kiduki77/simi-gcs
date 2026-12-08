@@ -1,0 +1,549 @@
+//! Mission and fence transfers with one vehicle over the MAVLink mission protocol: upload,
+//! download and clear.
+//!
+//! Each transfer holds the vehicle's mission slot (spec A-17) and runs on the link it began on.
+//! A transfer is a small state machine fed with the replies addressed to the GCS on that link; the
+//! driver resends after [`MISSION_RETRY`] of silence, fails after [`MISSION_RETRIES`] resends
+//! without progress or [`MISSION_TIMEOUT`] without progress, and fails at once when the identity
+//! gate stops the link from carrying it (spec A-15). An upload succeeds only on an ACCEPTED ACK
+//! after the vehicle asked for every item. Encoding happens before anything is sent, so a
+//! mission the codec refuses never reaches the vehicle (spec A-24).
+
+use std::time::Duration;
+
+use ops_api::{LinkUnavailable, MavlinkFrame, SendError, Sysid};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{
+    MISSION_ACK_DATA, MISSION_CLEAR_ALL_DATA, MISSION_COUNT_DATA, MISSION_ITEM_INT_DATA,
+    MISSION_REQUEST_INT_DATA, MISSION_REQUEST_LIST_DATA, MavMessage, MavMissionResult,
+};
+use simi_mavlink::{
+    CodecError, FencePolygon, GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, WireItem,
+    fence_codec,
+};
+use tokio::sync::broadcast;
+use tokio::time::{Instant, sleep_until};
+
+use crate::manager::{LinkManager, MissionTransaction};
+
+/// Silence after which the last message is sent again (MAVLink mission protocol, about 1 s).
+pub const MISSION_RETRY: Duration = Duration::from_secs(1);
+/// Resends in a row without progress before the transfer fails.
+pub const MISSION_RETRIES: u32 = 5;
+/// The longest a transfer waits for progress, even while the vehicle keeps talking (spec A-17).
+pub const MISSION_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What the vehicle holds after a failed transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Onboard {
+    /// Nothing that changes the vehicle's items was sent.
+    Untouched,
+    /// An upload or clear began. The vehicle may hold its old items, part of the new ones, or
+    /// none; read them back before relying on them.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MissionError {
+    /// No link may carry the transfer, or the one it began on stopped carrying it.
+    LinkUnavailable {
+        reason: LinkUnavailable,
+        onboard: Onboard,
+    },
+    /// Another mission or fence transfer with this vehicle is running (`mission_busy`).
+    Busy,
+    /// The items cannot be encoded for this vehicle. Nothing was sent.
+    Codec(CodecError),
+    /// The vehicle stopped answering.
+    NoResponse { onboard: Onboard },
+    /// The vehicle refused the transfer.
+    Rejected {
+        result: MavMissionResult,
+        onboard: Onboard,
+    },
+    /// The vehicle reported the upload accepted before it asked for every item.
+    IncompleteAck { onboard: Onboard },
+}
+
+/// What a download read: the items as the vehicle sent them, and those items decoded. A decode
+/// failure does not fail the download (spec A-24).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Downloaded<T> {
+    pub wire: Vec<MISSION_ITEM_INT_DATA>,
+    pub decoded: Result<T, CodecError>,
+}
+
+impl LinkManager {
+    /// Replaces the vehicle's mission with `items`, encoded for its firmware.
+    pub async fn upload_mission(
+        &self,
+        sysid: Sysid,
+        items: &[WireItem],
+    ) -> Result<(), MissionError> {
+        let (tx, frames) = self.begin(sysid).await?;
+        let codec =
+            MissionCodec::for_vehicle(tx.profile, tx.version).map_err(MissionError::Codec)?;
+        let wire = codec.encode(items).map_err(MissionError::Codec)?;
+        drive(tx, frames, Upload::new(MissionKind::Mission, wire)).await
+    }
+
+    /// Replaces the vehicle's fence with `polygons`. The firmware gate for missions applies.
+    pub async fn upload_fence(
+        &self,
+        sysid: Sysid,
+        polygons: &[FencePolygon],
+    ) -> Result<(), MissionError> {
+        let (tx, frames) = self.begin(sysid).await?;
+        MissionCodec::for_vehicle(tx.profile, tx.version).map_err(MissionError::Codec)?;
+        let wire = fence_codec::encode(polygons).map_err(MissionError::Codec)?;
+        drive(tx, frames, Upload::new(MissionKind::Fence, wire)).await
+    }
+
+    pub async fn download_mission(
+        &self,
+        sysid: Sysid,
+    ) -> Result<Downloaded<Vec<WireItem>>, MissionError> {
+        let (tx, frames) = self.begin(sysid).await?;
+        let codec = MissionCodec::for_vehicle(tx.profile, tx.version);
+        let wire = drive(tx, frames, Download::new(MissionKind::Mission)).await?;
+        let decoded = codec.and_then(|codec| codec.decode(&wire));
+        Ok(Downloaded { wire, decoded })
+    }
+
+    pub async fn download_fence(
+        &self,
+        sysid: Sysid,
+    ) -> Result<Downloaded<Vec<FencePolygon>>, MissionError> {
+        let (tx, frames) = self.begin(sysid).await?;
+        let codec = MissionCodec::for_vehicle(tx.profile, tx.version);
+        let wire = drive(tx, frames, Download::new(MissionKind::Fence)).await?;
+        let decoded = codec.and_then(|_| fence_codec::decode(&wire));
+        Ok(Downloaded { wire, decoded })
+    }
+
+    pub async fn clear_mission(&self, sysid: Sysid, kind: MissionKind) -> Result<(), MissionError> {
+        let (tx, frames) = self.begin(sysid).await?;
+        drive(tx, frames, Clear { kind }).await
+    }
+
+    /// Claims the mission slot, subscribed to frames first so no reply is missed.
+    async fn begin(
+        &self,
+        sysid: Sysid,
+    ) -> Result<(MissionTransaction, broadcast::Receiver<MavlinkFrame>), MissionError> {
+        let frames = self.subscribe_frames();
+        let tx = self
+            .begin_mission(sysid)
+            .await
+            .map_err(|error| match error {
+                SendError::RequestInFlight => MissionError::Busy,
+                error => MissionError::LinkUnavailable {
+                    reason: unavailable(error),
+                    onboard: Onboard::Untouched,
+                },
+            })?;
+        Ok((tx, frames))
+    }
+}
+
+const STOPPED: SendError = SendError::LinkUnavailable(LinkUnavailable::NoRoute);
+
+fn unavailable(error: SendError) -> LinkUnavailable {
+    match error {
+        SendError::LinkUnavailable(reason) => reason,
+        _ => LinkUnavailable::NoRoute,
+    }
+}
+
+fn lost(error: SendError, onboard: Onboard) -> MissionError {
+    MissionError::LinkUnavailable {
+        reason: unavailable(error),
+        onboard,
+    }
+}
+
+/// Who the transfer talks to and which item list.
+#[derive(Debug, Clone, Copy)]
+struct Peer {
+    system: u8,
+    component: u8,
+    kind: MissionKind,
+}
+
+impl Peer {
+    fn count(self, count: u16) -> MavMessage {
+        MavMessage::MISSION_COUNT(MISSION_COUNT_DATA {
+            count,
+            target_system: self.system,
+            target_component: self.component,
+            mission_type: self.kind.wire(),
+            opaque_id: 0,
+        })
+    }
+
+    fn item(self, seq: u16, item: &WireItem) -> MavMessage {
+        MavMessage::MISSION_ITEM_INT(item.to_wire(seq, self.system, self.component, self.kind))
+    }
+
+    fn request_list(self) -> MavMessage {
+        MavMessage::MISSION_REQUEST_LIST(MISSION_REQUEST_LIST_DATA {
+            target_system: self.system,
+            target_component: self.component,
+            mission_type: self.kind.wire(),
+        })
+    }
+
+    fn request(self, seq: u16) -> MavMessage {
+        MavMessage::MISSION_REQUEST_INT(MISSION_REQUEST_INT_DATA {
+            seq,
+            target_system: self.system,
+            target_component: self.component,
+            mission_type: self.kind.wire(),
+        })
+    }
+
+    fn clear_all(self) -> MavMessage {
+        MavMessage::MISSION_CLEAR_ALL(MISSION_CLEAR_ALL_DATA {
+            target_system: self.system,
+            target_component: self.component,
+            mission_type: self.kind.wire(),
+        })
+    }
+
+    fn ack(self, result: MavMissionResult) -> MavMessage {
+        MavMessage::MISSION_ACK(MISSION_ACK_DATA {
+            target_system: self.system,
+            target_component: self.component,
+            mavtype: result,
+            mission_type: self.kind.wire(),
+            opaque_id: 0,
+        })
+    }
+}
+
+/// How the vehicle ended a transfer it did not complete.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Refusal {
+    Rejected(MavMissionResult),
+    IncompleteAck,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step<T> {
+    /// Nothing new.
+    Ignore,
+    /// The transfer moved forward.
+    Progress(MavMessage),
+    /// The vehicle asked again for something it already had.
+    Repeat(MavMessage),
+    Done {
+        send: Option<MavMessage>,
+        result: Result<T, Refusal>,
+    },
+}
+
+/// One kind of transfer as a state machine over the replies addressed to it.
+trait Transfer {
+    type Output;
+    /// Whether its first message may change what the vehicle holds.
+    const MUTATES: bool;
+    fn kind(&self) -> MissionKind;
+    /// The first message, and what goes again after silence.
+    fn resend(&self, to: Peer) -> MavMessage;
+    fn on_reply(&mut self, reply: &MavMessage, to: Peer) -> Step<Self::Output>;
+}
+
+struct Upload {
+    kind: MissionKind,
+    items: Vec<WireItem>,
+    served: Vec<bool>,
+    last_sent: Option<u16>,
+}
+
+impl Upload {
+    fn new(kind: MissionKind, items: Vec<WireItem>) -> Self {
+        Self {
+            kind,
+            served: vec![false; items.len()],
+            items,
+            last_sent: None,
+        }
+    }
+
+    fn count(&self) -> u16 {
+        u16::try_from(self.items.len()).expect("codecs refuse more items than a count carries")
+    }
+}
+
+impl Transfer for Upload {
+    type Output = ();
+    const MUTATES: bool = true;
+
+    fn kind(&self) -> MissionKind {
+        self.kind
+    }
+
+    fn resend(&self, to: Peer) -> MavMessage {
+        match self.last_sent {
+            Some(seq) => to.item(seq, &self.items[usize::from(seq)]),
+            None => to.count(self.count()),
+        }
+    }
+
+    #[expect(deprecated, reason = "some firmware still asks with MISSION_REQUEST")]
+    fn on_reply(&mut self, reply: &MavMessage, to: Peer) -> Step<()> {
+        let seq = match reply {
+            MavMessage::MISSION_REQUEST_INT(request) => request.seq,
+            MavMessage::MISSION_REQUEST(request) => request.seq,
+            MavMessage::MISSION_ACK(ack) => {
+                let result = match ack.mavtype {
+                    MavMissionResult::MAV_MISSION_ACCEPTED if self.served.contains(&false) => {
+                        Err(Refusal::IncompleteAck)
+                    }
+                    MavMissionResult::MAV_MISSION_ACCEPTED => Ok(()),
+                    refused => Err(Refusal::Rejected(refused)),
+                };
+                return Step::Done { send: None, result };
+            }
+            _ => return Step::Ignore,
+        };
+        let Some(served) = self.served.get_mut(usize::from(seq)) else {
+            return Step::Ignore;
+        };
+        let first = !*served;
+        *served = true;
+        self.last_sent = Some(seq);
+        let item = to.item(seq, &self.items[usize::from(seq)]);
+        if first {
+            Step::Progress(item)
+        } else {
+            Step::Repeat(item)
+        }
+    }
+}
+
+struct Download {
+    kind: MissionKind,
+    /// Empty until MISSION_COUNT arrives.
+    items: Option<Vec<Option<MISSION_ITEM_INT_DATA>>>,
+}
+
+impl Download {
+    fn new(kind: MissionKind) -> Self {
+        Self { kind, items: None }
+    }
+
+    fn next_missing(items: &[Option<MISSION_ITEM_INT_DATA>]) -> Option<u16> {
+        items
+            .iter()
+            .position(Option::is_none)
+            .and_then(|seq| u16::try_from(seq).ok())
+    }
+
+    fn done(to: Peer, items: Vec<MISSION_ITEM_INT_DATA>) -> Step<Vec<MISSION_ITEM_INT_DATA>> {
+        Step::Done {
+            send: Some(to.ack(MavMissionResult::MAV_MISSION_ACCEPTED)),
+            result: Ok(items),
+        }
+    }
+}
+
+impl Transfer for Download {
+    type Output = Vec<MISSION_ITEM_INT_DATA>;
+    const MUTATES: bool = false;
+
+    fn kind(&self) -> MissionKind {
+        self.kind
+    }
+
+    fn resend(&self, to: Peer) -> MavMessage {
+        match self.items.as_deref().and_then(Self::next_missing) {
+            Some(seq) => to.request(seq),
+            None => to.request_list(),
+        }
+    }
+
+    fn on_reply(&mut self, reply: &MavMessage, to: Peer) -> Step<Self::Output> {
+        match (reply, &mut self.items) {
+            (MavMessage::MISSION_COUNT(count), None) => {
+                if count.count == 0 {
+                    return Self::done(to, Vec::new());
+                }
+                self.items = Some(vec![None; usize::from(count.count)]);
+                Step::Progress(to.request(0))
+            }
+            (MavMessage::MISSION_ITEM_INT(item), Some(items)) => {
+                let Some(slot @ None) = items.get_mut(usize::from(item.seq)) else {
+                    return Step::Ignore;
+                };
+                *slot = Some(item.clone());
+                match Self::next_missing(items) {
+                    Some(seq) => Step::Progress(to.request(seq)),
+                    None => Self::done(to, items.iter().flatten().cloned().collect()),
+                }
+            }
+            (MavMessage::MISSION_ACK(ack), _)
+                if ack.mavtype != MavMissionResult::MAV_MISSION_ACCEPTED =>
+            {
+                Step::Done {
+                    send: None,
+                    result: Err(Refusal::Rejected(ack.mavtype)),
+                }
+            }
+            _ => Step::Ignore,
+        }
+    }
+}
+
+struct Clear {
+    kind: MissionKind,
+}
+
+impl Transfer for Clear {
+    type Output = ();
+    const MUTATES: bool = true;
+
+    fn kind(&self) -> MissionKind {
+        self.kind
+    }
+
+    fn resend(&self, to: Peer) -> MavMessage {
+        to.clear_all()
+    }
+
+    fn on_reply(&mut self, reply: &MavMessage, _: Peer) -> Step<()> {
+        let MavMessage::MISSION_ACK(ack) = reply else {
+            return Step::Ignore;
+        };
+        let result = match ack.mavtype {
+            MavMissionResult::MAV_MISSION_ACCEPTED => Ok(()),
+            refused => Err(Refusal::Rejected(refused)),
+        };
+        Step::Done { send: None, result }
+    }
+}
+
+/// The reply in `frame` when the transfer's vehicle sent it to the GCS on the pinned link about
+/// the transfer's item list.
+#[expect(deprecated, reason = "some firmware still asks with MISSION_REQUEST")]
+fn addressed<'a>(
+    frame: &'a MavlinkFrame,
+    tx: &MissionTransaction,
+    to: Peer,
+) -> Option<&'a MavMessage> {
+    // Components 0 and 1 answer for the autopilot, as they do for commands and parameters.
+    let component = frame.header.component_id;
+    let from_autopilot = matches!(component, 0 | 1) || component == to.component;
+    if frame.link != tx.link() || frame.header.system_id != u32::from(to.system) || !from_autopilot
+    {
+        return None;
+    }
+    let (target, mission_type) = match &frame.message {
+        MavMessage::MISSION_REQUEST_INT(m) => {
+            ((m.target_system, m.target_component), m.mission_type)
+        }
+        MavMessage::MISSION_REQUEST(m) => ((m.target_system, m.target_component), m.mission_type),
+        MavMessage::MISSION_COUNT(m) => ((m.target_system, m.target_component), m.mission_type),
+        MavMessage::MISSION_ITEM_INT(m) => ((m.target_system, m.target_component), m.mission_type),
+        MavMessage::MISSION_ACK(m) => ((m.target_system, m.target_component), m.mission_type),
+        _ => return None,
+    };
+    (target == (GCS_SYSTEM_ID, GCS_COMPONENT_ID) && mission_type == to.kind.wire())
+        .then_some(&frame.message)
+}
+
+/// Runs `transfer` to its end on the transaction's link.
+async fn drive<T: Transfer>(
+    mut tx: MissionTransaction,
+    mut frames: broadcast::Receiver<MavlinkFrame>,
+    mut transfer: T,
+) -> Result<T::Output, MissionError> {
+    let to = Peer {
+        system: tx.sysid().get(),
+        component: tx.component,
+        kind: transfer.kind(),
+    };
+    let mut onboard = Onboard::Untouched;
+    if let Err(error) = send(&tx, transfer.resend(to), T::MUTATES, &mut onboard).await {
+        return Err(lost(error, onboard));
+    }
+    let mut retries = 0;
+    let mut retry_at = Instant::now() + MISSION_RETRY;
+    let mut give_up_at = Instant::now() + MISSION_TIMEOUT;
+    loop {
+        let reply = tokio::select! {
+            biased;
+            _ = tx.ended.changed() => {
+                return Err(lost(tx.ended().unwrap_or(STOPPED), onboard));
+            }
+            () = sleep_until(retry_at.min(give_up_at)) => None,
+            frame = frames.recv() => match frame {
+                Ok(frame) => match addressed(&frame, &tx, to) {
+                    Some(message) => Some(message.clone()),
+                    None => continue,
+                },
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return Err(lost(STOPPED, onboard)),
+            },
+        };
+        let now = Instant::now();
+        let step = match reply {
+            Some(message) => transfer.on_reply(&message, to),
+            None if now >= give_up_at || retries >= MISSION_RETRIES => {
+                if T::MUTATES && onboard == Onboard::Unknown {
+                    let cancel = to.ack(MavMissionResult::MAV_MISSION_OPERATION_CANCELLED);
+                    let _ = tx.send(cancel).await;
+                }
+                return Err(MissionError::NoResponse { onboard });
+            }
+            None => {
+                retries += 1;
+                retry_at = now + MISSION_RETRY;
+                Step::Repeat(transfer.resend(to))
+            }
+        };
+        let message = match step {
+            Step::Ignore => continue,
+            Step::Progress(message) => {
+                retries = 0;
+                retry_at = now + MISSION_RETRY;
+                give_up_at = now + MISSION_TIMEOUT;
+                message
+            }
+            Step::Repeat(message) => {
+                retry_at = retry_at.max(now + MISSION_RETRY);
+                message
+            }
+            Step::Done { send: last, result } => {
+                if let Some(last) = last {
+                    let _ = tx.send(last).await;
+                }
+                return result.map_err(|refusal| match refusal {
+                    Refusal::Rejected(result) => MissionError::Rejected { result, onboard },
+                    Refusal::IncompleteAck => MissionError::IncompleteAck { onboard },
+                });
+            }
+        };
+        if let Err(error) = send(&tx, message, T::MUTATES, &mut onboard).await {
+            return Err(lost(error, onboard));
+        }
+    }
+}
+
+/// Queues one message. A full queue drops it like a lost packet, and the resend covers it.
+async fn send(
+    tx: &MissionTransaction,
+    message: MavMessage,
+    mutates: bool,
+    onboard: &mut Onboard,
+) -> Result<(), SendError> {
+    match tx.send(message).await {
+        Ok(()) => {
+            if mutates {
+                *onboard = Onboard::Unknown;
+            }
+            Ok(())
+        }
+        Err(SendError::LinkUnavailable(LinkUnavailable::Congested)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}

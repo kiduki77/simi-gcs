@@ -1,0 +1,104 @@
+//! The GCS event recorder and the vehicle message log (spec OPS-04, REC-25).
+//!
+//! A [`Recorder`] takes events and STATUSTEXT chunks without ever blocking the sender, joins the
+//! chunks into lines, and writes both to the store in batches. Whatever it could not keep, because
+//! a sender fell behind or its queue was full, becomes an event of its own.
+
+mod events;
+mod message_log;
+
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use simi_http::{ApiError, AssistantClass, Audit, Auth, DomainError, Role, RouteSpec, Routes};
+use simi_store::{Store, StoreError};
+
+pub use events::{EventKind, EventKindName, EventPage, GcsEvent, RecordedEvent, Recorder};
+pub use message_log::{MessagePage, Severity, StatusText, VehicleMessage};
+
+pub const MIGRATIONS: simi_store::MigrationSet =
+    simi_store::migrations!("ops_records", ["0001_gcs_events", "0002_message_log"]);
+
+/// `GET /vehicles/{sysid}/messages` and `GET /events`, to nest under `/api/ops/v1`.
+pub fn routes(store: Store) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(message_log::list_messages), read)
+        .route(simi_http::handler!(events::list_events), read)
+        .with_state(store)
+}
+
+#[derive(Debug)]
+pub enum RecordsError {
+    /// The sysid is outside 1..=250.
+    UnknownVehicle,
+    Storage,
+}
+
+impl DomainError for RecordsError {
+    fn code(&self) -> &'static str {
+        match self {
+            RecordsError::UnknownVehicle => "unknown_vehicle",
+            RecordsError::Storage => "internal_error",
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            RecordsError::UnknownVehicle => StatusCode::NOT_FOUND,
+            RecordsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[]
+    }
+}
+
+impl From<StoreError> for RecordsError {
+    fn from(error: StoreError) -> Self {
+        tracing::error!(%error, "ops records store failed");
+        RecordsError::Storage
+    }
+}
+
+impl std::fmt::Display for RecordsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl IntoResponse for RecordsError {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}
+
+/// Rows per page when the request names no limit, and the most it may name.
+const DEFAULT_LIMIT: u32 = 50;
+const MAX_LIMIT: u32 = 500;
+
+fn page_limit(requested: Option<u32>) -> u32 {
+    requested.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
+}
+
+fn unix_ms(at: SystemTime) -> i64 {
+    match at.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => -i64::try_from(before.duration().as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
+/// Microseconds from `epoch` to `at`, negative for a stamp taken before the recorder started.
+fn mono_us(epoch: Instant, at: Instant) -> i64 {
+    let micros = |d: std::time::Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
+    match at.checked_duration_since(epoch) {
+        Some(after) => micros(after),
+        None => -micros(epoch.duration_since(at)),
+    }
+}
