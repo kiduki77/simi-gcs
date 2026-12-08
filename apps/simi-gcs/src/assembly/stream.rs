@@ -444,7 +444,7 @@ mod tests {
             store.clone(),
             &Domains {
                 accounts: &accounts,
-                catalog: &Catalog::new(store),
+                catalog: &Catalog::new(store.clone()),
                 models: &models,
                 registry: &registry,
                 agent: &FleetAgent::open(
@@ -456,6 +456,12 @@ mod tests {
                 studio_link: &super::super::studio_link::StudioLink::new(
                     &identity,
                     accounts.clone(),
+                ),
+                host: &super::super::platform::Host::new(
+                    store.clone(),
+                    dir.path(),
+                    Vec::new(),
+                    simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json")).unwrap(),
                 ),
             },
             dir.path(),
