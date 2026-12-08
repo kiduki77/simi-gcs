@@ -3,6 +3,11 @@
 //! params name that vehicle, whichever domain wrote them: as `sysid` for a change to one
 //! vehicle (a path parameter's digits or a number), or in `sysids` for a change to several.
 //!
+//! A sysid outlives the vehicles registered under it. A vehicle's history is the rows since the
+//! newest registry delete of its sysid (`fleet.registry.delete`), so a vehicle registered again
+//! under a deleted vehicle's number starts with an empty history. The delete's own row ends the
+//! old vehicle's history, which stays readable by naming that row.
+//!
 //! Pages use a keyset cursor on the row id, which only grows. A row written while an admin pages
 //! has a larger id than every row already shown, so it never pushes a row onto the next page
 //! twice or off it. The CSV export walks the same keyset in chunks and streams them, so a large
@@ -92,6 +97,9 @@ pub struct HistoryPageQuery {
     pub to: Option<String>,
     /// A kind, or a dotted prefix of kinds: `fleet.payload` matches mounts and unmounts.
     pub kind: Option<String>,
+    /// The `deletion` a registry delete of this sysid answered. Reads the history of the
+    /// vehicle that delete removed, ending with the delete, instead of the current vehicle's.
+    pub deletion: Option<i64>,
     /// The `next_cursor` of the previous page.
     pub cursor: Option<String>,
     /// Rows per page, 1 to 500. Default 100.
@@ -225,8 +233,16 @@ struct Filter {
     to: Option<String>,
     actor: Option<String>,
     kind: Option<String>,
-    /// Only rows whose params name this vehicle.
-    sysid: Option<u8>,
+    /// Only rows of one vehicle's history.
+    vehicle: Option<VehicleLife>,
+}
+
+/// One vehicle among those registered under a sysid over time.
+#[derive(Debug, Clone, Copy)]
+struct VehicleLife {
+    sysid: u8,
+    /// The registry delete's audit row that ended it. `None` for the vehicle registered now.
+    deletion: Option<i64>,
 }
 
 impl Filter {
@@ -257,7 +273,7 @@ impl Filter {
             to,
             actor,
             kind,
-            sysid: None,
+            vehicle: None,
         })
     }
 }
@@ -333,6 +349,24 @@ fn read_rows(
 ) -> Result<Vec<AuditEvent>, AuditError> {
     let from = normalize(conn, filter.from.as_deref(), "from")?;
     let to = normalize(conn, filter.to.as_deref(), "to")?;
+    let deleted = fleet_registry::VEHICLE_DELETE.name();
+    if let Some(VehicleLife {
+        sysid,
+        deletion: Some(deletion),
+    }) = filter.vehicle
+    {
+        let found = conn
+            .query_row(
+                "SELECT 1 FROM audit_events WHERE id = ?1 AND kind = ?2
+                   AND json_extract(params_json, '$.sysid') = ?3",
+                (deletion, deleted, sysid),
+                |_| Ok(()),
+            )
+            .optional()?;
+        if found.is_none() {
+            return Err(AuditError::InvalidQuery { field: "deletion" });
+        }
+    }
     let mut statement = conn.prepare_cached(
         "SELECT id, at, actor, kind, target, result, params_json FROM audit_events
          WHERE (?1 IS NULL OR at >= ?1)
@@ -341,8 +375,13 @@ fn read_rows(
            AND (?4 IS NULL OR kind = ?4 OR substr(kind, 1, length(?4) + 1) = ?4 || '.')
            AND (?5 IS NULL OR id < ?5)
            AND (?7 IS NULL
-                OR json_extract(params_json, '$.sysid') IN (?7, CAST(?7 AS TEXT))
-                OR EXISTS (SELECT 1 FROM json_each(params_json, '$.sysids') WHERE value = ?7))
+                OR ((json_extract(params_json, '$.sysid') IN (?7, CAST(?7 AS TEXT))
+                     OR EXISTS (SELECT 1 FROM json_each(params_json, '$.sysids') WHERE value = ?7))
+                    AND id > coalesce((SELECT max(d.id) FROM audit_events d
+                                       WHERE d.kind = ?9
+                                         AND json_extract(d.params_json, '$.sysid') = ?7
+                                         AND (?8 IS NULL OR d.id < ?8)), 0)
+                    AND (?8 IS NULL OR id <= ?8)))
          ORDER BY id DESC
          LIMIT ?6",
     )?;
@@ -354,7 +393,9 @@ fn read_rows(
             filter.kind.as_deref(),
             before,
             limit,
-            filter.sysid,
+            filter.vehicle.map(|vehicle| vehicle.sysid),
+            filter.vehicle.and_then(|vehicle| vehicle.deletion),
+            deleted,
         ),
         |row| {
             let result: String = row.get(5)?;
@@ -409,7 +450,8 @@ async fn list_audit(
 }
 
 /// Everything audited about one vehicle, newest first: registration, design, mounts, and any
-/// other change whose row names the vehicle in `sysid` or `sysids`.
+/// other change whose row names the vehicle in `sysid` or `sysids`. Rows from before the newest
+/// registry delete of the sysid belong to the deleted vehicle; `deletion` reads those.
 #[utoipa::path(
     get,
     path = "/vehicles/{sysid}/history",
@@ -424,8 +466,14 @@ async fn vehicle_history(
     if ops_api::Sysid::new(sysid).is_none() {
         return Err(AuditError::InvalidSysid.into());
     }
+    if query.deletion.is_some_and(|id| id <= 0) {
+        return Err(AuditError::InvalidQuery { field: "deletion" }.into());
+    }
     let filter = Filter {
-        sysid: Some(sysid),
+        vehicle: Some(VehicleLife {
+            sysid,
+            deletion: query.deletion,
+        }),
         ..Filter::parse(query.from, query.to, None, query.kind)?
     };
     page(store, filter, query.cursor, query.limit).await
@@ -1054,6 +1102,111 @@ mod tests {
             .unwrap();
         let response = w.router.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// A delete row as `DELETE /vehicles/{sysid}` writes it splits the sysid's rows between the
+    /// deleted vehicle and the one registered after it.
+    #[tokio::test]
+    async fn history_after_sysid_reuse() {
+        let w = Fleet::new().await;
+        w.send("PATCH", "/vehicles/3", json!({ "name": "Alpha" }))
+            .await;
+        w.insert(
+            "fleet.params.write",
+            "/api/fleet/v1/vehicles/3/params",
+            json!({ "sysid": "3", "body": { "name": "A", "value": 1.0 } }),
+        )
+        .await;
+        let delete = |name: &'static str| {
+            w.insert(
+                "fleet.registry.delete",
+                "/api/fleet/v1/vehicles/3",
+                json!({ "sysid": 3, "name": name, "device_id": null, "mounts": [] }),
+            )
+        };
+        let last_id = || async {
+            w.store
+                .read(|conn| {
+                    conn.query_row("SELECT max(id) FROM audit_events", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .map_err(StoreError::from)
+                })
+                .await
+                .unwrap()
+        };
+        delete("Alpha").await;
+        let alpha_deleted = last_id().await;
+        assert!(
+            w.history(3, "").await.events.is_empty(),
+            "a deleted vehicle's rows are not the sysid's next vehicle's"
+        );
+
+        w.send("PATCH", "/vehicles/3", json!({ "name": "Bravo" }))
+            .await;
+        w.insert(
+            "fleet.team.update",
+            "/api/fleet/v1/teams/t1",
+            json!({ "team": "t1", "sysids": [3] }),
+        )
+        .await;
+        assert_eq!(
+            kinds(&w.history(3, "").await),
+            ["fleet.team.update", "fleet.registry.update"],
+            "only rows since the last delete"
+        );
+        let alpha = w.history(3, &format!("?deletion={alpha_deleted}")).await;
+        assert_eq!(
+            kinds(&alpha),
+            [
+                "fleet.registry.delete",
+                "fleet.params.write",
+                "fleet.registry.register"
+            ],
+            "the deleted vehicle's history reads to its delete"
+        );
+
+        delete("Bravo").await;
+        let bravo = w
+            .history(3, &format!("?deletion={}", last_id().await))
+            .await;
+        assert_eq!(
+            kinds(&bravo),
+            [
+                "fleet.registry.delete",
+                "fleet.team.update",
+                "fleet.registry.update"
+            ],
+            "a later vehicle's history starts after the earlier delete"
+        );
+        assert_eq!(
+            kinds(
+                &w.history(3, &format!("?deletion={alpha_deleted}&limit=1"))
+                    .await
+            ),
+            ["fleet.registry.delete"]
+        );
+
+        for bad in [format!("{}", alpha_deleted - 1), "0".to_owned()] {
+            let request = Request::get(format!("/api/fleet/v1/vehicles/3/history?deletion={bad}"))
+                .header(header::HOST, "localhost")
+                .body(Body::empty())
+                .unwrap();
+            let response = w.router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "deletion={bad}");
+        }
+        let request = Request::get(format!(
+            "/api/fleet/v1/vehicles/4/history?deletion={alpha_deleted}"
+        ))
+        .header(header::HOST, "localhost")
+        .body(Body::empty())
+        .unwrap();
+        let response = w.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "another sysid's delete names no vehicle of this one"
+        );
     }
 
     #[tokio::test]

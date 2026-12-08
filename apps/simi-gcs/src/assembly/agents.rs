@@ -1,5 +1,6 @@
 //! The registry and the drone agent joined: which device flies as which sysid for the agent's
-//! routes, the agent's pairing for enrollment, and the paired companion a config push reaches.
+//! routes, the agent's pairing for enrollment and unpairing, and the paired companion a config
+//! push reaches.
 
 use std::net::SocketAddr;
 
@@ -9,7 +10,9 @@ use fleet_agent::{
     AgentError, FleetAgent, KeyChange, PairedAgent, PairedAgents, PairedDevice, RegistryUnavailable,
 };
 use fleet_config::{AgentAnswer, Companion, Companions, OutgoingJob, SendFailure, Unreachable};
-use fleet_registry::{ClaimedDevice, Device, DevicePairing, Registry, RegistryError};
+use fleet_registry::{
+    AgentNotice, ClaimedDevice, Device, DevicePairing, DeviceUnpairing, Registry, RegistryError,
+};
 use ops_api::Sysid;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -206,6 +209,28 @@ impl DevicePairing for AgentPairing {
             match PairedAgent::parse(&address.to_string(), &device.public_key) {
                 Some(agent) => self.0.paired_with_us(agent).await,
                 None => false,
+            }
+        })
+    }
+}
+
+impl DeviceUnpairing for AgentPairing {
+    fn unpair<'a>(&'a self, device: &'a Device) -> BoxFuture<'a, AgentNotice> {
+        Box::pin(async move {
+            let Some(agent) = PairedAgent::parse(&device.address, &device.public_key) else {
+                tracing::error!(device_id = device.device_id, "stored device does not parse");
+                return AgentNotice::NotConfirmed;
+            };
+            match self.0.unpair(agent).await {
+                Ok(_) => AgentNotice::Forgotten,
+                Err(AgentError::Unreachable(error)) => {
+                    tracing::warn!(device_id = device.device_id, %error, "unpaired here, the drone was not reached");
+                    AgentNotice::Unreachable
+                }
+                Err(error) => {
+                    tracing::warn!(device_id = device.device_id, %error, "unpaired here, the drone did not confirm");
+                    AgentNotice::NotConfirmed
+                }
             }
         })
     }

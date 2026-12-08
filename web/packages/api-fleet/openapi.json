@@ -35,6 +35,15 @@
         ],
         "type": "object"
       },
+      "AgentNotice": {
+        "description": "What became of telling a drone's agent to forget this GCS.",
+        "enum": [
+          "forgotten",
+          "unreachable",
+          "not_confirmed"
+        ],
+        "type": "string"
+      },
       "Airframe": {
         "oneOf": [
           {
@@ -2799,6 +2808,27 @@
         ],
         "type": "object"
       },
+      "Unpaired": {
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/AgentNotice"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Device",
+            "description": "The device as it is now: released."
+          },
+          "released_now": {
+            "description": "False when the device was released already. Then only its agent was told again.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "device",
+          "released_now",
+          "agent"
+        ],
+        "type": "object"
+      },
       "UnreachableReason": {
         "enum": [
           "unknown_host",
@@ -2859,6 +2889,61 @@
           "red"
         ],
         "type": "string"
+      },
+      "VehicleDeleted": {
+        "properties": {
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentNotice",
+                "description": "Null when no device was paired."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closed_mounts": {
+            "description": "The mounts the delete ended, by station.",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            },
+            "type": "array"
+          },
+          "deletion": {
+            "description": "The delete's audit row. `GET /vehicles/{sysid}/history?deletion=` with it reads this\nvehicle's history after its sysid is registered again.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "device": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Device",
+                "description": "The device released with it, as it is now."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "site_profile": {
+            "description": "The site the vehicle was taken off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vehicle": {
+            "$ref": "#/components/schemas/RegistryVehicle",
+            "description": "The vehicle as it was registered."
+          }
+        },
+        "required": [
+          "vehicle",
+          "closed_mounts",
+          "deletion"
+        ],
+        "type": "object"
       },
       "VehicleDesignLink": {
         "properties": {
@@ -3118,6 +3203,64 @@
           }
         ],
         "summary": "Imports a `.simidesign` file, the request body as is. A file the registry already has\nchanges nothing. A refused file stores nothing."
+      }
+    },
+    "/api/fleet/v1/devices/{device_id}/pairing": {
+      "delete": {
+        "operationId": "unpair_device",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unpaired"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`device_not_found`"
+          },
+          "409": {
+            "description": "`maintenance_blocked`; `params.blockers` lists the vehicle and why"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Releases a companion device from its vehicle, then tells its agent to forget this GCS. The\nvehicle stays registered. Refused while the vehicle is armed or not known to be disarmed.\nA released device changes nothing, and its agent is told again."
       }
     },
     "/api/fleet/v1/enrollments": {
@@ -4251,6 +4394,64 @@
       }
     },
     "/api/fleet/v1/vehicles/{sysid}": {
+      "delete": {
+        "operationId": "delete_vehicle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleDeleted"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`vehicle_not_registered`"
+          },
+          "409": {
+            "description": "`maintenance_blocked`; `params.blockers` lists the vehicle and why"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes a vehicle from the registry in one transaction: its device is released, its open\nmounts end, it leaves its site, and the audit row is written. History stays readable.\nRefused while the vehicle is armed or not known to be disarmed."
+      },
       "patch": {
         "operationId": "patch_vehicle",
         "parameters": [
@@ -4708,6 +4909,16 @@
             }
           },
           {
+            "description": "The `deletion` a registry delete of this sysid answered. Reads the history of the\nvehicle that delete removed, ending with the delete, instead of the current vehicle's.",
+            "in": "query",
+            "name": "deletion",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
             "description": "The `next_cursor` of the previous page.",
             "in": "query",
             "name": "cursor",
@@ -4764,7 +4975,7 @@
             "session": []
           }
         ],
-        "summary": "Everything audited about one vehicle, newest first: registration, design, mounts, and any\nother change whose row names the vehicle in `sysid` or `sysids`."
+        "summary": "Everything audited about one vehicle, newest first: registration, design, mounts, and any\nother change whose row names the vehicle in `sysid` or `sysids`. Rows from before the newest\nregistry delete of the sysid belong to the deleted vehicle; `deletion` reads those."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/mounts": {
@@ -4827,7 +5038,7 @@
             "session": []
           }
         ],
-        "summary": "What was mounted on a vehicle at a time, with the stations it offers now."
+        "summary": "What was mounted on a vehicle at a time, with the stations it offers now. A deleted vehicle\noffers none, and its past mounts still read."
       },
       "post": {
         "operationId": "mount",

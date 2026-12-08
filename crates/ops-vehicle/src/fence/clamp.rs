@@ -3,7 +3,8 @@
 //! - No fence applies: the target goes as is.
 //! - The target, or a fresh position, lies outside the area UTM-K judges (`simi_geo::in_area`):
 //!   refused, never clamped.
-//! - No fresh position: the target alone is judged, against every fence's 5 m band.
+//! - No fresh position: refused (`NoFreshPosition`). The path cannot be drawn, and a target
+//!   judged alone may sit behind a keep-out the vehicle would fly through (A-6, 2026-12-09).
 //! - A fence the vehicle is clear of: the straight path from here may enter its band once and
 //!   stay in it to the end, and the target is pulled back to where it entered. A path that enters
 //!   and leaves again crosses the fence and is refused. A pulled-back move under 1 m is refused.
@@ -27,6 +28,8 @@ pub enum ClampResult {
         fence: FenceName,
     },
     Blocked(FenceRefusal),
+    /// A fence applies and the vehicle's position is unknown, stale or no real fix.
+    NoFreshPosition,
 }
 
 /// A move of vehicle `sysid` from `here`, its fresh position or `None`, to `target`.
@@ -43,18 +46,9 @@ pub fn clamp(
         return blocked(any, FenceBlock::OutsideArea);
     };
     let from = match here.filter(plausible).map(plane) {
-        None => None,
-        Some(Some(from)) => Some(from),
+        None => return ClampResult::NoFreshPosition,
+        Some(Some(from)) => from,
         Some(None) => return blocked(any, FenceBlock::OutsideArea),
-    };
-    let Some(from) = from else {
-        return match fences
-            .applying_to(sysid)
-            .find(|fence| fence.in_band(to, Margin::Destination))
-        {
-            Some(fence) => blocked(fence, FenceBlock::Target),
-            None => ClampResult::Unchanged,
-        };
     };
     let len = (to.x - from.x).hypot(to.y - from.y);
 

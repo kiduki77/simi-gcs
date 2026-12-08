@@ -1455,6 +1455,7 @@ dependencies = [
  "simi-store",
  "tempfile",
  "tokio",
+ "tower",
  "tracing",
  "utoipa",
 ]

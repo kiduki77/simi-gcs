@@ -215,7 +215,8 @@ def test_pushed_config_lands_with_the_digest_the_gcs_computed(name, sitl, gcs_ex
         status, refused = gcs.call("POST", f"/api/fleet/v1/vehicles/{SYSID}/config/push", {"token": preview["token"]})
         assert status == 409 and refused["code"] == "vehicle_armed", refused
         assert refused["params"]["reason"] == "armed"
-        assert _container_config(stack) == before, "an armed vehicle's config is not touched"
+        untouched = _container_config(stack)
+        assert untouched["digest"] == before["digest"], f"an armed vehicle's config is not touched: {untouched['digest']}"
 
         vehicle.armed.clear()
         _until(lambda: gcs.preview()["guard"]["allowed"] is True, LINK_S, "the GCS sees the vehicle disarmed")

@@ -143,7 +143,8 @@ pub struct MountsQuery {
     pub at: Option<String>,
 }
 
-/// What was mounted on a vehicle at a time, with the stations it offers now.
+/// What was mounted on a vehicle at a time, with the stations it offers now. A deleted vehicle
+/// offers none, and its past mounts still read.
 #[utoipa::path(get, path = "/vehicles/{sysid}/mounts", params(("sysid" = u8, Path), MountsQuery),
     responses((status = 200, body = VehicleMounts)))]
 async fn vehicle_mounts(

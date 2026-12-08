@@ -44,6 +44,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/devices/{device_id}/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Releases a companion device from its vehicle, then tells its agent to forget this GCS. The
+         *     vehicle stays registered. Refused while the vehicle is armed or not known to be disarmed.
+         *     A released device changes nothing, and its agent is told again.
+         */
+        delete: operations["unpair_device"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/enrollments": {
         parameters: {
             query?: never;
@@ -296,7 +317,12 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Deletes a vehicle from the registry in one transaction: its device is released, its open
+         *     mounts end, it leaves its site, and the audit row is written. History stays readable.
+         *     Refused while the vehicle is armed or not known to be disarmed.
+         */
+        delete: operations["delete_vehicle"];
         options?: never;
         head?: never;
         /**
@@ -411,7 +437,8 @@ export interface paths {
         };
         /**
          * Everything audited about one vehicle, newest first: registration, design, mounts, and any
-         *     other change whose row names the vehicle in `sysid` or `sysids`.
+         *     other change whose row names the vehicle in `sysid` or `sysids`. Rows from before the newest
+         *     registry delete of the sysid belong to the deleted vehicle; `deletion` reads those.
          */
         get: operations["vehicle_history"];
         put?: never;
@@ -429,7 +456,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** What was mounted on a vehicle at a time, with the stations it offers now. */
+        /**
+         * What was mounted on a vehicle at a time, with the stations it offers now. A deleted vehicle
+         *     offers none, and its past mounts still read.
+         */
         get: operations["vehicle_mounts"];
         put?: never;
         /**
@@ -477,6 +507,11 @@ export interface components {
             /** @description The Ed25519 key its TLS handshake proved, in base64url. Pairing pins this key. */
             public_key: string;
         };
+        /**
+         * @description What became of telling a drone's agent to forget this GCS.
+         * @enum {string}
+         */
+        AgentNotice: "forgotten" | "unreachable" | "not_confirmed";
         Airframe: {
             /** @enum {string} */
             class: "multicopter";
@@ -1285,6 +1320,13 @@ export interface components {
             /** @description The audit log's actor: `user:<name>`. */
             by: string;
         };
+        Unpaired: {
+            agent: components["schemas"]["AgentNotice"];
+            /** @description The device as it is now: released. */
+            device: components["schemas"]["Device"];
+            /** @description False when the device was released already. Then only its agent was told again. */
+            released_now: boolean;
+        };
         /** @enum {string} */
         UnreachableReason: "unknown_host" | "connection_refused" | "network_error";
         /** @description The multipart form of an upload. Only `file` is required. */
@@ -1307,6 +1349,22 @@ export interface components {
          * @enum {string}
          */
         VehicleColor: "blue" | "emerald" | "purple" | "orange" | "pink" | "cyan" | "yellow" | "red";
+        VehicleDeleted: {
+            agent?: components["schemas"]["AgentNotice"] | null;
+            /** @description The mounts the delete ended, by station. */
+            closed_mounts: components["schemas"]["Mount"][];
+            /**
+             * Format: int64
+             * @description The delete's audit row. `GET /vehicles/{sysid}/history?deletion=` with it reads this
+             *     vehicle's history after its sysid is registered again.
+             */
+            deletion: number;
+            device?: components["schemas"]["Device"] | null;
+            /** @description The site the vehicle was taken off. */
+            site_profile?: string | null;
+            /** @description The vehicle as it was registered. */
+            vehicle: components["schemas"]["RegistryVehicle"];
+        };
         VehicleDesignLink: {
             design?: components["schemas"]["DesignInfo"] | null;
         };
@@ -1445,6 +1503,59 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DesignImport"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    unpair_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Unpaired"];
+                };
+            };
+            /** @description `device_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `maintenance_blocked`; `params.blockers` lists the vehicle and why */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -2354,6 +2465,59 @@ export interface operations {
             };
         };
     };
+    delete_vehicle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleDeleted"];
+                };
+            };
+            /** @description `vehicle_not_registered` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `maintenance_blocked`; `params.blockers` lists the vehicle and why */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     patch_vehicle: {
         parameters: {
             query?: never;
@@ -2652,6 +2816,11 @@ export interface operations {
                 to?: string;
                 /** @description A kind, or a dotted prefix of kinds: `fleet.payload` matches mounts and unmounts. */
                 kind?: string;
+                /**
+                 * @description The `deletion` a registry delete of this sysid answered. Reads the history of the
+                 *     vehicle that delete removed, ending with the delete, instead of the current vehicle's.
+                 */
+                deletion?: number;
                 /** @description The `next_cursor` of the previous page. */
                 cursor?: string;
                 /** @description Rows per page, 1 to 500. Default 100. */

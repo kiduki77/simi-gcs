@@ -428,6 +428,24 @@ fn rtk_caster(tx: &Transaction<'_>, id: &RtkProfileId) -> rusqlite::Result<Optio
     .optional()
 }
 
+/// Takes `sysid` off its site inside the caller's transaction, and answers the site it was at.
+/// The vehicle registry deletes a vehicle with this, so a later vehicle under the same sysid
+/// starts at no site rather than inheriting the old one's.
+pub fn release_vehicle(
+    tx: &Transaction<'_>,
+    sysid: Sysid,
+) -> rusqlite::Result<Option<SiteProfileId>> {
+    let site: Option<String> = tx
+        .query_row(
+            "DELETE FROM vehicle_sites WHERE sysid = ?1 RETURNING site_profile",
+            [sysid.get()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    site.map(|id| SiteProfileId::parse(&id).ok_or_else(|| bad_column(0, format!("site {id}"))))
+        .transpose()
+}
+
 fn exists(tx: &Transaction<'_>, table: &str, id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
         &format!("SELECT 1 FROM {table} WHERE id = ?1"),

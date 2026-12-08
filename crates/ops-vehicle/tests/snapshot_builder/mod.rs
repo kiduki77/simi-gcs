@@ -7,7 +7,7 @@ use ops_api::{
     Fresh, Heading, Home, IdentityState, LinkId, LinkState, Position, Priority, Profile,
     RouteSummary, Stamp, Sysid, VehicleOrigin, VehicleSnapshot,
 };
-use ops_vehicle::{Clamp, FenceCheck, FenceRefusal, MoveCheck};
+use ops_vehicle::{Clamp, FenceCheck, FenceRefusal, MoveCheck, MoveRefusal};
 use simi_mavlink::{Firmware, Mode, VehicleClass};
 
 pub const ARDUCOPTER: Profile = Profile::Resolved {
@@ -207,18 +207,22 @@ impl FenceCheck for TestFences {
 }
 
 impl MoveCheck for TestFences {
+    fn applies_to(&self, _: Sysid) -> bool {
+        matches!(self, Self::Blocks(_) | Self::Clamps(..))
+    }
+
     fn check_move(
         &self,
         _: Sysid,
         _: Option<Position>,
         target: Position,
-    ) -> Result<Option<Clamp>, FenceRefusal> {
+    ) -> Result<Option<Clamp>, MoveRefusal> {
         match self {
             Self::NotLoaded | Self::None => Ok(None),
-            Self::Blocks(fence) => Err(FenceRefusal {
+            Self::Blocks(fence) => Err(MoveRefusal::Fence(FenceRefusal {
                 fence: fence.clone(),
-                why: FenceBlock::Target,
-            }),
+                why: FenceBlock::PathCrosses,
+            })),
             Self::Clamps(applied, fence) => Ok(Some(Clamp {
                 requested: target,
                 applied: *applied,

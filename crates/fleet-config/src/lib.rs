@@ -16,7 +16,7 @@ pub use job::{ConfigJob, ConfigJobs, JobState, NotApplied, UnknownReason};
 pub use profiles::{
     DEFAULT_NTRIP_PORT, NAMING_PLACEHOLDER, Profiles, RtkDeleted, RtkPasswordChange, RtkProfile,
     RtkProfileDraft, RtkProfileId, SiteDeleted, SiteProfile, SiteProfileDraft, SiteProfileId,
-    VehicleSite, VehiclesGo,
+    VehicleSite, VehiclesGo, release_vehicle,
 };
 pub use push::{
     AgentAnswer, ApproveRequest, Companion, Companions, ConfigPreview, ConfigState, ConfigStatus,

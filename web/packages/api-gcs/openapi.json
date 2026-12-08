@@ -721,6 +721,22 @@
           }
         ]
       },
+      "LandHereWait": {
+        "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
+        "properties": {
+          "deadline": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Position"
+          }
+        },
+        "required": [
+          "target",
+          "deadline"
+        ],
+        "type": "object"
+      },
       "LinkRoute": {
         "properties": {
           "autopilot_component": {
@@ -1450,6 +1466,107 @@
           }
         ]
       },
+      "Observed_MissionCurrent": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "seq": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "total": {
+                    "description": "Items on the vehicle; `null` when it did not say.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "seq"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "seq": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "total": {
+                    "description": "Items on the vehicle; `null` when it did not say.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "seq"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Observed_Position": {
         "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
         "oneOf": [
@@ -1655,6 +1772,106 @@
         ],
         "type": "object"
       },
+      "PadBlocker": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/WaitReason"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "PadHold": {
+        "enum": [
+          "pausing",
+          "held"
+        ],
+        "type": "string"
+      },
+      "PadOrderWait": {
+        "description": "The vehicle's place in a pad order (spec FLT-11).",
+        "properties": {
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PadHold",
+                "description": "Set while the order holds the vehicle; a mission_start is then refused as\n`pad_order_held`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layer_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "order": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/PadPhase"
+          },
+          "waiting_for": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PadBlocker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "order",
+          "layer_m",
+          "phase"
+        ],
+        "type": "object"
+      },
+      "PadPhase": {
+        "enum": [
+          "climb",
+          "landing"
+        ],
+        "type": "string"
+      },
+      "Pending": {
+        "properties": {
+          "land_here": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LandHereWait"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pad_order": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PadOrderWait"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Position": {
         "description": "WGS84 degrees.",
         "properties": {
@@ -1815,11 +2032,19 @@
           "link": {
             "$ref": "#/components/schemas/VehicleLink"
           },
+          "mission": {
+            "$ref": "#/components/schemas/Observed_MissionCurrent",
+            "description": "The mission item flown now. Always sent; optional in the schema only until the web\nfixtures carry it."
+          },
           "mode": {
             "$ref": "#/components/schemas/Observed_FlightMode"
           },
           "origin": {
             "$ref": "#/components/schemas/VehicleOrigin"
+          },
+          "pending": {
+            "$ref": "#/components/schemas/Pending",
+            "description": "What the server's land_here and pad order sequencers wait to do for this vehicle. Always\nsent; optional in the schema only until the web fixtures carry it."
           },
           "position": {
             "$ref": "#/components/schemas/Observed_Position"
@@ -2190,6 +2415,14 @@
           "stop_tracking",
           "motor_test",
           "motor_stop"
+        ],
+        "type": "string"
+      },
+      "WaitReason": {
+        "description": "`peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any\nflight command releases this vehicle from the order.",
+        "enum": [
+          "peer_in_the_way",
+          "peer_unknown"
         ],
         "type": "string"
       }

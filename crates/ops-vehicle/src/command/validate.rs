@@ -17,6 +17,7 @@ use simi_mavlink::{ModeTable, SettableMode};
 use crate::command::gimbal;
 use crate::command::types::{Clamp, Command};
 use crate::fence::FenceRefusal;
+use crate::fence::clamp::plausible;
 use crate::status::AIRBORNE_ALT_M;
 
 /// The fence registry as validation sees it (spec A-6). `crate::fence::Fences` is the real one.
@@ -27,15 +28,24 @@ pub trait FenceCheck {
 
 /// A read fence registry.
 pub trait MoveCheck {
+    /// Whether any fence applies to vehicle `sysid`. A fenced move then needs a fresh position.
+    fn applies_to(&self, sysid: Sysid) -> bool;
+
     /// A move of vehicle `sysid` from `here`, its position while fresh and trusted, to `target`.
-    /// `Ok(None)` sends the target as is, `Ok(Some)` pulls it in, `Err` names the fence that
-    /// refuses it and why.
+    /// `Ok(None)` sends the target as is, `Ok(Some)` pulls it in, `Err` says why it is refused.
     fn check_move(
         &self,
         sysid: Sysid,
         here: Option<Position>,
         target: Position,
-    ) -> Result<Option<Clamp>, FenceRefusal>;
+    ) -> Result<Option<Clamp>, MoveRefusal>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveRefusal {
+    Fence(FenceRefusal),
+    /// A fence applies and there is no fresh position to draw the path from.
+    NoFreshPosition,
 }
 
 /// A command that passed validation, and the fence clamp it passed with. Only [`validate`] makes
@@ -106,13 +116,13 @@ pub(crate) fn verdict(
         Verb::Goto => {
             altitude_frame(reading)?;
             airborne_only(reading)?;
-            fences_loaded(fences)
+            fenced_move(reading, fences)
         }
         Verb::LandHere => {
             altitude_frame(reading)?;
             current(reading.position(), FieldGroup::Position)?;
             airborne_only(reading)?;
-            fences_loaded(fences)
+            fenced_move(reading, fences)
         }
         Verb::ChangeAltitude => {
             observed(reading.position(), FieldGroup::Position)?;
@@ -167,9 +177,14 @@ fn parameters(
                 .moves()
                 .ok_or(RejectReason::GeofenceUnknown)?
                 .check_move(reading.vehicle.sysid, reading.position().fresh(), target)
-                .map_err(|refusal| RejectReason::GeofenceBlocked {
-                    fence: refusal.fence,
-                    why: refusal.why,
+                .map_err(|refusal| match refusal {
+                    MoveRefusal::Fence(refusal) => RejectReason::GeofenceBlocked {
+                        fence: refusal.fence,
+                        why: refusal.why,
+                    },
+                    MoveRefusal::NoFreshPosition => {
+                        not_fresh(reading.position(), FieldGroup::Position)
+                    }
                 }),
             None => Ok(None),
         },
@@ -247,14 +262,11 @@ impl<'a> Reading<'a> {
         self.seen(&self.vehicle.mode)
     }
 
-    /// A position that is not finite means nothing and reads as never observed.
+    /// A position that cannot be a real fix (not finite, out of range, or 0, 0 from a receiver
+    /// with no fix) means nothing and reads as never observed.
     fn position(&self) -> Seen<Position> {
         match self.seen(&self.vehicle.position) {
-            Seen::Fresh(p) | Seen::Stale(p)
-                if !(p.lat_deg.is_finite() && p.lon_deg.is_finite()) =>
-            {
-                Seen::Unknown
-            }
+            Seen::Fresh(p) | Seen::Stale(p) if !plausible(&p) => Seen::Unknown,
             seen => seen,
         }
     }
@@ -315,9 +327,16 @@ fn observed<T: Copy>(seen: Seen<T>, field: FieldGroup) -> Result<T, RejectReason
 /// A-4. A command that carries the observation needs it fresh, whatever else is fresh.
 fn current<T: Copy>(seen: Seen<T>, field: FieldGroup) -> Result<T, RejectReason> {
     match seen {
-        Seen::Unknown => Err(RejectReason::Unknown(field)),
-        Seen::Stale(_) => Err(RejectReason::Stale(field)),
         Seen::Fresh(value) => Ok(value),
+        Seen::Unknown | Seen::Stale(_) => Err(not_fresh(seen, field)),
+    }
+}
+
+/// Why an observation that is not fresh refuses.
+fn not_fresh<T: Copy>(seen: Seen<T>, field: FieldGroup) -> RejectReason {
+    match seen {
+        Seen::Stale(_) => RejectReason::Stale(field),
+        Seen::Unknown | Seen::Fresh(_) => RejectReason::Unknown(field),
     }
 }
 
@@ -405,9 +424,13 @@ fn motor_firmware(reading: &Reading) -> Result<Firmware, RejectReason> {
     })
 }
 
-fn fences_loaded(fences: &dyn FenceCheck) -> Result<(), RejectReason> {
-    fences
-        .moves()
-        .map(drop)
-        .ok_or(RejectReason::GeofenceUnknown)
+/// A-6. The registry must be read. When a fence applies, the path is drawn from a fresh
+/// position, so a move without one is refused rather than judged by its target alone
+/// (decision 2026-12-09).
+fn fenced_move(reading: &Reading, fences: &dyn FenceCheck) -> Result<(), RejectReason> {
+    let moves = fences.moves().ok_or(RejectReason::GeofenceUnknown)?;
+    if moves.applies_to(reading.vehicle.sysid) {
+        current(reading.position(), FieldGroup::Position)?;
+    }
+    Ok(())
 }

@@ -8,18 +8,22 @@ pub mod fence;
 mod fleet;
 pub mod fresh;
 pub mod http;
+pub mod sequencer;
 pub mod status;
 
 pub use actor::{Delivery, VehicleEvent, VehicleEventKind, VehicleEvents};
 pub use command::arm_yield::{LOG_YIELD_WAIT, LogYield};
 pub use command::availability::availability;
-pub use command::issue::{CONFIRM_WINDOW, CommandOutcome, Commander, Confirmation, IssueError};
+pub use command::issue::{
+    CONFIRM_WINDOW, CommandOutcome, CommandSource, Commander, Confirmation, IssueError,
+};
 pub use command::types::{
     AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,
     Mps, OutOfRange, TestSecs, ThrottlePct, TurnDeg, YawTarget,
 };
-pub use command::validate::{FenceCheck, MoveCheck, Validated, validate};
+pub use command::validate::{FenceCheck, MoveCheck, MoveRefusal, Validated, validate};
 pub use decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 pub use fence::{FenceRefusal, FenceRegistry, Fences};
 pub use fleet::{CompanionQueueFull, Fleet, LinkView, LinkViews, telemetry_counts};
+pub use sequencer::pad_order::Layer;
 pub use status::derive_status;

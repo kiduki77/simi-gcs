@@ -3,7 +3,11 @@
 
 #[path = "appendix_a/a06.rs"]
 mod a06;
+#[path = "appendix_a/sequencers.rs"]
+mod sequencers;
 mod snapshot_builder;
+#[path = "support/mod.rs"]
+mod support;
 
 use std::time::{Duration, Instant};
 
@@ -743,7 +747,7 @@ fn fenced_moves_follow_the_registry() {
             check_with(&flying, &command, &TestFences::Blocks(fence("school"))),
             Err(RejectReason::GeofenceBlocked {
                 fence: fence("school"),
-                why: ops_api::FenceBlock::Target,
+                why: ops_api::FenceBlock::PathCrosses,
             }),
             "{command:?}"
         );
