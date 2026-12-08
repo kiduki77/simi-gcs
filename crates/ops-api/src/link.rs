@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -169,6 +170,21 @@ pub enum LinkPhase {
     },
 }
 
+/// The signing keys a signed link uses right now, by version.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SigningKeys {
+    pub current: u32,
+    /// Accepted inbound while a key change rolls out. Becomes current once every vehicle heard
+    /// on the link signs with it.
+    pub pending: Option<u32>,
+    /// The key current before the last promotion. Still accepted inbound and used for vehicles
+    /// that sign with it, until it is retired or a day has passed.
+    pub retired: Option<u32>,
+    /// Vehicles heard on the link in the last few seconds that still sign with an older key than
+    /// the newest one. While a key change waits, these are what holds it back.
+    pub behind: Vec<Sysid>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkStatus {
     pub id: LinkId,
@@ -177,15 +193,23 @@ pub struct LinkStatus {
     pub origin: LinkOrigin,
     pub phase: LinkPhase,
     pub vehicles: Vec<Sysid>,
+    /// The vehicles in `vehicles` this link carries no command to but A-26 emergency commands,
+    /// because of their identity state (spec A-15): in conflict, or kept on a board this link did
+    /// not name in its last AUTOPILOT_VERSION.
+    pub restricted: Vec<Sysid>,
+    /// `None` on an unsigned link.
+    pub signing: Option<SigningKeys>,
 }
 
 /// One frame as a link task received it, for code that needs raw messages (setup wizard,
-/// calibration).
+/// calibration). `signed` is true when the frame passed the link's signature check; a link that
+/// enforces signing hands over no other frame.
 #[derive(Debug, Clone)]
 pub struct MavlinkFrame {
     pub link: LinkId,
     pub header: MavHeader,
     pub message: MavMessage,
+    pub signed: bool,
     pub received: Stamp,
 }
 
@@ -223,8 +247,15 @@ pub struct ParamReading {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkUnavailable {
     NoRoute,
+    /// Two devices answer as this sysid (spec A-15).
     IdentityConflict,
+    /// One board is kept for this sysid and no link that hears it named that board in its last
+    /// AUTOPILOT_VERSION (spec A-15). Emergency commands still go out.
+    IdentityRestricted,
+    /// The route's signed link does not know the flight controller's clock yet (spec A-16).
     SigningPending,
+    /// The route's link has not caught up with earlier messages. Nothing was sent.
+    Congested,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -244,6 +275,13 @@ pub enum SendError {
     /// No ACK within the deadline. The vehicle may or may not have acted.
     NoAck,
     VehicleRejected(VehicleResult),
+    /// An emergency command with the same key went out before this one was answered. The
+    /// vehicle may or may not have acted on this one.
+    Superseded,
+    /// The ACK that came may answer another command with the same key, or another device
+    /// answering as this sysid. The vehicle may or may not have acted on this one; telemetry
+    /// confirms it.
+    AckAmbiguous,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,10 +305,70 @@ pub enum ParamError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkAdminError {
     UnknownLink(LinkId),
-    EndpointInUse { existing: LinkId },
+    EndpointInUse {
+        existing: LinkId,
+    },
+    /// The link manager is no longer running.
+    ManagerStopped,
+    /// The board was not heard as this sysid.
+    UnknownBoard,
+    /// A discovered link is never signed. A signed vehicle gets a configured link.
+    DiscoveredLink(LinkId),
 }
 
+/// A flight controller's hardware id from AUTOPILOT_VERSION. ArduPilot often leaves `uid` zero
+/// and fills `uid2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoardId {
+    Uid(u64),
+    Uid2([u8; 18]),
+}
+
+/// One MAVLink 2 signing stream on a link: the signer's system and component and the link id it
+/// signs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SigningStream {
+    pub link_id: u8,
+    pub system: u8,
+    pub component: u8,
+}
+
+/// The newest accepted signing timestamp of every stream heard on one link.
+pub type SigningTimestamps = BTreeMap<SigningStream, u64>;
+
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Keeps each link's newest accepted MAVLink signing timestamp per stream across restarts, so a
+/// frame recorded before a restart is still a replay after it. The link manager loads a link's
+/// timestamps before the link starts, and saves them at most once a second while they advance and
+/// when the link closes. Both calls run on the blocking pool, never on the manager's actor.
+pub trait SigningTimestampStore: Send + Sync {
+    /// Empty when nothing was saved for the endpoint.
+    fn load(&self, endpoint: &LinkEndpoint) -> SigningTimestamps;
+
+    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps);
+}
+
+/// Security decisions about links that only an administrator makes. Only admin-gated HTTP
+/// routes hold this trait (G2-09, G3); operator code paths get [`LinkControl`] alone.
+pub trait LinkAdmin: Send + Sync {
+    /// Stops accepting and using the link's retired key if its version is `version` or older.
+    fn retire_signing_key(
+        &self,
+        link: LinkId,
+        version: u32,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
+
+    /// Ends an identity conflict (spec A-15) by trusting `board` as `sysid`. Evidence from any
+    /// other board is ignored until no link hears the sysid, and a link where only another board
+    /// was heard carries no route until it reports `board` or stops hearing the sysid. The caller
+    /// audits the decision.
+    fn acknowledge_identity(
+        &self,
+        sysid: Sysid,
+        board: BoardId,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
+}
 
 /// Link administration and the raw sends other areas need. Callers that write to a vehicle pass
 /// [`crate::ArmedGuard`] first; this trait only moves frames.
@@ -287,7 +385,10 @@ pub trait LinkControl: Send + Sync {
         signing: Option<LinkSigning>,
     ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
 
-    /// Resolves when the vehicle accepts (IN_PROGRESS counts, spec A-19) or the send fails.
+    /// Resolves when the vehicle accepts (IN_PROGRESS counts, spec A-19) or the send fails. The
+    /// A-26 emergency commands (return, land, mode change, speed change) are never refused for
+    /// another command in flight or an identity conflict; their answer is `AckAmbiguous` when the
+    /// ACK cannot be tied to them.
     fn send_command_long(
         &self,
         sysid: Sysid,

@@ -1,14 +1,32 @@
 //! Spec appendix A rules owned by `ops-link`. Time is tokio's paused clock, so every deadline is
-//! exact.
+//! exact, except for the beacon port test, which needs real sockets.
 
 mod support;
 
+use std::net::IpAddr;
+use std::num::NonZeroU8;
 use std::time::Duration;
 
-use ops_api::LinkPhase;
-use ops_link::LinkEvent;
-use simi_mavlink::mavlink::dialects::ardupilotmega::{MavAutopilot, MavMessage, MavType};
+use ops_api::{
+    IdentityState, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole, LinkSigning,
+    LinkUnavailable, ParamError, ParamName, SendError, SigningKey, TargetComponent, VehicleResult,
+    VersionedKey,
+};
+use ops_link::{
+    ACK_TIMEOUT, Beacon, DiscoveryInput, HEARTBEAT_TIMEOUT, LINK_TASK_COMPONENT_ID, LinkEvent,
+    LinkManager, ManagerConfig, SIGNING_PENDING, listen_beacons,
+};
+use simi_mavlink::mavlink::MavHeader;
+use simi_mavlink::mavlink::Message;
+use simi_mavlink::mavlink::dialects::ardupilotmega::{
+    MavAutopilot, MavCmd, MavMessage, MavResult, MavType,
+};
+use simi_mavlink::{CommandLong, GCS_COMPONENT_ID, ParamType, ParamValue};
+use support::fleet::*;
 use support::*;
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 fn secs_u(value: u64) -> Duration {
     Duration::from_secs(value)
@@ -263,4 +281,669 @@ async fn a20_death_gets_a_fresh_transport_at_once() {
         3,
         "the dead link reopened at the moment it died"
     );
+}
+
+fn heartbeat_message() -> MavMessage {
+    heartbeat_from(
+        MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+        MavType::MAV_TYPE_QUADROTOR,
+    )
+}
+
+fn send(
+    manager: &LinkManager,
+    vehicle: u8,
+    component: TargetComponent,
+    command: CommandLong,
+) -> JoinHandle<Result<(), SendError>> {
+    let manager = manager.clone();
+    tokio::spawn(async move {
+        manager
+            .send_command_long(sysid(vehicle), component, command)
+            .await
+    })
+}
+
+/// How many frames the GCS has sent on `fake` so far.
+fn mark(fake: &FakeLink) -> usize {
+    fake.sent().len()
+}
+
+/// Frames the GCS sent on `fake` after `mark` that are addressed to `vehicle`.
+fn sent_to(fake: &FakeLink, vehicle: u8, mark: usize) -> Vec<(MavHeader, MavMessage)> {
+    fake.sent()
+        .into_iter()
+        .skip(mark)
+        .filter(|(_, _, message)| message.target_system_id() == Some(vehicle))
+        .map(|(_, header, message)| (header, message))
+        .collect()
+}
+
+/// Operator commands (from the GCS component, not the link task) sent after `mark`.
+fn command_longs_to(fake: &FakeLink, vehicle: u8, mark: usize) -> Vec<(MavCmd, u8)> {
+    sent_to(fake, vehicle, mark)
+        .into_iter()
+        .filter_map(|(header, message)| match message {
+            MavMessage::COMMAND_LONG(command) if header.component_id == GCS_COMPONENT_ID => {
+                Some((command.command, command.target_component))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A manager with one primary link on which `vehicle` is heard.
+async fn one_vehicle(vehicle: u8) -> (FakeNet, LinkManager, FakeLink) {
+    let net = FakeNet::default();
+    let manager = net.manager();
+    let at = endpoint("10.0.0.1", 14550);
+    manager
+        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .await
+        .unwrap();
+    settle_all().await;
+    let fake = net.link(&at);
+    fake.deliver(autopilot_heartbeat(vehicle));
+    settle_all().await;
+    assert!(route_link(&manager, sysid(vehicle)).is_some());
+    (net, manager, fake)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a21_route_moves_only_dead_or_strictly_higher() {
+    let net = FakeNet::default();
+    let manager = net.manager();
+    let endpoints = [
+        endpoint("10.0.0.1", 14550),
+        endpoint("10.0.0.2", 14550),
+        endpoint("10.0.0.3", 14550),
+    ];
+    let roles = [LinkRole::Secondary, LinkRole::Secondary, LinkRole::Primary];
+    let mut ids = Vec::new();
+    for (at, role) in endpoints.iter().zip(roles) {
+        ids.push(
+            manager
+                .add_link(spec(at.clone(), role, None))
+                .await
+                .unwrap(),
+        );
+    }
+    let fakes: Vec<FakeLink> = endpoints.iter().map(|at| net.link(at)).collect();
+    settle_all().await;
+
+    // B (secondary) beats throughout, A (secondary, lower id) 1..=12 s, C (primary) 4..=6 s.
+    let start = now();
+    let mut routes = Vec::new();
+    for second in 0..=20u64 {
+        run_until(start + secs_u(second)).await;
+        let beating = [(1..=12).contains(&second), true, (4..=6).contains(&second)];
+        for (fake, beats) in fakes.iter().zip(beating) {
+            if beats {
+                fake.deliver(autopilot_heartbeat(11));
+            }
+        }
+        settle_all().await;
+        routes.push(route_link(&manager, sysid(11)));
+    }
+
+    let (a, b, c) = (Some(ids[0]), Some(ids[1]), Some(ids[2]));
+    let expected: Vec<_> = (0..=20)
+        .map(|second| match second {
+            0..=3 => b,
+            4..=10 => c,
+            11..=16 => a,
+            _ => b,
+        })
+        .collect();
+    assert_eq!(
+        routes, expected,
+        "an equal link never takes the route; a primary takes it at once; a route moves only when its link stops hearing the vehicle, to the best link left"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a18_ack_key_includes_component_payload_strict() {
+    let (_net, manager, fake) = one_vehicle(11).await;
+    let capture = MavCmd::MAV_CMD_IMAGE_START_CAPTURE;
+    let camera = TargetComponent::Id(NonZeroU8::new(100).unwrap());
+    let since = mark(&fake);
+    let to_camera = send(&manager, 11, camera, CommandLong::image_capture());
+    let to_autopilot = send(
+        &manager,
+        11,
+        TargetComponent::Autopilot,
+        CommandLong::image_capture(),
+    );
+    settle_all().await;
+    assert_eq!(
+        command_longs_to(&fake, 11, since),
+        [(capture, 100), (capture, 1)],
+        "same command, two components, both in flight"
+    );
+
+    fake.deliver(command_ack(
+        11,
+        0,
+        capture,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    settle_all().await;
+    assert!(
+        to_autopilot.is_finished(),
+        "component 0 answers for the autopilot"
+    );
+    assert_eq!(to_autopilot.await.unwrap(), Ok(()));
+    assert!(
+        !to_camera.is_finished(),
+        "an autopilot ACK never answers a payload"
+    );
+
+    for requester in [(255, LINK_TASK_COMPONENT_ID), (250, 0), (255, 190)] {
+        fake.deliver(command_ack(
+            11,
+            100,
+            capture,
+            MavResult::MAV_RESULT_ACCEPTED,
+            requester,
+        ));
+    }
+    settle_all().await;
+    assert!(
+        !to_camera.is_finished(),
+        "an ACK addressed to someone else answers nothing"
+    );
+
+    fake.deliver(command_ack(
+        11,
+        100,
+        capture,
+        MavResult::MAV_RESULT_DENIED,
+        (255, 0),
+    ));
+    settle_all().await;
+    assert_eq!(
+        to_camera.await.unwrap(),
+        Err(SendError::VehicleRejected(VehicleResult::Denied))
+    );
+
+    let sent_at = now();
+    let arm = send(&manager, 11, TargetComponent::Autopilot, CommandLong::arm());
+    settle_all().await;
+    let land = MavCmd::MAV_CMD_NAV_LAND;
+    fake.deliver(command_ack(
+        11,
+        1,
+        land,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    fake.deliver(command_ack(
+        12,
+        1,
+        MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    fake.deliver(command_ack(
+        11,
+        100,
+        MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    run_until(sent_at + ACK_TIMEOUT - Duration::from_millis(1)).await;
+    assert!(
+        !arm.is_finished(),
+        "another command's, another vehicle's or a payload's ACK answers nothing"
+    );
+    run_until(sent_at + ACK_TIMEOUT).await;
+    assert_eq!(arm.await.unwrap(), Err(SendError::NoAck));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a17_single_flight_command_param_mission() {
+    let (_net, manager, fake) = one_vehicle(11).await;
+    let vehicle = sysid(11);
+    let arm = MavCmd::MAV_CMD_COMPONENT_ARM_DISARM;
+    let camera = TargetComponent::Id(NonZeroU8::new(100).unwrap());
+
+    let first = send(&manager, 11, TargetComponent::Autopilot, CommandLong::arm());
+    settle_all().await;
+    let duplicate = manager
+        .send_command_long(vehicle, TargetComponent::Autopilot, CommandLong::disarm())
+        .await;
+    assert_eq!(duplicate, Err(SendError::RequestInFlight));
+    let other_component = send(&manager, 11, camera, CommandLong::arm());
+    settle_all().await;
+    assert!(
+        !other_component.is_finished(),
+        "another component is another key"
+    );
+    fake.deliver(command_ack(
+        11,
+        1,
+        arm,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    settle_all().await;
+    assert_eq!(first.await.unwrap(), Ok(()));
+    let again = send(
+        &manager,
+        11,
+        TargetComponent::Autopilot,
+        CommandLong::disarm(),
+    );
+    settle_all().await;
+    assert!(!again.is_finished(), "the key is free once its ACK arrived");
+
+    let name = |value: &str| ParamName::new(value).unwrap();
+    let read = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.read_param(vehicle, name("FS_GCS_ENABLE")).await })
+    };
+    settle_all().await;
+    let write = manager
+        .write_param(vehicle, name("FS_GCS_ENABLE"), 1.0, ParamType::Real32)
+        .await;
+    assert_eq!(write, Err(ParamError::RequestInFlight));
+    let other_param = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.read_param(vehicle, name("RTL_ALT")).await })
+    };
+    settle_all().await;
+    assert!(
+        !other_param.is_finished(),
+        "another parameter is another key"
+    );
+    fake.deliver(param_value(11, "FS_GCS_ENABLE", 1.0, 3, 900));
+    settle_all().await;
+    let reading = read.await.unwrap().unwrap();
+    assert_eq!(reading.value, ParamValue::Real(1.0));
+
+    let fetch = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.fetch_params(vehicle).await })
+    };
+    settle_all().await;
+    assert!(!fetch.is_finished());
+    assert_eq!(
+        manager.fetch_params(vehicle).await,
+        Err(ParamError::RequestInFlight)
+    );
+
+    let mission = manager.begin_mission(vehicle).await.unwrap();
+    assert_eq!(mission.sysid(), vehicle);
+    assert!(matches!(
+        manager.begin_mission(vehicle).await,
+        Err(SendError::RequestInFlight)
+    ));
+    drop(mission);
+    assert!(manager.begin_mission(vehicle).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a15_identity_conflict_blocks_all_sends() {
+    let net = FakeNet::default();
+    let manager = net.manager();
+    let endpoints = [endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550)];
+    let mut ids = Vec::new();
+    for at in &endpoints {
+        let link = spec(at.clone(), LinkRole::Primary, None);
+        ids.push(manager.add_link(link).await.unwrap());
+    }
+    let fakes: Vec<FakeLink> = endpoints.iter().map(|at| net.link(at)).collect();
+    settle_all().await;
+    let vehicle = sysid(11);
+    for fake in &fakes {
+        fake.deliver(autopilot_heartbeat(11));
+    }
+    settle_all().await;
+    assert!(
+        fakes.iter().all(|fake| !sent_to(fake, 11, 0).is_empty()),
+        "both links asked the vehicle for streams"
+    );
+
+    // The same board on both links is failover. A second board is a second aircraft.
+    fakes[0].deliver(autopilot_version(11, 1));
+    fakes[1].deliver(autopilot_version(11, 1));
+    settle_all().await;
+    assert_eq!(identity(&manager, vehicle), Some(IdentityState::Ok));
+    fakes[1].deliver(autopilot_version(11, 2));
+    settle_all().await;
+    assert_eq!(
+        identity(&manager, vehicle),
+        Some(IdentityState::Conflict { links: ids.clone() })
+    );
+
+    let conflict = SendError::LinkUnavailable(LinkUnavailable::IdentityConflict);
+    let refused = manager
+        .send_command_long(vehicle, TargetComponent::Autopilot, CommandLong::arm())
+        .await;
+    assert_eq!(refused, Err(conflict));
+    let param = ParamName::new("RTL_ALT").unwrap();
+    assert_eq!(
+        manager.read_param(vehicle, param.clone()).await,
+        Err(ParamError::LinkUnavailable(
+            LinkUnavailable::IdentityConflict
+        ))
+    );
+    assert!(matches!(manager.begin_mission(vehicle).await, Err(error) if error == conflict));
+
+    // Decision 2026-12-08: RTL, LAND and HOLD still go out, to both devices.
+    let before: Vec<usize> = fakes.iter().map(mark).collect();
+    let rtl = send(&manager, 11, TargetComponent::Autopilot, CommandLong::rtl());
+    settle_all().await;
+    for (fake, mark) in fakes.iter().zip(&before) {
+        assert_eq!(
+            command_longs_to(fake, 11, *mark),
+            [(MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 1)],
+            "the emergency command reached both devices"
+        );
+    }
+    fakes[0].deliver(command_ack(
+        11,
+        1,
+        MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    settle_all().await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(SendError::AckAmbiguous),
+        "either device may have sent the ACK"
+    );
+
+    // Both aircraft keep beating past the 30 s stream re-request.
+    let marks: Vec<usize> = fakes.iter().map(mark).collect();
+    let muted_from = now();
+    for second in 1..=31u64 {
+        run_until(muted_from + secs_u(second)).await;
+        for fake in &fakes {
+            fake.deliver(autopilot_heartbeat(11));
+        }
+    }
+    settle_all().await;
+    for (fake, mark) in fakes.iter().zip(marks) {
+        let sent = sent_to(fake, 11, mark);
+        #[expect(deprecated, reason = "the probe is sent the way both firmwares answer")]
+        let probe = MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES;
+        let probes = sent
+            .iter()
+            .filter(|(header, message)| {
+                header.component_id == LINK_TASK_COMPONENT_ID
+                    && matches!(message, MavMessage::COMMAND_LONG(command)
+                        if command.command == probe)
+            })
+            .count();
+        assert_eq!(
+            probes,
+            sent.len(),
+            "only the identity probe is addressed to the sysid; streams stay muted"
+        );
+        assert_eq!(probes, 3, "the identity probe goes out every 10 s");
+    }
+
+    // Silent on every link, the record is forgotten; heard again, the vehicle is reachable.
+    let silent_from = now();
+    run_until(silent_from + HEARTBEAT_TIMEOUT).await;
+    settle_all().await;
+    fakes[0].deliver(autopilot_heartbeat(11));
+    settle_all().await;
+    assert_eq!(identity(&manager, vehicle), Some(IdentityState::Ok));
+    let resumed = mark(&fakes[0]);
+    let _rtl = send(&manager, 11, TargetComponent::Autopilot, CommandLong::rtl());
+    settle_all().await;
+    assert_eq!(
+        command_longs_to(&fakes[0], 11, resumed)
+            .into_iter()
+            .filter(|(command, _)| *command == MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH)
+            .count(),
+        1
+    );
+}
+
+const KEY: [u8; 32] = [7; 32];
+
+fn signing(enforce_inbound: bool) -> LinkSigning {
+    LinkSigning {
+        current: VersionedKey {
+            key: SigningKey(KEY),
+            version: 1,
+        },
+        pending: None,
+        enforce_inbound,
+    }
+}
+
+fn phase_of(manager: &LinkManager, link: LinkId) -> Option<LinkPhase> {
+    manager
+        .link_statuses()
+        .into_iter()
+        .find(|status| status.id == link)
+        .map(|status| status.phase)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a16_signed_link_rejects_until_fc_time_known() {
+    let net = FakeNet::default();
+    let manager = net.manager();
+
+    // Enforcing link. Every GCS frame is signed from the first HEARTBEAT, and an unsigned
+    // HEARTBEAT keeps nothing alive.
+    let enforced_at = endpoint("10.0.0.1", 14550);
+    let enforced = manager
+        .add_link(spec(
+            enforced_at.clone(),
+            LinkRole::Primary,
+            Some(signing(true)),
+        ))
+        .await
+        .unwrap();
+    settle_all().await;
+    let fake = net.link(&enforced_at);
+    let first_sent = fake.io_log().into_iter().find_map(|(_, io)| match io {
+        Io::Sent(bytes) => Some(bytes),
+        Io::Received => None,
+    });
+    assert!(signed_with(&first_sent.expect("a first HEARTBEAT"), KEY));
+    fake.deliver(autopilot_heartbeat(11));
+    settle_all().await;
+    assert_eq!(route_link(&manager, sysid(11)), None);
+    assert!(matches!(
+        phase_of(&manager, enforced),
+        Some(LinkPhase::Opening { .. })
+    ));
+    fake.deliver(signed(11, 1, &heartbeat_message(), KEY, 1_000));
+    settle_all().await;
+    assert_eq!(route_link(&manager, sysid(11)), Some(enforced));
+    let verified_at = mark(&fake);
+    let _arm = send(&manager, 11, TargetComponent::Autopilot, CommandLong::arm());
+    settle_all().await;
+    assert_eq!(
+        command_longs_to(&fake, 11, verified_at).len(),
+        1,
+        "a verified FC clock holds nothing"
+    );
+    let all_signed = fake.io_log().into_iter().all(|(_, io)| match io {
+        Io::Sent(bytes) => signed_with(&bytes, KEY),
+        Io::Received => true,
+    });
+    assert!(all_signed);
+
+    // Non-enforcing link whose FC frames fail the check: its clock stays unknown, so commands
+    // wait up to 5 s after the transport opened.
+    let lax_at = endpoint("10.0.0.2", 14550);
+    manager
+        .add_link(spec(
+            lax_at.clone(),
+            LinkRole::Primary,
+            Some(signing(false)),
+        ))
+        .await
+        .unwrap();
+    let opened = now();
+    settle_all().await;
+    let lax = net.link(&lax_at);
+    let foreign = signed(12, 1, &heartbeat_message(), [9; 32], 1_000);
+    let pending = Err(SendError::LinkUnavailable(LinkUnavailable::SigningPending));
+    for second in 0..=4u64 {
+        run_until(opened + secs_u(second)).await;
+        lax.deliver(foreign.clone());
+        settle_all().await;
+        assert!(route_link(&manager, sysid(12)).is_some());
+        let held = manager
+            .send_command_long(sysid(12), TargetComponent::Autopilot, CommandLong::arm())
+            .await;
+        assert_eq!(held, pending, "held at {second} s");
+    }
+    run_until(opened + SIGNING_PENDING - Duration::from_millis(1)).await;
+    let held = manager
+        .send_command_long(sysid(12), TargetComponent::Autopilot, CommandLong::arm())
+        .await;
+    assert_eq!(held, pending);
+    run_until(opened + SIGNING_PENDING).await;
+    lax.deliver(foreign);
+    settle_all().await;
+    let released_at = mark(&lax);
+    let _arm = send(&manager, 12, TargetComponent::Autopilot, CommandLong::arm());
+    settle_all().await;
+    assert_eq!(
+        command_longs_to(&lax, 12, released_at).len(),
+        1,
+        "sent once the 5 s wait is over"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a25_discovered_switch_needs_15s_silence_3_beacons() {
+    let net = FakeNet::default();
+    let (beacons, beacon_rx) = mpsc::channel(16);
+    let link_port = 14550;
+    let manager = net.manager_with(Some(DiscoveryInput {
+        beacons: beacon_rx,
+        link_port: port(link_port),
+    }));
+    let beacon = |host: [u8; 4]| Beacon {
+        sysid: sysid(11),
+        host: IpAddr::from(host),
+    };
+    let (old_host, new_host) = ([10, 0, 0, 1], [10, 0, 0, 2]);
+    let endpoints = |manager: &LinkManager| -> Vec<LinkEndpoint> {
+        manager
+            .link_statuses()
+            .into_iter()
+            .map(|status| status.endpoint)
+            .collect()
+    };
+    let old_endpoint = endpoint("10.0.0.1", link_port);
+    let new_endpoint = endpoint("10.0.0.2", link_port);
+
+    let start = now();
+    let at = |second: u64| start + secs_u(second);
+    for second in 0..2 {
+        run_until(at(second)).await;
+        beacons.send(beacon(old_host)).await.unwrap();
+        settle_all().await;
+        assert_eq!(
+            endpoints(&manager),
+            [],
+            "a link opens only on 3 agreeing beacons"
+        );
+    }
+    run_until(at(2)).await;
+    beacons.send(beacon(old_host)).await.unwrap();
+    settle_all().await;
+    assert_eq!(endpoints(&manager), std::slice::from_ref(&old_endpoint));
+    let statuses = manager.link_statuses();
+    assert_eq!(statuses[0].origin, LinkOrigin::Discovered);
+
+    // The old link hears the vehicle until 7 s.
+    let old = net.link(&old_endpoint);
+    for second in 2..=7u64 {
+        run_until(at(second)).await;
+        old.deliver(autopilot_heartbeat(11));
+    }
+    let script = [
+        (8, new_host, "agreeing beacons alone do not move it"),
+        (9, new_host, "agreeing beacons alone do not move it"),
+        (10, new_host, "agreeing beacons alone do not move it"),
+        (21, new_host, "14 s of silence is not enough"),
+        (22, old_host, "the old address speaks again"),
+        (23, new_host, "the count restarted"),
+        (24, new_host, "the count restarted"),
+    ];
+    for (second, host, why) in script {
+        run_until(at(second)).await;
+        beacons.send(beacon(host)).await.unwrap();
+        settle_all().await;
+        assert_eq!(
+            endpoints(&manager),
+            std::slice::from_ref(&old_endpoint),
+            "{why}"
+        );
+    }
+    run_until(at(25)).await;
+    beacons.send(beacon(new_host)).await.unwrap();
+    settle_all().await;
+    assert_eq!(
+        endpoints(&manager),
+        [new_endpoint],
+        "15 s of silence and 3 agreeing beacons move the link"
+    );
+}
+
+/// This machine's address on its default route. Discovery refuses loopback beacons, so the beacon
+/// test sends from here. A UDP connect sends nothing.
+fn lan_address() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+#[tokio::test]
+async fn a25_beacon_port_never_sends() {
+    let Some(lan) = lan_address() else {
+        panic!("the beacon test needs an address other than loopback");
+    };
+    let free = |socket: std::net::UdpSocket| socket.local_addr().unwrap();
+    let beacon_bind = free(std::net::UdpSocket::bind((lan, 0)).unwrap());
+    let vehicle_link = UdpSocket::bind((lan, 0)).await.unwrap();
+    let link_port = vehicle_link.local_addr().unwrap().port();
+
+    let (beacons, beacon_rx) = mpsc::channel(16);
+    let _listener = listen_beacons(beacon_bind, beacons).await.unwrap();
+    let manager = LinkManager::spawn(ManagerConfig {
+        stream_rate: rate(10),
+        discovery: Some(DiscoveryInput {
+            beacons: beacon_rx,
+            link_port: port(link_port),
+        }),
+        signing_timestamps: std::sync::Arc::new(ops_link::MemorySigningTimestamps::default()),
+    });
+
+    let vehicle_beacon = UdpSocket::bind((lan, 0)).await.unwrap();
+    for _ in 0..5 {
+        vehicle_beacon
+            .send_to(&autopilot_heartbeat(11), beacon_bind)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+
+    let mut buffer = [0u8; 512];
+    let heard = tokio::time::timeout(Duration::from_secs(3), vehicle_link.recv(&mut buffer)).await;
+    assert!(
+        heard.is_ok(),
+        "the discovered link talks to the vehicle's link port"
+    );
+    let echoed =
+        tokio::time::timeout(Duration::from_secs(2), vehicle_beacon.recv(&mut buffer)).await;
+    assert!(echoed.is_err(), "nothing came back to the beacon's source");
+    let discovered = manager.link_statuses();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].origin, LinkOrigin::Discovered);
 }

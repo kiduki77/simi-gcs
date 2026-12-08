@@ -6,10 +6,11 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use ops_api::LinkPhase;
-use ops_link::{GCS_COMPONENT_ID, GCS_SYSTEM_ID, LinkEvent, spawn_link};
+use ops_link::{LinkEvent, spawn_link};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     COMMAND_LONG_DATA, MavAutopilot, MavCmd, MavMessage, MavType,
 };
+use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
 use support::*;
 use tokio::sync::mpsc;
 
@@ -128,6 +129,7 @@ async fn frames_go_up_after_the_events_they_cause() {
             LinkEvent::Phase { .. } => "phase",
             LinkEvent::VehicleHeard { .. } => "heard",
             LinkEvent::VehicleExpired { .. } => "expired",
+            LinkEvent::Signing { .. } | LinkEvent::Keys { .. } => "signing",
             LinkEvent::Frame(frame) => match frame.message {
                 MavMessage::HEARTBEAT(_) => "heartbeat",
                 _ => "frame",
@@ -225,7 +227,7 @@ async fn stalled_manager_never_stalls_the_link() {
     let fake = FakeLink::default();
     let start = now();
     let (events, mut rx) = mpsc::channel(4);
-    let link = spawn_link(LINK, fake.clone(), rate(10), events);
+    let link = spawn_link(LINK, fake.clone(), config(), events);
 
     // The autopilot beats 0..=9 s with telemetry every 100 ms. Nobody reads an event until 60 s.
     for tenth in 0..=600 {
