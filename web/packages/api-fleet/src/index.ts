@@ -80,6 +80,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/rtk-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_rtks"];
+        put?: never;
+        post: operations["create_rtk"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rtk-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_rtk"];
+        /**
+         * Replaces an RTK profile. Moving to another caster host or port while keeping a stored
+         *     password is refused with 422 `password_required_for_new_host`.
+         */
+        put: operations["update_rtk"];
+        post?: never;
+        /**
+         * Deletes an RTK profile and its password. With sites using it and no `release_sites`, the
+         *     answer is 409 `rtk_profile_in_use` listing them.
+         */
+        delete: operations["delete_rtk"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rtk-profiles/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connects from the GCS to the profile's caster with its stored account and waits for the
+         *     first RTCM 3 frame. Answers within about 20 s whatever the caster does.
+         */
+        post: operations["test_rtk_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/site-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_sites"];
+        put?: never;
+        post: operations["create_site"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/site-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_site"];
+        put: operations["update_site"];
+        post?: never;
+        /**
+         * Deletes a site profile. With vehicles at the site, one of `move_vehicles_to` or
+         *     `release_vehicles` must say where they go; without either the answer is 409
+         *     `site_profile_in_use` listing them.
+         */
+        delete: operations["delete_site"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles": {
         parameters: {
             query?: never;
@@ -127,6 +224,23 @@ export interface paths {
         get: operations["get_vehicle_design"];
         /** Links an imported design to a registered vehicle, or unlinks it. */
         put: operations["put_vehicle_design"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/site-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Puts a vehicle at a site. */
+        put: operations["assign_site"];
         post?: never;
         delete?: never;
         options?: never;
@@ -247,6 +361,49 @@ export interface components {
          * @enum {string}
          */
         MultirotorLayout: "quad_x" | "hexa_x" | "octo_x";
+        /** @description What the admin does next follows from the outcome. */
+        NtripOutcome: {
+            /** @enum {string} */
+            kind: "first_rtcm";
+            /** Format: int32 */
+            message_type: number;
+        } | {
+            /** @enum {string} */
+            kind: "no_data";
+        } | {
+            /** @enum {string} */
+            kind: "not_rtcm";
+        } | {
+            /** @enum {string} */
+            kind: "unauthorized";
+        } | {
+            /** @enum {string} */
+            kind: "mount_not_found";
+        } | {
+            /** @enum {string} */
+            kind: "unreachable";
+            reason: components["schemas"]["UnreachableReason"];
+        } | {
+            /** @enum {string} */
+            kind: "timed_out";
+            step: components["schemas"]["Step"];
+        } | {
+            /** @enum {string} */
+            kind: "unexpected_response";
+        };
+        NtripTest: {
+            /**
+             * Format: int64
+             * @description Body bytes received after the response head.
+             */
+            bytes_received: number;
+            /** Format: int64 */
+            elapsed_ms: number;
+            outcome: components["schemas"]["NtripOutcome"];
+            /** @description The caster's first response line, at most 120 characters, when it sent one. */
+            status_line?: string | null;
+            tested_from: components["schemas"]["TestedFrom"];
+        };
         OnnxMetadata: {
             /** @description Graph inputs that are not initializers. */
             inputs: components["schemas"]["TensorInfo"][];
@@ -273,6 +430,19 @@ export interface components {
             id: components["schemas"]["PartId"];
             /** Format: int32 */
             revision: number;
+        };
+        /**
+         * @description What a response may say about a stored password: that it exists, which change it is, and
+         *     when it was set.
+         */
+        PasswordInfo: {
+            /** Format: int64 */
+            updated_at: number;
+            /**
+             * Format: int32
+             * @description 1 for the first password, one more for each change.
+             */
+            version: number;
         };
         /** @description WGS84 degrees. */
         Position: {
@@ -354,6 +524,107 @@ export interface components {
             /** @description Shown on the operations map. */
             visible: boolean;
         };
+        RtkDeleted: {
+            /** @description The sites that used the profile and now have none. */
+            released_sites: components["schemas"]["SiteProfileId"][];
+        };
+        /** @description What happens to the password on a create or replace. */
+        RtkPasswordChange: {
+            /** @enum {string} */
+            action: "keep";
+        } | {
+            /** @enum {string} */
+            action: "set";
+            /** Format: password */
+            value: string;
+        } | {
+            /** @enum {string} */
+            action: "clear";
+        };
+        RtkProfile: {
+            caster: string;
+            /** Format: int64 */
+            created_at: number;
+            description: string;
+            id: components["schemas"]["RtkProfileId"];
+            mountpoint: string;
+            name: string;
+            password?: components["schemas"]["PasswordInfo"] | null;
+            /** Format: int32 */
+            port: number;
+            /** @description The site profiles that use this caster. */
+            sites: components["schemas"]["SiteProfileId"][];
+            /** Format: int64 */
+            updated_at: number;
+            username: string;
+        };
+        /** @description What an admin sends to create or replace an RTK profile. */
+        RtkProfileDraft: {
+            /** @description A bare host name or address. `user:pass@host` is refused. */
+            caster: string;
+            description?: string;
+            mountpoint: string;
+            name: string;
+            /** @description Write only. Left out, the stored password stays. */
+            password?: components["schemas"]["RtkPasswordChange"];
+            /** Format: int32 */
+            port?: number;
+            username?: string;
+        };
+        /** @description A random UUID, so an id is never reused after a delete. */
+        RtkProfileId: string;
+        RtkProfileList: {
+            can_edit: boolean;
+            /** @description By name. */
+            profiles: components["schemas"]["RtkProfile"][];
+        };
+        SiteAssignment: {
+            site_profile?: components["schemas"]["SiteProfileId"] | null;
+        };
+        SiteDeleted: {
+            moved_to?: components["schemas"]["SiteProfileId"] | null;
+            /** @description The vehicles that were at the site. */
+            vehicles: number[];
+        };
+        SiteProfile: {
+            /** Format: int64 */
+            created_at: number;
+            id: components["schemas"]["SiteProfileId"];
+            is_default: boolean;
+            name: string;
+            notes: string;
+            rtk_profile?: components["schemas"]["RtkProfileId"] | null;
+            rtk_required: boolean;
+            /** Format: int64 */
+            updated_at: number;
+            vehicle_naming: string;
+            /** @description The sysids of the vehicles at this site, ascending. */
+            vehicles: number[];
+            video_enabled: boolean;
+            video_record: boolean;
+        };
+        /** @description What an admin sends to create or replace a site profile. */
+        SiteProfileDraft: {
+            /** @description The site new vehicles start at. Making one site the default makes no other site it. */
+            is_default?: boolean;
+            name: string;
+            notes?: string;
+            rtk_profile?: components["schemas"]["RtkProfileId"] | null;
+            rtk_required?: boolean;
+            /** @description The name suggested for a new vehicle at this site. `{n}` becomes a number. */
+            vehicle_naming?: string;
+            video_enabled?: boolean;
+            /** @description Onboard recording. */
+            video_record?: boolean;
+        };
+        /** @description A random UUID, so an id is never reused after a delete. */
+        SiteProfileId: string;
+        SiteProfileList: {
+            /** @description The caller may change site profiles. Screens lock their edit controls when false. */
+            can_edit: boolean;
+            /** @description By name. */
+            profiles: components["schemas"]["SiteProfile"][];
+        };
         Station: {
             id: components["schemas"]["StationId"];
             /** @description What screens call it. */
@@ -366,6 +637,8 @@ export interface components {
          * @example primary
          */
         StationId: string;
+        /** @enum {string} */
+        Step: "connect" | "response";
         TensorInfo: {
             /** @description Such as `float32`; `None` for a non-tensor value. */
             elem_type?: string | null;
@@ -373,6 +646,13 @@ export interface components {
             /** @description Each dimension as written: a number, a symbolic name, or `?`. */
             shape: string[];
         };
+        /**
+         * @description Where the test ran. Always the GCS: a vehicle on another network may still fail.
+         * @enum {string}
+         */
+        TestedFrom: "gcs";
+        /** @enum {string} */
+        UnreachableReason: "unknown_host" | "connection_refused" | "network_error";
         /** @description The multipart form of an upload. Only `file` is required. */
         UploadForm: {
             /**
@@ -411,6 +691,11 @@ export interface components {
          *     the drone config's `vehicle.name` limit.
          */
         VehicleName: string;
+        VehicleSite: {
+            site_profile?: components["schemas"]["SiteProfileId"] | null;
+            /** Format: int32 */
+            sysid: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -665,6 +950,451 @@ export interface operations {
             };
         };
     };
+    list_rtks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RtkProfileList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_rtk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RtkProfileDraft"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RtkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_rtk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RtkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_rtk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RtkProfileDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RtkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_rtk: {
+        parameters: {
+            query?: {
+                /** @description Confirms that the sites using the profile lose it. */
+                release_sites?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RtkDeleted"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_rtk_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NtripTest"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_sites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteProfileList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_site: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteProfileDraft"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_site: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_site: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteProfileDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_site: {
+        parameters: {
+            query?: {
+                /** @description Moves the site's vehicles to this site. */
+                move_vehicles_to?: string;
+                /** @description Leaves the site's vehicles with no site. */
+                release_vehicles?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteDeleted"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_vehicles: {
         parameters: {
             query?: never;
@@ -805,6 +1535,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RegistryVehicle"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    assign_site: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteAssignment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleSite"];
                 };
             };
             /** @description ErrorEnvelope */
