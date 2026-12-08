@@ -116,6 +116,17 @@ impl Fleet {
         let _ = self.inputs.send((sysid, input)).await;
     }
 
+    /// For inputs that must keep the order they were made in: the caller holds its own lock, so
+    /// this never waits. A full queue drops the input with a warning.
+    pub(crate) fn try_input(&self, sysid: Sysid, input: Input) {
+        if self.inputs.try_send((sysid, input)).is_err() {
+            tracing::warn!(
+                sysid = sysid.get(),
+                "fleet input queue full; sequencer state dropped"
+            );
+        }
+    }
+
     pub fn events(&self) -> VehicleEvents {
         VehicleEvents(self.events.subscribe())
     }

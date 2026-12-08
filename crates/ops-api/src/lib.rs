@@ -7,6 +7,7 @@ pub mod fence;
 pub mod guard;
 pub mod link;
 pub mod mission;
+pub mod pending;
 pub mod time;
 pub mod vehicle;
 
@@ -26,12 +27,15 @@ pub use link::{
     SigningTimestamps, TargetComponent, VehicleResult, VersionedKey,
 };
 pub use mission::{Downloaded, MissionError, MissionTransfer, Onboard};
+pub use pending::{
+    LandHereWait, PadBlocker, PadHold, PadOrderId, PadOrderWait, PadPhase, Pending, WaitReason,
+};
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Altitude, Armed, ArmedBasis, Battery, ComponentAddress, FixType, FleetSnapshot,
-    GimbalPointing, GpsFix, Hdop, Heading, Home, IdentityState, LinkEpoch, Position, SensorHealth,
-    SensorState, Source, SourceSwitch, SwitchReason, Sysid, TargetIntel, TelemetrySource,
-    VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
+    GimbalPointing, GpsFix, Hdop, Heading, Home, IdentityState, LinkEpoch, MissionCurrent,
+    Position, SensorHealth, SensorState, Source, SourceSwitch, SwitchReason, Sysid, TargetIntel,
+    TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
 };
 
 pub use simi_mavlink::{Firmware, Mode, Profile, VehicleClass};

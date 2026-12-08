@@ -2,8 +2,8 @@
 //! is one field group, so the merge can pick a source per group.
 
 use ops_api::{
-    Altitude, Armed, Battery, FixType, GpsFix, Hdop, Heading, Home, LinkId, MavlinkFrame, Position,
-    SensorHealth, SensorState, Stamp, Velocity,
+    Altitude, Armed, Battery, FixType, GpsFix, Hdop, Heading, Home, LinkId, MavlinkFrame,
+    MissionCurrent, Position, SensorHealth, SensorState, Stamp, Velocity,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavAutopilot, MavMessage, MavModeFlag, MavSysStatusSensor, SYS_STATUS_DATA,
@@ -42,6 +42,7 @@ pub enum DecodedTelemetry {
     /// From SYS_STATUS only. The companion computer does not report it.
     Sensors(SensorHealth),
     Home(Home),
+    Mission(MissionCurrent),
 }
 
 /// Observations that arrived together, with where and when they were received.
@@ -132,6 +133,11 @@ pub fn decode(frame: &MavlinkFrame) -> Option<Tagged> {
                 lon_deg: f64::from(home.longitude) / 1e7,
             },
             amsl_m: f64::from(home.altitude) / 1000.0,
+        })],
+        // `total` is a MAVLink 2 extension; 0 and 65535 (PX4 with no mission) say nothing.
+        MavMessage::MISSION_CURRENT(current) => vec![DecodedTelemetry::Mission(MissionCurrent {
+            seq: current.seq,
+            total: (current.total != 0 && current.total != u16::MAX).then_some(current.total),
         })],
         _ => return None,
     };

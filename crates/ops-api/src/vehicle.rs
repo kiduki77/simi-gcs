@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use crate::command::Availabilities;
 use crate::fence::Breach;
 use crate::link::{BoardId, LinkId, LinkState};
+use crate::pending::Pending;
 use crate::time::{Fresh, Stamp};
 
 /// A vehicle's MAVLink system id. 0 is broadcast and 251..=255 belong to ground stations.
@@ -127,6 +128,15 @@ pub struct Heading {
 pub struct Velocity {
     pub ground_mps: f64,
     pub climb_mps: f64,
+}
+
+/// The mission item the vehicle flies now, from MISSION_CURRENT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MissionCurrent {
+    pub seq: u16,
+    /// Items on the vehicle. `None` when the vehicle did not say (a MAVLink 1 link, 0, or 65535
+    /// for no mission).
+    pub total: Option<u16>,
 }
 
 /// One battery report. A part the vehicle did not report is `None`, not zero.
@@ -318,8 +328,8 @@ pub enum VehicleStatus {
 }
 
 /// One vehicle as the vehicle actor last published it. Immutable; the actor publishes a new one at
-/// the end of each reduce and whenever time alone changes a verdict. Mission and pending
-/// state join with the PRs that compute them.
+/// the end of each reduce and whenever time alone changes a verdict. Mission progress joins
+/// with the PR that computes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSnapshot {
     pub sysid: Sysid,
@@ -339,9 +349,12 @@ pub struct VehicleSnapshot {
     pub gps: Fresh<GpsFix>,
     pub sensors: Fresh<SensorHealth>,
     pub home: Option<Home>,
+    pub mission: Fresh<MissionCurrent>,
     pub target_intel: Option<TargetIntel>,
     pub pointing: GimbalPointing,
     pub status: VehicleStatus,
+    /// What the server's land_here and pad order sequencers wait to do for this vehicle.
+    pub pending: Pending,
     /// Open geofence breaches, by fence name. A breach stays open while the position is unknown
     /// or stale: an unknown position is never taken as back inside.
     pub breaches: Vec<Breach>,
@@ -382,9 +395,11 @@ impl VehicleSnapshot {
             gps: Fresh::unknown(),
             sensors: Fresh::unknown(),
             home: None,
+            mission: Fresh::unknown(),
             target_intel: None,
             pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,
+            pending: Pending::default(),
             breaches: Vec::new(),
             availability,
             updated,
