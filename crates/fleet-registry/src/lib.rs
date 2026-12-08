@@ -1,11 +1,20 @@
 //! The vehicle registry (spec FLT-05) and the companion devices paired to it (FLT-03): the
-//! vehicles an admin registered, with the name and color every screen shows for them and the
-//! design each is built to (FLT-16), and which device flies as which sysid. The database is the record; a copy in memory follows each
-//! committed write, so the app stream and the link confirmations read names without a query.
+//! vehicles an admin registered, with the name and color every screen shows for them, the
+//! design each is built to (FLT-16), which device flies as which sysid, and the payloads
+//! mounted on them (FLT-13 to FLT-15). The database is the record; a copy in memory follows
+//! each committed write, so the app stream and the link confirmations read names without a
+//! query.
+//!
+//! Every audit row about one vehicle names it as `sysid` in its params, and a row about several
+//! names them in `sysids`. That is how a vehicle's history finds its rows, whichever domain
+//! wrote them.
 
 mod design_link;
 mod enroll;
 mod error;
+mod mount;
+mod payload;
+mod payload_routes;
 mod routes;
 mod vehicle;
 
@@ -26,6 +35,13 @@ pub use enroll::{
     ClaimedDevice, Device, DevicePairing, EnrollRequest, Enrollment, KeyChange, PENDING_TTL,
 };
 pub use error::{ConflictField, RegistryError};
+pub use mount::{
+    AuditTime, MavComponent, Mount, MountChange, MountRequest, OfferedStation, Unmounted,
+    VehicleMounts, mounted_at,
+};
+pub use payload::{
+    MAX_SERIAL_CHARS, MountId, PayloadUnit, PayloadUnitId, PayloadUnitInput, Payloads,
+};
 pub use vehicle::{
     AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
     RegistryVehicle, Tristate, VehicleColor, VehicleName,
@@ -36,7 +52,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     [
         "0001_registry_vehicles",
         "0002_vehicle_designs",
-        "0003_devices"
+        "0003_devices",
+        "0004_payloads"
     ]
 );
 
@@ -303,6 +320,7 @@ impl Registry {
         let (vehicle, kind) = patched(&self.vehicles(), sysid, &patch, now_ms())?;
         let row = vehicle.clone();
         let audited = json!({
+            "sysid": sysid.get(),
             "name": patch.name.as_ref().map(|_| row.name.as_str()),
             "color": patch.color.map(VehicleColor::as_str),
             "visible": patch.visible,
