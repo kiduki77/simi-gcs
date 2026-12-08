@@ -581,19 +581,6 @@ export interface components {
             /** Format: int32 */
             revision: number;
         };
-        /**
-         * @description What a response may say about a stored password: that it exists, which change it is, and
-         *     when it was set.
-         */
-        PasswordInfo: {
-            /** Format: int64 */
-            updated_at: number;
-            /**
-             * Format: int32
-             * @description 1 for the first password, one more for each change.
-             */
-            version: number;
-        };
         /** @description Why the address did not answer as a drone agent this GCS can talk to. */
         ProbeError: {
             /** @enum {string} */
@@ -694,7 +681,7 @@ export interface components {
             id: components["schemas"]["RtkProfileId"];
             mountpoint: string;
             name: string;
-            password?: components["schemas"]["PasswordInfo"] | null;
+            password?: components["schemas"]["SecretInfo"] | null;
             /** Format: int32 */
             port: number;
             /** @description The site profiles that use this caster. */
@@ -722,6 +709,22 @@ export interface components {
             can_edit: boolean;
             /** @description By name. */
             profiles: components["schemas"]["RtkProfile"][];
+        };
+        /**
+         * @description What a response may say about a stored secret: that it exists, which change it is, and when
+         *     it was set.
+         */
+        SecretInfo: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at: number;
+            /**
+             * Format: int32
+             * @description 1 for the first value, one more for each change.
+             */
+            version: number;
         };
         SiteAssignment: {
             site_profile?: components["schemas"]["SiteProfileId"] | null;

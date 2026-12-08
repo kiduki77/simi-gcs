@@ -21,6 +21,8 @@ use tokio::sync::watch;
 
 use crate::assembly::agents::RegistryAgents;
 use crate::assembly::ops::Ops;
+use crate::assembly::platform::Host;
+use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
 use crate::assembly::studio_link::{self, StudioLink};
 use crate::assembly::{AllowedHosts, Domains};
 use crate::config::GcsConfig;
@@ -31,7 +33,7 @@ const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
 
 serve           Serves the GCS. <dir> (default: the current directory) holds
                 var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
-                var/install-token, and logs/.
+                var/gcs-secrets.json, var/install-token, and logs/.
 reset-password  Gives <username> a temporary password, printed once, to be
                 changed at next login. Ends their sessions, within 30 s when
                 the server is running. Run it at the server's console.
@@ -96,6 +98,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let _log_writer = logging::init(&root.join("logs"))?;
     let config = GcsConfig::load(&var.join("gcs-config.json"))?;
 
+    let secrets = simi_secrets::Secrets::open(var.join("gcs-secrets.json"))?;
     let store = Store::open(&var.join("gcs.db"))?;
     store
         .migrate(&[
@@ -114,7 +117,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
     let registry = Registry::open(store.clone()).await?;
-    let profiles = Profiles::open(store.clone(), var.join("gcs-secrets.json")).await?;
+    let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
     let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
     let models = FleetModels::open(
         store.clone(),
@@ -141,6 +144,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let link = StudioLink::new(&identity, accounts.clone());
+    let host = Host::new(store.clone(), &var, watched_ports(&config), secrets);
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -157,6 +161,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             discovery: &discovery,
             ops: &ops,
             studio_link: &link,
+            host: &host,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -244,6 +249,39 @@ fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The ports the system check watches. A port bound to loopback needs no firewall rule.
+fn watched_ports(config: &GcsConfig) -> Vec<WatchedPort> {
+    let single = |role, protocol, port, inbound| WatchedPort {
+        role,
+        protocol,
+        first: port,
+        last: port,
+        inbound,
+    };
+    vec![
+        single(
+            PortRole::Http,
+            Protocol::Tcp,
+            config.http_port,
+            !config.listen.is_loopback(),
+        ),
+        single(
+            PortRole::StudioLink,
+            Protocol::Tcp,
+            config.studio_link_port,
+            !config.studio_link_listen.is_loopback(),
+        ),
+        single(PortRole::Beacon, Protocol::Udp, config.beacon_port, true),
+        WatchedPort {
+            role: PortRole::Mavlink,
+            protocol: Protocol::Udp,
+            first: config.mavlink_ports.first(),
+            last: config.mavlink_ports.last(),
+            inbound: true,
+        },
+    ]
+}
+
 /// Link confirmations name vehicles as the registry does.
 fn namer(registry: &Registry) -> ops_link::VehicleNamer {
     let registry = registry.clone();
@@ -282,7 +320,8 @@ async fn print_openapi() -> Result<(), Error> {
         ])
         .await?;
     let registry = Registry::open(store.clone()).await?;
-    let profiles = Profiles::open(store.clone(), dir.path().join("gcs-secrets.json")).await?;
+    let secrets = simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json"))?;
+    let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
     let ops = Ops::start(
         store.clone(),
         GcsConfig::default().mavlink_ports,
@@ -295,6 +334,12 @@ async fn print_openapi() -> Result<(), Error> {
     )?;
     let discovery = Arc::new(Discovery::default());
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
+    let host = Host::new(
+        store.clone(),
+        dir.path(),
+        watched_ports(&GcsConfig::default()),
+        secrets,
+    );
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -307,6 +352,7 @@ async fn print_openapi() -> Result<(), Error> {
             discovery: &discovery,
             ops: &ops,
             studio_link: &StudioLink::new(&identity, accounts.clone()),
+            host: &host,
         },
         dir.path(),
         AllowedHosts::new(&[]),
