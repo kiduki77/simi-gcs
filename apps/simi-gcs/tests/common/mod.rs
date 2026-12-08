@@ -93,7 +93,7 @@ pub fn call(server: &Server, method: &str, path: &str, cookie: Option<&str>, bod
     send(server, &head, body)
 }
 
-fn send(server: &Server, head: &str, body: &str) -> Reply {
+pub fn send(server: &Server, head: &str, body: &str) -> Reply {
     let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
     write!(stream, "{head}Connection: close\r\n\r\n{body}").unwrap();
     let mut raw = String::new();

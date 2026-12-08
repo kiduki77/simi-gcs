@@ -4,7 +4,6 @@
 //! existence ends that user's sessions at once, WebSockets included.
 
 use std::net::SocketAddr;
-use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
@@ -138,7 +137,7 @@ impl Accounts {
     /// read that started before the commit cannot bring one back, since
     /// each key is left as a tombstone.
     pub(crate) fn end_sessions(&self, keys: &[SessionKey]) {
-        let now = Instant::now();
+        let now = self.inner.clock.now();
         for key in keys {
             self.inner.sessions.end(key, now);
         }
@@ -172,7 +171,7 @@ async fn signup(
         .throttle
         .lock()
         .expect("throttle lock")
-        .begin_signup(ClientNet::of(peer.ip()), Instant::now())
+        .begin_signup(ClientNet::of(peer.ip()), accounts.inner.clock.now())
         .map_err(|retry_after_s| AuthError::Locked { retry_after_s })?;
     let queued = accounts.queue_hash()?;
     let password = form.password.clone();

@@ -115,7 +115,7 @@ impl Rig {
     }
 }
 
-fn frame(link: LinkId, id: u8, component: u8, message: MavMessage) -> MavlinkFrame {
+pub fn frame(link: LinkId, id: u8, component: u8, message: MavMessage) -> MavlinkFrame {
     MavlinkFrame {
         link,
         header: MavHeader {

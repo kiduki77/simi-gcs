@@ -12,8 +12,6 @@
 //! that paired. The listener checks that pin with [`Accounts::bearer_peer`];
 //! this crate stores it.
 
-use std::time::SystemTime;
-
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
@@ -160,7 +158,7 @@ impl Accounts {
         let secret = TokenSecret::generate();
         let hash = TokenHash::of(secret.expose());
         let issuer = issuer.clone();
-        let now_ms = unix_ms(SystemTime::now());
+        let now_ms = unix_ms(self.inner.clock.wall());
         let (token, replaced) = self
             .inner
             .store
@@ -227,7 +225,7 @@ impl Accounts {
     }
 
     async fn live_token(&self, hash: TokenHash) -> Result<Option<ServiceToken>, AuthError> {
-        let now_ms = unix_ms(SystemTime::now());
+        let now_ms = unix_ms(self.inner.clock.wall());
         let token = self
             .inner
             .store
@@ -280,7 +278,7 @@ async fn revoke_token(
     actor: Actor,
     Path(id): Path<i64>,
 ) -> Result<Json<ServiceToken>, AuthError> {
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = unix_ms(accounts.inner.clock.wall());
     let token = accounts
         .inner
         .store

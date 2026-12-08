@@ -25,7 +25,7 @@
 
 ### 적용 위치
 
-- 지금 `guard.rs`(`:56-86`)에 `GuardSite` 29개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 33개가 된다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
+- 지금 `guard.rs`(`:56-87`)에 `GuardSite` 30개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 34개가 된다. `OnboardFenceUpload`는 결정(2026-12-09)으로 G2-17이 더했다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
 - 옛 위치 칸은 그 작업의 옛 코드와 옛 판정이다. "검사 없음"이면 새 판이 처음 막는다.
 
 | `GuardSite` | 작업 | 정책 | 호출부 동작 | 옛 위치와 옛 판정 | 시험 | PR |
@@ -34,6 +34,7 @@
 | `FirstRunReset` | 첫 실행 초기화 | `Maintenance` | 거부 | `setup_wizard.py:479-484`. 옛 정본, 409 `vehicle_armed`·`telemetry_stale` | `b_site_first_run_reset` | G3-06 |
 | `FixedEndpointRemove` | 고정 끝점 제거 | `Maintenance` | 거부 | 검사 없음 | `b_site_fixed_endpoint_remove` | G3-06 |
 | `LinkRemoveSoleRoute` | 시동 기체의 유일한 경로인 링크 지우기 | `Maintenance` | 판정을 읽기만 한다. 막히면 409 `confirm_required { vehicle_name }`, 기체 이름으로 재확인하면 지우고 감사 | 검사 없음 | `b_site_link_remove_sole_route` | G2-09 |
+| `OnboardFenceUpload` | 온보드 펜스 올리기 | `Maintenance` | 막히면 먼저 신선한 위치를 본다. 올릴 펜스 중 하나라도 바깥(keep-in) 또는 안(keep-out)이거나 경계에서 3 m 안이면 409 `vehicle_would_breach { fences, reason: wrong_side }`, 위치를 모르거나 stale이면 `reason: position_unknown`. 재확인으로도 풀리지 않고 기체에 아무것도 쓰지 않는다. 위치가 괜찮으면 409 `confirm_required { vehicle_name, reason }`, 기체 이름으로 재확인하면 올리고 감사. 쓰기마다 바로 전에 다시 판정 | `api/routers/vehicle_fences.py` 올리기 검사 없음 | `b_site_onboard_fence_upload` | G2-17 |
 | `OnboardFenceClear` | 온보드 펜스 지우기 | `Maintenance` | 판정을 읽기만 한다. 막히면 409 `confirm_required`, 재확인하면 지우고 감사 | `api/routers/vehicle_fences.py:164` 검사 없음 | `b_site_onboard_fence_clear` | G2-17 |
 | `Unpair` | 페어링 해제 | `Maintenance` | 거부 | `api/routers/vehicle_enrollment.py:369` 검사 없음 | `b_site_unpair` | G5-07 |
 | `RegistryDelete` | 등록부에서 지우기 | `Maintenance` | 거부 | `api/routers/vehicle_registry.py:200` 검사 없음 | `b_site_registry_delete` | G5-07 |
@@ -84,3 +85,15 @@
 4. 서명 relax·rotate. `SigningRelax`, `SigningRotate`를 두고 둘 다 시동 중이거나 모르면 거부한다(`Maintenance`). G5-13이 더하고 `b_site_signing_relax`, `b_site_signing_rotate`를 둔다.
    - 옛 서명 조작은 enforce, relax, rotate 셋이었다. 계획은 `SigningStage`, `SigningEnforce` 둘만 두었다.
 5. 이미 열린 결정. 명세 README 결정 1(파라미터 쓰기 차단), 3(기록 받기의 120 s 신뢰와 링크 끊김 예외), 8(복원 뒤 재시작), 그리고 `AllVehicles`에서 오프라인 기체가 백업·업그레이드·복원 재시작을 계속 막는 문제(G8 계획 결정)는 여기서 다시 정하지 않는다. 새 `AllVehicles` 위치 둘(`ListenerLostHold`, `BackgroundDefer`)도 그 G8 결정을 따른다. 기록 받기의 시동 근거는 옛 코드가 "arm 명령 수락"이고 새 정책은 `ArmedBasis::CommandAck`다. 보냈지만 ACK를 못 받은 arm의 처리는 G6-02가 확인한다.
+
+### 결정(2026-12-09)
+
+- 조정자가 G2-17 리뷰에서 정했다. ArduCopter SITL이 GUIDED로 15 m에 떠 있을 때, 기체가 바깥에 있는 keep-in을 `action=land`로 올리자 0.6 s 만에 200이 왔고 기체가 LAND로 바뀌어 내려왔다. 올리기에 시동 검사도 위치 검사도 없었기 때문이다.
+
+1. `GuardSite::OnboardFenceUpload`(`Maintenance`)를 둔다.
+2. 신선한 disarmed면 그대로 올린다.
+3. 막히면(시동, 모름, stale, 링크 끊김) 409 `confirm_required { vehicle_name, reason }`이다. `?confirm=<기체 이름>`으로 다시 보내면 올리고, 지우기와 같이 감사에 남긴다.
+4. 막힌 기체의 신선한 위치가 올릴 keep-in 밖이거나 keep-out 안이면 409 `vehicle_would_breach { fences: [이름] }`로 거부한다. 경계에서 3 m(침범 해제 여유) 안도 같다. 재확인으로도 풀리지 않고 기체에 아무것도 쓰지 않는다. 운용자가 기체를 먼저 옮긴다. 위치를 모르거나 stale이거나 신원을 믿지 못하면 `reason: position_unknown`으로 같이 거부한다.
+5. 항목을 보내기 바로 전, 동작·켜기 파라미터를 쓰기 바로 전마다 3과 4를 다시 판정한다. 지우기의 재판정과 같다.
+6. 쓰기 순서. ArduPilot은 `FENCE_ACTION`, 항목, `FENCE_TYPE`, `FENCE_ENABLE=1` 순이다. 켜져 있는 펜스에 다시 올려도 새 폴리곤을 옛 동작으로 집행하는 순간이 없다. PX4는 `GF_ACTION`을 항목보다 먼저 쓴다.
+7. 첫 쓰기 뒤의 실패는 모두 `onboard: unknown`으로 답하고 결과와 함께 감사한다. 지우기도 미리 감사하지 않고 결과(`done`, `blocked`, `failed`)를 감사한다.

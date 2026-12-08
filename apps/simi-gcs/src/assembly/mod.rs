@@ -61,6 +61,7 @@ pub struct Domains<'a> {
     pub discovery: &'a Arc<Discovery>,
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
+    pub health: &'a platform::health::Health,
     pub host: &'a platform::Host,
 }
 
@@ -82,6 +83,7 @@ pub fn assemble(
         discovery,
         ops,
         studio_link,
+        health,
         host,
     } = *domains;
     let document = Arc::new(OnceLock::new());
@@ -90,6 +92,7 @@ pub fn assemble(
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
+    let audit = platform::audit::routes(store.clone());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
@@ -122,6 +125,10 @@ pub fn assemble(
                 reader.clone(),
             ),
         )
+        .nest(
+            OPS_API,
+            ops_vehicle::fence::onboard_http::routes(ops.onboard.clone()),
+        )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(
             OPS_API,
@@ -133,6 +140,8 @@ pub fn assemble(
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())
         .nest(PLATFORM_API, studio_link.admin_routes())
+        .nest(PLATFORM_API, platform::health::routes(health.clone()))
+        .nest(PLATFORM_API, audit)
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
@@ -140,6 +149,10 @@ pub fn assemble(
     document
         .set(json)
         .expect("the document is set once, before serving");
+    let router = router.route_layer(from_fn_with_state(
+        health.clone(),
+        platform::health::Health::time_request,
+    ));
     // A layer on the whole router, so the check runs before the gate, the
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));

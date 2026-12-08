@@ -11,8 +11,10 @@ use std::num::NonZeroU16;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ops_api::{Host, LinkControl, LinkEndpoint, LinkOrigin, LinkRole, LinkSpec, Sysid};
-use ops_link::{LinkManager, ManagerConfig, MemorySigningTimestamps, MissionError, StreamRates};
+use ops_api::{
+    Host, LinkControl, LinkEndpoint, LinkOrigin, LinkRole, LinkSpec, MissionError, Sysid,
+};
+use ops_link::{LinkManager, ManagerConfig, MemorySigningTimestamps, StreamRates};
 use serde_json::{Value, json};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{MISSION_ITEM_INT_DATA, MavCmd, MavFrame};
 use simi_mavlink::{CodecError, FenceKind, FencePolygon, MissionKind, Vertex, WireItem};
