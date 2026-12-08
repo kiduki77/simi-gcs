@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/accounts",
     "crates/ops-api",
     "crates/ops-link",
     "crates/simi-http",
@@ -27,3 +28,18 @@ manual_let_else = "warn"
 needless_pass_by_value = "warn"
 redundant_closure_for_method_calls = "warn"
 semicolon_if_nothing_returned = "warn"
+
+# Unoptimized scrypt took 0.4 s at N=2^14, so N=2^17 would take seconds per
+# login in tests and a debug server. Optimized, a login takes about 0.2 s.
+# Optimize only the hash crates.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
