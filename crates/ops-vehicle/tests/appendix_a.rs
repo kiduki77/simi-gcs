@@ -3,6 +3,8 @@
 
 mod snapshot_builder;
 
+use std::time::{Duration, Instant};
+
 use ops_api::{
     Armed, Availability, FieldGroup, LinkId, LinkState, ParamFault, Position, Priority,
     RejectReason, RouteSummary, Stamp, VehicleSnapshot, Verb,
@@ -25,7 +27,17 @@ fn check_with(
     command: &Command,
     fences: &TestFences,
 ) -> Result<(), RejectReason> {
-    let verdict = validate(vehicle, command, fences).map(drop);
+    check_at(vehicle, command, fences, vehicle.updated.mono)
+}
+
+/// Validation at `now`, checked against the preview at the same instant.
+fn check_at(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    fences: &TestFences,
+    now: Instant,
+) -> Result<(), RejectReason> {
+    let verdict = validate(vehicle, command, fences, now).map(drop);
     if let Err(reason) = &verdict
         && !matches!(
             reason,
@@ -33,7 +45,7 @@ fn check_with(
         )
     {
         assert_eq!(
-            availability(vehicle, fences).get(command.verb()),
+            availability(vehicle, fences, now).get(command.verb()),
             &Availability::Blocked(reason.clone()),
             "{command:?} preview disagrees with validation"
         );
@@ -244,10 +256,13 @@ fn a04_observation_verbs_rejected_when_basis_stale() {
     let change_altitude = Command::ChangeAltitude { alt_m: alt(40.0) };
 
     let position_old = Snap::flying().position(Stale).build();
-    assert_eq!(
-        check(&position_old, &change_altitude),
-        Err(RejectReason::Stale(FieldGroup::Position))
-    );
+    for command in [change_altitude.clone(), land_here()] {
+        assert_eq!(
+            check(&position_old, &command),
+            Err(RejectReason::Stale(FieldGroup::Position)),
+            "{command:?}"
+        );
+    }
     assert_eq!(
         check(&position_old, &Command::HoldYaw),
         Ok(()),
@@ -255,10 +270,13 @@ fn a04_observation_verbs_rejected_when_basis_stale() {
     );
 
     let position_never = Snap::flying().position_unknown().build();
-    assert_eq!(
-        check(&position_never, &change_altitude),
-        Err(RejectReason::Unknown(FieldGroup::Position))
-    );
+    for command in [change_altitude.clone(), land_here()] {
+        assert_eq!(
+            check(&position_never, &command),
+            Err(RejectReason::Unknown(FieldGroup::Position)),
+            "{command:?}"
+        );
+    }
 
     let position_nan = Snap::flying().position_at(f64::NAN, 127.0, Fresh).build();
     assert_eq!(
@@ -553,6 +571,7 @@ fn a10_motor_stop_unconditional() {
             Snap::flying().armed(Armed::Armed, Stale).alt(20.0, Stale),
             Snap::flying().armed_unknown(),
             Snap::new(ARDUCOPTER),
+            Snap::new(ARDUCOPTER).armed(Armed::Disarmed, Fresh),
             Snap::flying().link(lost),
         ]
     };
@@ -632,10 +651,11 @@ fn a26_emergency_verbs_never_blocked_airborne() {
     for (case, snap) in states {
         for profile in [ARDUCOPTER, PX4] {
             let vehicle = snap.clone().profile(profile).build();
-            let preview = availability(&vehicle, &TestFences::NotLoaded);
+            let now = vehicle.updated.mono;
+            let preview = availability(&vehicle, &TestFences::NotLoaded, now);
             for command in emergency() {
                 assert_eq!(
-                    validate(&vehicle, &command, &TestFences::NotLoaded).map(drop),
+                    validate(&vehicle, &command, &TestFences::NotLoaded, now).map(drop),
                     Ok(()),
                     "{case}, {profile:?}: {command:?}"
                 );
@@ -650,7 +670,7 @@ fn a26_emergency_verbs_never_blocked_airborne() {
 }
 
 #[test]
-fn untrusted_identity_reads_every_observation_as_unknown() {
+fn untrusted_identity_refuses_all_but_emergency_verbs() {
     let seen_disarmed = || {
         Snap::new(ARDUCOPTER)
             .armed(Armed::Disarmed, Fresh)
@@ -669,11 +689,16 @@ fn untrusted_identity_reads_every_observation_as_unknown() {
             Err(RejectReason::IdentityUnverified),
             "{identity:?}"
         );
-        assert_eq!(
-            check(&vehicle, &Command::Disarm),
-            Ok(()),
-            "{identity:?}: unknown altitude leaves disarm to the vehicle"
-        );
+        for vehicle in [
+            vehicle.clone(),
+            Snap::flying().identity(identity.clone()).build(),
+        ] {
+            assert_eq!(
+                check(&vehicle, &Command::Disarm),
+                Err(RejectReason::IdentityUnverified),
+                "{identity:?}: only emergency frames go out during a conflict (A-15)"
+            );
+        }
         for command in [
             Command::Rtl,
             Command::Land,
@@ -727,6 +752,7 @@ fn fenced_moves_follow_the_registry() {
             &flying,
             &command,
             &TestFences::Clamps(applied, fence("river")),
+            flying.updated.mono,
         )
         .unwrap();
         assert_eq!(clamped.adjusted().map(|clamp| clamp.applied), Some(applied));
@@ -761,7 +787,52 @@ fn tracking_needs_a_reported_component() {
         );
     }
     assert_eq!(
-        availability(&flying, &TestFences::None).get(Verb::StopTracking),
+        availability(&flying, &TestFences::None, flying.updated.mono).get(Verb::StopTracking),
         &Availability::Blocked(RejectReason::NoTrackingComponent)
     );
+}
+
+#[test]
+fn an_hour_old_snapshot_refuses_every_freshness_verb() {
+    let hour = Duration::from_secs(3_600);
+    let flying = Snap::flying().build();
+    let on_ground = Snap::new(ARDUCOPTER)
+        .armed(Armed::Disarmed, Fresh)
+        .alt(0.0, Fresh)
+        .build();
+    let cases = [
+        (
+            &flying,
+            Command::ChangeAltitude { alt_m: alt(40.0) },
+            RejectReason::Stale(FieldGroup::Position),
+        ),
+        (
+            &flying,
+            land_here(),
+            RejectReason::Stale(FieldGroup::Position),
+        ),
+        (
+            &flying,
+            Command::HoldYaw,
+            RejectReason::Stale(FieldGroup::Heading),
+        ),
+        (
+            &on_ground,
+            motor_test(),
+            RejectReason::Stale(FieldGroup::Armed),
+        ),
+    ];
+    for (vehicle, command, stale) in cases {
+        assert_eq!(check(vehicle, &command), Ok(()), "{command:?} when taken");
+        assert_eq!(
+            check_at(
+                vehicle,
+                &command,
+                &TestFences::None,
+                vehicle.updated.mono + hour
+            ),
+            Err(stale),
+            "{command:?}: a snapshot nobody refreshed for an hour is not current"
+        );
+    }
 }

@@ -3,7 +3,7 @@
 mod snapshot_builder;
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ops_api::{
     Armed, Availability, FieldGroup, LinkId, ParamFault, Position, Profile, RejectReason, Verb,
@@ -213,6 +213,22 @@ fn fences() -> impl Strategy<Value = TestFences> {
     ]
 }
 
+/// When validation runs, measured from the snapshot's `updated`: at once, around the 3 s staleness
+/// edge, and long after the actor stopped publishing.
+fn elapsed() -> impl Strategy<Value = Duration> {
+    prop_oneof![
+        Just(Duration::ZERO),
+        Just(Duration::from_millis(2_999)),
+        Just(Duration::from_secs(3)),
+        Just(Duration::from_secs(3_600)),
+        (0..20_000u64).prop_map(Duration::from_millis),
+    ]
+}
+
+fn untrusted() -> impl Strategy<Value = ops_api::IdentityState> {
+    prop_oneof![Just(conflict()), Just(restricted(vec![]))]
+}
+
 /// Whether `reason` comes from a command's parameters, which a per-verb preview cannot know.
 fn from_parameters(verb: Verb, reason: &RejectReason) -> bool {
     matches!(
@@ -238,9 +254,11 @@ proptest! {
         vehicle in snapshot(),
         command in command(),
         fences in fences(),
+        elapsed in elapsed(),
     ) {
-        let preview = availability(&vehicle, &fences);
-        let issued = validate(&vehicle, &command, &fences).map(drop);
+        let now = vehicle.updated.mono + elapsed;
+        let preview = availability(&vehicle, &fences, now);
+        let issued = validate(&vehicle, &command, &fences, now).map(drop);
         match preview.get(command.verb()) {
             Availability::Blocked(reason) => prop_assert_eq!(issued, Err(reason.clone())),
             Availability::Allowed => {
@@ -255,11 +273,35 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn untrusted_identity_allows_only_emergency_verbs(
+        vehicle in snapshot(),
+        identity in untrusted(),
+        command in command(),
+        fences in fences(),
+        elapsed in elapsed(),
+    ) {
+        let vehicle = ops_api::VehicleSnapshot { identity, ..vehicle };
+        let now: Instant = vehicle.updated.mono + elapsed;
+        let emergency = matches!(command.verb(), Verb::Rtl | Verb::Land | Verb::ChangeSpeed);
+        let issued = validate(&vehicle, &command, &fences, now).map(drop);
+        if emergency {
+            prop_assert_eq!(issued, Ok(()), "A-26 {:?}", command);
+        } else {
+            prop_assert_eq!(issued, Err(RejectReason::IdentityUnverified), "{:?}", command);
+        }
+        for (verb, shown) in availability(&vehicle, &fences, now).iter() {
+            let allowed = matches!(verb, Verb::Rtl | Verb::Land | Verb::ChangeSpeed);
+            prop_assert_eq!(shown == &Availability::Allowed, allowed, "{:?}", verb);
+        }
+    }
 }
 
 #[test]
 fn every_verb_has_a_verdict() {
-    let preview = availability(&Snap::flying().build(), &TestFences::None);
+    let vehicle = Snap::flying().build();
+    let preview = availability(&vehicle, &TestFences::None, vehicle.updated.mono);
     assert_eq!(preview.iter().count(), Verb::ALL.len());
 }
 
@@ -275,7 +317,11 @@ async fn published_availability_turns_with_time_alone() {
     let vehicle = rig.vehicle(1);
     assert_eq!(
         vehicle.availability,
-        availability(&vehicle, &ops_vehicle::FencesNotLoaded),
+        availability(
+            &vehicle,
+            &ops_vehicle::FencesNotLoaded,
+            vehicle.updated.mono
+        ),
         "the actor publishes the verdict of its own snapshot"
     );
     assert_eq!(
@@ -303,5 +349,67 @@ async fn published_availability_turns_with_time_alone() {
         vehicle.availability.get(Verb::Disarm),
         &Availability::Blocked(RejectReason::Airborne),
         "a stale airborne still blocks disarm"
+    );
+}
+
+/// Companion reports move position and heading staleness off every other crossing, so only the
+/// actor's own wake for those fields can turn the preview.
+#[tokio::test(start_paused = true)]
+async fn published_availability_turns_when_companion_position_or_heading_ages() {
+    use ops_api::{Heading, Velocity};
+    use ops_vehicle::DecodedTelemetry;
+    use support::*;
+
+    let change_altitude = Verb::ChangeAltitude;
+    let rig = Rig::new();
+    rig.identity(1, ops_api::IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    rig.send(L1, 1, position(375_000_000));
+    settle().await;
+    let companion = |reading| {
+        rig.fleet.companion(sysid(1), now(), vec![reading]).unwrap();
+    };
+    advance(Duration::from_secs(1)).await;
+    companion(DecodedTelemetry::Heading(Heading { deg: 90.0 }));
+    advance(Duration::from_secs(1)).await;
+    companion(DecodedTelemetry::Position(Position {
+        lat_deg: 37.5,
+        lon_deg: 127.0,
+    }));
+    advance(Duration::from_millis(500)).await;
+    companion(DecodedTelemetry::Velocity(Velocity {
+        ground_mps: 0.0,
+        climb_mps: 0.0,
+    }));
+    settle().await;
+
+    advance(Duration::from_millis(1_000)).await;
+    let vehicle = rig.vehicle(1);
+    assert_eq!(
+        vehicle.availability.get(Verb::HoldYaw),
+        &Availability::Allowed
+    );
+    assert_eq!(
+        vehicle.availability.get(change_altitude),
+        &Availability::Allowed
+    );
+
+    advance(Duration::from_millis(1_000)).await;
+    let vehicle = rig.vehicle(1);
+    assert_eq!(
+        vehicle.availability.get(Verb::HoldYaw),
+        &Availability::Blocked(RejectReason::Stale(FieldGroup::Heading)),
+        "the companion heading turned 3 s old with nothing else changing"
+    );
+    assert_eq!(
+        vehicle.availability.get(change_altitude),
+        &Availability::Allowed
+    );
+
+    advance(Duration::from_millis(700)).await;
+    assert_eq!(
+        rig.vehicle(1).availability.get(change_altitude),
+        &Availability::Blocked(RejectReason::Stale(FieldGroup::Position)),
+        "the companion position turned 3 s old before the companion went silent"
     );
 }

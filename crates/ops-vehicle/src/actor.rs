@@ -282,7 +282,7 @@ impl Vehicle {
             availability: Availabilities::from_fn(|_| Availability::Allowed),
             updated,
         };
-        snapshot.availability = availability(&snapshot, &FencesNotLoaded);
+        snapshot.availability = availability(&snapshot, &FencesNotLoaded, updated.mono);
         snapshot
     }
 }

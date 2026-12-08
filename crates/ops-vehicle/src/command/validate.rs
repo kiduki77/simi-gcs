@@ -2,8 +2,8 @@
 //! snapshot. Pure. The verdict for a verb ([`verdict`]) is what the snapshot's availability shows;
 //! [`validate`] runs it and then checks only what the command's parameters add.
 //!
-//! Freshness is read as of the snapshot's `updated` stamp, so a snapshot carries one verdict. The
-//! issuer validates against a snapshot taken at issue time.
+//! Freshness is read as of the `now` the caller passes. The actor previews at its own clock and
+//! the issuer validates at issue time, so a snapshot nobody refreshed ages like its fields do.
 
 use std::time::Instant;
 
@@ -65,8 +65,9 @@ pub fn validate(
     vehicle: &VehicleSnapshot,
     command: &Command,
     fences: &dyn FenceCheck,
+    now: Instant,
 ) -> Result<Validated, RejectReason> {
-    let reading = Reading::of(vehicle);
+    let reading = Reading::of(vehicle, now);
     verdict(&reading, command.verb(), fences)?;
     let adjusted = parameters(&reading, command, fences)?;
     Ok(Validated {
@@ -81,6 +82,11 @@ pub(crate) fn verdict(
     verb: Verb,
     fences: &dyn FenceCheck,
 ) -> Result<(), RejectReason> {
+    // A-15. During an identity conflict only the emergency frames go out.
+    let emergency = matches!(verb, Verb::Rtl | Verb::Land | Verb::ChangeSpeed);
+    if !reading.trusted && !emergency {
+        return Err(RejectReason::IdentityUnverified);
+    }
     match verb {
         Verb::Rtl
         | Verb::Land
@@ -141,7 +147,7 @@ pub(crate) fn verdict(
                 Seen::Fresh(Armed::Disarmed) => Ok(()),
                 Seen::Fresh(Armed::Armed) => Err(RejectReason::ArmedForMotorTest),
                 Seen::Stale(_) => Err(RejectReason::Stale(FieldGroup::Armed)),
-                Seen::Unknown(cause) => Err(cause.reason(FieldGroup::Armed)),
+                Seen::Unknown => Err(RejectReason::Unknown(FieldGroup::Armed)),
             }
         }
         Verb::MotorStop => motor_firmware(reading).map(drop),
@@ -177,31 +183,16 @@ fn parameters(
 /// One observation as validation may use it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Seen<T> {
-    Unknown(Cause),
+    Unknown,
     Stale(T),
     Fresh(T),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Cause {
-    Unobserved,
-    Identity,
-}
-
-impl Cause {
-    fn reason(self, field: FieldGroup) -> RejectReason {
-        match self {
-            Self::Unobserved => RejectReason::Unknown(field),
-            Self::Identity => RejectReason::IdentityUnverified,
-        }
-    }
 }
 
 impl<T: Copy> Seen<T> {
     fn fresh(self) -> Option<T> {
         match self {
             Self::Fresh(value) => Some(value),
-            Self::Stale(_) | Self::Unknown(_) => None,
+            Self::Stale(_) | Self::Unknown => None,
         }
     }
 
@@ -209,21 +200,21 @@ impl<T: Copy> Seen<T> {
     fn last(self) -> Option<T> {
         match self {
             Self::Fresh(value) | Self::Stale(value) => Some(value),
-            Self::Unknown(_) => None,
+            Self::Unknown => None,
         }
     }
 
     fn map<U>(self, f: impl FnOnce(T) -> U) -> Seen<U> {
         match self {
-            Self::Unknown(cause) => Seen::Unknown(cause),
+            Self::Unknown => Seen::Unknown,
             Self::Stale(value) => Seen::Stale(f(value)),
             Self::Fresh(value) => Seen::Fresh(f(value)),
         }
     }
 }
 
-/// A snapshot read once for validation: freshness as of `updated`, and nothing trusted when the
-/// identity state does not trust the observations (spec A-15).
+/// A snapshot read once for validation, with freshness as of `now`. An untrusted identity
+/// refuses every verb but the emergency ones before any field is read (spec A-15).
 pub(crate) struct Reading<'a> {
     vehicle: &'a VehicleSnapshot,
     now: Instant,
@@ -231,20 +222,17 @@ pub(crate) struct Reading<'a> {
 }
 
 impl<'a> Reading<'a> {
-    pub(crate) fn of(vehicle: &'a VehicleSnapshot) -> Self {
+    pub(crate) fn of(vehicle: &'a VehicleSnapshot, now: Instant) -> Self {
         Self {
             vehicle,
-            now: vehicle.updated.mono,
+            now,
             trusted: vehicle.identity.observations_trusted(),
         }
     }
 
     fn seen<T: Copy>(&self, field: &Fresh<T>) -> Seen<T> {
-        if !self.trusted {
-            return Seen::Unknown(Cause::Identity);
-        }
         match field.as_of(self.now) {
-            Freshness::Unknown => Seen::Unknown(Cause::Unobserved),
+            Freshness::Unknown => Seen::Unknown,
             Freshness::Stale { value, .. } => Seen::Stale(*value),
             Freshness::Fresh { value, .. } => Seen::Fresh(*value),
         }
@@ -269,7 +257,7 @@ impl<'a> Reading<'a> {
             Seen::Fresh(p) | Seen::Stale(p)
                 if !(p.lat_deg.is_finite() && p.lon_deg.is_finite()) =>
             {
-                Seen::Unknown(Cause::Unobserved)
+                Seen::Unknown
             }
             seen => seen,
         }
@@ -278,17 +266,12 @@ impl<'a> Reading<'a> {
     /// A heading outside 0 to 360 degrees means nothing and reads as never observed.
     fn heading(&self) -> Seen<f64> {
         match self.seen(&self.vehicle.heading).map(|heading| heading.deg) {
-            Seen::Fresh(deg) | Seen::Stale(deg) if !(0.0..=360.0).contains(&deg) => {
-                Seen::Unknown(Cause::Unobserved)
-            }
+            Seen::Fresh(deg) | Seen::Stale(deg) if !(0.0..=360.0).contains(&deg) => Seen::Unknown,
             seen => seen,
         }
     }
 
     fn profile(&self) -> Result<(Firmware, VehicleClass), RejectReason> {
-        if !self.trusted {
-            return Err(RejectReason::IdentityUnverified);
-        }
         match self.vehicle.profile {
             Profile::Resolved { firmware, class } => Ok((firmware, class)),
             Profile::Unresolved => Err(RejectReason::ProfileUnresolved),
@@ -305,9 +288,6 @@ impl<'a> Reading<'a> {
     }
 
     fn home_amsl_m(&self) -> Result<f64, RejectReason> {
-        if !self.trusted {
-            return Err(RejectReason::IdentityUnverified);
-        }
         self.vehicle
             .home
             .map(|home| home.amsl_m)
@@ -318,7 +298,7 @@ impl<'a> Reading<'a> {
 
 fn observed<T: Copy>(seen: Seen<T>, field: FieldGroup) -> Result<T, RejectReason> {
     match seen {
-        Seen::Unknown(cause) => Err(cause.reason(field)),
+        Seen::Unknown => Err(RejectReason::Unknown(field)),
         Seen::Stale(value) | Seen::Fresh(value) => Ok(value),
     }
 }
@@ -326,7 +306,7 @@ fn observed<T: Copy>(seen: Seen<T>, field: FieldGroup) -> Result<T, RejectReason
 /// A-4. A command that carries the observation needs it fresh, whatever else is fresh.
 fn current<T: Copy>(seen: Seen<T>, field: FieldGroup) -> Result<T, RejectReason> {
     match seen {
-        Seen::Unknown(cause) => Err(cause.reason(field)),
+        Seen::Unknown => Err(RejectReason::Unknown(field)),
         Seen::Stale(_) => Err(RejectReason::Stale(field)),
         Seen::Fresh(value) => Ok(value),
     }
@@ -371,7 +351,7 @@ fn not_disarmed(reading: &Reading) -> Result<(), RejectReason> {
 /// passes. A fresh armed refuses only with a fresh altitude at or below 1 m.
 fn airborne_only(reading: &Reading) -> Result<(), RejectReason> {
     match reading.armed() {
-        Seen::Unknown(cause) => Err(cause.reason(FieldGroup::Armed)),
+        Seen::Unknown => Err(RejectReason::Unknown(FieldGroup::Armed)),
         Seen::Stale(_) => Ok(()),
         Seen::Fresh(Armed::Disarmed) => Err(RejectReason::Disarmed),
         Seen::Fresh(Armed::Armed) => match reading.altitude_m().fresh() {
