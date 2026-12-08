@@ -209,7 +209,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 - 명령은 기체 actor로 보낸다. actor가 최신 스냅샷으로 안전 검증, 인코딩, 전송, `oneshot` ACK 대기를 한다. 공유 가변 상태가 없어서 확인 후 행동 사이의 경쟁이 없다.
 - 시퀀서(land_here, 패드 순서, PX4 set_current 확인)는 폴링 대신 `watch::changed()`를 기다린다.
 - 기체 스냅샷 WS는 2 Hz 전체 스냅샷으로 시작한다. 프레임은 주기마다 한 번 만들어 공유한다. Origin 검사, 쿠키 인증, 세션 폐기 시 닫기는 지금 규칙을 따른다. 메시지 형식은 생성 스키마로 새로 정한다.
-- 안전 불변식은 부록 A(명령), B(시동 상태 차단), C(임무 업로드 관문)에 출처와 함께 둔다. 하나하나가 시험 이름이 된다.
+- 안전 불변식은 부록 A(명령), B(시동 상태 차단), C(임무 업로드 관문)에 출처와 함께 둔다. 하나하나가 시험 이름이 된다. 정본은 명세의 [`spec/parts/appendix-a.md`](spec/parts/appendix-a.md), [`appendix-b.md`](spec/parts/appendix-b.md), [`appendix-c.md`](spec/parts/appendix-c.md)이고 아래 부록은 요약이다.
 
 ## 저장소
 
@@ -294,6 +294,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 
 ## 부록 A. 명령 안전 불변식
 
+- 요약이다. 규칙 문장, 이유, 고정 커밋 기준 출처, 결정 필요 항목은 정본 [`spec/parts/appendix-a.md`](spec/parts/appendix-a.md)에 있다. 둘이 다르면 정본을 따른다.
 - 출처는 지금 저장소 경로. 하나하나가 `ops-vehicle` 시험 이름이 된다.
 
 1. 비행 중(armed이고 alt > 1.0 m) disarm 차단. 고도 모르면 막지 않는다. `commands/dispatch.py::_validate`, `contracts/airborne_threshold.py`
@@ -325,6 +326,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 
 ## 부록 B. 시동 상태 차단 (유지보수·쓰기 작업)
 
+- 요약이다. 정본은 [`spec/parts/appendix-b.md`](spec/parts/appendix-b.md)다.
 - 규칙 한 벌: 대상 기체가 시동 상태이거나 시동 상태를 모르면(stale 포함) 거부한다. 정본 `backend/telemetry/fleet_arming_guard.py`, `vehicles_blocking_maintenance`. Rust에서는 `ops-api::ArmedGuard` 하나로 모으고 아래 모든 곳이 부른다.
 - 적용 위치(지금 commands 밖 29개 파일. 단계 5에서 전수 목록을 시험으로 고정한다):
   - 파라미터·설정 마법사 쓰기, 설정 마법사 초기화
@@ -339,6 +341,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 
 ## 부록 C. 임무 업로드 관문
 
+- 요약이다. 정본은 [`spec/parts/appendix-c.md`](spec/parts/appendix-c.md)다.
 - 출처 `backend/api/routers/vehicle_missions.py`. 운용·플릿·카탈로그를 함께 읽으므로 `apps/simi-gcs` 조립 코드에 둔다.
 - `survey_camera_mismatch`: 장착된 카메라(장착 이력 → 부품 카메라 사양)가 계획한 카메라와 다름.
 - `capture_unsupported`: 동반 컴퓨터에 촬영 능력이 없음(AI 관측 갱신으로 실시간 확인).

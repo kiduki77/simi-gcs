@@ -1,0 +1,374 @@
+## 부록 A. 명령 안전 불변식
+
+- 이 문서가 부록 A의 정본이다. 구조 문서([`../../architecture.md`](../../architecture.md) 부록 A)는 한 줄 요약이다. 부록 B는 [`appendix-b.md`](appendix-b.md), 부록 C는 [`appendix-c.md`](appendix-c.md).
+- 규칙 문장은 옛 코드가 실제로 하는 일이다. 구조 문서나 계획([`../../plan/simi-gcs.md`](../../plan/simi-gcs.md))과 다르면 둘 다 적고 **결정 필요**로 표시했다. 결정이 나면 이 문서와 계획을 같은 PR에서 고친다.
+- 옛 출처는 `dx-sky_gcs`의 고정 커밋 `5bd79025bc`(`parity/pins.toml`의 `old_gcs_commit`)에서 `파일:행`이다. 경로는 저장소 뿌리 기준이고, 같은 칸에서 반복되는 파일은 파일 이름만 쓴다.
+- 커밋은 옛 저장소 커밋 앞 10자리다. 옛 GitHub 이슈는 열 수 없어서 커밋 메시지와 옛 이슈 보드(`docs/core/issue_resolved.md`, `a117b34219`에서 지움)에 적힌 번호만 적었다. ISS-번호는 그 보드의 번호다.
+- 시험 이름과 PR은 계획의 안전 불변식 시험 표와 같다. 시험은 `crates/ops-vehicle/tests/appendix_a.rs`와 `crates/ops-link/tests/appendix_a.rs`에 둔다. Rust 칸은 이미 합쳐진 코드의 위치다.
+
+### 공통
+
+- 판정 순서(옛 `backend/commands/dispatch.py:887-956` `_process`)
+  1. 추적 verb는 따로 간다(A-13).
+  2. 인코딩. 펌웨어·매개변수 검사가 여기서 먼저 거부한다.
+  3. `_validate`. 비행 상태 검사(A-1~A-11).
+  4. goto·land_here 지오펜스(A-6).
+  5. 패드 순서(A-22).
+  6. PX4 set_current 확인.
+  7. ArduPilot arm 로그 양보(A-23).
+  8. 송신. 링크 단계 검사(A-15~A-17)가 여기서 돈다.
+- 신선도. 전체 상태는 마지막 갱신 뒤 3.0 s 이상이면 stale이다(`dispatch.py:705`). 정확히 3.0 s도 stale이다. 관측별 신선도는 3.0 s 미만이면 신선하다(`backend/contracts/telemetry_freshness.py:7`, `:10-12`). Rust는 `STALE_AFTER = 3 s`이고 `Fresh::as_of`가 3 s 미만만 신선으로 읽는다(`crates/ops-api/src/time.rs:34`). 경계가 같다.
+- 비행 중은 armed이고 홈 기준 고도가 1.0 m보다 높은 것이다(`backend/contracts/airborne_threshold.py:10` `AIRBORNE_ALT_M`). Rust는 `ops_api::Airborne`(`crates/ops-api/src/vehicle.rs:42`)이다.
+- 거부 코드. `_validate`의 거부는 모두 `precondition_failed`(409)와 한국어 문장이다. 인코딩 거부(`profile_unresolved`, `unsupported_firmware`, `home_unknown`, `position_unknown`, `heading_unknown`, `invalid_param`)는 `_validate`보다 먼저 나온다(`dispatch.py:892-897`, `backend/api/errors.py:15-45`). 새 API는 이것을 `RejectReason` 닫힌 enum으로 나눈다. 이름은 바뀌어도 되고 상황은 오류 의미 표가 모두 덮는다.
+- 옛 시험의 `test_commands.py`는 `tests/commands/test_commands.py`다.
+
+### A-1 비행 중 disarm 차단
+
+- 규칙: armed가 참이고 홈 기준 고도가 알려져 있고 1.0 m보다 높으면 disarm을 거부한다. 신선도는 보지 않는다. stale한 비행 중 상태도 막는다. 고도 모름, armed 모름, 상태 없음은 막지 않고 기체의 착지 판정에 맡긴다. 신선한 armed=false면 "이미 시동이 꺼져 있다"로 따로 거부한다.
+- 이유: 비행 중 disarm은 추락이다. 고도를 모를 때 막으면 지상 기체의 disarm까지 막는다. `423b236456`(2026-07-15)이 SITL에서 409를 확인하고 넣었다. 임계값은 표시와 명령이 같은 값을 쓰도록 `55f581ced2`(2026-08-11, W-029)가 계약으로 옮겼다.
+- 출처: `backend/commands/dispatch.py:714-720`(`_validate`), `backend/contracts/airborne_threshold.py:10`.
+- 옛 시험: `test_commands.py`의 `test_inflight_disarm_blocked_but_grounded_disarm_passes`, `test_disarm_allows_boundary_but_blocks_above_it`, `test_disarm_with_unknown_altitude_uses_vehicle_landed_gate`, `test_disarm_keeps_unknown_arming_state_pass_through`.
+- Rust: 판정은 아직 없다. `Airborne`(`crates/ops-api/src/vehicle.rs:42`)이 같은 1.0 m 정의를 싣는다.
+- 시험: `a01_disarm_blocked_when_airborne`, `a01_disarm_allowed_when_altitude_unknown`
+- PR: G2-14
+- 참고: 강제 disarm(param2=21196)은 이 규칙을 우회하므로 넣지 않는다(OPS-06).
+
+### A-2 stale은 모름
+
+- 규칙: 마지막 갱신 뒤 3.0 s 이상 지난 상태는 모름으로 본다. 효과는 다섯 가지다.
+  - arm. armed=true가 신선할 때만 "이미 시동"으로 거부한다. stale이면 보낸다.
+  - disarm. armed=false가 신선할 때만 "이미 꺼짐"으로 거부한다. 비행 중 차단(A-1)은 stale이어도 남는다.
+  - takeoff, mission_start. disarmed 거부와 ArduPilot GUIDED 검사(A-8, A-11)는 신선할 때만 한다.
+  - 비행 중 전용 verb. 지상·disarmed·GUIDED 검사(A-3, A-9)는 신선할 때만 한다.
+  - motor_test. 거꾸로 stale이면 거부한다(A-10).
+- 이유: stale 텔레메트리는 모름과 같다. 다만 마지막 관측이 공중이면 disarm은 계속 막는다. 다기체 운용에서 오래된 상태를 현재처럼 쓰던 것을 `671fdb7708`(2026-08-20, W-039, PR #144)이 고쳤다. 화면의 `STALE_AFTER_MS = 3000`과 같은 값이다.
+- 출처: `dispatch.py:705`, `:712-722`, `:733`, `:750-751`, `:756`. `backend/contracts/telemetry_freshness.py:7`(`TELEMETRY_STALE_AFTER_S = 3.0`).
+- 옛 시험: `test_commands.py`의 `test_stale_armed_is_not_treated_as_current_for_arm`, `test_stale_airborne_still_blocks_disarm`.
+- Rust: `crates/ops-api/src/time.rs:34`(`STALE_AFTER`), `Fresh::as_of`.
+- 시험: `a02_stale_armed_does_not_block_arm_disarm`, `a02_stale_airborne_still_blocks_disarm`
+- PR: G2-14
+- 참고: 구조 문서 요약은 arm·disarm만 적었다. 나머지 세 효과도 이 규칙이다.
+
+### A-3 비행 중 전용 verb
+
+- 규칙: goto, land_here, change_altitude, set_yaw, hold_yaw가 대상이다. 상태가 신선할 때 armed=false면 거부한다. armed=true이고 고도가 알려져 있고 1.0 m 이하면 거부한다. stale, armed 모름, 고도 모름은 통과한다. A-4는 그래도 적용된다.
+- 이유: 지상 기체는 DO_REPOSITION과 CONDITION_YAW에 ACCEPTED만 주고 움직이지 않는다. 보냈다고 답하는 조용한 무동작이 가장 나쁜 거짓말이다. goto는 `ab4512cae4`(2026-08-21), change_altitude·set_yaw·hold_yaw는 `6f474501be`(2026-08-21), land_here는 `d5dd8c4a6d`(2026-09-07)가 넣었다.
+- 출처: `dispatch.py:144`(`_AIRBORNE_ONLY_VERBS`), `:727-738`.
+- 옛 시험: `test_commands.py`의 `test_goto_blocked_when_certainly_disarmed`, `test_goto_blocked_on_the_ground_instead_of_silently_doing_nothing`, `test_goto_passes_when_altitude_unknown`, `test_change_altitude_blocked_on_the_ground`, `test_yaw_commands_blocked_on_the_ground`.
+- 시험: `a03_airborne_only_verbs_rejected_on_ground`
+- PR: G2-14
+- **결정 필요**: 구조 문서는 "disarmed이거나 alt ≤ 1 m면 거부"다. 옛 코드는 고도 검사를 armed=true일 때만 한다. armed 모름에 고도 0.3 m면 통과한다. Rust `Airborne`은 armed와 고도를 한 값으로 접는다. armed 모름일 때 이 verb들을 통과시킬지(옛 동작) G2-14가 정하고, 시험은 통과하는 경우(stale, 고도 모름, armed 모름)도 고정한다.
+
+### A-4 관측을 싣는 verb
+
+- 규칙: change_altitude는 관측 위치를, hold_yaw는 관측 기수를 명령에 그대로 싣는다.
+  - 한 번도 관측하지 못했으면 인코딩에서 `position_unknown`, `heading_unknown`으로 거부한다. 기수가 NaN이거나 0~360° 밖이어도 `heading_unknown`이다.
+  - 관측이 3.0 s 이상 묵었으면 `precondition_failed`로 거부한다. 전체 상태가 신선한지와 상관없이 돈다.
+  - 관측 시각은 그 값을 담은 표본만 갱신한다. HEARTBEAT와 재연결은 갱신하지 않는다.
+- 이유: 10 s 묵은 위치를 DO_REPOSITION에 실으면 기체가 지나온 길로 되돌아간다(`dispatch.py:176` 주석). 상수는 `6f474501be`(2026-08-21), 관측별 시각은 `d8fcd474c8`(2026-09-14)가 넣었다.
+- 출처: `dispatch.py:177`(`_OBSERVATION_CARRYING_VERBS`), `:729-732`, `:348-354`, `:425-432`.
+- 옛 시험: `test_commands.py`의 `test_change_altitude_refuses_stale_position`, `test_hold_yaw_refuses_stale_heading`, `test_change_altitude_refuses_when_position_unobserved`. `tests/commands/test_observation_freshness.py::test_heartbeat_cannot_refresh_observation_carried_by_command`.
+- 시험: `a04_observation_verbs_rejected_when_basis_stale`
+- PR: G2-14
+
+### A-5 지정 착륙(land_here)
+
+- 규칙
+  - 위치가 없거나 3.0 s 이상 묵었으면 `precondition_failed`로 거부한다. 그 뒤 goto와 같은 인코딩(DO_REPOSITION), A-3, 지오펜스(A-6)를 지난다.
+  - 송신이 성공하면 실제로 보낸 점을 기다린다. 펜스에 잘렸으면 잘린 점이다.
+  - 도착은 0.5 s마다 본다. 위치가 신선하고, 보낸 점과의 수평 거리가 3.0 m 이하이고, 지면 속도가 모름이거나 신선한 1.0 m/s 이하이면 도착이다. 거리는 111,320 m/도 등장방형 근사로 잰다.
+  - 기한은 60 s + 이동 거리 / 2 m/s다. 거리는 시작 때 상태로 잰다. 그때 위치가 없으면 60 s다. 기한을 넘기면 LAND를 보내지 않고 기체는 그 자리에 머문다.
+  - 신선한 armed=false가 오면 LAND 없이 끝낸다.
+  - 도착하면 LAND를 일반 명령 경로로 보낸다(`source=land_here`).
+  - 그 기체로 오는 다음 명령 하나가 대기를 취소한다. 인코딩·검증보다 먼저 취소하므로 거부되거나 형식이 틀린 명령, 내부 명령도 취소한다. 새 land_here는 대기를 다시 건다.
+- 이유: NAV_LAND에 좌표를 실으면 ArduCopter가 ACCEPTED를 주고 제자리에 착륙했다(SITL 수평 이동 0.0 m). 그래서 GCS가 이동과 착륙을 잇는다. 속도 조건이 없으면 목표를 지나가는 중에 착륙한다. 기한은 포기선이라 순항보다 느린 2 m/s로 나눠 맞바람에 느려진 기체를 자르지 않는다. `d5dd8c4a6d`(2026-09-07).
+- 출처: `backend/commands/land_here_sequencer.py:21`(3.0 m), `:24`(1.0 m/s), `:26`(0.5 s), `:30-31`(60 s, 2 m/s), `:36-39`, `:89-142`. `dispatch.py:707-711`, `:844-848`, `:952-955`.
+- 옛 시험: `tests/commands/test_land_here_sequencer.py` 12개(`test_반경_안이면_닿은_것으로_본다`, `test_목표를_지나가는_중이면_아직_도착이_아니다`, `test_속도_미상은_도착을_막지_않는다`, `test_시한을_넘기면_착륙을_잇지_않는다` 등). `test_commands.py`의 `test_다음_명령_하나가_착륙_대기를_푼다`, `test_land_here가_펜스에_잘리면_잘린_지점을_기다린다`.
+- 시험: `a05_land_here_rejects_stale_position`, `a05_land_here_arrival_3m_deadline`, `a05_land_here_cancelled_by_next_command`
+- PR: G2-18
+- 참고: 구조 문서의 "상태가 없으면 거부"는 옛 코드에서 인코딩의 `profile_unresolved`로 나온다. 거부라는 결과는 같다. 옛 시험은 기한 식과 3.0 m 바깥 경계를 고정하지 않았다. `a05_land_here_arrival_3m_deadline`이 처음 고정한다. `a05_land_here_cancelled_by_next_command`는 거부된 다음 명령도 취소하는지 본다.
+
+### A-6 지오펜스 클램프
+
+- 규칙
+  - goto와 land_here에만 적용한다. change_altitude와 takeoff는 펜스를 보지 않는다.
+  - 펜스 저장소를 아직 읽지 못했거나 읽기에 실패했으면 `geofence_unknown`이다. 등록된 펜스가 없으면 목표를 그대로 보낸다.
+  - 다른 기체에만 적용되는 펜스는 건너뛴다.
+  - 현재 위치는 3.0 s 미만의 관측만 쓴다. 위치가 없거나 묵었으면 경로를 긋지 않고 목표점만 본다. 목표가 금지 구역 +5 m 안이거나 허용 구역 −5 m 밖이면 `geofence_blocked`다.
+  - 위치가 있으면 펜스마다 5 m 여유를 둔 안전 이동 비율을 구하고 가장 짧은 것을 쓴다.
+  - 기체가 이미 그 펜스의 판정선(5 m 여유 띠 포함) 너머에 있으면 그 펜스는 건너뛴다. 밖으로 밀려난 기체가 돌아올 수 있게 하려는 것이다.
+  - 잘린 이동이 1.0 m 미만이면 `geofence_blocked`다. 잘리지 않은 이동은 짧아도 보낸다.
+  - 잘린 목표는 1e7 정수로 반올림해 다시 인코딩한다. 수락 응답에 `geofence_clamp` 조정(요청점, 적용점, 펜스 이름)을 싣는다.
+  - 허용 구역이 작아 안쪽 5 m 버퍼가 비면 실제 경계로 판정한다.
+  - 침범 판정은 명령 관문과 별개인 감시다. 실제 경계(0 m)에서 올리고, 합법 영역으로 3.0 m 들어와야 내린다.
+- 이유: 5 m는 기체 `FENCE_MARGIN` 기본값 2 m보다 크게 잡아 명령한 목표가 온보드 페일세이프 띠에 들어가 RTL을 일으키지 않게 한다. 1 m는 30 cm 이동을 보냈다고 답하면 운용자가 움직인 줄 알기 때문이다. 3 m 히스테리시스는 경계에서 GPS가 흔들릴 때 침범과 해제가 표본마다 뒤집히지 않게 한다. 빈 캐시는 "펜스가 없다"가 아니라 "모른다"다. 클램프·5 m·1 m는 `9893ca9491`(2026-08-24), 3 m와 작은 허용 구역은 `8a076cb955`(2026-08-27), `geofence_unknown`은 `83459751e2`(2026-10-23)가 넣었다.
+- 출처: `backend/spatial/geofence.py:44`(5.0 m), `:49`(3.0 m), `:52`(1.0 m), `:242-287`(`clamp_destination`), `:318-327`. `backend/spatial/query.py:89-108`. `dispatch.py:1096-1126`(`_gate_goto`, `_position_of`). 운용 조립은 `backend/app.py:644-648`, `:676`.
+- 옛 시험: `test_commands.py`의 `test_goto는_지오펜스_경계_앞에서_잘려_나간다`, `test_펜스를_모르면_이동_명령을_보내지_않는다`, `test_묵은_위치로는_경로를_긋지_않고_목표만_본다`. `tests/spatial/test_spatial.py`의 `test_이미_금지_구역_안에_있으면_그_펜스는_제한하지_않는다`, `test_판정선에_붙어_있으면_그_방향으로는_못_간다`, `test_keep_in_clear_requires_safe_margin_after_breach`.
+- Rust: 클램프 fixture 첫 묶음은 `parity/fixtures`(G0-05). 판정은 G2-16.
+- 시험: `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m`
+- PR: G2-16
+- **결정 필요**
+  1. 짧은 이동. 구조 문서와 계획 G2-16은 "1 m 미만 이동은 `geofence_blocked`"다. 옛 코드는 펜스에 잘린 이동만 1 m로 본다. 펜스와 상관없는 0.3 m goto는 보낸다. `a06_short_move_blocked`가 어느 쪽을 고정할지 정해야 한다.
+  2. 이미 넘어선 펜스. 계획은 "이미 밖에 있는 펜스는 무시"다. 옛 코드는 경계 안쪽 5 m 여유 띠에 있는 기체도 그 펜스를 통째로 무시한다. 그래서 금지 구역 경계에서 3 m 떨어진 기체가 금지 구역 안쪽을 목표로 한 goto는 잘리지 않고 나간다. 옛 동작을 지킬지, 띠 안에서는 펜스에서 멀어지는 이동만 허용할지 정해야 한다.
+
+### A-7 펌웨어 모름
+
+- 규칙
+  - 모드 verb(set_mode, pause, continue)는 autopilot을 모르면 `profile_unresolved`, 알지만 지원하지 않으면 `unsupported_firmware`다.
+  - 고도 프레임이 필요한 verb(takeoff, goto, land_here, change_altitude). ArduPilot은 `GLOBAL_RELATIVE_ALT_INT`에 요청 고도를 싣는다. PX4는 `GLOBAL_INT`에 홈 AMSL + 요청 고도를 싣는다. PX4에서 홈 AMSL이 없거나 유한하지 않으면 `home_unknown`이다. 그 밖의 펌웨어나 모름은 `profile_unresolved`다.
+  - 기수 verb는 A-9, 모터 verb는 A-10이 정한다.
+  - arm, disarm, land, rtl, change_speed, mission_start, set_current, capture, gimbal은 펌웨어를 보지 않는다.
+- 이유: ArduPilot 모드 번호를 PX4에 보내면 ACK는 성공인데 다른 모드로 바뀐다(`44a3f26cc4`, 2026-07-29, W-018, PR #46). PX4가 takeoff를 ACK하고 0.13 m만 올랐다(`ad03f0722b`, 2026-08-19, W-032, PR #141). PX4 v1.17은 상대 고도 프레임을 무시해서 상대 고도 goto가 기체를 땅으로 보낸 관측이 있다(ISS-131, `dispatch.py:298` 주석).
+- 출처: `dispatch.py:111-114`(`_UNRESOLVED_FIRMWARE`), `:285-305`(`_home_relative_frame`), `:629-652`, `:690-695`.
+- 옛 시험: `test_commands.py`의 `test_set_mode_without_heartbeat_is_rejected_not_guessed`, `test_takeoff_with_unknown_firmware_refuses_to_guess_altitude_datum`, `test_px4_takeoff_without_home_altitude_refuses_to_guess`, `test_px4_goto_refuses_without_home_altitude`, `test_px4_goto_sends_amsl_because_px4_ignores_the_relative_frame`.
+- 시험: `a07_profile_unresolved_rejects_all_mode_verbs`, `a07_px4_goto_requires_home_amsl`
+- PR: G2-14
+- 참고: 구조 문서는 `home_unknown`을 PX4 goto·takeoff만 적었다. 옛 코드는 PX4 land_here와 change_altitude에도 적용한다. `a07_*`은 모드 verb 셋과 고도 프레임 verb 넷을 모두 덮는다.
+
+### A-8 이륙(takeoff)
+
+- 규칙: 신선한 armed=false면 거부한다. ArduPilot은 상태가 신선하고 모드를 알며(`None`도 `UNKNOWN`도 아님) GUIDED가 아니면 거부한다. PX4에는 모드 검사가 없다. 비행 중 takeoff는 막지 않는다.
+- 이유: ArduPilot NAV_TAKEOFF는 GUIDED에서만 동작한다. PX4 NAV_TAKEOFF는 스스로 AUTO.TAKEOFF로 바꾼다(`dispatch.py:724` 주석). GUIDED 전제는 `736ff4007d`(2026-07-13)가 넣었다. armed 모름을 거짓 거부하던 것은 `423b236456`(2026-07-15)이 3값 판정으로 고쳤다. ArduPilot 한정은 `ad03f0722b`(PR #141)다.
+- 출처: `dispatch.py:99`(`_GUIDED_MODE`), `:721-726`, `:441-457`.
+- 옛 시험: `test_commands.py`의 `test_px4_takeoff_when_disarmed_fails_precondition`, `test_ardupilot_takeoff_in_non_guided_mode_fails_precondition`, `test_px4_takeoff_in_posctl_passes_without_guided_precondition`, `test_takeoff_passes_when_armed_unknown_and_mode_guided`.
+- 시험: `a08_ardupilot_takeoff_guided_only`, `a08_takeoff_rejected_when_disarmed`
+- PR: G2-14
+
+### A-9 기수 verb
+
+- 규칙: set_yaw, hold_yaw는 ArduPilot 전용이다. 인코딩에서 PX4는 `unsupported_firmware`, 모름은 `profile_unresolved`로 거부한다. 상태가 신선하고 ArduPilot 모드를 알며 GUIDED가 아니면 거부한다. A-3과 A-4도 함께 적용된다. set_yaw 각도는 ±360° 안, 절대 기수는 0 이상, `relative`는 bool이다. CONDITION_YAW param2=0(기본 회전 속도)으로 보낸다.
+- 이유: CONDITION_YAW를 명령으로 처리하는 펌웨어는 ArduPilot뿐이다. GUIDED가 아니면 ACCEPTED만 주고 기수는 그대로다(`dispatch.py:739` 주석). `6f474501be`(2026-08-21).
+- 출처: `dispatch.py:376-388`(`_condition_yaw_firmware_gate`), `:739-746`.
+- 옛 시험: `test_commands.py`의 `test_yaw_commands_refused_on_px4_and_unknown_firmware`, `test_yaw_commands_blocked_outside_guided_on_ardupilot`.
+- 시험: `a09_yaw_verbs_ardupilot_guided_only`
+- PR: G2-14
+
+### A-10 모터 시험
+
+- 규칙
+  - motor_test는 ArduPilot·PX4만 받는다. 그 밖은 `unsupported_firmware`다. 모터 번호는 1 이상 정수, 스로틀은 0 % 초과 30 % 이하, 시간은 0 s 초과 3 s 이하다. 벗어나면 `invalid_param`이다.
+  - 상태가 stale이거나 armed=true이거나 armed 모름이면 거부한다. 신선한 armed=false일 때만 보낸다.
+  - ArduPilot은 `DO_MOTOR_TEST(motor, 0, throttle, timeout)`, PX4는 명령 310 `ACTUATOR_TEST(throttle/100, timeout, 0, 0, motor)`로 보낸다.
+  - motor_stop은 시동 조건이 없다. 펌웨어는 ArduPilot·PX4여야 하고, PX4는 모터 번호가 있어야 한다.
+- 이유: 링크가 끊기면 모터가 그 시간만큼 돈다(3 s 상한). 프롭을 단 채 30 %를 넘으면 기체가 뒤집힌다. 화면만이 아니라 서버도 검사한다. `d137e57941`(2026-08-24, DD-014)이 넣었고, PX4 지원과 신선한 disarmed 요구는 `2f0bc46ed1`(2026-08-26)에서 들어온 것으로 보인다(추정, `git log -G` 기준).
+- 출처: `dispatch.py:151`(3.0 s), `:154`(30.0 %), `:157`(310), `:538-621`, `:747-755`.
+- 옛 시험: `test_commands.py`의 `test_motor_test_is_refused_while_armed`, `test_motor_stop_is_not_gated_on_arming`, `test_motor_test_caps_throttle_and_duration`, `test_px4_motor_test_requires_fresh_explicitly_disarmed_telemetry`, `test_px4_motor_stop_without_a_motor_is_refused_not_silent`.
+- 시험: `a10_motor_test_limits_and_disarmed`, `a10_motor_stop_unconditional`
+- PR: G2-14
+- **결정 필요**: 구조 문서와 시험 이름은 "motor_stop은 조건 없음"이다. 옛 코드는 펌웨어를 모르면 `unsupported_firmware`로, PX4에서 모터 번호가 없으면 `invalid_param`으로 거부한다. 펌웨어 모름으로 정지가 막혀도 되는지, PX4에서 번호 없이 모든 모터를 멈출 인코딩이 있는지 정해야 한다. G2-05 후속(MotorStop의 모터 번호)과 같은 질문이다. 참고로 새 `ops.md`의 `duration_s`는 옛 필드 `timeout_s`다.
+
+### A-11 임무 시작(mission_start)
+
+- 규칙: 신선한 armed=false일 때만 거부한다. 모드는 보지 않는다. armed 모름이나 stale은 통과한다. `first_item`은 0 이상 정수다. 패드 순서 대기(A-22)는 따로 적용된다.
+- 이유: MISSION_START는 펌웨어가 스스로 AUTO로 바꾼다. "AUTO가 아니면 거부" 초안은 자기모순이라 버렸다. `e17c97fb62`(2026-07-29, W-014, PR #46). stale 완화는 `671fdb7708`(PR #144)이다.
+- 출처: `dispatch.py:245-251`, `:756-758`.
+- 옛 시험: `test_commands.py`의 `test_mission_start_blocked_only_when_certainly_disarmed`, `test_mission_start_does_not_check_mode`, `test_mission_start_passes_when_armed_unknown`.
+- 시험: `a11_mission_start_rejected_when_disarmed`
+- PR: G2-14
+
+### A-12 좌표 명령은 COMMAND_INT
+
+- 규칙: goto, land_here, change_altitude(DO_REPOSITION)와 point_gimbal_at(DO_SET_ROI_LOCATION, `GLOBAL_RELATIVE_ALT_INT`)은 COMMAND_INT로 보낸다. x=round(위도×1e7), y=round(경도×1e7)다. 버림이 아니라 반올림이다. 펜스 클램프 뒤 다시 인코딩할 때도 반올림한다. DO_REPOSITION 매개변수는 `(-1, CHANGE_MODE 플래그, 0, NaN)`이다.
+- 이유: COMMAND_LONG의 float32 param5·6은 위도 37°에서 약 0.5 m를 잃는다(`ab4512cae4`, 2026-08-21). 버림은 왕복마다 1e-7 한 칸씩 밀려서 `8a076cb955`(2026-08-27)가 반올림으로 바꿨다.
+- 출처: `dispatch.py:308-368`, `:521-535`, `:1105`.
+- 옛 시험: `test_commands.py`의 `test_goto_sends_command_int_not_command_long`, `test_goto_keeps_full_coordinate_precision`, `test_change_altitude_carries_observed_position_and_new_altitude`.
+- 시험: `a12_coordinate_commands_use_command_int_1e7`
+- PR: G2-15
+
+### A-13 추적·ROI는 보고된 추적 컴포넌트로만
+
+- 규칙
+  - point_gimbal_at, point_gimbal_clear, stop_tracking은 인코딩·`_validate`·패드 순서를 건너뛰고 추적 경로로 간다. land_here 대기 취소(A-5)는 적용된다.
+  - 대상 컴포넌트는 늘 기체가 보고한 추적 컴포넌트(`capability.tracking_component.compid`)다. `params.component`는 읽지 않는다.
+  - 능력 보고가 없거나, 막는 사유가 있거나, 추적 컴포넌트가 없으면 `target_intel_unavailable`이다.
+  - 자동 지향 중에 운용자 `gimbal` 명령이 오면 요청을 "overridden"으로 표시하고, `stop_tracking(source=operator_override)`을 ACK를 기다리지 않고 보낸 뒤 운용자 조준을 이어 간다. 자동 지향 중이란 이 GCS의 지향 요청이 살아 있거나 짐벌 primary가 추적 컴포넌트인 것이다. stop이 실패해도 운용자 조준은 막지 않는다.
+- 이유: ROI를 오토파일럿에 보내면 ArduCopter나 PX4 navigator가 기수를 돌린다. "기체는 움직이지 않는다"는 약속이 깨진다(`dispatch.py:179-180` 주석, 옛 `docs/core/contracts.md:123`). `ad07b54e9a`(2026-10-02).
+- 출처: `dispatch.py:181`(`_TRACKING_VERBS`), `:186`, `:890-891`, `:937-938`, `:1003-1070`.
+- 옛 시험: `tests/commands/test_gimbal_geo_pointing.py`의 `test_pointing_goes_to_the_tracking_component_with_dem_relative_altitude`, `test_manual_aim_stops_the_pointing_this_gcs_started_first`, `test_manual_aim_does_not_send_a_stop_when_nothing_is_pointing`, `test_a_failed_stop_does_not_hold_back_the_operator`.
+- 시험: `a13_tracking_only_reported_component`, `a13_operator_gimbal_overrides_tracking`
+- PR: G2-15
+- 참고: `params.component`로 추적 verb를 돌릴 수 없다는 옛 시험은 없다. `a13_tracking_only_reported_component`가 처음 고정한다.
+
+### A-14 짐벌은 각도만
+
+- 규칙: `gimbal`은 `DO_GIMBAL_MANAGER_PITCHYAW(pitch, yaw, NaN, NaN, flags, 0, 0)`이다. pitch ±90°, yaw ±180°를 벗어나면 `invalid_param`이다. flags는 ROLL_LOCK, PITCH_LOCK, YAW_IN_VEHICLE_FRAME이다. 대상은 `params.component`, 없으면 알린 짐벌 매니저, 그것도 없으면 100이다. 먼저 `DO_GIMBAL_MANAGER_CONFIGURE`로 primary를 잡는다. 이미 primary거나 매니저를 모르면 생략한다. 비행 상태 검사는 없다.
+- 이유: rate 명령은 정지 명령이 따라와야 끝난다. 무선 링크가 끊기면 짐벌이 계속 돈다. `c708424540`(2026-09-08).
+- 출처: `dispatch.py:83-91`(`_target_component`), `:163-169`, `:460-493`, `:1072-1094`(`_claim_gimbal`).
+- 옛 시험: `test_commands.py`의 `test_gimbal_sends_angles_and_leaves_the_rates_empty`, `test_gimbal_rejects_angles_that_have_no_meaning`, `test_gimbal_works_on_the_ground`.
+- 시험: `a14_gimbal_angles_only_rates_nan`
+- PR: G2-15
+
+### A-15 sysid 신원 충돌
+
+- 규칙
+  - 같은 sysid에 대해 AUTOPILOT_VERSION의 보드 지문이 이미 본 것과 다르면 충돌이다. 지문은 uid가 0이 아니면 `uid:<uid>`, 아니면 `uid2:<hex>`다. 둘 다 0이거나 없으면 판정하지 않는다. AUTOPILOT_VERSION은 (링크, sysid)마다 30 s마다 다시 요청한다.
+  - 충돌 중에는 그 sysid로의 요청을 `vehicle_identity_conflict`로 거부한다. 요청은 COMMAND_LONG·INT, 파라미터 읽기·쓰기·전체 받기, 임무 올리기·받기·지우기, set_current다.
+  - 요청 검사 순서는 `unknown_vehicle`, `link_down`, `vehicle_identity_conflict`, `link_signing_pending`이다.
+  - 그 sysid의 경로가 링크에서 만료되거나(침묵 5 s), 링크가 다시 연결되거나, 링크를 지우면 충돌을 잊고 해제 사건을 낸다.
+- 이유: sysid가 겹치면 RTL이 엉뚱한 기체로 갈 수 있다(`pymavlink_comms.py:132` 주석). `36996d5231`(2026-08-28). 처음에는 하트비트 송신 주소로도 판정했지만 pymavlink `udp_server`가 주소를 채우지 않아 `527c5762f9`가 뺐다. PX4 SITL의 uid는 상수라 PX4 충돌은 실기체로만 시험할 수 있다(`0fe40ec6c7`).
+- 출처: `backend/comms/adapters/pymavlink/pymavlink_comms.py:125-143`(`_resolve_ready_vehicle_route`). 같은 폴더 `pymavlink_vehicle_identity.py:20-67`, `pymavlink_message_router.py:28`, `:75`, `:81-89`, `pymavlink_link.py:166-167`, `:344-345`, `:381-382`.
+- 옛 시험: `tests/comms/test_comms_adapter.py`의 `test_신원이_흔들리는_기체에는_아무것도_안_보낸다`, `test_보드_지문이_다르면_링크가_달라도_충돌이다`, `test_uid가_0이면_uid2로_내려가고_둘_다_비면_판정하지_않는다`, `test_충돌하던_기체_하나가_조용해지면_남은_한_대는_다시_명령을_받는다`. `tests/e2e/test_sysid_collision.py::test_same_sysid_is_blocked_then_released`.
+- Rust: `IdentityState::Conflict`(`crates/ops-api/src/vehicle.rs:56`), `LinkUnavailable::IdentityConflict`(`crates/ops-api/src/link.rs:226`). `ArmedGuard`는 충돌 기체를 모름으로 막는다(`crates/ops-api/src/guard.rs:229-231`). 판정과 송신 거부는 G2-08이 만든다.
+- 시험: `a15_identity_conflict_blocks_all_sends`
+- PR: G2-08
+- **결정 필요**: 구조 문서와 시험 이름은 "모든 전송 거부"다. 옛 코드는 요청 경로만 막는다. 1 Hz GCS HEARTBEAT, 30 s 주기 요청(REQUEST_DATA_STREAM, SET_MESSAGE_INTERVAL 셋, REQUEST_AUTOPILOT_CAPABILITIES), 이미 시작한 임무·파라미터 트랜잭션의 재전송은 계속 나간다. 새 구현이 어느 송신까지 막을지 정해야 한다. 계획 메모의 "신원 충돌 sysid에 대한 자기 링크 명령 mute"도 같은 질문이다. 비컨의 호스트 충돌(`backend/comms/vehicle_beacon_listener.py:300-320`)은 경고와 준비 상태만 남기고 송신을 막지 않는다.
+
+### A-16 서명 링크는 FC 시각을 알기 전 거부
+
+- 규칙
+  - 서명 링크에서 다음이 모두 참인 동안(`listening`) 요청을 `link_signing_pending`(409)으로 거부한다. FC 프레임을 하나도 검증하지 못했다. 서명 없는 FC 프레임도 보지 못했다. 연결을 연 뒤 5.0 s가 지나지 않았다.
+  - comp 1의 서명 프레임이 검증되거나(`verified`) comp 1의 서명 없는 프레임을 보면(`fc_unsigned`) 바로 푼다.
+  - 5.0 s 동안 둘 다 없으면 `unverified`로 넘어가 요청을 다시 받고, 같은 이름의 경보를 올린다.
+  - 재연결 때 5 s 창은 FC를 한 번도 검증하지 못한 링크에만 다시 열린다.
+  - HEARTBEAT와 스트림 요청은 창 안에서도 서명해서 보낸다.
+- 이유: GCS가 FC 타임스탬프를 모르면 FC가 명령을 조용히 버린다(`pymavlink_comms.py:137` 주석). 비행 중 GCS를 재시작하면 벽시계 타임스탬프가 FC에서 `replay_rejected`로 버려진다. `7b31347be9`(2026-09-28).
+- 출처: `pymavlink_comms.py:137-142`. `pymavlink_link_signing.py:29`(`LINK_SIGNING_PENDING_S = 5.0`), `:141-145`, `:183-186`, `:244-245`, `:271-291`. `pymavlink_link.py:227-232`. 경보 `backend/fleet/mavlink_signing_stage.py:164-165`, 상태 `backend/api/errors.py:40`.
+- 옛 시험: `tests/comms/test_pymavlink_link_signing.py`의 `test_FC를_검증하기_전_5초는_명령을_막고_그_뒤에는_푼다`, `test_FC가_무서명이면_기다리지_않는다`, `test_비행_중_GCS_재기동은_FC를_들은_뒤에야_명령이_통한다`.
+- Rust: `LinkUnavailable::SigningPending`(`crates/ops-api/src/link.rs:227`), `LinkSigning`(`link.rs:143`). 판정은 G2-08.
+- 시험: `a16_signed_link_rejects_until_fc_time_known`
+- PR: G2-08
+- 참고: 시험 이름은 FC 시각을 알 때까지 막는 것처럼 읽힌다. 규칙은 5 s 뒤 거부를 풀고 경보로 넘긴다. 계획 G2-08("5 s까지")과 구조 문서("≤ 5 s")는 이 규칙과 같다. 시험은 5 s 경계와 서명 없는 FC 프레임의 즉시 해제까지 본다.
+
+### A-17 단일 비행
+
+- 규칙
+  - COMMAND_LONG·INT의 키는 `(sysid, command, target_component)`다. target_component는 따로 주지 않으면 경로의 오토파일럿 컴포넌트다. 중복은 `request_in_flight`다.
+  - 파라미터 읽기·쓰기의 키는 `(sysid, param_name)`이고 읽기와 쓰기가 같은 키를 쓴다. 중복은 `request_in_flight`다.
+  - 파라미터 전체 받기는 sysid마다 하나다. 중복은 `param_list_busy`다.
+  - 임무 올리기·받기·지우기는 임무 종류와 상관없이 sysid마다 한 자리다. 중복은 `mission_busy`다. set_current는 이 자리를 쓰지 않는다.
+  - 줄 세우지 않고 바로 거부한다. 대기 기한은 ACK·파라미터 3.0 s, 임무 15.0 s다. 끝난 요청의 늦은 정리가 다음 요청의 자리를 지우지 않는다.
+- 이유: MAVLink 응답에는 요청 id가 없다(`pymavlink_comms.py:159` 주석). 수동 임무와 스크립트가 겹쳐 PX4가 "WPM: IGN MISSION_COUNT: Busy"로 답했고, 업로드가 504로 실패했고, 첫 요청이 15 s 동안 고아로 남았다. QGC·Mission Planner처럼 줄 세우지 않고 거부한다. `mission_busy`는 `be7ba85d37`(2026-07-28), `request_in_flight`는 `36996d5231`(2026-08-28), `param_list_busy`는 `b0b766fd24`(2026-08-23)가 넣었다.
+- 출처: `pymavlink_comms.py:69-74`, `:109-116`, `:158-177`(`_register_pending_future`, `_discard_pending_future`). `pymavlink_command_transport.py:63-68`. `pymavlink_parameter_transport.py:33-36`, `:63-66`, `:91-98`. `pymavlink_mission_transport.py:22-33`.
+- 옛 시험: `test_comms_adapter.py`의 `test_같은_요청이_이미_대기_중이면_뒤엣것을_거절한다`, `test_끝난_요청의_뒤늦은_정리가_다음_요청의_자리를_지우지_않는다`, `test_mission_transaction_guard_is_cross_type`, `test_두_번째_목록_요청은_거절된다`. `tests/e2e/test_mission_busy.py::test_overlapping_requests_are_serialized`.
+- Rust: `SendError::RequestInFlight`(`crates/ops-api/src/link.rs:243`), `ParamError::RequestInFlight`(`link.rs:252`). 키 관리는 G2-08, 임무 트랜잭션은 G2-10.
+- 시험: `a17_single_flight_command_param_mission`
+- PR: G2-08
+- **결정 필요**: 구조 문서는 중복을 모두 `request_in_flight`로 적었고, 계획 G2-08은 파라미터 전체 받기의 단일 비행을 적지 않았다. 옛 코드는 임무에 `mission_busy`, 전체 받기에 `param_list_busy`를 쓴다. 새 오류 enum에서 셋을 나눌지 합칠지, 전체 받기를 단일 비행에 넣을지 정해야 한다.
+
+### A-18 ACK 상관 키에 대상 컴포넌트
+
+- 규칙
+  - (sysid, srcComp)에서 온 COMMAND_ACK는 키 `(sysid, ack.command, srcComp)`인 대기를 푼다.
+  - srcComp가 0이나 1이고, 그 sysid에 경로가 있고, 경로의 오토파일럿 컴포넌트가 srcComp와 다르면 `(sysid, command, 경로 오토파일럿 컴포넌트)` 대기도 푼다. 경로는 comp 0·1 하트비트만 등록하고 0을 1로 적으므로 실제로는 comp 0의 ACK를 오토파일럿 대기에 붙이는 규칙이다.
+  - 페이로드 대기(카메라 100, 짐벌 154)는 그 컴포넌트의 ACK로만 풀린다.
+  - ACK가 온 링크와 ACK의 target 필드는 보지 않는다.
+  - 3.0 s 안에 ACK가 없으면 `ack_timeout`이다.
+- 이유: 키가 (기체, 명령)일 때 같은 command_id인 짐벌 ACK가 오토파일럿 대기를 일찍 닫았다. 오토파일럿 ACK만 받으면 페이로드 ACK를 받을 수 없다. 오토파일럿도 IMAGE_START_CAPTURE를 처리하므로 그 ACK가 카메라 대기를 닫으면 찍지 않은 사진을 성공으로 보고한다. 그래서 0/1 허용은 오토파일럿에만 둔다. `6ffde344f4`(2026-08-28).
+- 출처: `pymavlink_message_router.py:41-49`, `:91-92`, `:112-120`(`_resolve_command_ack`). `pymavlink_command_transport.py:63-65`.
+- 옛 시험: `test_comms_adapter.py`의 `test_command_ack_from_gimbal_does_not_resolve`, `test_command_ack_from_the_camera_resolves_the_camera_wait`, `test_an_autopilot_ack_does_not_take_the_payloads_wait`, `test_an_autopilot_that_acks_as_component_1_still_resolves_its_own_wait`.
+- Rust: `TargetComponent`(`crates/ops-api/src/link.rs:194`). 상관은 G2-08 `ack.rs`.
+- 시험: `a18_ack_key_includes_component_payload_strict`
+- PR: G2-08
+
+### A-19 IN_PROGRESS는 수락
+
+- 규칙: MAV_RESULT 0(ACCEPTED)이나 5(IN_PROGRESS)면 바로 수락으로 끝내고 단일 비행 자리를 푼다. 뒤에 오는 최종 ACK는 대기가 없어 버린다. 그 밖의 결과는 결과 코드와 함께 거부다.
+- 이유: IN_PROGRESS를 거부로 보면 보정 같은 긴 명령이 실패로 보고된다. 최종 ACK를 기다리면 HTTP 요청이 붙잡히고, 같은 command_id의 취소 명령이 단일 비행에 막힌다. `36996d5231`(2026-08-28).
+- 출처: `pymavlink_command_transport.py:77-80`. `pymavlink_shared.py:17`, `:19`.
+- 옛 시험: `test_comms_adapter.py`의 `test_진행_보고는_거부가_아니라_수락이다`, `test_진행_중인_명령을_같은_id로_취소할_수_있다`.
+- Rust: `LinkControl::send_command_long` 계약(`crates/ops-api/src/link.rs:290-291`). 거부 결과는 `VehicleResult`(`link.rs:231`)로 나눈다(OPS-06).
+- 시험: `a19_in_progress_counts_as_accepted`
+- PR: G2-15
+- 참고: 시험은 IN_PROGRESS 뒤 같은 command_id 요청이 단일 비행에 막히지 않는 것까지 본다.
+
+### A-20 링크 죽음은 침묵으로만
+
+- 규칙
+  - 하트비트로 치는 것은 오토파일럿 HEARTBEAT뿐이다(autopilot ≠ INVALID, srcComp 0·1). 다른 트래픽은 링크를 살리지 않는다.
+  - 하트비트를 받은 링크는 마지막 하트비트 뒤 5 s 동안 조용하면 죽는다. 받은 적 없는 링크는 연 뒤 15 s 동안 조용하면 죽는다.
+  - 죽으면 전송을 닫고, 그 링크의 경로를 다른 링크로 넘기거나 지우고, 신원 상태를 잊고, 다시 연다. 다시 열면 15 s 창이 새로 시작한다.
+  - 링크가 살아 있어도 그 링크의 sysid마다 마지막 하트비트 뒤 5 s가 지나면 그 기체의 경로만 잃는다.
+  - 송신 실패는 근거가 아니다.
+- 이유: 공유 링크에서 살아 있는 기체 하나가 링크를 살려 두면 죽은 기체의 경로가 영영 남는다(`36996d5231`). TCP를 받고 말이 없는 상대는 15 s 규칙이 없으면 재연결되지 않는다(`9893ca9491`). 실제 소켓으로 재 보니 12 s 동안 모든 전송에서 송신 실패가 0번이었다. UDP 송신은 허공으로도 성공하고 무선은 상향만 끊길 수 있다(`0fe40ec6c7`, 2026-08-28).
+- 출처: `pymavlink_comms.py:67-68`, `:80-82`. `pymavlink_message_router.py:41-46`, `:54`. `pymavlink_link.py:223-224`, `:256-303`, `:330-391`. 옛 앱은 생성자 기본값을 쓴다(`backend/api/app.py:162`).
+- 옛 시험: `test_comms_adapter.py`의 `test_하트비트를_받은_적_없는_링크도_침묵하면_죽은_것으로_본다`, `test_하트비트를_받은_뒤의_침묵은_더_짧은_자로_잰다`, `test_송신_실패는_죽음의_근거가_아니다`, `test_한_링크에_기체가_둘이면_조용해진_쪽만_라우트를_잃는다`. `tests/e2e/test_multi_vehicle_link.py::test_three_vehicles_share_one_link_and_lose_routes_independently`.
+- Rust: 구현됐다(G2-07, #20). `crates/ops-link/src/link_task.rs:42`(`HEARTBEAT_TIMEOUT`), `:45`(`FIRST_HEARTBEAT_TIMEOUT`), `:582-597`(`death_deadline`), `:623-640`. 기체별 만료는 `crates/ops-link/src/route_expiry.rs:53`. 시험은 `crates/ops-link/tests/appendix_a.rs`(`a20_link_death_by_silence_only`, `a20_route_expires_per_vehicle`, 더해서 `a20_first_heartbeat_deadline_is_15s`, `a20_transport_loss_alone_is_not_death`, `a20_first_heartbeat_deadline_counts_from_transport_open`, `a20_death_gets_a_fresh_transport_at_once`).
+- 시험: `a20_link_death_by_silence_only`, `a20_route_expires_per_vehicle`
+- PR: G2-07
+- 참고: 옛 코드는 5.0 s, 15.0 s를 넘어야(`>`) 죽고 1 s 수신 주기 때문에 판정이 최대 약 1 s 늦다. Rust는 기한 시각에 바로(`deadline <= now`) 판정한다. 차이는 경계 한 시점이고 더 일찍 죽는 쪽이다.
+
+### A-21 경로는 죽었거나 엄격히 높을 때만 옮긴다
+
+- 규칙
+  - 우선순위 숫자는 작을수록 앞이다. primary 10, secondary 50, recovery 90이다. 서명 링크는 5를 뺀다. 5는 역할 사이 간격보다 작아서 서명 secondary가 무서명 primary를 이기지 않는다.
+  - sysid S의 오토파일럿 하트비트가 링크 L로 오면 다음 중 하나일 때만 L로 옮긴다. S의 경로가 없다. 지금 경로의 링크가 연결되지 않았다(`connected == False`). L의 우선순위 숫자가 엄격히 작다. 같은 우선순위는 경로를 가져가지 않는다. 지금 링크의 하트비트는 경로(컴포넌트 포함)를 갱신한다.
+  - 링크 죽음, 링크 제거, 기체별 만료(A-20) 때는 S를 들은 적 있고 연결돼 있고 멈추는 중이 아닌 다른 링크 중 `(우선순위, 이름)`이 가장 작은 것으로 넘긴다. 없으면 경로를 지운다.
+- 이유: 마지막 하트비트의 링크로 덮어쓰면 LTE와 무선이 1 Hz로 경로를 빼앗았다(`288e0b2fdd`, 2026-08-26). 서명 −5는 `7b31347be9`(2026-09-28, `pymavlink_link.py:30` 주석).
+- 출처: `pymavlink_message_router.py:50-59`. `pymavlink_link.py:30-31`, `:94`, `:117`, `:124`, `:314-328`. `backend/comms/link_endpoint.py:10`(`_ROLE_PRIORITY`), `:100-101`.
+- 옛 시험: `test_comms_adapter.py`의 `test_같은_우선순위_하트비트가_라우트를_매초_빼앗지_않는다`, `test_primary가_돌아오면_secondary에서_승격한다`. `test_pymavlink_link_signing.py::test_서명_링크는_같은_역할의_무서명_링크보다_라우팅이_앞선다`.
+- 시험: `a21_route_moves_only_dead_or_strictly_higher`
+- PR: G2-08
+- 참고: "현재 링크가 죽었거나"는 링크 단위다. 살아 있는 링크에서 조용해진 기체는 A-20의 기체별 만료로만 옮긴다. 이름으로 동점을 가르는 규칙은 새 문서에 처음 적는다. 옛 코드는 −5를 `add_link`과 `set_link_signing`에서만 붙이고 기동 때 `start()`가 만든 링크에는 붙이지 않는다.
+
+### A-22 패드 순서 시퀀서
+
+- 규칙
+  - 검사는 `_validate`와 지오펜스 뒤, 송신 직전에 돈다. 시퀀서 자신의 명령(`source=pad_order`)은 건너뛴다.
+  - 중립 verb는 순서를 건드리지 않는다. arm, capture, gimbal, point_gimbal_at, point_gimbal_clear, stop_tracking, change_speed, motor_test, motor_stop이다.
+  - 순서 안 기체로 가는 mission_start는 그 기체가 멈춤 상태("pausing" 또는 "held")면 `precondition_failed`로 거부한다. 문장에 어느 기체를 기다리는지 싣는다. 아직 떠나지 않은 기체면 거부도 해제도 하지 않고 자리를 지킨다.
+  - 그 밖의 명령은 그 기체를 순서에서 푼다. 떠난 뒤 멈추지 않은 기체로 가는 mission_start도 푼다. 송신 전에 풀기 때문에 기체가 거부하거나 전송이 실패해도 풀린다. GCS가 앞 단계에서 거부한 명령은 풀지 않는다.
+- 이유: 화면 안내대로 모두 ARM하면 순서 제어가 풀려 3대가 동시에 떴다(ISS-182). 운용자 arm과 mission_start는 순서를 지키게 고쳤다. 첫 구현은 `e661a3c2ec`(2026-10-27), 수정은 `fc089b51f0`, `aa081ff182`(2026-11-04, PR #306)다.
+- 출처: `backend/commands/pad_order_sequencer.py:36-40`(`ORDER_NEUTRAL_VERBS`, `ORDER_START_VERBS`), `:243-254`, `:305`. `dispatch.py:905-909`.
+- 옛 시험: `tests/commands/test_pad_order_sequencer.py`의 `test_a_mission_start_to_a_drone_held_for_landing_is_refused`, `test_a_mission_start_while_the_pause_is_in_flight_is_refused`, `test_camera_gimbal_speed_and_ground_only_commands_keep_the_pad_order`, `test_a_flight_command_the_gcs_refused_does_not_release_the_drone`, `test_any_flight_command_that_goes_out_releases_the_drone`.
+- 시험: `a22_pad_order_held_rejects_mission_start`, `a22_operator_command_releases_hold`
+- PR: G2-18
+- **결정 필요**: 옛 `CommandRequest.params`는 자유 dict다. HTTP 사용자가 `params.source="pad_order"`를 넣으면 대기 검사를 건너뛴다(`backend/api/routers/vehicle_commands.py:39-41`, `:192-199`). 같은 방법으로 `source=land_here`, `operator_override`도 꾸밀 수 있다. 새 `Command` 타입에서 명령 출처를 서버만 붙이게 할지 정해야 한다. 이 문서의 안은 서버 전용이다.
+
+### A-23 ArduPilot arm은 로그 양보를 2 s까지 기다린다
+
+- 규칙: verb가 arm이고, 상태가 있고, 펌웨어가 ArduPilot이고, 양보 훅이 있으면 동반 컴퓨터의 로그 받기 양보를 최대 2.0 s 기다린다. 시간을 넘기거나 실패해도 arm은 나간다. 기다리는 사이 그 기체로 다른 명령(내부 명령 포함)이 오면 `precondition_failed`("다른 명령이 들어와 시동을 취소")로 거부한다. 그렇지 않으면 상태를 다시 읽어 `_validate`를 다시 돈다. PX4에는 묻지 않는다. PX4는 로그를 받는 중에도 시동이 걸린다.
+- 이유: 동반 컴퓨터가 로그를 받는 동안 ArduPilot이 "PreArm: Downloading logs"로 시동을 거부해, 배터리 교체 뒤 비행이 최대 30분 막혔다(ISS-192, dx-sky_drone #24). `66d824f079`(2026-11-04, PR #320).
+- 출처: `dispatch.py:55`(`FLIGHT_LOG_YIELD_WAIT_S = 2.0`), `:849-850`, `:912-922`, `:958-966`.
+- 옛 시험: `tests/commands/test_arm_flight_log_yield.py` 9개(`test_the_wait_before_arm_is_bounded_at_two_seconds`, `test_a_companion_that_fails_does_not_stop_the_arm`, `test_a_command_arriving_during_the_yield_wait_drops_the_pending_arm`, `test_the_arm_is_validated_again_against_the_state_after_the_wait`, `test_a_px4_vehicle_is_never_asked_because_px4_arms_while_logs_download` 등).
+- 시험: `a23_ardupilot_arm_waits_log_yield_2s_then_revalidates`
+- PR: G2-15
+
+### A-24 임무 코덱은 fail closed
+
+- 규칙
+  - 코덱을 고르기 전. 텔레메트리가 없으면 `unknown_vehicle`, autopilot이나 기체 종류를 모르면 `profile_unresolved`, ArduPilot·PX4가 아니면 `codec_unknown_firmware`다.
+  - PX4. `verified`가 거짓이면 인코딩·디코딩 모두 `codec_unverified`다. 인코딩은 프레임 3→6, 0→5로 바꾸고 NAV_TAKEOFF param1을 0으로 둔다. 디코딩은 current를 0으로 두고 seq를 0..N-1로 다시 매긴다. seq 빈틈과 홈 검사는 없다.
+  - ArduPilot 인코딩. 합성 홈 항목(NAV_WAYPOINT, GLOBAL)을 앞에 붙이고 DO_JUMP 대상을 1 더한다. 대상이 [0, 길이) 밖이면 `codec_bad_jump`다.
+  - ArduPilot 디코딩. 비어 있으면 빈 목록이다. seq가 정확히 0..N-1이 아니면 `codec_bad_wire_seq`다. 첫 항목이 NAV_WAYPOINT가 아니거나 프레임이 0(GLOBAL)·5(GLOBAL_INT)가 아니면 `codec_bad_home`이다. DO_JUMP 대상에서 1을 뺀 값이 본문 밖이면 `codec_bad_jump`다.
+  - 업로드 인코딩 오류는 409다. 받기 디코딩 오류는 요청을 실패시키지 않고 원 항목을 `decoded=false`와 오류 코드와 함께 돌려준다.
+- 이유: ArduPilot은 wire seq 0을 홈에 쓴다. 코덱이 없을 때 첫 웨이포인트가 사라지고 DO_JUMP 대상이 하나씩 밀렸다(이슈 #44, `ac13886cdf` 2026-07-28). 코덱과 fail closed 검사는 `aa3dc254c5`(2026-07-22)가 넣었다.
+- 출처: `backend/comms/mission_protocol/mavlink_mission_codec.py:33`, `:104-132`(PX4), `:135-218`(ArduPilot), `:221-228`(`codec_for_firmware`). `backend/api/routers/vehicle_missions.py:87-104`, `:204-206`, `:251-260`.
+- 옛 시험: `tests/missions/test_mission_codec.py`의 `test_px4_unverified_fails_closed`, `test_codec_factory_unknown_firmware_fails_closed`, `test_ardupilot_decode_rejects_noncontiguous_wire_seq`, `test_ardupilot_decode_rejects_unexpected_seq0`, `test_ardupilot_encode_rejects_out_of_range_jump`.
+- Rust: 아직 없다. G2-10 `crates/simi-mavlink/src/mission_codec.rs`.
+- 시험: `a24_px4_codec_rejects_unverified`, `a24_ardupilot_codec_rejects_seq_gap_and_bad_home`
+- PR: G2-10
+- **결정 필요**: 옛 앱은 PX4 코덱을 늘 `px4_verified=True`로 만든다(`vehicle_missions.py:101`). `ac13886cdf`가 "px4_verified 운영 게이트를 두지 않는다"며 일부러 뺐다. 그래서 "PX4는 verified 아니면 거부"는 운영에서 발동한 적이 없다. 계획 G2-10의 "PX4는 확인된 항목만"에 해당하는 항목별 검사도 옛 코덱에 없다. Simi에서 verified가 무엇인지(코덱 속성으로만 둘지, 운영 관문으로 둘지) 정해야 `a24_px4_codec_rejects_unverified`의 뜻이 정해진다.
+
+### A-25 비컨 포트는 송신하지 않는다
+
+- 규칙
+  - 비컨 소켓은 UDP `0.0.0.0:<포트>`에 broadcast를 켜고 묶는다. 기본 포트는 14549, 링크 포트는 14550이고 둘이 같으면 기동을 거부한다. 이 소켓으로는 아무것도 보내지 않는다.
+  - 오토파일럿 하트비트(autopilot ≠ INVALID, comp 0·1)만 센다. 중계기의 GCS 하트비트(sysid 125, comp 191)는 기체가 아니다.
+  - 서명 기체(`require_signed_beacon`)의 비컨은 현재·대기 키로 HMAC이 맞고 타임스탬프가 마지막 수락보다 커야 쓴다. 아니면 unsigned, bad_signature, replay로 기록하고 버린다.
+  - 처음 본 sysid는 바로 `discovered-<sysid>` 링크(udpout 호스트:14550, 서명 키 포함)를 만든다. 문턱이 없다.
+  - 이미 가진 발견 링크를 새 호스트로 옮기려면 두 조건이 모두 필요하다. 옛 링크가 15.0 s 이상 조용하다(하트비트를 받은 적 없으면 무한으로 본다). 새 호스트에서 신뢰할 수 있는 비컨이 연속 3개 왔다(이번 비컨 포함). 다른 호스트가 끼면 수를 1로, 옛 호스트의 비컨이 오면 0으로 되돌린다.
+  - 5 s마다 30 s 넘은 호스트 관측을 잊는다. 발견 링크는 모든 비컨이 30 s를 넘고 링크가 연결되지 않았을 때만 지운다. 살아 있는 링크는 지우지 않는다.
+  - 발견 링크만 다룬다. 고정 링크와는 A-21로 겨룬다.
+- 이유: pymavlink `udpbcast`는 처음 답한 상대에 묶이고 broadcast를 꺼서, 한 번 답하면 주소가 바뀐 뒤 다시 찾지 못한다(`7a93fb4695`, 2026-09-07). 같은 랜의 누구나 sysid를 위조할 수 있어서 비컨 한 번으로 링크를 옮기지 않는다. 15 s는 링크 침묵 기준의 3배다(`7fe09a7edd`, 2026-09-11). 서명 비컨은 `82b5fb7abe`(2026-09-28)가 넣었다.
+- 출처: `backend/comms/vehicle_beacon_listener.py:37-46`, `:117-142`, `:217-258`, `:296-298`, `:330-401`, `:426-460`, `:474-519`. `backend/platform/bootstrap_config.py:40-43`, `:351-352`. `backend/config.py:84`.
+- 옛 시험: `tests/comms/test_vehicle_discovery.py`의 `test_listener_never_answers_the_beacon`, `test_new_address_replaces_link_only_when_the_old_one_is_dead`, `test_one_unauthenticated_beacon_never_moves_a_link`, `test_relay_own_gcs_heartbeat_is_not_a_vehicle`, `test_서명_기체의_무서명_위조_비컨은_발견에_안_쓰고_거절을_남긴다`.
+- 시험: `a25_beacon_port_never_sends`, `a25_discovered_switch_needs_15s_silence_3_beacons`
+- PR: G2-08
+- **결정 필요**: 옛 기본값은 발견을 끈다(`GCS_MAVLINK_DISCOVERY_PORT=0`). 계획 G2-08은 포트 14549만 적었다. 기본으로 켤지 정해야 한다. 서명 비컨 검증은 구조 문서와 계획 G2-08에 없다. 이 문서의 안은 옛 동작을 지키는 것이다.
+
+### A-26 비행 중 일부러 막지 않는 명령
+
+- 규칙: set_mode, change_speed, rtl, land, pause, continue에는 비행 상태(armed, 고도, 신선도)를 읽는 검사가 없다. 남은 검사는 비행 상태와 무관하다.
+  - rtl, land. 검사가 없다.
+  - change_speed. 속도가 0 m/s보다 커야 한다. 아니면 `invalid_param`이다.
+  - set_mode. 펌웨어를 알아야 하고(`profile_unresolved`) 모드가 맞아야 한다(`unknown_mode`).
+  - pause. 펌웨어를 알아야 한다. ArduPilot은 BRAKE, PX4는 LOITER로 바꾼다. 그 밖은 `unsupported_firmware`다.
+  - continue. 펌웨어를 알아야 한다. AUTO로 바꾼다.
+  - 이 여섯은 패드 순서 대기를 풀 뿐 거부되지 않는다(A-22).
+  - 링크 단계 검사(A-15, A-16, A-17)는 이 여섯에도 적용된다.
+- 이유: 운용자는 비행 중 언제든 RTL·착륙·정지·모드 전환을 할 수 있어야 한다. pause와 continue를 DO_PAUSE_CONTINUE 대신 모드 전환으로 보내는 것은 그 명령이 지상과 LOITER에서 아무것도 하지 않았기 때문이다(실기체 2026-08-24, 옛 `docs/core/contracts.md:97`, `dispatch.py:101-102`). 이 규칙 자체를 적은 옛 커밋은 없다. change_speed, pause, continue는 `423b236456`에서 들어왔다.
+- 출처: `dispatch.py:229-232`, `:698-759`(`_validate`에 이 verb들의 분기가 없다). `pad_order_sequencer.py:243-254`.
+- 옛 시험: `tests/commands/test_observation_freshness.py::test_unrelated_commands_do_not_require_fresh_position`(rtl, land만). set_mode, change_speed, pause, continue의 비행 중 시험은 옛 저장소에 없다.
+- 시험: `a26_emergency_verbs_never_blocked_airborne`
+- PR: G2-14
+- 참고: 시험은 "비행 중, 시동, 신선도를 이유로 막지 않는다"를 본다. 펌웨어 모름과 링크 단계 거부는 이 시험의 범위 밖이다. 새 판에서 이 verb들에 비행 중 차단을 더하지 않는다는 것도 이 시험이 고정한다. 가능 여부 미리보기도 비행 중 이 여섯에 늘 `allowed: true`다(OPS-07).
