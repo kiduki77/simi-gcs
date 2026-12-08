@@ -1,0 +1,645 @@
+{
+  "components": {
+    "schemas": {
+      "ErrorEnvelope": {
+        "description": "The body of every error response.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "status": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "status",
+          "params"
+        ],
+        "type": "object"
+      },
+      "GeneralSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "gcs_name": {
+            "description": "What operators and vehicles call this GCS. Trimmed, 1 to 64 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "gcs_name"
+        ],
+        "type": "object"
+      },
+      "InvalidSettings": {
+        "description": "The `params` of a 422 `invalid_settings` envelope.",
+        "properties": {
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsFieldError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "errors"
+        ],
+        "type": "object"
+      },
+      "NoSettingsYet": {
+        "additionalProperties": false,
+        "description": "The document of a section whose owner has not added fields yet: `{}`.",
+        "type": "object"
+      },
+      "SectionSettings": {
+        "description": "One section's document, tagged with its section.",
+        "oneOf": [
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/GeneralSettings"
+              },
+              "section": {
+                "enum": [
+                  "general"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "network"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "map"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "video"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "notifications"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "rtk-site"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "payload"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "security"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "assistant"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "backup"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "audit"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "doc": {
+                "$ref": "#/components/schemas/NoSettingsYet"
+              },
+              "section": {
+                "enum": [
+                  "diagnostics"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc",
+              "section"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SettingsChange": {
+        "description": "A field whose value the change sets: its path, as in [`SettingsFieldError`], and both values.\n`before` is `null` for a field the saved document did not have.",
+        "properties": {
+          "after": {
+            "type": "object"
+          },
+          "before": {
+            "type": "object"
+          },
+          "field": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "before",
+          "after"
+        ],
+        "type": "object"
+      },
+      "SettingsFieldError": {
+        "description": "One field that is not valid. `field` is its path in the document, such as `gcs_name` or\n`profiles.0.host`; empty for the document itself.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/SettingsFieldErrorCode"
+          },
+          "field": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "field",
+          "code",
+          "params"
+        ],
+        "type": "object"
+      },
+      "SettingsFieldErrorCode": {
+        "enum": [
+          "malformed",
+          "required",
+          "too_long",
+          "invalid_characters"
+        ],
+        "type": "string"
+      },
+      "SettingsPreview": {
+        "description": "What saving would do, without saving. `changes` is empty when `errors` is not.",
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsChange"
+            },
+            "type": "array"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsFieldError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "errors",
+          "changes"
+        ],
+        "type": "object"
+      },
+      "SettingsView": {
+        "description": "A section as saved. Version 0 is a section nobody has saved: its defaults.",
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/SectionSettings"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "settings"
+        ],
+        "type": "object"
+      },
+      "SettingsWrite": {
+        "additionalProperties": false,
+        "description": "A section to save, or to preview saving.",
+        "properties": {
+          "base_version": {
+            "description": "The version the document was read at. The save is refused when the section has changed\nsince.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SectionSettings",
+            "description": "Its `section` must be the one in the path."
+          }
+        },
+        "required": [
+          "base_version",
+          "settings"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "service_token": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "session": {
+        "in": "cookie",
+        "name": "simi_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Simi GCS",
+    "version": "0.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/platform/v1/settings/{section}": {
+      "get": {
+        "operationId": "get_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "section",
+            "required": true,
+            "schema": {
+              "description": "A section of the settings window. The id is kebab case (`rtk-site`).",
+              "enum": [
+                "general",
+                "network",
+                "map",
+                "video",
+                "notifications",
+                "rtk-site",
+                "payload",
+                "security",
+                "assistant",
+                "backup",
+                "audit",
+                "diagnostics"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "A section's saved document, or its defaults at version 0."
+      },
+      "put": {
+        "operationId": "put_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "section",
+            "required": true,
+            "schema": {
+              "description": "A section of the settings window. The id is kebab case (`rtk-site`).",
+              "enum": [
+                "general",
+                "network",
+                "map",
+                "video",
+                "notifications",
+                "rtk-site",
+                "payload",
+                "security",
+                "assistant",
+                "backup",
+                "audit",
+                "diagnostics"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`settings_version_conflict`; `params.current_version` is the saved version"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidSettings"
+                }
+              }
+            },
+            "description": "`invalid_settings`; `params` holds the field errors"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves a section whole. Answers the saved document, normalized, and its version."
+      }
+    },
+    "/api/platform/v1/settings/{section}/preview": {
+      "post": {
+        "operationId": "preview_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "section",
+            "required": true,
+            "schema": {
+              "description": "A section of the settings window. The id is kebab case (`rtk-site`).",
+              "enum": [
+                "general",
+                "network",
+                "map",
+                "video",
+                "notifications",
+                "rtk-site",
+                "payload",
+                "security",
+                "assistant",
+                "backup",
+                "audit",
+                "diagnostics"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsPreview"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`settings_version_conflict`; `params.current_version` is the saved version"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What saving the section would change, and the fields that are not valid, without saving."
+      }
+    }
+  }
+}
