@@ -1,10 +1,10 @@
 //! Spec A-5. ArduCopter accepts NAV_LAND with a position and lands where it is, so land_here goes
 //! out as a goto and the server lands the vehicle once it has arrived. The wait lives here: one
 //! per vehicle, started by an accepted land_here, ended by arrival, a fresh disarm, the deadline,
-//! or the next command to the vehicle, which cancels it before anything else.
+//! or the next command to the vehicle, which cancels it before anything else. A command that
+//! comes while the land_here itself still waits for its ACK keeps the wait from starting.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -64,81 +64,110 @@ pub(crate) fn progress(seen: &Seen, target: Position) -> Progress {
 
 /// Every vehicle's land_here wait.
 #[derive(Debug, Default)]
-pub(crate) struct LandHere {
-    waits: Mutex<HashMap<Sysid, Wait>>,
-    next: AtomicU64,
+pub(crate) struct LandHere(Mutex<HashMap<Sysid, Slot>>);
+
+#[derive(Debug, Default)]
+struct Slot {
+    /// Counts the inputs to the vehicle. A wait starts only if none came after its own command.
+    generation: u64,
+    wait: Option<AbortHandle>,
 }
 
-#[derive(Debug)]
-struct Wait {
-    id: u64,
-    task: AbortHandle,
-}
+/// The vehicle's input count right after a command's own cancel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Generation(u64);
 
 impl LandHere {
-    /// Ends the vehicle's wait, if any, without landing.
-    pub fn cancel(&self, fleet: &Fleet, sysid: Sysid) {
-        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(wait) = waits.remove(&sysid) {
-            wait.task.abort();
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Sysid, Slot>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records an input to the vehicle and ends its wait, if any, without landing.
+    pub fn cancel(&self, fleet: &Fleet, sysid: Sysid) -> Generation {
+        let mut slots = self.lock();
+        let slot = slots.entry(sysid).or_default();
+        slot.generation += 1;
+        if let Some(task) = slot.wait.take() {
+            task.abort();
             tracing::info!(
                 sysid = sysid.get(),
                 "land_here wait cancelled by the next command"
             );
             fleet.try_input(sysid, Input::LandHere(None));
         }
+        Generation(slot.generation)
     }
 
     /// Waits for the vehicle to arrive at `target`, the point it was sent to, and then lands it.
-    /// `from` is its position now.
+    /// `from` is its position now. Nothing starts if another input reached the vehicle after
+    /// `after`, the land_here's own cancel: that input is the operator's later intent.
     pub fn start(
         &self,
         commander: &Commander,
         sysid: Sysid,
+        after: Generation,
         from: Option<Position>,
         target: Position,
-    ) {
+    ) -> bool {
         let allowance = allowance(from, target);
         let at = now();
         let deadline = Stamp {
             wall: at.wall + allowance,
             mono: at.mono + allowance,
         };
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
         // The task looks itself up under this lock, so it is inserted before the task can end.
-        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
-        let task = tokio::spawn(run(commander.clone(), sysid, target, deadline, id));
-        if let Some(previous) = waits.insert(
-            sysid,
-            Wait {
-                id,
-                task: task.abort_handle(),
-            },
-        ) {
-            previous.task.abort();
+        let mut slots = self.lock();
+        let slot = slots.entry(sysid).or_default();
+        if slot.generation != after.0 {
+            tracing::info!(
+                sysid = sysid.get(),
+                "land_here accepted after a later command; no wait, no landing"
+            );
+            return false;
         }
+        let task = tokio::spawn(run(commander.clone(), sysid, target, deadline, after));
+        slot.wait = Some(task.abort_handle());
         commander.fleet().try_input(
             sysid,
             Input::LandHere(Some(LandHereWait { target, deadline })),
         );
+        true
     }
 
-    /// Removes wait `id` if it is still the vehicle's. False when a command cancelled it.
-    fn finish(&self, fleet: &Fleet, sysid: Sysid, id: u64) -> bool {
-        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
-        if waits.get(&sysid).is_none_or(|wait| wait.id != id) {
+    /// Ends wait `id` if it is still the vehicle's. False when a later input cancelled it.
+    fn finish(&self, fleet: &Fleet, sysid: Sysid, id: Generation) -> bool {
+        let mut slots = self.lock();
+        let Some(slot) = slots.get_mut(&sysid) else {
+            return false;
+        };
+        if slot.generation != id.0 || slot.wait.take().is_none() {
             return false;
         }
-        waits.remove(&sysid);
         fleet.try_input(sysid, Input::LandHere(None));
         true
     }
 }
 
-async fn run(commander: Commander, sysid: Sysid, target: Position, deadline: Stamp, id: u64) {
+async fn run(
+    commander: Commander,
+    sysid: Sysid,
+    target: Position,
+    deadline: Stamp,
+    id: Generation,
+) {
     let mut fleet = commander.fleet().subscribe();
     let give_up = tokio::time::Instant::from_std(deadline.mono);
     loop {
+        // An arrival seen in the same wake as the deadline is too late.
+        if now().mono >= deadline.mono {
+            if commander.land_here().finish(commander.fleet(), sysid, id) {
+                tracing::warn!(
+                    sysid = sysid.get(),
+                    "land_here deadline passed; no landing, the vehicle stays where it is"
+                );
+            }
+            return;
+        }
         let progress = fleet
             .borrow_and_update()
             .get(&sysid)
@@ -183,15 +212,7 @@ async fn run(commander: Commander, sysid: Sysid, target: Position, deadline: Sta
                     return;
                 }
             }
-            () = tokio::time::sleep_until(give_up) => {
-                if commander.land_here().finish(commander.fleet(), sysid, id) {
-                    tracing::warn!(
-                        sysid = sysid.get(),
-                        "land_here deadline passed; no landing, the vehicle stays where it is"
-                    );
-                }
-                return;
-            }
+            () = tokio::time::sleep_until(give_up) => {}
         }
     }
 }

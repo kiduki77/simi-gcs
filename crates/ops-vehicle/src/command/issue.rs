@@ -145,7 +145,7 @@ impl Commander {
     /// Spec A-5. Any command to the vehicle ends its land_here wait, even one refused or one that
     /// does not parse.
     pub fn cancel_land_here(&self, sysid: Sysid) {
-        self.land_here.cancel(&self.fleet, sysid);
+        let _ = self.land_here.cancel(&self.fleet, sysid);
     }
 
     /// The registry as it stands now; a command is judged by the fences of the moment it goes.
@@ -159,7 +159,7 @@ impl Commander {
         command: Command,
         source: CommandSource,
     ) -> Result<CommandOutcome, IssueError> {
-        self.cancel_land_here(sysid);
+        let inputs = self.land_here.cancel(&self.fleet, sysid);
         let ticket = self.latest.take(sysid);
         let mut vehicle = self.snapshot(sysid)?;
         let mut validated = self.validate(&vehicle, &command).await?;
@@ -201,7 +201,7 @@ impl Commander {
                 if let Command::LandHere { .. } = command {
                     let target = fenced_point(&validated);
                     let from = vehicle.position.value().copied();
-                    self.land_here.start(self, sysid, from, target);
+                    self.land_here.start(self, sysid, inputs, from, target);
                 }
                 Confirmation::Ack
             }

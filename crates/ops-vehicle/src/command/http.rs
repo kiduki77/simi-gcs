@@ -458,13 +458,9 @@ async fn issue_command(
     Path(sysid): Path<u8>,
     body: Bytes,
 ) -> Result<Json<CommandAccepted>, CommandError> {
-    let parsed = parse(&body);
-    let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle);
-    if let (Err(_), Ok(sysid)) = (&parsed, &sysid) {
-        let sysid = *sysid;
-        commander.cancel_land_here(sysid);
-    }
-    let (command, sysid) = (parsed?, sysid?);
+    let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle)?;
+    commander.cancel_land_here(sysid);
+    let command = parse(&body)?;
     let outcome = commander
         .issue(sysid, command, CommandSource::Operator)
         .await?;

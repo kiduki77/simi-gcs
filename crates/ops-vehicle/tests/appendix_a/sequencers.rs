@@ -18,6 +18,7 @@ const HOME_LAT_E7: i32 = 375_000_000;
 const TARGET_LAT_E7: i32 = HOME_LAT_E7 + 5_000;
 const BRAKE: u32 = 17;
 const AUTO: u32 = 3;
+const RTL: u32 = 6;
 
 /// A position report at `lat_e7`, `alt_m` above home, at `ground_cms` ground speed.
 fn report(lat_e7: i32, alt_m: f64, ground_cms: i16) -> MavMessage {
@@ -187,6 +188,66 @@ async fn a05_land_here_cancelled_by_next_command() {
     assert!(!waiting(&rig, 1));
 }
 
+/// The move is accepted only after the vehicle's ACK, and any input in the meantime is the
+/// operator's later intent: no wait may start after it.
+#[tokio::test(start_paused = true)]
+async fn a05_land_here_input_during_the_ack_cancels() {
+    for input in ["pause", "refused disarm", "unparsed request"] {
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let commander = commander(&rig, &link, None);
+        let _pulse = flying(&rig, 1);
+        settle().await;
+
+        link.delay(Duration::from_secs(2));
+        let issuing = commander.clone();
+        let move_sent = tokio::spawn(async move { operator(&issuing, 1, land_here()).await });
+        advance(Duration::from_millis(500)).await;
+        link.delay(Duration::ZERO);
+        match input {
+            "pause" => operator(&commander, 1, Command::Pause).await.unwrap(),
+            "refused disarm" => assert_eq!(
+                operator(&commander, 1, Command::Disarm).await,
+                Err(IssueError::Rejected(RejectReason::Airborne)),
+            ),
+            _ => commander.cancel_land_here(sysid(1)),
+        }
+        run_for(Duration::from_secs(2)).await;
+        move_sent.await.unwrap().unwrap();
+        settle().await;
+        assert!(!waiting(&rig, 1), "{input}: no wait after the ACK");
+
+        rig.send(L1, 1, report(TARGET_LAT_E7, 20.0, 0));
+        settle().await;
+        assert_eq!(lands(&link), 0, "{input}: landed against the later input");
+    }
+}
+
+/// An arrival seen in the same wake as the deadline is past the deadline.
+#[tokio::test(start_paused = true)]
+async fn a05_land_here_no_landing_past_the_deadline() {
+    // The old wake picked arrival or deadline at random; five runs catch that 31 times in 32.
+    for _ in 0..5 {
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let commander = commander(&rig, &link, None);
+        let _pulse = flying(&rig, 1);
+        settle().await;
+        operator(&commander, 1, land_here()).await.unwrap();
+        settle().await;
+        let wait = rig.vehicle(1).pending.land_here.expect("waiting");
+        let left = wait.deadline.mono - tokio::time::Instant::now().into_std();
+        run_for(left - Duration::from_millis(20)).await;
+        tokio::time::advance(Duration::from_millis(19)).await;
+        assert!(waiting(&rig, 1));
+
+        rig.send(L1, 1, report(TARGET_LAT_E7, 20.0, 0));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        settle().await;
+        assert_eq!(lands(&link), 0, "landed after the deadline");
+    }
+}
+
 fn mission_at(seq: u16, total: u16) -> MavMessage {
     MavMessage::MISSION_CURRENT(MISSION_CURRENT_DATA {
         seq,
@@ -334,4 +395,71 @@ async fn a22_operator_command_releases_hold() {
     settle().await;
     assert_eq!(rig.vehicle(1).pending.pad_order, None);
     assert!(!commander.delete_pad_order(order));
+}
+
+fn layers3() -> [Layer; 3] {
+    [(1, 20.0), (2, 30.0), (3, 60.0)].map(|(id, layer_m)| Layer {
+        sysid: sysid(id),
+        layer_m,
+    })
+}
+
+/// Three vehicles on one pad; vehicle 2 is held under vehicle 3.
+async fn three_with_two_held(rig: &Rig, commander: &Commander) -> [Pulse; 3] {
+    let pulses = [flying(rig, 1), flying(rig, 2), flying(rig, 3)];
+    for id in 1..=3 {
+        rig.send(L1, id, report(HOME_LAT_E7, 5.0, 0));
+    }
+    settle().await;
+    let _order = commander.register_pad_order(&layers3(), 15.0);
+    settle().await;
+    rig.send(L1, 3, report(HOME_LAT_E7, 40.0, 0));
+    rig.send(L1, 2, report(HOME_LAT_E7, 28.0, 0));
+    settle().await;
+    assert_eq!(hold(rig, 2), Some(PadHold::Held));
+    pulses
+}
+
+/// One fleet change makes vehicle 1 need a pause and vehicle 2 a resume, and every ACK is slow.
+/// Vehicle 2's resume does not wait behind vehicle 1's ACK, and once vehicle 2's failsafe RTL is
+/// seen nothing more from the order reaches it.
+#[tokio::test(start_paused = true)]
+async fn a22_pad_order_never_resumes_over_a_failsafe() {
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let pulses = three_with_two_held(&rig, &commander).await;
+
+    link.delay(Duration::from_millis(2500));
+    rig.send(L1, 1, report(HOME_LAT_E7, 18.0, 0));
+    rig.send(L1, 3, report(HOME_LAT_E7, 50.0, 0));
+    rig.send(L1, 2, report(HOME_LAT_E7, 28.0, 0));
+    settle().await;
+    let before_rtl = set_modes(&link, 2);
+
+    pulses[1].set(RTL);
+    for _ in 0..40 {
+        advance(Duration::from_millis(50)).await;
+        for (id, alt) in [(1, 18.0), (2, 28.0), (3, 50.0)] {
+            rig.send(L1, id, report(HOME_LAT_E7, alt, 0));
+        }
+        settle().await;
+    }
+    run_for(Duration::from_secs(6)).await;
+    assert_eq!(set_modes(&link, 1), vec![BRAKE]);
+    assert_eq!(
+        set_modes(&link, 2),
+        before_rtl,
+        "a mode change reached vehicle 2 after its failsafe RTL"
+    );
+    assert_eq!(
+        before_rtl,
+        vec![BRAKE, AUTO],
+        "vehicle 2's resume waited for vehicle 1's ACK"
+    );
+    assert_eq!(
+        rig.vehicle(2).pending.pad_order,
+        None,
+        "released to the failsafe"
+    );
 }
