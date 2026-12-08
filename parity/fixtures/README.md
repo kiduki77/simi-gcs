@@ -15,6 +15,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
+| `models/registration_checks.json` | `backend.model_registry.model_registry_service.ModelRegistryService._prepare_package`, `_start_import`, `_prepare_import`, `backend.model_registry.registration_checks.fail_rejected` | `.dxmodel` 등록 21건, `.onnx` 초안 12건, `.onnx` 확인 7건 | G5-21 |
 
 ## 돌리기
 
@@ -146,6 +147,19 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 옛 함수는 salt를 `secrets.token_hex`로 뽑는다. 덤프는 그 이름만 seed 2203의 난수로 바꾼다. 해시 계산은 옛 코드 그대로다.
 - 옛 `backend.accounts` 패키지 `__init__`은 계정 서비스와 저장소를 import한다. 덤프는 `password_hashing.py` 파일 하나만 불러 표준 라이브러리 말고는 필요 없게 한다.
 - 새 제품은 옛 해시를 옮기지 않는다(이관 없음). 이 묶음은 알고리즘과 파라미터를 고정하는 데만 쓴다.
+
+## models 묶음
+
+### `registration_checks.json`
+
+- 모델을 올렸을 때 옛 GCS가 채우는 등록 검사 칸이다. 이산값이라 `board`는 `"exact"`다.
+- 덤프는 옛 `ModelRegistryService`를 생성자 없이 만들고 저장소 없이 동기 단계(`_prepare_package`, `_start_import`, `_prepare_import`)를 부른다. 비동기 래퍼가 그 앞뒤에서 하는 칸 조작(`onnx_upload_cells`, 확인 전 `reset`과 `file_format`)과 `PackageRejected` 처리(`fail_rejected`)도 같은 순서로 한다.
+- 옛 `backend.model_registry` 패키지 `__init__`은 Postgres 어댑터를, `backend.platform.storage`의 `__init__`은 데이터베이스 층을 import한다. 덤프는 두 패키지를 빈 모듈로 등록해 그 아래 파일만 불러온다.
+- 바꾼 것은 GCS 시험 추론 하나다. `gcs_test_inference.run_test_inference`가 ONNX Runtime 대신 고정 통과 결과를 낸다. Rust는 시험 추론을 하지 않으므로 `test_inference` 칸은 모든 판에서 뺀다. 칸의 `ms`도 뺀다.
+- `flow`는 `dxmodel`, `onnx_draft`, `onnx_confirm` 중 하나다. `input_b64`는 올린 바이트(`.dxmodel` zip 또는 `.onnx`)다. `onnx_confirm`은 초안 단계를 먼저 돌리고 `confirmation`으로 확인한 판을 싣는다.
+- `rejected`는 영구 거절의 `stage`, `reason`이고 받았으면 `null`이다. `inspection`과 `manifest_check`는 검사기까지 갔을 때만 있다. `release_digest`는 `dxmodel`, `onnx_confirm`에서 받았을 때만 있다. `onnx_draft`는 `suggested_adapter`, `manifest_draft`, `labels`도 싣는다.
+- ONNX 모델은 덤프가 `onnx.helper`로 만든다. 출력이 상수인 작은 그래프이고 외부 데이터 사례 말고는 모두 `onnx.checker`를 통과한다. 빈 파일 사례(`draft_empty`)만 체커가 거절한다(`onnx_invalid`, ir_version 없음).
+- 서명 키는 seed `0c`×32(신뢰 키)와 `0d`×32(모르는 키)에서 만든다. zip 항목 시각은 1980-01-01로 고정한다.
 
 ## 새 묶음 더하기
 

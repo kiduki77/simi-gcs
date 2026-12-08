@@ -64,7 +64,7 @@ simi-gcs/
 | `design-api` | `VehicleDesign` 형식과 읽기, `VehicleDesignRef` | `simi-wire`, `catalog-api`(예외) | G5-10 |
 | `sim-api` | 시뮬 호스트 포트 연산 타입, `SimHostPort` trait, HTTP 클라이언트(feature `client`) | `simi-wire` | G5-20 |
 | `record-api` | 소티 아카이브 파일 형식, 모델 검증 기록 파일 형식 | `simi-wire` | G5-22 |
-| `model-api` | 모델 패키지 형식, `verify_package`(서명·digest·모양), `inspect_onnx`(feature `ort`). `fleet-models`와 Studio가 같이 쓴다 | `simi-wire` | G5-21 |
+| `model-api` | 모델 패키지 형식, `verify_package`(서명·digest·모양), `inspect_onnx`(순수 Rust protobuf 읽기). `fleet-models`와 Studio가 같이 쓴다 | `simi-wire` | G5-21 |
 | `ops-link` | 링크 태스크, 링크 관리자 actor, 경로, ACK 상관, 비컨 | `ops-api`, `simi-mavlink`, `simi-store` | G2-07 |
 | `ops-vehicle` | 기체 actor, 디코드·병합·신선도·경보·펜스, 명령 검증·발행, 시퀀서 | `ops-api`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http` | G2-11 |
 | `ops-records` | 사건 기록기, 소티 색인·회수·캐시·판정, 계보 | `ops-api`, `record-api`, `simi-geo`, `simi-store`, `simi-http` | G2-12 |
@@ -75,7 +75,7 @@ simi-gcs/
 | `fleet-registry` | 등록부, 장치, sysid, 팀, 탑재 장비·장착 이력, 설계 연결 | `ops-api`, `catalog-api`, `design-api`, `simi-store`, `simi-http` | G5-04 |
 | `fleet-config` | 현장·RTK 프로필, 원하는 설정, 설정 Push, 공용 실행 모델, 서명 단계, 작업 프로필 | `ops-api`, `simi-wire`, `simi-mavlink`, `simi-store`, `simi-http` | G5-11 |
 | `fleet-setup` | NTRIP, 파라미터, 보정, 설정 마법사, 연결 마법사 | `ops-api`, `simi-mavlink`, `design-api`, `simi-store`, `simi-http` | G5-11 |
-| `fleet-models` | 모델 등록부, 검사, 승인, AI 설정 | `simi-wire`, `record-api`, `cli-sandbox`, `simi-store`, `simi-http` | G5-21 |
+| `fleet-models` | 모델 등록부, 검사, 승인, AI 설정 | `simi-wire`, `model-api`, `record-api`, `cli-sandbox`, `simi-store`, `simi-http` | G5-21 |
 | `fleet-deploy` | rollout·job·ticket 엔진, 드론 SW 라이브러리, AI 상태 | `ops-api`, `simi-wire`, `simi-store`, `simi-http` | G5-24 |
 | `assistant` | 턴, 근거 대조, 도구 등록부, 승인 카드, 음성 | `cli-sandbox`, `simi-store`, `simi-http` | G7-01 |
 

@@ -9,10 +9,14 @@ cryptography==50.0.2
 fastcrc==0.3.6
 iniconfig==2.3.0
 lxml==6.1.1
+# ml-dtypes, onnx, and protobuf: models.py runs the old ONNX inspection (onnx.load, onnx.checker).
+ml-dtypes==0.6.0
 numpy==2.5.4
+onnx==1.23.2
 packaging==26.2
 pillow==13.0.0
 pluggy==1.6.0
+protobuf==7.35.1
 pycparser==3.0
 pydantic==2.14.1
 pydantic-core==2.50.1

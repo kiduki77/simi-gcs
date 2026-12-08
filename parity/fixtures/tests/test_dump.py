@@ -14,6 +14,7 @@ DUMPS = {
     "mavlink.py": ("modes.json", "commands.json", "params.json"),
     "accounts.py": ("scrypt.json",),
     "drone_release.py": ("drone_release.json",),
+    "models.py": ("registration_checks.json",),
 }
 
 

@@ -27,6 +27,7 @@ use utoipa::openapi::{Info, OpenApi};
 
 pub const AUTH_API: &str = "/api/auth/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
+pub const FLEET_API: &str = "/api/fleet/v1";
 pub const APP: &str = "/gcs";
 
 /// The router to serve and the OpenAPI document it serves at
@@ -34,6 +35,7 @@ pub const APP: &str = "/gcs";
 pub fn assemble(
     store: Store,
     accounts: &Accounts,
+    models: &fleet_models::FleetModels,
     web_dir: &Path,
     hosts: AllowedHosts,
 ) -> (Router, OpenApi) {
@@ -41,6 +43,7 @@ pub fn assemble(
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
+        .nest(FLEET_API, models.routes())
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
