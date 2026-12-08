@@ -1,0 +1,246 @@
+//! Accounts, login, and sessions for every Simi product.
+//!
+//! A product opens its [`Store`], applies [`MIGRATIONS`] after
+//! [`simi_http::MIGRATIONS`], builds one [`Accounts`], hands it to
+//! [`simi_http::ApiContext`] as the [`Authenticator`], and nests
+//! [`Accounts::routes`] under `/api/auth/v1`.
+//!
+//! A session is one cookie, [`SESSION_COOKIE`](simi_http::SESSION_COOKIE),
+//! set `HttpOnly; SameSite=Strict; Path=/api` (and `Secure` when the server
+//! speaks TLS). The value is 32 random bytes in hex; only its SHA-256 is
+//! stored. A session ends after 8 h unused or 24 h after login. Service
+//! tokens (`Authorization: Bearer`) come with G5-19; until then a bearer
+//! header identifies no one.
+//!
+//! The request path never waits on the store writer. A known session is
+//! answered from memory, an unknown one from a reader connection. Every
+//! [`RESYNC_EVERY`] a background task rereads the session rows: a session
+//! revoked by another process, such as the account CLI, ends then and its
+//! WebSockets close. The same task ends sessions past a lifetime, writes
+//! back when each session was last used, and deletes dead rows. An open
+//! WebSocket counts as use, so an operator watching a flight is not logged
+//! out after 8 h; the 24 h limit still closes it.
+
+mod db;
+mod error;
+mod password;
+mod routes;
+mod session;
+mod throttle;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
+
+use axum::http::HeaderMap;
+use serde::{Deserialize, Serialize};
+use simi_http::{Actor, ApiError, Authenticator, BoxFuture, Role};
+use simi_store::{Durability, MigrationSet, Store};
+use tokio::sync::{Semaphore, SemaphorePermit};
+use utoipa::ToSchema;
+
+pub use error::AuthError;
+pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me};
+
+use session::{Lookup, SessionKey, Sessions, Token};
+use throttle::LoginThrottle;
+
+/// The `users` and `sessions` tables.
+pub const MIGRATIONS: MigrationSet =
+    simi_store::migrations!("accounts", ["0001_users", "0002_sessions"]);
+
+/// How often the server rereads the session rows in production.
+pub const RESYNC_EVERY: Duration = Duration::from_secs(30);
+
+/// A new hash takes 128 MiB while it runs, so only this many run at once.
+const CONCURRENT_HASHES: usize = 2;
+/// Hashes running or waiting. A request past this is refused with `locked`
+/// rather than queued, so a flood of logins cannot pile up without bound.
+const QUEUED_HASHES: usize = 16;
+
+pub struct Config {
+    /// The install token file (`var/install-token`). `POST /first-admin`
+    /// needs its contents and deletes it once the admin exists. The binary
+    /// or the installer writes it.
+    pub install_token: PathBuf,
+    /// Adds `Secure` to the cookie. Set it when the listener serves TLS.
+    pub secure_cookie: bool,
+    /// [`RESYNC_EVERY`] outside tests.
+    pub resync_every: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountRole {
+    Admin,
+    Operator,
+}
+
+impl From<AccountRole> for Role {
+    fn from(role: AccountRole) -> Role {
+        match role {
+            AccountRole::Admin => Role::Admin,
+            AccountRole::Operator => Role::Operator,
+        }
+    }
+}
+
+/// Cheap to clone. Every clone shares the session cache and login limits.
+#[derive(Clone)]
+pub struct Accounts {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    store: Store,
+    config: Config,
+    sessions: Sessions,
+    throttle: Mutex<LoginThrottle>,
+    hash_queue: Semaphore,
+    hashing: Semaphore,
+}
+
+impl Accounts {
+    /// `store` must have [`MIGRATIONS`] applied. Starts the resync task on
+    /// the current tokio runtime; it stops when the last clone is dropped.
+    pub fn new(store: Store, config: Config) -> Accounts {
+        let every = config.resync_every;
+        let inner = Arc::new(Inner {
+            store,
+            config,
+            sessions: Sessions::default(),
+            throttle: Mutex::new(LoginThrottle::new()),
+            hash_queue: Semaphore::new(QUEUED_HASHES),
+            hashing: Semaphore::new(CONCURRENT_HASHES),
+        });
+        tokio::spawn(resync_loop(Arc::downgrade(&inner), every));
+        Accounts { inner }
+    }
+
+    async fn session_actor(&self, key: SessionKey) -> Result<Actor, AuthError> {
+        let inner = &self.inner;
+        match inner.sessions.lookup(&key, Instant::now()) {
+            Lookup::Live(actor) => return Ok(actor),
+            Lookup::Ended => return Err(AuthError::SessionExpired),
+            Lookup::Unknown => {}
+        }
+        let read_key = key.clone();
+        let stored = inner
+            .store
+            .read(move |conn| db::live_session(conn, &read_key))
+            .await?
+            .ok_or(AuthError::SessionExpired)?;
+        match inner.sessions.admit(key, stored, Instant::now()) {
+            Lookup::Live(actor) => Ok(actor),
+            Lookup::Ended | Lookup::Unknown => Err(AuthError::SessionExpired),
+        }
+    }
+
+    /// A place in the hashing queue, or `locked` for a second when it is
+    /// full.
+    fn queue_hash(&self) -> Result<SemaphorePermit<'_>, AuthError> {
+        self.inner
+            .hash_queue
+            .try_acquire()
+            .map_err(|_| AuthError::Locked { retry_after_s: 1 })
+    }
+
+    /// Runs `f` on the blocking pool once a hashing slot is free.
+    async fn hash<T: Send + 'static>(
+        &self,
+        _queued: SemaphorePermit<'_>,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let _slot = self
+            .inner
+            .hashing
+            .acquire()
+            .await
+            .expect("the hashing semaphore is never closed");
+        tokio::task::spawn_blocking(f)
+            .await
+            .expect("password hashing does not panic")
+    }
+}
+
+impl Authenticator for Accounts {
+    /// No cookie: `Ok(None)`, which the gate answers with 401
+    /// `unauthorized`. A cookie naming no live session: 401
+    /// `session_expired`. Storage failure: 503 `storage_unavailable`.
+    fn identify<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let token = Token::from_headers(headers);
+        Box::pin(async move {
+            let Some(token) = token else {
+                return Ok(None);
+            };
+            self.session_actor(token.key())
+                .await
+                .map(Some)
+                .map_err(ApiError::from)
+        })
+    }
+
+    /// Resolves when the session in the request's cookie ends: logout,
+    /// revocation found by the resync, or a lifetime found by its sweep.
+    /// Only that session's sockets close; the same user's other devices
+    /// keep theirs.
+    fn session_ended(&self, actor: &Actor, headers: &HeaderMap) -> BoxFuture<'static, ()> {
+        match (actor, Token::from_headers(headers)) {
+            (Actor::User { .. }, Some(token)) => {
+                self.inner.sessions.ended(&token.key(), Instant::now())
+            }
+            _ => Box::pin(std::future::ready(())),
+        }
+    }
+}
+
+async fn resync_loop(inner: Weak<Inner>, every: Duration) {
+    let mut ticks = tokio::time::interval(every);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticks.tick().await;
+    loop {
+        ticks.tick().await;
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        if let Err(error) = resync(&inner).await {
+            tracing::warn!(?error, "session resync failed, retrying next tick");
+        }
+    }
+}
+
+async fn resync(inner: &Inner) -> Result<(), AuthError> {
+    let now = Instant::now();
+    inner.sessions.sweep(now);
+    inner.throttle.lock().expect("throttle lock").prune(now);
+    let live = inner.sessions.live(now);
+    if !live.is_empty() {
+        let keys: Vec<SessionKey> = live.iter().map(|entry| entry.key.clone()).collect();
+        let current = inner
+            .store
+            .read(move |conn| db::unrevoked_users(conn, &keys))
+            .await?;
+        for entry in &live {
+            match current.get(&entry.key) {
+                None => {
+                    tracing::info!(user = entry.user.id, "session revoked elsewhere, ending it");
+                    inner.sessions.end(&entry.key, now);
+                }
+                Some(user) if *user != entry.user => {
+                    inner.sessions.refresh(&entry.key, user.clone());
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    let now_ms = session::unix_ms(SystemTime::now());
+    inner
+        .store
+        .write(Durability::Normal, move |tx| {
+            db::record_use_and_purge(tx, &live, now_ms)
+        })
+        .await
+}

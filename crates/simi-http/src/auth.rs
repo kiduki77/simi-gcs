@@ -93,9 +93,11 @@ pub trait Authenticator: Send + Sync + 'static {
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>>;
 
-    /// Resolves when `actor`'s session or token stops being valid. An open
-    /// WebSocket closes with 4401 then.
-    fn session_ended(&self, actor: &Actor) -> BoxFuture<'static, ()>;
+    /// Resolves when the session or token that `headers` carry, and that
+    /// [`identify`](Authenticator::identify) found to be `actor`, stops
+    /// being valid. An open WebSocket closes with 4401 then. The future is
+    /// held for as long as the socket is open and dropped when it closes.
+    fn session_ended(&self, actor: &Actor, headers: &HeaderMap) -> BoxFuture<'static, ()>;
 }
 
 /// Checks the route's [`Auth`] and returns the actor the handler sees.
