@@ -2,8 +2,8 @@
 //! is one field group, so the merge can pick a source per group.
 
 use ops_api::{
-    Altitude, Armed, Battery, FixType, GpsFix, Hdop, Heading, Home, LinkId, MavlinkFrame,
-    Position, SensorHealth, SensorState, Stamp, Velocity,
+    Altitude, Armed, Battery, FixType, GpsFix, Hdop, Heading, Home, LinkId, MavlinkFrame, Position,
+    SensorHealth, SensorState, Stamp, Velocity,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavAutopilot, MavMessage, MavModeFlag, MavSysStatusSensor, SYS_STATUS_DATA,

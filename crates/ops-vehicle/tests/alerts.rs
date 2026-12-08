@@ -87,11 +87,7 @@ fn kinds(book: &AlertBook) -> Vec<AlertKind> {
 
 /// Judges one vehicle observed at `now` with this battery charge.
 fn battery_at(book: &mut AlertBook, pct: f64, now: Stamp) -> bool {
-    book.judge(
-        &fleet([with_battery(vehicle(1, now), pct, now)]),
-        &[],
-        now,
-    )
+    book.judge(&fleet([with_battery(vehicle(1, now), pct, now)]), &[], now)
 }
 
 #[test]
@@ -105,19 +101,28 @@ fn low_battery_hysteresis() {
     };
 
     assert!(!step(&mut book, 30.0));
-    assert!(!step(&mut book, LOW_BATTERY_BELOW_PCT), "20 % is not below 20 %");
+    assert!(
+        !step(&mut book, LOW_BATTERY_BELOW_PCT),
+        "20 % is not below 20 %"
+    );
     assert!(step(&mut book, 19.0), "rises below 20 %");
     let first = book.list()[0].clone();
     assert_eq!(first.severity, Severity::Critical);
     assert_eq!(first.detail_code, "remaining_below");
-    assert!(first
-        .params
-        .contains(&("remaining_pct", AlertParam::Number(19.0))));
+    assert!(
+        first
+            .params
+            .contains(&("remaining_pct", AlertParam::Number(19.0)))
+    );
 
     for hovering in [20.0, 22.0, 24.9, 21.0] {
         assert!(step(&mut book, hovering), "{hovering} % keeps it standing");
     }
-    assert_eq!(book.list()[0].id, first.id, "one alert, not a new one each time");
+    assert_eq!(
+        book.list()[0].id,
+        first.id,
+        "one alert, not a new one each time"
+    );
     assert!(!step(&mut book, LOW_BATTERY_CLEAR_PCT), "clears at 25 %");
     assert!(!step(&mut book, 22.0), "22 % does not raise it again");
     assert!(step(&mut book, 19.9));
@@ -135,14 +140,20 @@ fn gps_loss_clears_only_after_a_3d_fix_holds() {
     };
 
     assert!(!judge(&mut book, FixType::Fix3d, 0));
-    assert!(judge(&mut book, FixType::Fix2d, 1_000), "a 2D fix raises it");
+    assert!(
+        judge(&mut book, FixType::Fix2d, 1_000),
+        "a 2D fix raises it"
+    );
     assert_eq!(book.list()[0].severity, Severity::Warning);
     assert!(judge(&mut book, FixType::Fix3d, 2_000));
     assert!(judge(&mut book, FixType::RtkFixed, 6_999), "3D for 4.999 s");
     assert!(judge(&mut book, FixType::NoFix, 7_000), "lost again");
     let hold = GPS_CLEAR_AFTER.as_millis() as u64;
     assert!(judge(&mut book, FixType::Fix3d, 8_000));
-    assert!(!judge(&mut book, FixType::Fix3d, 8_000 + hold), "3D for 5 s clears");
+    assert!(
+        !judge(&mut book, FixType::Fix3d, 8_000 + hold),
+        "3D for 5 s clears"
+    );
 }
 
 #[test]
@@ -151,15 +162,31 @@ fn an_unknown_or_stale_value_neither_raises_nor_clears() {
     let start = Stamp::now();
     let stale = later(start, Duration::from_secs(4));
 
-    book.judge(&fleet([with_battery(vehicle(1, start), 5.0, start)]), &[], stale);
+    book.judge(
+        &fleet([with_battery(vehicle(1, start), 5.0, start)]),
+        &[],
+        stale,
+    );
     assert!(kinds(&book).is_empty(), "a stale 5 % raises nothing");
 
     battery_at(&mut book, 5.0, start);
     assert_eq!(kinds(&book), [AlertKind::LowBattery]);
-    book.judge(&fleet([with_battery(vehicle(1, start), 90.0, start)]), &[], stale);
-    assert_eq!(kinds(&book), [AlertKind::LowBattery], "a stale 90 % clears nothing");
+    book.judge(
+        &fleet([with_battery(vehicle(1, start), 90.0, start)]),
+        &[],
+        stale,
+    );
+    assert_eq!(
+        kinds(&book),
+        [AlertKind::LowBattery],
+        "a stale 90 % clears nothing"
+    );
     book.judge(&fleet([vehicle(1, stale)]), &[], stale);
-    assert_eq!(kinds(&book), [AlertKind::LowBattery], "no reading clears nothing");
+    assert_eq!(
+        kinds(&book),
+        [AlertKind::LowBattery],
+        "no reading clears nothing"
+    );
 }
 
 #[test]
@@ -229,17 +256,31 @@ fn acknowledging_keeps_the_alert_until_its_condition_clears() {
     battery_at(&mut book, 10.0, now);
     let id = book.list()[0].id;
 
-    let acked = book.acknowledge(id, "kim", later(now, Duration::from_secs(1))).unwrap();
+    let acked = book
+        .acknowledge(id, "kim", later(now, Duration::from_secs(1)))
+        .unwrap();
     assert_eq!(acked.acknowledged.as_ref().unwrap().by, "kim");
-    let again = book.acknowledge(id, "lee", later(now, Duration::from_secs(2))).unwrap();
-    assert_eq!(again.acknowledged, acked.acknowledged, "the first one stays");
+    let again = book
+        .acknowledge(id, "lee", later(now, Duration::from_secs(2)))
+        .unwrap();
+    assert_eq!(
+        again.acknowledged, acked.acknowledged,
+        "the first one stays"
+    );
 
     battery_at(&mut book, 10.0, later(now, Duration::from_secs(3)));
-    assert_eq!(book.list().len(), 1, "still standing after the acknowledgement");
+    assert_eq!(
+        book.list().len(),
+        1,
+        "still standing after the acknowledgement"
+    );
     assert_eq!(book.list()[0].acknowledged, acked.acknowledged);
 
     battery_at(&mut book, 80.0, later(now, Duration::from_secs(4)));
-    assert!(book.list().is_empty(), "cleared by the condition, not by the acknowledgement");
+    assert!(
+        book.list().is_empty(),
+        "cleared by the condition, not by the acknowledgement"
+    );
     assert_eq!(
         book.acknowledge(id, "kim", later(now, Duration::from_secs(5))),
         Err(UnknownAlert(id))
@@ -248,7 +289,10 @@ fn acknowledging_keeps_the_alert_until_its_condition_clears() {
     battery_at(&mut book, 10.0, later(now, Duration::from_secs(6)));
     let back = &book.list()[0];
     assert_ne!(back.id, id);
-    assert_eq!(back.acknowledged, None, "a new rise needs a new acknowledgement");
+    assert_eq!(
+        back.acknowledged, None,
+        "a new rise needs a new acknowledgement"
+    );
 }
 
 #[test]

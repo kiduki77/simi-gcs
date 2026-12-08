@@ -22,7 +22,13 @@ from typing import Any
 
 os.environ.setdefault("MAVLINK20", "1")
 
-from common import FIXTURES_DIR, package_versions, source_of, use_old_backend, write_fixture  # noqa: E402
+from common import (
+    FIXTURES_DIR,
+    package_versions,
+    source_of,
+    use_old_backend,
+    write_fixture,
+)
 
 SEED = 1912
 SENSOR_BITS = (1, 2, 4, 8, 32, 65536, 2097152, 268435456)

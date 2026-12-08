@@ -540,7 +540,8 @@ mod tests {
                 &RegisteredVehicles::default(),
                 &AlertList::from([]),
                 &reader,
-            ).len();
+            )
+            .len();
         }
         let per_frame = started.elapsed() / rounds;
         println!("frame of 10 vehicles: {per_frame:?}, {} bytes", bytes / 200);
@@ -571,7 +572,7 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    async fn serve(fleet: Fleet) -> Served {
+    async fn serve(fleet: Arc<Fleet>) -> Served {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("gcs.db")).unwrap();
         store
@@ -600,7 +601,22 @@ mod tests {
         )
         .await
         .unwrap();
-        ops.vehicles = Arc::new(fleet);
+        let vehicles: Arc<dyn VehicleStates> = fleet;
+        ops.alerts = ops_vehicle::Alerts::spawn(
+            vehicles.as_ref(),
+            Vec::new(),
+            Arc::new(ops_api::SystemClock),
+        );
+        ops.readiness = ops_vehicle::ReadinessJudge::spawn(ops_vehicle::readiness::Sources {
+            states: Arc::clone(&vehicles),
+            link: Arc::new(ops.manager.clone()),
+            onboard: ops.onboard.clone(),
+            fences: ops.fences.subscribe(),
+            ports: Vec::new(),
+            clock: Arc::new(ops_api::SystemClock),
+            thresholds: ops_vehicle::Thresholds::default(),
+        });
+        ops.vehicles = vehicles;
         let install_token = dir.path().join("install-token");
         crate::install_token::ensure(&install_token).unwrap();
         let accounts = Accounts::new(
@@ -763,7 +779,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn registry_color_in_snapshot() {
-        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
+        let served = serve(Arc::new(fleet_of([observed_vehicle(3, Stamp::now())]))).await;
         let cookie = login(&served.router).await;
         let mut client = open_stream(&served, &cookie).await;
         registry_of_3_becomes(&mut client, &Value::Null).await;
@@ -800,7 +816,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn stream_closes_4401_on_logout() {
-        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
+        let served = serve(Arc::new(fleet_of([observed_vehicle(3, Stamp::now())]))).await;
         let cookie = login(&served.router).await;
         let mut client = open_stream(&served, &cookie).await;
 
@@ -811,10 +827,9 @@ mod tests {
                 panic!("expected a snapshot frame, got {next:?}");
             };
             let message = parse(&text);
-            if message["type"] == "fence_changed" {
+            if message["type"] != "snapshot" {
                 continue;
             }
-            assert_eq!(message["type"], "snapshot");
             assert_eq!(message["data"]["vehicles"][0]["sysid"], 3);
             snapshots += 1;
         }
@@ -845,10 +860,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn vehicles_are_read_by_sysid_over_http() {
-        let served = serve(fleet_of([
+        let served = serve(Arc::new(fleet_of([
             observed_vehicle(3, Stamp::now()),
             observed_vehicle(1, Stamp::now()),
-        ]))
+        ])))
         .await;
         let cookie = login(&served.router).await;
 
@@ -898,5 +913,164 @@ mod tests {
 
         let (status, _, _) = call(&served.router, "GET", "/api/ops/v1/vehicles", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Polls `path` until `ready` accepts the body, for at most three seconds.
+    async fn until(
+        router: &Router,
+        cookie: &str,
+        path: &str,
+        ready: impl Fn(&Value) -> bool,
+    ) -> Value {
+        for _ in 0..30 {
+            let (status, _, body) = call(router, "GET", path, Some(cookie), None).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            if ready(&body) {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{path} never became ready");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn alerts_and_readiness_over_http_and_the_stream() {
+        let mut low = observed_vehicle(3, Stamp::now());
+        low.battery = Fresh::observed(
+            Battery {
+                voltage_v: Some(14.0),
+                remaining_pct: Some(10.0),
+                current_a: None,
+            },
+            Stamp::now(),
+        );
+        let fleet = Arc::new(fleet_of([low.clone()]));
+        let served = serve(Arc::clone(&fleet)).await;
+        let cookie = login(&served.router).await;
+
+        let listed = until(&served.router, &cookie, "/api/ops/v1/alerts", |body| {
+            body["alerts"].as_array().is_some_and(|a| !a.is_empty())
+        })
+        .await;
+        let alert = &listed["alerts"][0];
+        assert_eq!(alert["kind"], "low_battery");
+        assert_eq!(alert["severity"], "critical");
+        assert_eq!(alert["sysid"], 3);
+        assert_eq!(alert["params"]["remaining_pct"], 10.0);
+        assert_eq!(alert["acknowledged"], Value::Null);
+
+        let id = alert["id"].as_u64().unwrap();
+        let (status, _, acked) = call(
+            &served.router,
+            "POST",
+            &format!("/api/ops/v1/alerts/{id}/ack"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{acked}");
+        assert_eq!(acked["acknowledged"]["by"], "admin");
+        let (_, _, again) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/alerts",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(
+            again["alerts"][0]["id"], id,
+            "an acknowledged alert stays listed"
+        );
+        assert_eq!(again["alerts"][0]["acknowledged"]["by"], "admin");
+        let (status, _, missing) = call(
+            &served.router,
+            "POST",
+            "/api/ops/v1/alerts/999999/ack",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, missing["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("unknown_alert"))
+        );
+
+        let (status, _, readiness) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/vehicles/3/readiness",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{readiness}");
+        let readiness = &readiness["readiness"];
+        assert_eq!(readiness["status"], "not_ready");
+        let battery = &readiness["checks"][0];
+        assert_eq!(
+            (&battery["id"], &battery["outcome"], &battery["reason_code"]),
+            (
+                &Value::from("battery"),
+                &Value::from("fail"),
+                &Value::from("battery_low")
+            )
+        );
+        let (status, _, error) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/vehicles/9/readiness",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("unknown_vehicle"))
+        );
+
+        let mut client = open_stream(&served, &cookie).await;
+        low.link = LinkState::Lost {
+            since: Stamp::now(),
+            last_route: RouteSummary {
+                link: LinkId::new(1),
+                autopilot_component: 1,
+                priority: Priority(0),
+                signed: false,
+            },
+        };
+        fleet
+            .0
+            .send_replace(Arc::new(BTreeMap::from([(low.sysid, Arc::new(low))])));
+        let (mut alerted, mut unknown) = (false, false);
+        let waited = tokio::time::timeout(Duration::from_secs(5), async {
+            while !(alerted && unknown) {
+                let Some(Ok(Frame::Text(text))) = client.next().await else {
+                    panic!("the stream ended");
+                };
+                let message = parse(&text);
+                match message["type"].as_str() {
+                    Some("snapshot") => {
+                        alerted |= message["data"]["alerts"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|a| a["kind"] == "link_loss" && a["sysid"] == 3);
+                    }
+                    Some("readiness_changed") => {
+                        let vehicle = &message["data"]["vehicles"][0];
+                        unknown |= vehicle["sysid"] == 3
+                            && vehicle["status"] == "unknown"
+                            && vehicle["checks"][0]["cause"] == "unreachable";
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(
+            waited.is_ok(),
+            "link_loss alerted: {alerted}, readiness unknown: {unknown}"
+        );
     }
 }

@@ -8,9 +8,9 @@ use std::time::{Instant, SystemTime};
 use ops_api::{
     Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, Breach, ClearReason,
     FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
-    IdentityState, LinkState, MavlinkFrame, Position, PositionBasis, SensorHealth, Source, SourceSwitch, Stamp,
-    SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin, VehicleSnapshot,
-    VehicleStatus, Velocity,
+    IdentityState, LinkState, MavlinkFrame, Position, PositionBasis, SensorHealth, Source,
+    SourceSwitch, Stamp, SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin,
+    VehicleSnapshot, VehicleStatus, Velocity,
 };
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -91,9 +91,9 @@ pub(crate) enum Input {
 /// the companion while it is heard. The rest always come from MAVLink.
 fn companion_reports(telemetry: &DecodedTelemetry) -> bool {
     match telemetry {
-        DecodedTelemetry::Profile(_)
-        | DecodedTelemetry::Home(_)
-        | DecodedTelemetry::Sensors(_) => false,
+        DecodedTelemetry::Profile(_) | DecodedTelemetry::Home(_) | DecodedTelemetry::Sensors(_) => {
+            false
+        }
         DecodedTelemetry::Armed(_)
         | DecodedTelemetry::Mode(_)
         | DecodedTelemetry::CompanionMode(_)

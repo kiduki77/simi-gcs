@@ -17,7 +17,9 @@ use ops_vehicle::readiness::failsafe::{self, FailsafeReading, rules};
 use ops_vehicle::{AlertKind, DecodedTelemetry, Outcome, decode};
 use serde::Deserialize;
 use simi_mavlink::mavlink::MavHeader;
-use simi_mavlink::mavlink::dialects::ardupilotmega::{MavMessage, MavSysStatusSensor, SYS_STATUS_DATA};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{
+    MavMessage, MavSysStatusSensor, SYS_STATUS_DATA,
+};
 use simi_mavlink::{Firmware, VehicleClass};
 
 const FIXTURE: &str = include_str!("../../../parity/fixtures/telemetry/readiness.json");
@@ -238,7 +240,8 @@ fn readiness_matches_python() {
                     set[slot] = *value;
                     let outcome = failsafe_outcome(firmware, set);
                     let off = OFF.contains(&answer.as_str());
-                    let failed = matches!(outcome, Outcome::Fail { reason } if reason == ours.reason);
+                    let failed =
+                        matches!(outcome, Outcome::Fail { reason } if reason == ours.reason);
                     if off != failed || (!off && outcome != Outcome::Pass) {
                         failures.push(format!("{param}={value} ({answer}): {outcome:?}"));
                     }
@@ -246,6 +249,14 @@ fn readiness_matches_python() {
             }
         }
     }
-    assert!(counts.iter().all(|&n| n >= 4), "fixture lost cases: {counts:?}");
-    assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        counts.iter().all(|&n| n >= 4),
+        "fixture lost cases: {counts:?}"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

@@ -107,13 +107,10 @@ impl Reader {
                 })
                 .collect(),
             raised: self.moment(alert.raised),
-            acknowledged: alert
-                .acknowledged
-                .as_ref()
-                .map(|ack| AcknowledgementView {
-                    by: ack.by.clone(),
-                    at: self.moment(ack.at),
-                }),
+            acknowledged: alert.acknowledged.as_ref().map(|ack| AcknowledgementView {
+                by: ack.by.clone(),
+                at: self.moment(ack.at),
+            }),
         }
     }
 

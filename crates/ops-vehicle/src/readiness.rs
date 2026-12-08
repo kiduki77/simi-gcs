@@ -223,9 +223,13 @@ fn battery(facts: &Facts<'_>) -> Check {
                 reason: "battery_remaining_unreported",
             },
         ),
-        Some(pct) if pct < facts.thresholds.min_battery_pct => {
-            Check::new(ID, Outcome::Fail { reason: "battery_low" }).hint("charge_battery")
-        }
+        Some(pct) if pct < facts.thresholds.min_battery_pct => Check::new(
+            ID,
+            Outcome::Fail {
+                reason: "battery_low",
+            },
+        )
+        .hint("charge_battery"),
         Some(_) => Check::new(ID, Outcome::Pass),
     }
 }
@@ -242,7 +246,10 @@ fn gps(facts: &Facts<'_>) -> Check {
     let thresholds = facts.thresholds;
     let fail = if !has_3d {
         Some("gps_no_3d_fix")
-    } else if gps.satellites.is_some_and(|n| n < thresholds.min_satellites) {
+    } else if gps
+        .satellites
+        .is_some_and(|n| n < thresholds.min_satellites)
+    {
         Some("gps_few_satellites")
     } else if gps.hdop.is_some_and(|hdop| hdop > thresholds.max_hdop) {
         Some("gps_hdop_high")
@@ -332,9 +339,7 @@ fn onboard_fence(standing: FenceStanding) -> Check {
         FenceStanding::NoneApply => {
             Check::new(ID, not_configured("no_fence_for_vehicle")).hint("register_fence")
         }
-        FenceStanding::Unsupported => {
-            Check::new(ID, not_configured("onboard_fence_unsupported"))
-        }
+        FenceStanding::Unsupported => Check::new(ID, not_configured("onboard_fence_unsupported")),
         FenceStanding::RegistryUnread => Check::new(ID, unreadable("geofence_unknown")),
         FenceStanding::StorageUnavailable => Check::new(ID, unreadable("storage_unavailable")),
     }

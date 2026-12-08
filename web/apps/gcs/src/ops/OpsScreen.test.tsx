@@ -17,7 +17,7 @@ function lost(vehicle: Vehicle, sinceMs: number): Vehicle {
 }
 
 function sendFrame(serverMs: number, vehicles: Vehicle[]) {
-  act(() => useStreamStore.setState({ frame: { server_time: moment(serverMs), vehicles }, heardAt: serverMs }))
+  act(() => useStreamStore.setState({ frame: { server_time: moment(serverMs), vehicles, alerts: [] }, heardAt: serverMs }))
 }
 
 function open(path = '/ops') {

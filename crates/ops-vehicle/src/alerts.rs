@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ops_api::{
-    Clock, FleetSnapshot, FixType, IdentityState, LinkState, Source, Stamp, SwitchReason, Sysid,
+    Clock, FixType, FleetSnapshot, IdentityState, LinkState, Source, Stamp, SwitchReason, Sysid,
     VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::watch;

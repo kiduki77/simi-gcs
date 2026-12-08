@@ -732,6 +732,13 @@ pub enum GcsStreamMessage {
 - **만든다.** `ops-vehicle/src/alerts.rs`(`Alert { sysid, kind, severity, detail_code, params, raised_at, raised_mono }`. 서버가 `link_loss`, `identity_conflict`, 원천 전환을 올린다. 저전압과 GPS는 히스테리시스), `src/readiness.rs`(`Readiness { status, checks: Vec<Check { id, outcome: Pass | Fail | Unknown, reason_code, hint_code }> }`. 배터리, GPS, EKF, 온보드 펜스 확인, 페일세이프 파라미터. 읽지 못하면 `Unknown { unreachable | unreadable | not_configured }`. 다른 영역 검사는 `ReadinessCheckPort`로 조립 코드가 더한다). `GET /api/ops/v1/vehicles/{sysid}/readiness`, `POST /api/ops/v1/alerts/{id}/ack`.
 - **검증.** `low_battery_hysteresis`, `readiness_unknown_not_pass`, `readiness_matches_python`(fixture).
 - **끝.** 링크를 끊으면 경보가 뜨고 준비 상태가 `Unknown`으로 바뀐다.
+- **결정.**
+  - 저전압은 20% 미만에 서고 25% 이상에서 풀린다. GPS 상실은 3D 미만에 서고 3D가 5 s 이어지면 풀린다. 모르거나 낡은 값은 경보를 세우지도 풀지도 않는다. 확인은 경보를 지우지 않는다. 조건이 풀려야 사라진다.
+  - 준비 상태 기준(배터리 90%, 위성 12개, HDOP 1.2)은 옛 비행 전 점검표 값을 상수로 둔다. 사이트 프로필에 기준 칸이 생기면 옮긴다.
+  - 판정은 1 s마다 한 번 계산해 REST와 앱 스트림(`readiness_changed`)이 같은 결과를 읽는다. 페일세이프 파라미터는 닿는 기체에서 60 s마다 읽어 두고 판정은 읽어 둔 값만 쓴다.
+  - 닿지 않는 기체는 다른 검사가 실패여도 `Unknown`이다. 기체에서 읽는 검사는 모두 `unknown`/`unreachable`이 된다.
+  - 온보드 펜스 `pass`는 마지막 검증의 폴리곤 항목 해시, FENCE_ACTION, FENCE_ENABLE이 지금 등록부와 맞는다는 뜻만이다. FENCE_TYPE의 고도·원형 비트, FENCE_MARGIN, PX4 GF_MAX_*는 보지 않는다.
+  - 신원 응답 인증(G5-05)의 경보와 준비 검사는 `AlertPort`, `ReadinessCheckPort` 자리만 있다. 조립에 더한 포트는 아직 없다.
 
 #### G2-20 로그인 화면, `@simi/auth`, 오류 표시, 앱 셸
 - **기능.** PLT-40
