@@ -153,12 +153,17 @@ async fn beacon_run(beacons: &mpsc::Sender<Beacon>, vehicle: u8, host: [u8; 4]) 
     }
 }
 
-fn discovered(manager: &LinkManager) -> usize {
+fn discovered_ids(manager: &LinkManager) -> Vec<ops_api::LinkId> {
     manager
         .link_statuses()
         .iter()
         .filter(|status| status.origin == ops_api::LinkOrigin::Discovered)
-        .count()
+        .map(|status| status.id)
+        .collect()
+}
+
+fn discovered(manager: &LinkManager) -> usize {
+    discovered_ids(manager).len()
 }
 
 /// Lets the store task finish what the managers asked of it. The paused clock does not move
@@ -384,6 +389,27 @@ async fn a_param_value_from_another_link_answers_nothing() {
     fakes[0].deliver(param_value(11, "RTL_ALT", 1500.0, 7, 900));
     settle_all().await;
     assert!(write.await.unwrap().is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fetch_takes_values_only_from_its_own_link() {
+    let (_net, manager, fakes) = links(&[LinkRole::Primary, LinkRole::Secondary]).await;
+    fakes[0].deliver(autopilot_heartbeat(11));
+    settle_all().await;
+    let fetch = {
+        let m = manager.clone();
+        tokio::spawn(async move { m.fetch_params(sysid(11)).await })
+    };
+    settle_all().await;
+    fakes[1].deliver(param_value(11, "RTL_ALT", 1500.0, 0, 1));
+    settle_all().await;
+    assert!(
+        !fetch.is_finished(),
+        "a foreign link's values are not the fetch's"
+    );
+    fakes[0].deliver(param_value(11, "RTL_ALT", 1500.0, 0, 1));
+    settle_all().await;
+    assert!(fetch.await.unwrap().is_ok());
 }
 
 // D2: identity conflict.
@@ -657,6 +683,20 @@ async fn a_configured_link_takes_a_discovered_vehicle_for_good() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_discovered_link_is_never_signed() {
+    let net = FakeNet::default();
+    let (manager, beacons) = with_discovery(&net);
+    beacon_run(&beacons, 12, [10, 0, 0, 66]).await;
+    let found = discovered_ids(&manager);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        manager.set_link_signing(found[0], Some(keys(false))).await,
+        Err(LinkAdminError::DiscoveredLink(found[0]))
+    );
+    assert_eq!(manager.set_link_signing(found[0], None).await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn beacons_from_unusable_addresses_open_nothing() {
     let net = FakeNet::default();
     let (manager, beacons) = with_discovery(&net);
@@ -758,7 +798,8 @@ async fn a_discovered_link_stays_while_any_of_its_sysids_beacons() {
         settle_all().await;
         run_until(now() + Duration::from_secs(1)).await;
     }
-    assert_eq!(discovered(&manager), 1);
+    let opened = discovered_ids(&manager);
+    assert_eq!(opened.len(), 1);
     let start = now();
     let mut second = 0;
     while second <= DISCOVERED_EXPIRY.as_secs() + 10 {
@@ -766,12 +807,12 @@ async fn a_discovered_link_stays_while_any_of_its_sysids_beacons() {
         run_until(start + Duration::from_secs(second)).await;
         beacons.send(beacon(13, [10, 0, 0, 66])).await.unwrap();
         settle_all().await;
+        assert_eq!(
+            discovered_ids(&manager),
+            opened,
+            "13 still beacons for the link 12 stopped beaconing for"
+        );
     }
-    assert_eq!(
-        discovered(&manager),
-        1,
-        "13 still beacons for the link 12 stopped beaconing for"
-    );
 }
 
 // M2, M3: key rollout.
@@ -919,6 +960,55 @@ async fn the_broadcast_heartbeat_goes_out_once_per_key_in_use() {
         }
     }
     assert!(old >= 2 && old == new, "old {old}, new {new}");
+
+    for s in 4..=8u64 {
+        run_until(start + Duration::from_secs(s)).await;
+        link.deliver(signed(11, 1, &hb(), NEW, 1_000 + s * U));
+        settle_all().await;
+    }
+    let mark = sent_frames(&link);
+    run_until(start + Duration::from_secs(11)).await;
+    let (mut old, mut new) = (0, 0);
+    for (_, io) in link.io_log().into_iter().skip(mark) {
+        if let Io::Sent(bytes) = io
+            && decode(&bytes)
+                .iter()
+                .any(|(_, m)| matches!(m, MavMessage::HEARTBEAT(_)))
+        {
+            old += usize::from(signed_with(&bytes, OLD));
+            new += usize::from(signed_with(&bytes, NEW));
+        }
+    }
+    assert_eq!(old, 0, "12 has been silent for more than 5 s");
+    assert!(new >= 2, "new {new}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_heartbeat_falls_back_to_the_current_key_when_every_vehicle_is_silent() {
+    let (_net, _manager, _at, link) = signed_link(keys(true)).await;
+    let start = now();
+    link.deliver(signed(12, 1, &hb(), OLD, 1_000));
+    link.deliver(signed(11, 1, &hb(), NEW, 1_000));
+    settle_all().await;
+    run_until(start + Duration::from_secs(6)).await;
+    let mark = sent_frames(&link);
+    run_until(start + Duration::from_secs(9)).await;
+    let (mut old, mut new) = (0, 0);
+    for (_, io) in link.io_log().into_iter().skip(mark) {
+        if let Io::Sent(bytes) = io
+            && decode(&bytes)
+                .iter()
+                .any(|(_, m)| matches!(m, MavMessage::HEARTBEAT(_)))
+        {
+            old += usize::from(signed_with(&bytes, OLD));
+            new += usize::from(signed_with(&bytes, NEW));
+        }
+    }
+    assert!(old >= 2, "old {old}");
+    assert_eq!(
+        new, 0,
+        "nobody heard in the last 5 s signs with the pending key"
+    );
 }
 
 // M4, M6: the replay floor.
@@ -941,7 +1031,8 @@ async fn a_frame_accepted_a_second_before_a_crash_stays_a_replay() {
         settle_all().await;
         link.deliver(signed(11, 1, &hb(), OLD, b));
         settle_all().await;
-        run_until(now() + SIGNING_SAVE_EVERY).await;
+        assert_eq!(SIGNING_SAVE_EVERY, Duration::from_secs(1));
+        run_until(now() + Duration::from_secs(1)).await;
         store_settled().await;
         std::mem::forget(manager);
     }
@@ -1052,7 +1143,7 @@ async fn a_stuck_store_never_stops_the_manager() {
     let (open, gate) = std::sync::mpsc::channel::<()>();
     *store.gate.lock().unwrap() = Some(gate);
     link.deliver(signed(11, 1, &hb(), OLD, ts));
-    tokio::time::sleep(SIGNING_SAVE_EVERY + Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let other = manager.clone();
     let adding = tokio::spawn(async move {
         other
@@ -1083,6 +1174,6 @@ async fn a_stuck_store_never_stops_the_manager() {
     );
     drop(open);
     assert!(adding.await.unwrap().is_ok());
-    tokio::time::sleep(SIGNING_SAVE_EVERY * 2).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(store.saved.lock().unwrap().values().max(), Some(&ts));
 }

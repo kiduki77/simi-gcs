@@ -829,6 +829,9 @@ where
             .links
             .get_mut(&link)
             .ok_or(LinkAdminError::UnknownLink(link))?;
+        if signing.is_some() && entry.spec.origin == LinkOrigin::Discovered {
+            return Err(LinkAdminError::DiscoveredLink(link));
+        }
         entry.handle.set_signing(signing.clone());
         entry.signing = match (&signing, entry.signing) {
             (None, _) => None,

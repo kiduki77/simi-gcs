@@ -561,12 +561,13 @@ mod tests {
 
         let mut signing = fresh(keys(1, Some(2)));
         signing.check(&frame_from(1, 2, 100, 1), stamp(now));
-        let almost = now + RETIRED_KEY_TTL - Duration::from_secs(1);
+        let day = Duration::from_secs(24 * 60 * 60);
+        let almost = now + day - Duration::from_secs(1);
         assert_eq!(
             signing.check(&frame_from(2, 1, 101, 1), stamp(almost)),
             Verdict::Accepted
         );
-        let expired = now + RETIRED_KEY_TTL;
+        let expired = now + day;
         assert_eq!(
             signing.check(&frame_from(2, 1, 102, 1), stamp(expired)),
             Verdict::BadSignature

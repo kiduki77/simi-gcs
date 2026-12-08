@@ -302,6 +302,8 @@ pub enum LinkAdminError {
     ManagerStopped,
     /// The board was not heard as this sysid.
     UnknownBoard,
+    /// A discovered link is never signed. A signed vehicle gets a configured link.
+    DiscoveredLink(LinkId),
 }
 
 /// A flight controller's hardware id from AUTOPILOT_VERSION. ArduPilot often leaves `uid` zero

@@ -124,18 +124,13 @@ impl RouteTable {
         })
     }
 
-    /// True when a configured link has ever heard the vehicle, or its route, live or last, was
-    /// signed. Discovery never serves such a vehicle.
+    /// True when a configured link has ever heard the vehicle. Discovery never serves such a
+    /// vehicle. Discovered links are never signed, so this covers a vehicle whose route, live or
+    /// last, was signed.
     pub fn known_elsewhere(&self, sysid: Sysid) -> bool {
-        let Some(vehicle) = self.vehicles.get(&sysid) else {
-            return false;
-        };
-        let signed = match self.state(sysid) {
-            LinkState::Alive { route, .. } => route.signed,
-            LinkState::Lost { last_route, .. } => last_route.signed,
-            LinkState::NeverSeen => false,
-        };
-        vehicle.configured || signed
+        self.vehicles
+            .get(&sysid)
+            .is_some_and(|vehicle| vehicle.configured)
     }
 
     /// The vehicle as `link` hears it, if it does.
