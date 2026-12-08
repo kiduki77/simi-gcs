@@ -6,6 +6,7 @@ pub mod command;
 pub mod fence;
 pub mod guard;
 pub mod link;
+pub mod mission;
 pub mod pending;
 pub mod time;
 pub mod vehicle;
@@ -25,6 +26,7 @@ pub use link::{
     SendError, SerialDevice, SigningKey, SigningKeys, SigningStream, SigningTimestampStore,
     SigningTimestamps, TargetComponent, VehicleResult, VersionedKey,
 };
+pub use mission::{Downloaded, MissionError, MissionTransfer, Onboard};
 pub use pending::{
     LandHereWait, PadBlocker, PadHold, PadOrderId, PadOrderWait, PadPhase, Pending, WaitReason,
 };
