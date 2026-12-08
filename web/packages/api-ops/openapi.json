@@ -1,0 +1,1063 @@
+{
+  "components": {
+    "schemas": {
+      "ErrorEnvelope": {
+        "description": "The body of every error response.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "status": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "status",
+          "params"
+        ],
+        "type": "object"
+      },
+      "LinkEndpointBody": {
+        "description": "Where a link connects. A serial port is a telemetry radio; the others are IP links.",
+        "oneOf": [
+          {
+            "properties": {
+              "baud": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "device": {
+                "type": "string"
+              },
+              "transport": {
+                "enum": [
+                  "serial"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "device",
+              "baud",
+              "transport"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Listens on `address:port`. `port` must be one of the GCS MAVLink ports.",
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "port": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "transport": {
+                "enum": [
+                  "udp_listen"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "address",
+              "port",
+              "transport"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "transport": {
+                "enum": [
+                  "udp_client"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "host",
+              "port",
+              "transport"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "transport": {
+                "enum": [
+                  "tcp_client"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "host",
+              "port",
+              "transport"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LinkOriginName": {
+        "enum": [
+          "fixed",
+          "manual",
+          "discovered",
+          "registry",
+          "sim"
+        ],
+        "type": "string"
+      },
+      "LinkPhaseView": {
+        "description": "`age_ms` counts from when the phase began (opening, dead) or from the last HEARTBEAT (alive).",
+        "oneOf": [
+          {
+            "properties": {
+              "age_ms": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "opening"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "age_ms",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "age_ms": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "alive"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "age_ms",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "age_ms": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "dead"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "age_ms",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LinkRadioView": {
+        "description": "The last RADIO_STATUS of a telemetry radio on the link, in the radio's units. `null` where\nthe radio said unknown.",
+        "properties": {
+          "age_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noise": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remote_noise": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remote_rssi": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rssi": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "age_ms"
+        ],
+        "type": "object"
+      },
+      "LinkRoleName": {
+        "enum": [
+          "primary",
+          "secondary",
+          "recovery"
+        ],
+        "type": "string"
+      },
+      "LinkSigningView": {
+        "description": "The signing keys a signed link uses, by version.",
+        "properties": {
+          "behind": {
+            "description": "Vehicles heard lately that still sign with an older key than the newest. A key change\nwaits for them.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "current": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "retired": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "current",
+          "behind"
+        ],
+        "type": "object"
+      },
+      "LinkView": {
+        "properties": {
+          "endpoint": {
+            "$ref": "#/components/schemas/LinkEndpointBody"
+          },
+          "id": {
+            "description": "Valid until the GCS restarts; a saved link comes back with a new id.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/LinkOriginName"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/LinkPhaseView"
+          },
+          "radio": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkRadioView",
+                "description": "`null` until a radio on the link reports."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restricted": {
+            "description": "Vehicles in `vehicles` that get only emergency commands (RTL, LAND, mode and speed\nchanges) on this link, because of their identity state (spec A-15).",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "role": {
+            "$ref": "#/components/schemas/LinkRoleName"
+          },
+          "signing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkSigningView",
+                "description": "`null` on an unsigned link."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vehicles": {
+            "description": "Vehicles whose autopilot this link hears.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "endpoint",
+          "role",
+          "origin",
+          "phase",
+          "vehicles",
+          "restricted"
+        ],
+        "type": "object"
+      },
+      "LinkedVehicleView": {
+        "properties": {
+          "boards": {
+            "description": "The flight controller boards heard as this sysid. An admin trusts one of these.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/VehicleIdentityView"
+          },
+          "route": {
+            "$ref": "#/components/schemas/VehicleRouteView"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "route",
+          "identity",
+          "boards"
+        ],
+        "type": "object"
+      },
+      "LinksView": {
+        "properties": {
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/LinkView"
+            },
+            "type": "array"
+          },
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedVehicleView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "links",
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "NewLink": {
+        "additionalProperties": false,
+        "properties": {
+          "endpoint": {
+            "$ref": "#/components/schemas/LinkEndpointBody"
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkRoleName",
+                "description": "Primary when left out."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "endpoint"
+        ],
+        "type": "object"
+      },
+      "SerialPortView": {
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "type": "string"
+          },
+          "manufacturer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "vid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "StreamRatesBody": {
+        "additionalProperties": false,
+        "description": "Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates.",
+        "properties": {
+          "ip_hz": {
+            "description": "UDP and TCP links. 10 Hz unless set.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "radio_hz": {
+            "description": "Serial links. 4 Hz unless set.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "radio_hz",
+          "ip_hz"
+        ],
+        "type": "object"
+      },
+      "VehicleIdentityView": {
+        "description": "Spec A-15. A board is `uid:<16 hex>` or `uid2:<36 hex>`.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Two boards answer as this sysid. Only emergency commands go out.",
+            "properties": {
+              "links": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "conflict"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "links",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`kept` is trusted. Normal commands go only on `routable`; when it is empty they are\nrefused and only emergency commands go out.",
+            "properties": {
+              "kept": {
+                "type": "string"
+              },
+              "routable": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "restricted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kept",
+              "routable",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "VehicleRouteView": {
+        "description": "How a vehicle is reached. `link` is the route its commands take.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "never_seen"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "link": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "priority": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "signed": {
+                "type": "boolean"
+              },
+              "state": {
+                "enum": [
+                  "alive"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "link",
+              "priority",
+              "signed",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "age_ms": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last_link": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "lost"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "last_link",
+              "age_ms",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "securitySchemes": {
+      "service_token": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "session": {
+        "in": "cookie",
+        "name": "simi_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Simi GCS",
+    "version": "0.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/ops/v1/links": {
+      "get": {
+        "operationId": "list_links",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinksView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every link and every vehicle a link hears, with why a vehicle may refuse normal commands."
+      },
+      "post": {
+        "operationId": "add_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Adds a link and saves it, so it comes back after a restart."
+      }
+    },
+    "/api/ops/v1/links/serial-ports": {
+      "get": {
+        "operationId": "serial_ports",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SerialPortView"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The serial ports this PC has, for a radio link."
+      }
+    },
+    "/api/ops/v1/links/{id}": {
+      "delete": {
+        "operationId": "remove_link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `vehicle_name` a `confirm_required` answer named, to remove the only route of a\nvehicle that is armed or whose armed state is unknown.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Removes an operator's link. When that leaves a vehicle that may be armed with no route, the\nfirst call answers 409 `confirm_required` with `vehicle_name`, and a second call with\n`?confirm=<vehicle_name>` removes it."
+      }
+    },
+    "/api/ops/v1/links/{id}/signing/retire/{version}": {
+      "post": {
+        "operationId": "retire_signing_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Stops accepting and using the link's retired signing key if its version is `version` or\nolder. Retire it once `signing.behind` is empty."
+      }
+    },
+    "/api/ops/v1/stream-rates": {
+      "get": {
+        "operationId": "get_stream_rates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamRatesBody"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_stream_rates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamRatesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamRatesBody"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves the rates and asks every vehicle again at once."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
+      "post": {
+        "operationId": "trust_board",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "board",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ends an identity conflict (spec A-15) by trusting `board` as `sysid`. The board must be one a\nlink hearing the sysid reported, as `boards` lists it."
+      }
+    }
+  }
+}

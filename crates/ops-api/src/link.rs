@@ -185,6 +185,17 @@ pub struct SigningKeys {
     pub behind: Vec<Sysid>,
 }
 
+/// The last RADIO_STATUS a telemetry radio on the link reported. Each value is in the radio's own
+/// units; `None` where the radio said unknown (255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RadioStatus {
+    pub rssi: Option<u8>,
+    pub remote_rssi: Option<u8>,
+    pub noise: Option<u8>,
+    pub remote_noise: Option<u8>,
+    pub at: Stamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkStatus {
     pub id: LinkId,
@@ -199,6 +210,8 @@ pub struct LinkStatus {
     pub restricted: Vec<Sysid>,
     /// `None` on an unsigned link.
     pub signing: Option<SigningKeys>,
+    /// `None` until a radio on the link sends RADIO_STATUS.
+    pub radio: Option<RadioStatus>,
 }
 
 /// One frame as a link task received it, for code that needs raw messages (setup wizard,

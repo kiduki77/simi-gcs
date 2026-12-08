@@ -23,10 +23,12 @@ use ops_api::link::BoxFuture;
 use ops_api::{
     BoardId, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId,
     LinkOrigin, LinkPhase, LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable,
-    MavlinkFrame, ParamError, ParamName, ParamReading, SendError, SigningKeys,
+    MavlinkFrame, ParamError, ParamName, ParamReading, RadioStatus, SendError, SigningKeys,
     SigningTimestampStore, SigningTimestamps, Stamp, Sysid, TargetComponent,
 };
-use simi_mavlink::mavlink::dialects::ardupilotmega::{MavMessage, PARAM_SET_DATA};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{
+    MavMessage, PARAM_SET_DATA, RADIO_STATUS_DATA,
+};
 use simi_mavlink::{CommandLong, ParamConvention, ParamType, Profile, Target};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::sleep_until;
@@ -39,11 +41,12 @@ use crate::codec::autopilot_heartbeat;
 use crate::identity::{Evidence, Gate, Identities, board_of};
 use crate::link_task::{
     AUTOPILOT_COMPONENT, HEARTBEAT_TIMEOUT, LINK_TASK_COMPONENT_ID, LinkConfig, LinkEvent,
-    LinkHandle, QueueError, StreamRate, autopilot_version_request, clock, now, spawn_link,
+    LinkHandle, QueueError, autopilot_version_request, clock, now, spawn_link,
 };
 use crate::params::{PARAM_TIMEOUT, ParamOp, ParamWaits, request_list, request_read};
 use crate::routes::{Rank, Route, RouteTable};
 use crate::signing::SigningPhase;
+use crate::stream::StreamRates;
 use crate::transport::{Connect, EndpointConnector};
 
 const EVENT_QUEUE: usize = 4_096;
@@ -58,7 +61,7 @@ const CONFLICT: LinkUnavailable = LinkUnavailable::IdentityConflict;
 
 /// How the manager starts.
 pub struct ManagerConfig {
-    pub stream_rate: StreamRate,
+    pub stream_rates: StreamRates,
     /// Beacons from [`crate::listen_beacons`], when discovery runs.
     pub discovery: Option<DiscoveryInput>,
     /// Where signed links keep their replay floor across restarts.
@@ -180,6 +183,10 @@ enum Request {
         link: LinkId,
         reply: Reply<Result<(), LinkAdminError>>,
     },
+    SetStreamRates {
+        rates: StreamRates,
+        reply: Reply<()>,
+    },
     SetSigning {
         link: LinkId,
         signing: Option<LinkSigning>,
@@ -239,7 +246,7 @@ impl LinkManager {
         };
         let actor = Actor {
             connect,
-            stream_rate: config.stream_rate,
+            stream_rates: config.stream_rates,
             store: store.clone(),
             save_due: clock() + SIGNING_SAVE_EVERY,
             events_tx,
@@ -277,6 +284,14 @@ impl LinkManager {
 
     pub fn vehicle_links(&self) -> watch::Receiver<VehicleLinks> {
         self.vehicles.clone()
+    }
+
+    /// Every link asks its vehicles again at once, at its group's new rate. Links added later
+    /// start at these rates.
+    pub async fn set_stream_rates(&self, rates: StreamRates) -> Result<(), LinkAdminError> {
+        self.ask(|reply| Request::SetStreamRates { rates, reply })
+            .await
+            .ok_or(LinkAdminError::ManagerStopped)
     }
 
     /// Claims the vehicle's mission slot (spec A-17) on its current route.
@@ -450,6 +465,7 @@ struct LinkEntry {
     keys: Option<SigningKeys>,
     /// When each vehicle's autopilot HEARTBEAT was last heard on this link.
     last_heard: BTreeMap<Sysid, Instant>,
+    radio: Option<RadioStatus>,
 }
 
 impl LinkEntry {
@@ -493,7 +509,7 @@ impl LinkEntry {
 
 struct Actor<F> {
     connect: F,
-    stream_rate: StreamRate,
+    stream_rates: StreamRates,
     store: mpsc::Sender<StoreOp>,
     save_due: Instant,
     events_tx: mpsc::Sender<LinkEvent>,
@@ -686,6 +702,15 @@ where
                     let _ = reply.send(Err(LinkAdminError::UnknownLink(link)));
                 }
             },
+            Request::SetStreamRates { rates, reply } => {
+                self.stream_rates = rates;
+                for entry in self.links.values() {
+                    entry
+                        .handle
+                        .set_stream_rate(rates.for_endpoint(&entry.spec.endpoint));
+                }
+                let _ = reply.send(());
+            }
             Request::SetSigning {
                 link,
                 signing,
@@ -792,7 +817,7 @@ where
         let id = LinkId::new(self.next_link);
         self.next_link += 1;
         let config = LinkConfig {
-            stream_rate: self.stream_rate,
+            stream_rate: self.stream_rates.for_endpoint(&spec.endpoint),
             signing: spec.signing.clone(),
             timestamps,
         };
@@ -817,6 +842,7 @@ where
                 signing,
                 keys: None,
                 last_heard: BTreeMap::new(),
+                radio: None,
             },
         );
         self.publish();
@@ -1139,6 +1165,9 @@ where
     /// Acts on a frame. False when the frame must not reach anyone: a discovered link sent it
     /// for a sysid that did not beacon for it.
     fn on_frame(&mut self, frame: &MavlinkFrame) -> bool {
+        if let MavMessage::RADIO_STATUS(radio) = &frame.message {
+            self.on_radio_status(frame.link, radio, frame.received);
+        }
         let Some(sysid) = u8::try_from(frame.header.system_id)
             .ok()
             .and_then(Sysid::new)
@@ -1345,6 +1374,27 @@ where
         });
     }
 
+    /// A telemetry radio reports with its own system id, so the status belongs to the link. A
+    /// discovered link speaks only for the vehicles that beaconed for it, not for a radio.
+    fn on_radio_status(&mut self, link: LinkId, radio: &RADIO_STATUS_DATA, at: Stamp) {
+        let Some(entry) = self
+            .links
+            .get_mut(&link)
+            .filter(|entry| entry.spec.origin != LinkOrigin::Discovered)
+        else {
+            return;
+        };
+        let known = |value: u8| (value != u8::MAX).then_some(value);
+        entry.radio = Some(RadioStatus {
+            rssi: known(radio.rssi),
+            remote_rssi: known(radio.remrssi),
+            noise: known(radio.noise),
+            remote_noise: known(radio.remnoise),
+            at,
+        });
+        self.publish();
+    }
+
     /// Applies the identity gates to open exchanges, then publishes the mute list, link statuses
     /// and vehicle links when they changed.
     fn publish(&mut self) {
@@ -1380,6 +1430,7 @@ where
                     vehicles,
                     restricted,
                     signing: entry.spec.signing.as_ref().and(entry.keys.clone()),
+                    radio: entry.radio,
                 }
             })
             .collect();

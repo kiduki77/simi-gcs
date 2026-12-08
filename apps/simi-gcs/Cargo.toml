@@ -12,6 +12,8 @@ catalog = { path = "../../crates/catalog" }
 fleet-models = { path = "../../crates/fleet-models" }
 getrandom = "0.4.4"
 hex = "0.4.3"
+ops-api = { path = "../../crates/ops-api" }
+ops-link = { path = "../../crates/ops-link" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 simi-http = { path = "../../crates/simi-http" }
@@ -24,6 +26,9 @@ tracing = "0.1"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 utoipa = "6.0.0"
+
+[dev-dependencies]
+simi-mavlink = { path = "../../crates/simi-mavlink" }
 
 [lints]
 workspace = true

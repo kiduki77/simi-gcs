@@ -17,6 +17,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("/api/catalog/v1/", "api-catalog"),
     ("/api/fleet/v1/", "api-fleet"),
     ("/api/gcs/v1/", "api-gcs"),
+    ("/api/ops/v1/", "api-ops"),
 ];
 
 const SCHEMA_REF: &str = "#/components/schemas/";
@@ -184,8 +185,8 @@ mod tests {
 
     #[test]
     fn a_path_under_no_prefix_fails() {
-        let document = json!({ "paths": { "/api/ops/v1/links": {} } });
+        let document = json!({ "paths": { "/api/nowhere/v1/things": {} } });
         let error = split(&document).unwrap_err().to_string();
-        assert!(error.contains("/api/ops/v1/links"), "{error}");
+        assert!(error.contains("/api/nowhere/v1/things"), "{error}");
     }
 }

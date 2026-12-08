@@ -1150,7 +1150,7 @@ async fn a_stuck_store_never_stops_the_manager() {
     let connect = net.clone();
     let manager = LinkManager::spawn_with(
         ManagerConfig {
-            stream_rate: rate(10),
+            stream_rates: ops_link::StreamRates::DEFAULT,
             discovery: None,
             signing_timestamps: store.clone(),
         },

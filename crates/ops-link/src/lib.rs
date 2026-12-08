@@ -5,6 +5,7 @@
 
 mod ack;
 pub mod beacon;
+mod book;
 mod codec;
 mod identity;
 pub mod link_task;
@@ -12,7 +13,9 @@ pub mod manager;
 mod params;
 mod route_expiry;
 mod routes;
+mod saved;
 pub mod signing;
+mod stream;
 pub mod transport;
 
 pub use ack::{ACK_QUARANTINE, ACK_TIMEOUT};
@@ -20,21 +23,25 @@ pub use beacon::{
     AGREEING_BEACONS, BEACON_MIN_GAP, BEACON_PORT, Beacon, DISCOVERED_EXPIRY, MAX_DISCOVERED_LINKS,
     MAX_SYSIDS_PER_DISCOVERED_LINK, REPLACE_AFTER_SILENCE, listen_beacons,
 };
+pub use book::{BookError, LinkBook, vehicle_name};
 pub use identity::{ANSWER_WINDOW, PROBE_EVERY};
 pub use link_task::{
     FIRST_HEARTBEAT_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, LINK_TASK_COMMANDS,
     LINK_TASK_COMPONENT_ID, LinkConfig, LinkEvent, LinkHandle, QueueError, STREAM_REQUEST_INTERVAL,
-    StreamRate, spawn_link,
+    spawn_link,
 };
 pub use manager::{
     DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, SIGNING_SAVE_EVERY,
     VehicleLink, VehicleLinks,
 };
 pub use params::PARAM_TIMEOUT;
+pub use saved::{LinkStore, MIGRATIONS, SavedLink, SavedLinkId};
 pub use signing::{
     MemorySigningTimestamps, PROMOTE_AFTER_SILENCE, PROMOTE_DEADLINE, RETIRED_KEY_TTL,
     SIGNING_PENDING, SigningPhase,
 };
+pub use stream::{StreamGroup, StreamRate, StreamRates};
 pub use transport::{
-    Connect, Destination, EndpointConnector, EndpointTransport, Inbound, Transport,
+    Connect, Destination, EndpointConnector, EndpointTransport, Inbound, SerialPortInfo, Transport,
+    serial_ports,
 };

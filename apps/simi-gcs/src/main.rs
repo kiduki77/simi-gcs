@@ -13,6 +13,7 @@ use fleet_models::FleetModels;
 use simi_store::Store;
 
 use crate::assembly::AllowedHosts;
+use crate::assembly::ops::Ops;
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
@@ -76,10 +77,12 @@ async fn serve(root: &Path) -> Result<(), Error> {
             accounts::MIGRATIONS,
             catalog::MIGRATIONS,
             fleet_models::MIGRATIONS,
+            ops_link::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
+    let ops = Ops::start(store.clone(), config.mavlink_ports).await?;
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
@@ -106,6 +109,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         &accounts,
         &catalog,
         &models,
+        &ops,
         &web_dir,
         AllowedHosts::new(&config.hostnames),
     );
@@ -150,11 +154,14 @@ async fn print_openapi() -> Result<(), Error> {
         },
     )
     .await?;
+    store.migrate(&[ops_link::MIGRATIONS]).await?;
+    let ops = Ops::start(store.clone(), GcsConfig::default().mavlink_ports).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &accounts,
         &catalog,
         &models,
+        &ops,
         dir.path(),
         AllowedHosts::new(&[]),
     );

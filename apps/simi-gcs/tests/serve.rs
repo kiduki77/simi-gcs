@@ -1,86 +1,11 @@
 //! Runs the real binary against a temporary root and talks raw HTTP/1.1 to
 //! it, so the `Host` header can be anything.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+mod common;
+
 use std::time::{Duration, Instant};
 
-struct Server {
-    child: Child,
-    port: u16,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn start(root: &Path) -> Server {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let web = root.join("web");
-    std::fs::create_dir_all(web.join("assets")).unwrap();
-    std::fs::write(web.join("index.html"), "<div id=\"root\"></div>").unwrap();
-    std::fs::write(web.join("assets/app-1234.js"), "console.log(1)").unwrap();
-    std::fs::create_dir_all(root.join("var")).unwrap();
-    std::fs::write(
-        root.join("var/gcs-config.json"),
-        format!(r#"{{"http_port": {port}, "web_dir": "web", "hostnames": ["gcs-pc"]}}"#),
-    )
-    .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_simi-gcs"))
-        .args(["serve", "--root"])
-        .arg(root)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut server = Server { child, port };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(
-            server.child.try_wait().unwrap().is_none(),
-            "simi-gcs exited"
-        );
-        assert!(Instant::now() < deadline, "simi-gcs did not listen");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    server
-}
-
-struct Reply {
-    status: u16,
-    head: String,
-    body: String,
-}
-
-fn get(server: &Server, host: &str, path: &str) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw).unwrap();
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
-    Reply {
-        status: head[9..12].parse().unwrap(),
-        head: head.to_ascii_lowercase(),
-        body: body.to_owned(),
-    }
-}
-
-fn json(reply: &Reply) -> serde_json::Value {
-    serde_json::from_str(&reply.body).unwrap()
-}
+use common::{get, json, start};
 
 #[test]
 fn serves_static_and_openapi() {
