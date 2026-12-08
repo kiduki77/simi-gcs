@@ -221,7 +221,7 @@
 - Rust: `IdentityState::Conflict`(`crates/ops-api/src/vehicle.rs:56`), `LinkUnavailable::IdentityConflict`(`crates/ops-api/src/link.rs:226`). `ArmedGuard`는 충돌 기체를 모름으로 막는다(`crates/ops-api/src/guard.rs:229-231`). 판정과 송신 거부는 G2-08이 만든다.
 - 시험: `a15_identity_conflict_blocks_all_sends`
 - PR: G2-08
-- **결정(2026-12-08)**: 신원 충돌 중에는 그 sysid를 대상으로 하는 모든 프레임을 막는다. 운용자 명령, 파라미터·임무 요청, 링크 태스크의 주기 요청(REQUEST_DATA_STREAM, SET_MESSAGE_INTERVAL, REQUEST_AUTOPILOT_CAPABILITIES), 진행 중 트랜잭션의 재전송까지다. 진행 중 트랜잭션과 대기 중 명령은 `identity_conflict`로 실패한다. 대상이 없는 broadcast GCS HEARTBEAT는 계속 나간다. 계획 메모의 "신원 충돌 sysid에 대한 자기 링크 명령 mute"도 이것으로 닫는다. AUTOPILOT_VERSION 재요청도 막히므로 해제는 경로 만료, 재연결, 링크 제거로만 온다(위 규칙).
+- **결정(2026-12-08)**: 신원 충돌 중에는 그 sysid를 대상으로 하는 모든 프레임을 막는다. 운용자 명령, 파라미터·임무 요청, 링크 태스크의 주기 요청(REQUEST_DATA_STREAM, SET_MESSAGE_INTERVAL, AUTOPILOT_VERSION을 묻는 REQUEST_MESSAGE), 진행 중 트랜잭션의 재전송까지다. 진행 중 트랜잭션과 대기 중 명령은 `identity_conflict`로 실패한다. 대상이 없는 broadcast GCS HEARTBEAT는 계속 나간다. 계획 메모의 "신원 충돌 sysid에 대한 자기 링크 명령 mute"도 이것으로 닫는다. AUTOPILOT_VERSION 재요청도 막히므로 해제는 경로 만료, 재연결, 링크 제거로만 온다(위 규칙).
   - 결정 전 구조 문서와 시험 이름: "모든 전송 거부".
   - 옛 동작: 요청 경로만 막는다. 1 Hz GCS HEARTBEAT, 30 s 주기 요청, 이미 시작한 임무·파라미터 트랜잭션의 재전송은 계속 나간다.
   - 비컨의 호스트 충돌(`backend/comms/vehicle_beacon_listener.py:300-320`)은 경고와 준비 상태만 남기고 송신을 막지 않는다. 이 결정은 비컨 충돌에 닿지 않는다.

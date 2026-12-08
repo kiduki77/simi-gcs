@@ -1211,6 +1211,7 @@ name = "ops-link"
 version = "0.0.0"
 dependencies = [
  "ops-api",
+ "serde_json",
  "simi-mavlink",
  "tokio",
  "tokio-serial",
@@ -1771,6 +1772,7 @@ name = "simi-mavlink"
 version = "0.0.0"
 dependencies = [
  "mavlink",
+ "num-traits",
  "serde",
  "serde_json",
 ]
