@@ -21,12 +21,14 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
+use fleet_agent::{FleetAgent, PairedAgent, PairedAgents};
 use ops::Ops;
-use ops_api::SystemClock;
+use ops_api::{Sysid, SystemClock};
 use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
-    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
+    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, BoxFuture, DomainError, RouteSpec,
+    Routes,
 };
 use simi_store::Store;
 use tower::ServiceExt;
@@ -49,6 +51,7 @@ pub struct Domains<'a> {
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
     pub registry: &'a fleet_registry::Registry,
+    pub agent: &'a FleetAgent,
     pub ops: &'a Ops,
 }
 
@@ -65,6 +68,7 @@ pub fn assemble(
         catalog,
         models,
         registry,
+        agent,
         ops,
     } = *domains;
     let document = Arc::new(OnceLock::new());
@@ -83,8 +87,10 @@ pub fn assemble(
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
+        .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .static_files(APP, app_files(web_dir));
@@ -98,6 +104,16 @@ pub fn assemble(
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
     (router, openapi)
+}
+
+/// Which device is paired for a sysid. No registry exists yet (G5-04), so
+/// none is, and diagnostics answer `device_not_paired`.
+pub struct NoRegistry;
+
+impl PairedAgents for NoRegistry {
+    fn paired_agent(&self, _: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
+        Box::pin(async { None })
+    }
 }
 
 type Document = Arc<OnceLock<Value>>;
