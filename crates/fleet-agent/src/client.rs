@@ -8,11 +8,13 @@
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::body::Bytes;
+use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::header::HOST;
 use hyper::{Request, Uri};
 use hyper_util::rt::TokioIo;
@@ -94,6 +96,39 @@ impl AgentClient {
         self.send("DELETE", path_and_query, "", Vec::new()).await
     }
 
+    /// A signed `GET` for a file the agent streams from its disk and does not sign
+    /// (`dxsky_agent/response_signing.py` `UNSIGNED_PATHS`). The answer is trusted by the pin alone,
+    /// and its body is handed out as it arrives. [`TIMEOUT`] bounds the exchange up to the headers.
+    pub async fn get_streamed(
+        &self,
+        path_and_query: &str,
+    ) -> Result<hyper::Response<StreamedBody>, AgentError> {
+        within_timeout(async {
+            let uri = relative_uri(path_and_query)?;
+            let signed = self.sign("GET", &uri, "", &[])?;
+            let mut request = Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header(HOST, self.agent.address.to_string());
+            for (name, value) in signed.headers() {
+                request = request.header(*name, value);
+            }
+            let request = request.body(Full::new(Bytes::new())).map_err(protocol)?;
+            let stream = self.connect().await?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .map_err(protocol)?;
+            let connection = AbortOnDrop(tokio::spawn(connection));
+            let response = sender.send_request(request).await.map_err(protocol)?;
+            Ok(response.map(|body| StreamedBody {
+                body,
+                _connection: connection,
+            }))
+        })
+        .await
+    }
+
     /// A WebSocket whose upgrade request is signed. The agent does not sign its `101`, so the stream
     /// is trusted by the pin alone.
     pub async fn websocket(&self, path_and_query: &str) -> Result<AgentWebSocket, AgentError> {
@@ -124,11 +159,7 @@ impl AgentClient {
         body: Vec<u8>,
     ) -> Result<VerifiedBody, AgentError> {
         within_timeout(async {
-            let uri: Uri = path_and_query
-                .parse()
-                .ok()
-                .filter(|uri: &Uri| uri.scheme().is_none() && uri.authority().is_none())
-                .ok_or(AgentError::Unsignable(UnsignableField("raw_path")))?;
+            let uri = relative_uri(path_and_query)?;
             let signed = self.sign(method, &uri, content_type, &body)?;
             let mut request = Request::builder()
                 .method(method)
@@ -274,6 +305,40 @@ async fn within_timeout<T>(
     tokio::time::timeout(TIMEOUT, exchange)
         .await
         .unwrap_or_else(|_| Err(AgentError::Unreachable(io::ErrorKind::TimedOut.into())))
+}
+
+fn relative_uri(path_and_query: &str) -> Result<Uri, AgentError> {
+    path_and_query
+        .parse()
+        .ok()
+        .filter(|uri: &Uri| uri.scheme().is_none() && uri.authority().is_none())
+        .ok_or(AgentError::Unsignable(UnsignableField("raw_path")))
+}
+
+/// A response body read off the agent's connection, which lives as long as the body does.
+pub struct StreamedBody {
+    body: Incoming,
+    _connection: AbortOnDrop<Result<(), hyper::Error>>,
+}
+
+impl Body for StreamedBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
 }
 
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);

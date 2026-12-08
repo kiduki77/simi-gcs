@@ -227,6 +227,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/captures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest files in the vehicle camera's capture folder (spec FLT-27). */
+        get: operations["list_captures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/captures/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One capture's bytes, streamed from the vehicle as they arrive. Its type is an image type the
+         *     camera writes, or `application/octet-stream`.
+         */
+        get: operations["capture_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/channels/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Watches the vehicle's companion data channels (spec OPS-05). The client sends a
+         *     `ChannelSubscription` text message whenever it wants other channels, and gets
+         *     `ChannelStreamMessage` text frames. Every client of one vehicle shares one stream from its agent.
+         *     Closes with 4401 when the session ends.
+         */
+        get: operations["channel_stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/clamp-preview": {
         parameters: {
             query?: never;
@@ -452,6 +511,102 @@ export interface components {
         ArmedBasis: "telemetry" | "command_ack";
         /** @enum {string} */
         BreachActionName: "report" | "rtl" | "land" | "brake";
+        Capture: {
+            /** Format: int64 */
+            bytes: number;
+            media_type: string;
+            /**
+             * Format: int64
+             * @description When the file reached the vehicle's disk, by the vehicle's clock: not a flight time.
+             */
+            modified_ns: number;
+            name: string;
+            /** @description Where this GCS serves the file. */
+            url: string;
+        };
+        CaptureList: {
+            /**
+             * @description The folder the agent reads. Empty when the agent has none configured, which tells "nothing
+             *     shot yet" from "looking in the wrong place".
+             */
+            capture_root: string;
+            /** @description Newest first by the vehicle's disk clock. */
+            captures: components["schemas"]["Capture"][];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        ChannelGap: "agent_drop" | "collect_drop" | "reconnect";
+        /** @description The screen limits, sent in `hello` so a screen does not copy them. */
+        ChannelLimits: {
+            max_channels: number;
+            /** Format: double */
+            max_hz: number;
+        };
+        ChannelRate: {
+            /**
+             * @description A channel name, `prefix.*`, or `*`. Where several entries match a channel the most specific
+             *     one sets its rate.
+             */
+            channel: string;
+            /**
+             * Format: double
+             * @description At most this many samples a second, in `(0, 20]`: the newest of each interval. `events` and
+             *     `clock` are never thinned.
+             */
+            max_hz: number;
+        };
+        /** @description Every message the channel stream sends, one JSON text frame each. */
+        ChannelStreamMessage: {
+            limits: components["schemas"]["ChannelLimits"];
+            /** Format: int32 */
+            sysid: number;
+            /** @enum {string} */
+            type: "hello";
+        } | {
+            /** @enum {string} */
+            type: "upstream";
+            upstream: components["schemas"]["UpstreamState"];
+        } | {
+            channels: components["schemas"]["ChannelRate"][];
+            /** @enum {string} */
+            type: "subscribed";
+        } | {
+            reason: components["schemas"]["SubscribeRefusal"];
+            /** @enum {string} */
+            type: "subscribe_refused";
+        } | {
+            descriptor: Record<string, unknown>;
+            /** @enum {string} */
+            type: "descriptor";
+        } | {
+            channel: string;
+            samples: Record<string, unknown>[];
+            /** @enum {string} */
+            type: "samples";
+        } | {
+            channel: string;
+            /** Format: int64 */
+            from_seq?: number | null;
+            reason: components["schemas"]["ChannelGap"];
+            /** Format: int64 */
+            to_seq?: number | null;
+            /** @enum {string} */
+            type: "gap";
+        } | {
+            /** Format: int64 */
+            total: number;
+            /** @enum {string} */
+            type: "dropped";
+        };
+        /**
+         * @description What a screen sends, as one text message. The latest replaces the one before; an empty list asks
+         *     for nothing.
+         */
+        ChannelSubscription: {
+            /** @description At most [`MAX_CHANNELS`] entries, one per channel pattern. */
+            channels: components["schemas"]["ChannelRate"][];
+        };
         /** @description What a goto to the point would do now. */
         ClampPreview: {
             /** @enum {string} */
@@ -1384,6 +1539,11 @@ export interface components {
              */
             radio_hz: number;
         };
+        /**
+         * @description Why a subscription was refused. The one before it stays.
+         * @enum {string}
+         */
+        SubscribeRefusal: "malformed" | "too_many_channels" | "rate_out_of_range" | "unknown_channel" | "repeated_channel";
         SubsystemHealth: {
             /**
              * Format: double
@@ -1409,6 +1569,24 @@ export interface components {
             action: components["schemas"]["BreachActionName"];
             /** @description Registered fence names, each applying to this vehicle. Order does not matter. */
             fences: string[];
+        };
+        /**
+         * @description Why the stream from the agent is not open.
+         * @enum {string}
+         */
+        UpstreamError: "device_not_paired" | "unreachable" | "identity_mismatch" | "protocol" | "wrong_vehicle" | "closed" | "stalled";
+        UpstreamState: {
+            /** @enum {string} */
+            state: "connecting";
+        } | {
+            /** @enum {string} */
+            state: "connected";
+        } | {
+            error: components["schemas"]["UpstreamError"];
+            /** Format: int64 */
+            retry_in_ms: number;
+            /** @enum {string} */
+            state: "retrying";
         };
         /** @description One vehicle as the server read it at one moment. */
         Vehicle: {
@@ -2166,6 +2344,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VehicleReading"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_captures: {
+        parameters: {
+            query?: {
+                /** @description How many, newest first. 1 to 200, 50 when absent. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    capture_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The capture file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    channel_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        /** @description Each text message the client sends */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelSubscription"];
+            };
+        };
+        responses: {
+            /** @description WebSocket of ChannelStreamMessage text frames */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelStreamMessage"];
                 };
             };
             /** @description ErrorEnvelope */

@@ -1,4 +1,5 @@
 use fleet_agent::FleetAgentError;
+use fleet_agent::captures::CaptureError;
 use simi_http::DomainError;
 
 #[test]
@@ -16,7 +17,10 @@ fn fleet_agent_error_situations_are_fleet_rows_of_the_error_table() {
             (columns[3] == "fleet").then_some(columns[0])
         })
         .collect();
-    for situation in FleetAgentError::situations() {
+    for situation in FleetAgentError::situations()
+        .iter()
+        .chain(CaptureError::situations())
+    {
         assert!(
             fleet_rows.contains(situation),
             "{situation} is not a fleet row of table.tsv"

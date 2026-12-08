@@ -1,11 +1,14 @@
 //! The GCS's side of the drone companion agent: the signed, pinned client, the probe before pairing,
-//! pairing itself, enrollment candidates, device identity alerts, and the agent's own diagnostics.
+//! pairing itself, enrollment candidates, device identity alerts, the agent's own diagnostics, the
+//! shared collect stream, and the camera's recent captures.
 //!
 //! The GCS talks to a device only over TLS pinned to the key it paired with ([`AgentClient`]). The
 //! exceptions are the probe and the first step of pairing, which go through
 //! `simi_identity::first_contact` and read the identity document alone.
 
+pub mod captures;
 mod client;
+pub mod collect_hub;
 pub mod diagnostics;
 pub mod discovery;
 pub mod identity_alert;
@@ -24,7 +27,8 @@ use simi_http::{BoxFuture, Routes};
 use simi_identity::first_contact::IDENTITY_PATH;
 use simi_identity::{GcsIdentity, IdentityError, KeyOrigin};
 
-pub use client::{AgentClient, AgentError, AgentWebSocket, PairedAgent, TIMEOUT};
+pub use client::{AgentClient, AgentError, AgentWebSocket, PairedAgent, StreamedBody, TIMEOUT};
+use collect_hub::{AgentUpstream, CollectHub, HubTimings};
 use identity_alert::{Acknowledgement, ResponseAuthentication};
 use pairing::{PairError, Paired};
 pub use routes::{FleetAgentError, ProbeReport, ProbeRequest, ProbeResult};
@@ -71,6 +75,7 @@ pub struct FleetAgent {
     gcs: Arc<GcsIdentity>,
     agents: Arc<dyn PairedAgents>,
     alerts: Arc<ResponseAuthentication>,
+    hub: CollectHub,
 }
 
 impl FleetAgent {
@@ -83,10 +88,17 @@ impl FleetAgent {
         if origin == KeyOrigin::Created {
             tracing::info!(gcs_id = gcs.gcs_id(), path = %identity_key.display(), "GCS identity created");
         }
+        let (gcs, alerts) = (Arc::new(gcs), Arc::<ResponseAuthentication>::default());
+        let upstream = AgentUpstream {
+            gcs: Arc::clone(&gcs),
+            agents: Arc::clone(&agents),
+            alerts: Arc::clone(&alerts),
+        };
         Ok(FleetAgent {
-            gcs: Arc::new(gcs),
+            gcs,
             agents,
-            alerts: Arc::default(),
+            alerts,
+            hub: CollectHub::new(Arc::new(upstream), HubTimings::default()),
         })
     }
 
