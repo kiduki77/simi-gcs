@@ -5,11 +5,12 @@
 //! read, the small entries are read before the model, and no entry yields
 //! more bytes than its header declares. A zip bomb costs what its headers
 //! admit to, at most [`MAX_UNPACKED_BYTES`]. Stored and deflated entries are
-//! read; any other method is `corrupt_entry`.
+//! read; any other method is `corrupt_entry`. The zip reader is
+//! [`crate::archive`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -22,7 +23,9 @@ use simi_wire::release::{
     FileDigest, ModelBundle, ReleaseDocument, SignatureRejected, TrustedKeys,
     verify_model_signature,
 };
+use unicase::UniCase;
 
+use crate::archive::{self, Archive};
 use crate::manifest::{self, MAX_NAME_LENGTH, ModelManifest, is_test_path};
 use crate::{Rejected, Stage};
 
@@ -145,65 +148,55 @@ fn is_allowed(name: &str) -> bool {
     REQUIRED_FILES.contains(&name) || name == SIGNATURE_FILE || is_test_path(name, false)
 }
 
-struct Entry {
-    index: usize,
-    name: String,
-    size: u64,
+/// `S_ISLNK(external_attr >> 16)` whatever host made the entry, or the
+/// MS-DOS reparse-point attribute Windows archivers set on links.
+fn is_link(external_attr: u32) -> bool {
+    const REPARSE_POINT: u32 = 0x400;
+    (external_attr >> 16) & 0o170_000 == 0o120_000 || external_attr & REPARSE_POINT != 0
 }
 
-fn check_entries(archive: &mut zip::ZipArchive<File>) -> Result<Vec<Entry>, Rejected> {
-    if archive.len() > MAX_ENTRIES {
-        return Err(reject("too_many_entries"));
-    }
-    let mut entries = Vec::with_capacity(archive.len());
+/// `_check_entries`, in its order.
+fn check_entries(entries: &[archive::Entry]) -> Result<(), Rejected> {
     let mut seen = BTreeSet::new();
-    let mut folded = BTreeSet::new();
+    let mut folded = HashSet::new();
     let mut total = 0u64;
     let mut content = 0u64;
-    for index in 0..archive.len() {
-        let file = archive
-            .by_index_raw(index)
-            .map_err(|_| reject("corrupt_entry"))?;
-        let name = file
-            .name()
-            .map_err(|_| reject("invalid_entry_name"))?
-            .into_owned();
-        check_name(&name)?;
-        let key = name.trim_end_matches('/').to_lowercase();
-        if !seen.insert(name.clone()) || !folded.insert(key) {
+    for entry in entries {
+        let name = entry.name.as_str();
+        // Python would check the field's name instead of this one.
+        if entry.unicode_path {
+            return Err(reject("invalid_entry_name"));
+        }
+        check_name(name)?;
+        if !seen.insert(name) || !folded.insert(UniCase::new(name.trim_end_matches('/'))) {
             return Err(reject("duplicate_entry"));
         }
-        if file.encrypted() {
+        if entry.flags & archive::FLAG_ENCRYPTED != 0 {
             return Err(reject("encrypted_entry"));
         }
-        if file
-            .unix_mode()
-            .is_some_and(|mode| mode & 0o170_000 == 0o120_000)
-        {
+        if is_link(entry.external_attr) {
             return Err(reject("symlink_entry"));
         }
-        if !is_allowed(&name) {
+        if !is_allowed(name) {
             return Err(reject(if name.starts_with("test/") {
                 "invalid_entry_name"
             } else {
                 "unexpected_entry"
             }));
         }
-        let size = file.size();
-        if is_sidecar(&name) && size > MAX_SIDECAR_BYTES {
+        if is_sidecar(name) && entry.size > MAX_SIDECAR_BYTES {
             return Err(reject("entry_too_large"));
         }
-        total = total.saturating_add(size);
+        total = total.saturating_add(entry.size);
         if total > MAX_UNPACKED_BYTES {
             return Err(reject("too_large"));
         }
         if name != MODEL_FILE {
-            content = content.saturating_add(size);
+            content = content.saturating_add(entry.size);
             if content > MAX_RELEASE_CONTENT_BYTES {
                 return Err(reject("release_too_large"));
             }
         }
-        entries.push(Entry { index, name, size });
     }
     if REQUIRED_FILES
         .iter()
@@ -211,31 +204,23 @@ fn check_entries(archive: &mut zip::ZipArchive<File>) -> Result<Vec<Entry>, Reje
     {
         return Err(reject("missing_entry"));
     }
-    Ok(entries)
-}
-
-/// Copies one entry to `out`, failing unless it yields exactly its declared
-/// size. Reading to the end makes the zip reader check the CRC.
-fn copy_entry(
-    archive: &mut zip::ZipArchive<File>,
-    entry: &Entry,
-    out: &mut impl Write,
-) -> Result<(), Rejected> {
-    let file = archive
-        .by_index(entry.index)
-        .map_err(|_| reject("corrupt_entry"))?;
-    let mut limited = file.take(entry.size + 1);
-    let copied = io::copy(&mut limited, out).map_err(|_| reject("corrupt_entry"))?;
-    if copied != entry.size {
-        return Err(reject("corrupt_entry"));
-    }
     Ok(())
 }
 
-fn read_small(archive: &mut zip::ZipArchive<File>, entry: &Entry) -> Result<Vec<u8>, Rejected> {
+fn index_of(archive: &Archive<File>, name: &str) -> Option<usize> {
+    archive.entries.iter().position(|entry| entry.name == name)
+}
+
+fn required(archive: &Archive<File>, name: &str) -> usize {
+    index_of(archive, name).expect("required entries were checked")
+}
+
+fn read_small(archive: &mut Archive<File>, index: usize) -> Result<Vec<u8>, Rejected> {
+    let entry = &archive.entries[index];
+    let sidecar = is_sidecar(&entry.name);
     let mut data = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
-    copy_entry(archive, entry, &mut data)?;
-    Ok(if is_sidecar(&entry.name) {
+    archive.copy_entry(index, &mut data)?;
+    Ok(if sidecar {
         strip_bom(&data).to_vec()
     } else {
         data
@@ -264,29 +249,27 @@ fn check_test_references(
 /// the model to `staging_dir/model.onnx` while hashing it.
 pub fn read_package(package: &Path, staging_dir: &Path) -> Result<ExtractedPackage, Rejected> {
     let file = File::open(package).map_err(|_| reject("not_a_zip"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|_| reject("not_a_zip"))?;
-    let entries = check_entries(&mut archive)?;
-    let by_name = |name: &str| {
-        entries
-            .iter()
-            .find(|entry| entry.name == name)
-            .expect("required entries were checked")
-    };
+    let mut archive = Archive::open(file)?;
+    check_entries(&archive.entries)?;
     let mut test_files = BTreeMap::new();
-    for entry in &entries {
-        if entry.name.starts_with("test/") && !entry.name.ends_with('/') {
-            test_files.insert(entry.name.clone(), read_small(&mut archive, entry)?);
+    for index in 0..archive.entries.len() {
+        let name = &archive.entries[index].name;
+        if name.starts_with("test/") && !name.ends_with('/') {
+            let name = name.clone();
+            test_files.insert(name, read_small(&mut archive, index)?);
         }
     }
-    let manifest_bytes = read_small(&mut archive, by_name(MANIFEST_FILE))?;
-    let labels_bytes = read_small(&mut archive, by_name(LABELS_FILE))?;
-    let signature_bytes = match entries.iter().find(|entry| entry.name == SIGNATURE_FILE) {
-        Some(entry) => Some(read_small(&mut archive, entry)?),
+    let manifest = required(&archive, MANIFEST_FILE);
+    let manifest_bytes = read_small(&mut archive, manifest)?;
+    let labels = required(&archive, LABELS_FILE);
+    let labels_bytes = read_small(&mut archive, labels)?;
+    let signature_bytes = match index_of(&archive, SIGNATURE_FILE) {
+        Some(index) => Some(read_small(&mut archive, index)?),
         None => None,
     };
     check_test_references(&manifest_bytes, &test_files)?;
 
-    let model = by_name(MODEL_FILE);
+    let model = required(&archive, MODEL_FILE);
     let io_error = |_| reject("corrupt_entry");
     std::fs::create_dir_all(staging_dir).map_err(io_error)?;
     let onnx_path = staging_dir.join(MODEL_FILE);
@@ -294,7 +277,7 @@ pub fn read_package(package: &Path, staging_dir: &Path) -> Result<ExtractedPacka
         inner: File::create(&onnx_path).map_err(io_error)?,
         sha256: Sha256::new(),
     };
-    copy_entry(&mut archive, model, &mut writer)?;
+    archive.copy_entry(model, &mut writer)?;
     writer.inner.sync_all().map_err(io_error)?;
     let blob_sha256: FileDigest = hex(&writer.sha256.finalize())
         .parse()
@@ -302,7 +285,7 @@ pub fn read_package(package: &Path, staging_dir: &Path) -> Result<ExtractedPacka
     Ok(ExtractedPackage {
         onnx_path,
         blob_sha256,
-        blob_size: model.size,
+        blob_size: archive.entries[model].size,
         manifest_bytes,
         labels_bytes,
         signature_bytes,

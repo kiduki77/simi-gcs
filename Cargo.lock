@@ -1110,6 +1110,7 @@ name = "model-api"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "crc32fast",
  "ed25519-dalek",
  "flate2",
  "serde",
@@ -1117,6 +1118,7 @@ dependencies = [
  "sha2",
  "simi-wire",
  "tempfile",
+ "unicase",
  "zip",
 ]
 

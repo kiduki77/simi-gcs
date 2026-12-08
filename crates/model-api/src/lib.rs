@@ -12,6 +12,7 @@
 //!   and checks them against a manifest.
 
 pub mod adapters;
+mod archive;
 pub mod manifest;
 pub mod onnx;
 pub mod package;
