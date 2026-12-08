@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ops_api::{FenceKind, FenceName};
 use ops_vehicle::Fences;
-use ops_vehicle::fence::{AppliesTo, FenceDraft, FenceRegistry, MIGRATIONS};
+use ops_vehicle::fence::{AppliesTo, FenceDraft, FenceRegistry, FenceWriteError, MIGRATIONS};
 use simi_geo::{LonLat, ValidPolygon};
 use simi_store::{Durability, Store, StoreError};
 
@@ -45,13 +45,13 @@ fn draft(name: &str) -> FenceDraft {
     }
 }
 
-async fn insert_raw(store: &Store, polygon: &str) {
-    let polygon = polygon.to_owned();
+async fn insert_raw(store: &Store, kind: &str, polygon: &str) {
+    let (kind, polygon) = (kind.to_owned(), polygon.to_owned());
     store
         .write(Durability::Critical, move |tx| {
             tx.execute(
-                "INSERT INTO fences VALUES ('broken', 'keep_out', ?1, 'null', 1, 'test', 0)",
-                [polygon],
+                "INSERT INTO fences VALUES ('broken', ?1, ?2, 'null', 1, 'test', 0)",
+                [kind, polygon],
             )?;
             Ok::<_, StoreError>(())
         })
@@ -94,7 +94,12 @@ async fn writes_publish_the_whole_table_and_a_failed_audit_rolls_back() {
 async fn a_bad_stored_row_keeps_the_registry_unread_until_it_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir).await;
-    insert_raw(&store, r#"{"type":"Point","coordinates":[127.0,37.5]}"#).await;
+    insert_raw(
+        &store,
+        "keep_out",
+        r#"{"type":"Point","coordinates":[127.0,37.5]}"#,
+    )
+    .await;
 
     let registry = FenceRegistry::open(store.clone());
     for _ in 0..3 {
@@ -116,4 +121,39 @@ async fn a_bad_stored_row_keeps_the_registry_unread_until_it_is_gone() {
         unreachable!()
     };
     assert!(set.is_empty(), "the retry reads the fixed table");
+}
+
+/// Rows the first validation stored: a triangle near 37.5E that projected to about 1e187 m, where
+/// the depth search never ended, and an 89 km by 2.6 m sliver. Loading them must end, with the
+/// registry unread, well inside a real-time bound.
+#[test]
+fn rows_the_old_validation_accepted_leave_the_registry_unread_in_bounded_time() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for polygon in [
+                r#"{"type":"Polygon","coordinates":[[[37.5,0],[37.6,0],[37.6,0.1],[37.5,0]]]}"#,
+                r#"{"type":"Polygon","coordinates":[[[127.5,37.0],[127.5,37.8],[127.50003,37.4],[127.5,37.0]]]}"#,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let store = store(&dir).await;
+                insert_raw(&store, "keep_in", polygon).await;
+                let registry = FenceRegistry::open(store);
+                // A write takes its turn after the first read, so its answer proves the read ended.
+                let written = registry
+                    .put(draft("field"), "admin".to_owned(), |_, _| Ok(()))
+                    .await;
+                assert!(matches!(written, Err(FenceWriteError::Reload)), "{polygon}");
+                assert!(matches!(registry.current(), Fences::NotLoaded), "{polygon}");
+            }
+        });
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("loading bad rows ends");
 }

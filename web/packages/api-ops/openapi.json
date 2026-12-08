@@ -169,7 +169,8 @@
           "target",
           "path_crosses",
           "short_move",
-          "toward_breach"
+          "toward_breach",
+          "outside_area"
         ],
         "type": "string"
       },
@@ -2747,7 +2748,7 @@
             "session": []
           }
         ],
-        "summary": "Creates or replaces a fence. A polygon that crosses itself, has holes, or is under 1 m2 or\n1 m in clearance is refused as `invalid_fence`."
+        "summary": "Creates or replaces a fence. A polygon outside the UTM-K area around Korea, one that crosses\nitself or has holes, one under 1 m2 or 1 m in clearance, over 100 km across, a sliver, or a\nline as drawn on the map is refused as `invalid_fence`. Nothing is stored then."
       }
     },
     "/api/ops/v1/links": {

@@ -105,6 +105,44 @@ fn forward_xi_eta(e: f64, alpha: &[f64; 6], lat: f64, dlon: f64) -> (f64, f64) {
     (xi, eta)
 }
 
+/// The EPSG:5179 area of use, "Republic of Korea (South Korea) - onshore and offshore", as west,
+/// south, east and north degrees.
+pub const AREA_OF_USE: [f64; 4] = [122.71, 28.6, 134.28, 40.27];
+/// How far past [`AREA_OF_USE`] a point may lie, in degrees.
+pub const AREA_MARGIN_DEG: f64 = 0.5;
+/// Grid metres differ from ground metres by the point scale `k`. Within this of 1 a 5 m fence band
+/// is off by at most 9.5 mm, inside the 1 cm the fence judgments allow.
+pub const MAX_SCALE_ERROR: f64 = 0.0019;
+
+/// Whether UTM-K judges `p` to the centimetre: inside [`AREA_OF_USE`] widened by
+/// [`AREA_MARGIN_DEG`], where the grid scale is within [`MAX_SCALE_ERROR`] of 1. The scale bound is
+/// the tighter one east and west, about 4 degrees of arc either side of 127.5E.
+pub fn in_area(p: LonLat) -> bool {
+    let [west, south, east, north] = AREA_OF_USE;
+    let m = AREA_MARGIN_DEG;
+    (west - m..=east + m).contains(&p.lon)
+        && (south - m..=north + m).contains(&p.lat)
+        && (point_scale(p) - 1.0).abs() <= MAX_SCALE_ERROR
+}
+
+/// The transverse Mercator point scale to fourth order in the arc from the central meridian
+/// (Snyder 1987, eq. 8-11). Its error inside the box is below 1e-8.
+pub fn point_scale(p: LonLat) -> f64 {
+    let lat = p.lat.to_radians();
+    let ep2 = F * (2.0 - F) / (1.0 - F).powi(2);
+    let eta2 = ep2 * lat.cos().powi(2);
+    let t2 = lat.tan().powi(2);
+    let l2 = ((p.lon - LON0_DEG).to_radians() * lat.cos()).powi(2);
+    K0 * (1.0 + (1.0 + eta2) * l2 / 2.0 + (5.0 - 4.0 * t2 + 42.0 * eta2) * l2 * l2 / 24.0)
+}
+
+/// [`to_utmk`] for a point [`in_area`], `None` for any other.
+pub fn to_utmk_in_area(p: LonLat) -> Option<Utmk> {
+    in_area(p).then(|| to_utmk(p))
+}
+
+/// Valid only for a point [`in_area`]; far from it the series loses accuracy and, a quarter turn
+/// from the central meridian, diverges.
 pub fn to_utmk(p: LonLat) -> Utmk {
     let s = &*SERIES;
     let (xi, eta) = forward_xi_eta(
@@ -179,6 +217,31 @@ mod tests {
             let back = from_utmk(to_utmk(LonLat { lon, lat }));
             assert!((back.lon - lon).abs() < 1e-11, "{lon} {lat}");
             assert!((back.lat - lat).abs() < 1e-11, "{lon} {lat}");
+        }
+    }
+
+    #[test]
+    fn the_area_holds_korea_and_stops_where_the_scale_drifts() {
+        for (lon, lat) in [
+            (126.978, 37.5665),
+            (124.63, 37.97),
+            (131.87, 37.24),
+            (126.27, 33.12),
+            (125.0, 40.5),
+        ] {
+            assert!(in_area(LonLat { lon, lat }), "{lon} {lat}");
+        }
+        for (lon, lat) in [
+            (134.28, 28.6),
+            (122.4, 30.0),
+            (55.27, 25.2),
+            (-0.13, 51.5),
+            (36.82, -1.29),
+            (37.5, 0.0),
+            (127.5, 41.0),
+            (f64::NAN, 37.0),
+        ] {
+            assert!(!in_area(LonLat { lon, lat }), "{lon} {lat}");
         }
     }
 }

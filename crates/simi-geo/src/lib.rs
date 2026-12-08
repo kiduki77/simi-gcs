@@ -11,6 +11,6 @@ pub mod polygon;
 mod spans;
 pub mod tm;
 
-pub use polygon::{PolygonError, ValidPolygon};
+pub use polygon::{PolygonError, Trend, ValidPolygon};
 pub use spans::Spans;
-pub use tm::{LonLat, Utmk, from_utmk, to_utmk};
+pub use tm::{LonLat, Utmk, from_utmk, in_area, to_utmk};

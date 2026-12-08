@@ -118,6 +118,7 @@ pub enum FenceBlockName {
     PathCrosses,
     ShortMove,
     TowardBreach,
+    OutsideArea,
 }
 
 impl From<FenceBlock> for FenceBlockName {
@@ -127,6 +128,7 @@ impl From<FenceBlock> for FenceBlockName {
             FenceBlock::PathCrosses => Self::PathCrosses,
             FenceBlock::ShortMove => Self::ShortMove,
             FenceBlock::TowardBreach => Self::TowardBreach,
+            FenceBlock::OutsideArea => Self::OutsideArea,
         }
     }
 }
@@ -281,8 +283,9 @@ async fn list_fences(State(api): State<FenceApi>) -> Json<FenceRegistryView> {
     Json(FenceRegistryView::from(&api.registry.current()))
 }
 
-/// Creates or replaces a fence. A polygon that crosses itself, has holes, or is under 1 m2 or
-/// 1 m in clearance is refused as `invalid_fence`.
+/// Creates or replaces a fence. A polygon outside the UTM-K area around Korea, one that crosses
+/// itself or has holes, one under 1 m2 or 1 m in clearance, over 100 km across, a sliver, or a
+/// line as drawn on the map is refused as `invalid_fence`. Nothing is stored then.
 #[utoipa::path(
     put,
     path = "/fences/{name}",
@@ -296,7 +299,10 @@ async fn put_fence(
     Path(name): Path<String>,
     Json(body): Json<PutFence>,
 ) -> Result<Json<FenceView>, FenceError> {
-    let draft = draft(&name, &body)?;
+    let (draft, body) = {
+        let name = name.clone();
+        blocking(move || draft(&name, &body).map(|draft| (draft, body))).await?
+    };
     let audited = json!({
         "name": name,
         "kind": body.kind,
@@ -381,6 +387,13 @@ async fn clamp_preview(
             why: refusal.why.into(),
         },
     }))
+}
+
+/// Polygon validation is quadratic in the vertices, so it runs off the async threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
 }
 
 fn fence_name(name: &str) -> Option<FenceName> {

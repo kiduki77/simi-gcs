@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use ops_api::{FenceBlock, FenceKind, FenceName, Position, Sysid};
 use simi_geo::polygon::TOUCH_M;
-use simi_geo::{Spans, Utmk, ValidPolygon};
+use simi_geo::{Spans, Trend, Utmk, ValidPolygon};
 
 use crate::command::types::Clamp;
 use crate::command::validate::{FenceCheck, MoveCheck};
@@ -120,7 +120,7 @@ impl Fence {
     }
 
     /// The margin in metres, or 0 when a keep-in zone has no point that deep.
-    fn margin(&self, wanted: Margin) -> f64 {
+    pub fn margin(&self, wanted: Margin) -> f64 {
         if self.too_small_for[wanted as usize] {
             0.0
         } else {
@@ -136,7 +136,8 @@ impl Fence {
         }
     }
 
-    /// On the wrong side, boundary excluded: outside a keep-in zone, inside a keep-out zone.
+    /// On the wrong side: outside a keep-in zone, or inside a keep-out zone. The boundary of a
+    /// keep-in zone is legal and the boundary of a keep-out zone is not, as the old code judged.
     pub fn breached_at(&self, p: Utmk) -> bool {
         match self.kind {
             FenceKind::KeepIn => !self.polygon.covers(p),
@@ -154,13 +155,18 @@ impl Fence {
         }
     }
 
-    /// Where the segment `a b` has a legal depth of `c` or less.
-    fn spans_at_most(&self, a: Utmk, b: Utmk, c: f64) -> Spans {
+    /// Where the segment `a b` is on the wrong side, boundary included.
+    fn wrong_side_spans(&self, a: Utmk, b: Utmk) -> Spans {
         let inside = self.polygon.inside_spans(a, b);
-        let wrong_side = match self.kind {
+        match self.kind {
             FenceKind::KeepIn => inside.complement(),
             FenceKind::KeepOut => inside,
-        };
+        }
+    }
+
+    /// Where the segment `a b` has a legal depth of `c` or less.
+    fn spans_at_most(&self, a: Utmk, b: Utmk, c: f64) -> Spans {
+        let wrong_side = self.wrong_side_spans(a, b);
         if c >= 0.0 {
             wrong_side.union(&self.polygon.near_spans(a, b, c))
         } else {
@@ -180,17 +186,38 @@ impl Fence {
         }
     }
 
-    /// Whether every point of the segment `a b` is at least as deep on the legal side as `a`, and
-    /// `b` is deeper: the move takes the vehicle away from the boundary it is near or beyond.
-    pub fn moves_away(&self, a: Utmk, b: Utmk) -> bool {
-        let start = self.legal_depth(a);
-        if self.legal_depth(b) <= start + TOUCH_M {
+    /// Spec A-6 for a vehicle that starts in this fence's band or beyond: whether the segment
+    /// `a b` up to `until` retreats. The legal depth never falls on the way: on the wrong side
+    /// the vehicle only nears the boundary, and once across it only draws away and never goes
+    /// back. When `ends_there`, `until` is where the move ends while still in the band or
+    /// beyond, and the end must lie deeper than the start: a partial retreat.
+    pub fn retreats(&self, a: Utmk, b: Utmk, until: f64, ends_there: bool) -> bool {
+        let len = (b.x - a.x).hypot(b.y - a.y);
+        let at = |t: f64| Utmk {
+            x: a.x + (b.x - a.x) * t,
+            y: a.y + (b.y - a.y) * t,
+        };
+        if ends_there && self.legal_depth(at(until)) <= self.legal_depth(a) + TOUCH_M {
             return false;
         }
-        let len = (b.x - a.x).hypot(b.y - a.y);
-        self.spans_at_most(a, b, start - TOUCH_M)
-            .without_shorter_than(TOUCH_M / len)
-            .is_empty()
+        if len == 0.0 {
+            return true;
+        }
+        let touch = TOUCH_M / len;
+        let wrong = self.wrong_side_spans(a, b).without_shorter_than(touch);
+        let crossed = match wrong.first() {
+            Some((lo, hi)) if lo < touch => hi.min(until),
+            _ => 0.0,
+        };
+        let back_again = wrong
+            .intersect(&Spans::interval(crossed, until))
+            .without_shorter_than(touch);
+        self.polygon
+            .distance_monotone(a, b, 0.0, crossed, Trend::Falling)
+            && back_again.is_empty()
+            && self
+                .polygon
+                .distance_monotone(a, b, crossed, until, Trend::Rising)
     }
 }
 

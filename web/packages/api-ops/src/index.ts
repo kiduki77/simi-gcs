@@ -47,8 +47,9 @@ export interface paths {
         };
         get?: never;
         /**
-         * Creates or replaces a fence. A polygon that crosses itself, has holes, or is under 1 m2 or
-         *     1 m in clearance is refused as `invalid_fence`.
+         * Creates or replaces a fence. A polygon outside the UTM-K area around Korea, one that crosses
+         *     itself or has holes, one under 1 m2 or 1 m in clearance, over 100 km across, a sliver, or a
+         *     line as drawn on the map is refused as `invalid_fence`. Nothing is stored then.
          */
         put: operations["put_fence"];
         post?: never;
@@ -298,7 +299,7 @@ export interface components {
             next_before?: number | null;
         };
         /** @enum {string} */
-        FenceBlockName: "target" | "path_crosses" | "short_move" | "toward_breach";
+        FenceBlockName: "target" | "path_crosses" | "short_move" | "toward_breach" | "outside_area";
         /**
          * @description The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,
          *     cleared 3 m back inside the legal side (spec A-6).

@@ -93,13 +93,17 @@ impl FenceStore {
                 Ok::<_, StoreError>(rows)
             })
             .await?;
-        let fences = rows
-            .into_iter()
-            .map(|row| {
-                let name = row.name.clone();
-                parse(row).map_err(|problem| LoadError::BadRow { name, problem })
-            })
-            .collect::<Result<Vec<Fence>, LoadError>>()?;
+        // Validation and the depth search are bounded but not cheap: off the async threads.
+        let fences = tokio::task::spawn_blocking(move || {
+            rows.into_iter()
+                .map(|row| {
+                    let name = row.name.clone();
+                    parse(row).map_err(|problem| LoadError::BadRow { name, problem })
+                })
+                .collect::<Result<Vec<Fence>, LoadError>>()
+        })
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))?;
         Ok(FenceSet::new(fences))
     }
 

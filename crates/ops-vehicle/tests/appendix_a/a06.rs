@@ -261,6 +261,98 @@ fn a06_outside_fence_ignored() {
 }
 
 #[test]
+fn a06_outside_the_utmk_area_refused() {
+    let fences = loaded([field()]);
+    let dubai = Position {
+        lat_deg: 25.2,
+        lon_deg: 55.27,
+    };
+    let here = flying_at(0.0, 0.0);
+    let outside = Err(blocked("field", FenceBlock::OutsideArea));
+    assert_eq!(
+        validate(&here, &goto(dubai), &fences, here.updated.mono).map(drop),
+        outside,
+        "a target outside the area is refused, never clamped"
+    );
+    let abroad = Snap::flying()
+        .position_at(dubai.lat_deg, dubai.lon_deg, Age::Fresh)
+        .build();
+    assert_eq!(
+        validate(&abroad, &goto(at(0.0, 0.0)), &fences, abroad.updated.mono).map(drop),
+        outside,
+        "so is any move of a vehicle outside it"
+    );
+    assert_eq!(
+        validate(&abroad, &goto(dubai), &loaded([]), abroad.updated.mono).map(drop),
+        Ok(()),
+        "without fences there is nothing to judge"
+    );
+
+    // A position that cannot be a fix is no position: the target alone is judged.
+    for (lat, lon) in [(0.0, 0.0), (91.0, 127.0), (37.5, 181.0)] {
+        let no_fix = Snap::flying().position_at(lat, lon, Age::Fresh).build();
+        assert_eq!(
+            goto_outcome(&no_fix, &fences, 0.0, 0.0),
+            Ok(None),
+            "{lat} {lon}"
+        );
+        assert_eq!(
+            goto_outcome(&no_fix, &fences, 300.0, 0.0),
+            Err(blocked("field", FenceBlock::Target)),
+            "{lat} {lon}"
+        );
+    }
+}
+
+#[test]
+fn a06_the_first_band_on_the_path_decides() {
+    let vehicle = flying_at(0.0, 0.0);
+    // The keep-out straddles the field's east side. The path meets its band at 175 m, before
+    // the field's band at 195 m, and stays in both to the target. Names sort the field first.
+    let field = fence(
+        "a_field",
+        FenceKind::KeepIn,
+        &rect(-200.0, -100.0, 200.0, 100.0),
+        AppliesTo::All,
+    );
+    let zone = fence(
+        "b_zone",
+        FenceKind::KeepOut,
+        &rect(180.0, -50.0, 260.0, 50.0),
+        AppliesTo::All,
+    );
+    let valid = validate(
+        &vehicle,
+        &goto(at(230.0, 0.0)),
+        &loaded([field, zone]),
+        vehicle.updated.mono,
+    )
+    .unwrap();
+    let clamp = valid.adjusted().expect("clamped");
+    assert_eq!(clamp.fence, name("b_zone"));
+    assert!(near(local(clamp.applied), (175.0, 0.0)));
+
+    // Both bands start at 95 m. The field's holds to the target, the wall's does not: the path
+    // crosses the wall, whichever fence comes first by name.
+    let short_field = fence(
+        "a_field",
+        FenceKind::KeepIn,
+        &rect(-200.0, -100.0, 100.0, 100.0),
+        AppliesTo::All,
+    );
+    let wall = fence(
+        "b_wall",
+        FenceKind::KeepOut,
+        &rect(100.0, -20.0, 140.0, 20.0),
+        AppliesTo::All,
+    );
+    assert_eq!(
+        goto_outcome(&vehicle, &loaded([short_field, wall]), 300.0, 0.0),
+        Err(blocked("b_wall", FenceBlock::PathCrosses))
+    );
+}
+
+#[test]
 fn a06_path_crossing_keepout_rejected() {
     let fences = loaded([school()]);
     let vehicle = flying_at(0.0, 0.0);
@@ -347,6 +439,54 @@ fn a06_breached_vehicle_moves_only_outward() {
         goto_outcome(&out, &field, 210.0, 150.0),
         field_toward,
         "a path that goes farther out on the way"
+    );
+
+    // A partial retreat goes: nearer the boundary, still on the wrong side or in the band.
+    assert_eq!(goto_outcome(&out, &field, 203.0, 0.0), Ok(None), "3 m out");
+    assert_eq!(goto_outcome(&out, &field, 198.0, 0.0), Ok(None), "2 m in");
+    let deep_in_school = flying_at(110.0, 0.0);
+    assert_eq!(
+        goto_outcome(&deep_in_school, &school, 104.0, 0.0),
+        Ok(None),
+        "6 m nearer the edge of the school, still inside"
+    );
+
+    // Back in the clear interior, the rest of the path is judged as from inside.
+    let west_out = flying_at(-210.0, 0.0);
+    let through = goto_outcome(&west_out, &field, 209.0, 0.0);
+    assert!(
+        matches!(through, Ok(Some(p)) if near(p, (195.0, 0.0))),
+        "through the field to 9 m beyond the far side stops 5 m inside it: {through:?}"
+    );
+    let north = goto_outcome(&west_out, &field, 0.0, 105.0);
+    assert!(
+        matches!(north, Ok(Some(p)) if near(p, (-20.0, 95.0))),
+        "to 5 m beyond the north side stops where the path meets its band: {north:?}"
+    );
+    let west_band = flying_at(-199.8, 0.0);
+    let across = goto_outcome(&west_band, &field, 199.7, 0.0);
+    assert!(
+        matches!(across, Ok(Some(p)) if near(p, (195.0, 0.0))),
+        "from the west band into the east band is pulled back: {across:?}"
+    );
+
+    // In and out again without reaching the clear interior is not a retreat.
+    let corner = flying_at(-202.0, 96.0);
+    assert_eq!(
+        goto_outcome(&corner, &field, -196.0, 102.0),
+        field_toward,
+        "clipping the corner from the west side out to the north side"
+    );
+    assert_eq!(
+        goto_outcome(&inside, &school, 150.0, 0.0),
+        toward,
+        "through the school and out of its far side"
+    );
+    let east_side = flying_at(138.0, 0.0);
+    assert_eq!(
+        goto_outcome(&east_side, &school, 102.0, 0.0),
+        toward,
+        "from near one side of the school to near the other"
     );
 }
 

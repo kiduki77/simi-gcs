@@ -1,8 +1,9 @@
 //! `parity/fixtures/geo/fence_clamp.json`: 300 goto clamp cases run through the old GCS
 //! (`GeofenceMonitor.clamp_destination`), compared with `ops_vehicle::fence::clamp`.
 //!
-//! Cases where the 2026-12-08 A-6 decisions replace the old behaviour are listed in [`EXCLUDED`]
-//! with the decision's outcome; every other case must match the old outcome, fence and point.
+//! Cases where the A-6 decisions (2026-12-08, and the retreat rule of 2026-12-09) replace the old
+//! behaviour are listed in [`EXCLUDED`] with the decision's outcome; every other case must match
+//! the old outcome, fence and point.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,7 +61,10 @@ struct Outcome {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Exclusion {
     /// Decision 2. The vehicle starts in the fence's 5 m band or beyond it; the old code skipped
-    /// the fence and sent the target unchanged. Now the move must lead away from that boundary.
+    /// the fence and sent the target unchanged. Now the move must retreat from that boundary
+    /// (`TowardBreach` otherwise), and once it is back in the clear interior the rest of the path
+    /// is judged as any other: a target in the band near another part of the boundary is pulled
+    /// back to where the path enters that band (`Clamped`).
     SkippedFence,
     /// Decision 2. The straight path enters a fence's band and leaves it again; the old code
     /// pulled the target back to the entry and sent it. Now the path is refused as crossing.
@@ -69,46 +73,56 @@ enum Exclusion {
 
 use Exclusion::{CrossingCut, SkippedFence};
 
-/// Every excluded case, with the reason and why the decision now refuses the move.
-const EXCLUDED: &[(&str, Exclusion, FenceBlock)] = &[
-    ("outside-029", CrossingCut, PathCrosses),
-    ("outside-034", CrossingCut, PathCrosses),
-    ("outside-038", CrossingCut, PathCrosses),
-    ("outside-045", CrossingCut, PathCrosses),
-    ("outside-047", CrossingCut, PathCrosses),
-    ("already_outside-002", SkippedFence, TowardBreach),
-    ("already_outside-003", SkippedFence, TowardBreach),
-    ("already_outside-005", SkippedFence, TowardBreach),
-    ("already_outside-008", SkippedFence, TowardBreach),
-    ("already_outside-010", SkippedFence, TowardBreach),
-    ("already_outside-011", SkippedFence, TowardBreach),
-    ("already_outside-012", SkippedFence, TowardBreach),
-    ("already_outside-013", SkippedFence, TowardBreach),
-    ("already_outside-014", SkippedFence, TowardBreach),
-    ("already_outside-016", SkippedFence, TowardBreach),
-    ("already_outside-017", SkippedFence, TowardBreach),
-    ("already_outside-018", SkippedFence, TowardBreach),
-    ("already_outside-019", SkippedFence, TowardBreach),
-    ("already_outside-020", SkippedFence, TowardBreach),
-    ("already_outside-021", SkippedFence, TowardBreach),
-    ("already_outside-023", SkippedFence, TowardBreach),
-    ("already_outside-024", SkippedFence, TowardBreach),
-    ("already_outside-025", SkippedFence, TowardBreach),
-    ("already_outside-026", SkippedFence, TowardBreach),
-    ("already_outside-027", SkippedFence, TowardBreach),
-    ("already_outside-028", SkippedFence, TowardBreach),
-    ("already_outside-030", SkippedFence, TowardBreach),
-    ("already_outside-031", SkippedFence, TowardBreach),
-    ("already_outside-032", SkippedFence, TowardBreach),
-    ("already_outside-034", SkippedFence, TowardBreach),
-    ("already_outside-035", SkippedFence, TowardBreach),
-    ("already_outside-036", SkippedFence, TowardBreach),
-    ("already_outside-037", SkippedFence, TowardBreach),
-    ("already_outside-038", SkippedFence, TowardBreach),
-    ("multi_shape-005", CrossingCut, PathCrosses),
-    ("multi_shape-007", CrossingCut, PathCrosses),
-    ("multi_shape-008", CrossingCut, PathCrosses),
-    ("multi_shape-010", CrossingCut, PathCrosses),
+/// What the decision answers instead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Now {
+    Blocked(FenceBlock),
+    Clamped,
+}
+
+use Now::{Blocked, Clamped};
+
+/// Every excluded case, with the reason and the decision's answer.
+const EXCLUDED: &[(&str, Exclusion, Now)] = &[
+    ("outside-029", CrossingCut, Blocked(PathCrosses)),
+    ("outside-034", CrossingCut, Blocked(PathCrosses)),
+    ("outside-038", CrossingCut, Blocked(PathCrosses)),
+    ("outside-045", CrossingCut, Blocked(PathCrosses)),
+    ("outside-047", CrossingCut, Blocked(PathCrosses)),
+    ("already_outside-002", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-003", SkippedFence, Clamped),
+    ("already_outside-005", SkippedFence, Clamped),
+    ("already_outside-006", SkippedFence, Clamped),
+    ("already_outside-008", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-010", SkippedFence, Clamped),
+    ("already_outside-011", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-012", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-013", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-014", SkippedFence, Clamped),
+    ("already_outside-016", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-017", SkippedFence, Clamped),
+    ("already_outside-018", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-019", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-020", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-021", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-023", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-024", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-025", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-026", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-027", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-028", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-030", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-031", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-032", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-034", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-035", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-036", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-037", SkippedFence, Blocked(TowardBreach)),
+    ("already_outside-038", SkippedFence, Blocked(TowardBreach)),
+    ("multi_shape-005", CrossingCut, Blocked(PathCrosses)),
+    ("multi_shape-007", CrossingCut, Blocked(PathCrosses)),
+    ("multi_shape-008", CrossingCut, Blocked(PathCrosses)),
+    ("multi_shape-010", CrossingCut, Blocked(PathCrosses)),
 ];
 
 fn polygon(vertices: &[LatLon]) -> ValidPolygon {
@@ -203,9 +217,9 @@ fn clamp_matches_python() {
     let fixture: Fixture = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(fixture.cases.len(), 300);
     let tolerance = fixture.tolerance.point_degree;
-    let excluded: BTreeMap<&str, (Exclusion, FenceBlock)> = EXCLUDED
+    let excluded: BTreeMap<&str, (Exclusion, Now)> = EXCLUDED
         .iter()
-        .map(|(id, why, block)| (*id, (*why, *block)))
+        .map(|(id, why, now)| (*id, (*why, *now)))
         .collect();
     assert_eq!(excluded.len(), EXCLUDED.len(), "an id is listed twice");
 
@@ -213,7 +227,7 @@ fn clamp_matches_python() {
     let mut compared = 0;
     for case in &fixture.cases {
         let (outcome, point, fence, why) = run(case);
-        if let Some((exclusion, block)) = excluded.get(case.id.as_str()) {
+        if let Some((exclusion, now)) = excluded.get(case.id.as_str()) {
             let old_expected = match exclusion {
                 Exclusion::SkippedFence => "unchanged",
                 Exclusion::CrossingCut => "clamped",
@@ -223,9 +237,13 @@ fn clamp_matches_python() {
                 "{}: {exclusion:?}",
                 case.id
             );
+            let expected = match now {
+                Now::Blocked(block) => ("geofence_blocked", Some(*block)),
+                Now::Clamped => ("clamped", None),
+            };
             assert_eq!(
                 (outcome.as_str(), why),
-                ("geofence_blocked", Some(*block)),
+                expected,
                 "{}: {exclusion:?}",
                 case.id
             );
@@ -234,13 +252,32 @@ fn clamp_matches_python() {
             let fence_named = |name: &str| set.get(&FenceName::new(name).unwrap()).unwrap().clone();
             match exclusion {
                 Exclusion::SkippedFence => {
-                    let refusing = fence_named(fence.as_deref().unwrap());
+                    let judging = fence_named(fence.as_deref().unwrap());
                     let from = plane(case.from.expect("a skipped fence needs a position"));
                     assert!(
-                        refusing.in_band(from, Margin::Destination),
+                        judging.in_band(from, Margin::Destination),
                         "{}: the vehicle starts in the band",
                         case.id
                     );
+                    if *now == Now::Clamped {
+                        let to = plane(case.to);
+                        let applied = point.unwrap();
+                        let depth = judging.legal_depth(plane(LatLon {
+                            lat: applied.lat_deg,
+                            lon: applied.lon_deg,
+                        }));
+                        assert!(
+                            (depth - Margin::Destination.metres()).abs() < 1e-3,
+                            "{}: pulled back to the band, depth {depth}",
+                            case.id
+                        );
+                        let band = judging.band_spans(from, to, Margin::Destination);
+                        assert!(
+                            band.intervals().len() >= 2 && judging.in_band(to, Margin::Destination),
+                            "{}: back in the clear interior, then into the band again: {band:?}",
+                            case.id
+                        );
+                    }
                 }
                 Exclusion::CrossingCut => {
                     let cutting = fence_named(case.result.fence.as_deref().unwrap());

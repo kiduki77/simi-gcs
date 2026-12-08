@@ -26,6 +26,9 @@ pub enum FenceBlock {
     /// The vehicle is already in the fence's band or beyond, and the move does not take it
     /// steadily away from the boundary it crossed.
     TowardBreach,
+    /// The target, or the vehicle's position, lies outside the area fences are judged in
+    /// (UTM-K, EPSG:5179 around Korea). Fences there cannot be judged to the centimetre.
+    OutsideArea,
 }
 
 /// The position sample a fence judgment rests on.
