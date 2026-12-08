@@ -4,22 +4,29 @@
 //! Inbound checks the signature before the replay window and records nothing until both pass, so
 //! one forged frame cannot move a timestamp and lock out the real vehicle.
 //!
-//! The replay window follows the MAVLink signing spec. A stream already seen must move forward.
-//! A new `(link id, system, component)` stream is accepted unless it is more than one minute
-//! behind the link's timestamp; the spec asks for that minute because several systems and
-//! components share a link and their clocks only meet ours after they hear our frames. The link's
-//! timestamp starts at the floor the link manager loads from a [`ops_api::SigningTimestampStore`],
-//! so frames recorded before a restart stay replays after it.
+//! The replay window follows the MAVLink signing spec. Every `(link id, system, component)`
+//! stream keeps its newest timestamp, across restarts too (the link manager loads them from a
+//! [`ops_api::SigningTimestampStore`]), and a known stream must move forward. Only a stream never
+//! seen on the link is accepted up to one minute behind the newest timestamp seen on the link; the
+//! spec asks for that minute because several systems and components share a link and their clocks
+//! only meet ours after they hear our frames.
 //!
 //! A key change rolls out per vehicle. Frames signed with the pending key are accepted, a frame
 //! addressed to a vehicle that uses the pending key is signed with it, and the pending key becomes
-//! current once every vehicle heard on the link in the last [`PROMOTE_AFTER_SILENCE`] uses it.
+//! current once every vehicle heard on the link in the last [`PROMOTE_AFTER_SILENCE`] uses it. The
+//! old key is then retired, not dropped: a vehicle that was out of range during the rollout comes
+//! back on it and keeps working, until the operator retires the key or [`RETIRED_KEY_TTL`] passes.
+//! While vehicles on the link sign with different keys, every broadcast frame goes out once per
+//! key in use.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use ops_api::{LinkEndpoint, LinkSigning, SigningTimestampStore, Stamp, Sysid};
+use ops_api::{
+    LinkEndpoint, LinkSigning, SigningKey, SigningKeys, SigningStream, SigningTimestampStore,
+    SigningTimestamps, Stamp, Sysid, VersionedKey,
+};
 use simi_mavlink::mavlink::{MAVLinkMessageRaw, MAVLinkV2MessageRaw};
 
 /// How long after the transport opens a signed link holds commands while it waits for a signed
@@ -35,8 +42,11 @@ const UNITS_PER_S: u64 = 100_000;
 /// A new stream older than the newest timestamp seen by more than this is a replay.
 const NEW_STREAM_WINDOW: u64 = 60 * UNITS_PER_S;
 const IFLAG_SIGNED: u8 = 0x01;
-/// A vehicle silent on the link this long no longer holds back a key promotion.
+/// A vehicle silent on the link this long no longer holds back a key promotion, and no longer
+/// gets a broadcast copy signed with its key.
 pub const PROMOTE_AFTER_SILENCE: Duration = Duration::from_secs(5);
+/// How long a retired key stays valid when nobody retires it.
+pub const RETIRED_KEY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where a signed link stands with its flight controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,38 +81,34 @@ pub(crate) enum Verdict {
     Replay,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeySlot {
-    Current,
-    Pending,
+/// The key that was current before the last promotion.
+struct Retired {
+    key: VersionedKey,
+    until: Instant,
 }
 
 pub(crate) struct Signing {
     keys: LinkSigning,
-    /// Newest accepted timestamp per (link id, system, component) stream.
-    streams: HashMap<(u8, u32, u8), u64>,
-    /// The newest timestamp accepted before this link started, from the store.
-    floor: u64,
-    /// Newest accepted timestamp on any stream and when it arrived.
+    retired: Option<Retired>,
+    /// Newest accepted timestamp per stream, the stored ones included.
+    streams: SigningTimestamps,
+    /// Newest accepted timestamp in this run and when it arrived. Outgoing timestamps follow it.
     observed: Option<(u64, Instant)>,
     /// The key each vehicle's autopilot last signed with, and when.
-    vehicles: HashMap<u32, (KeySlot, Instant)>,
-    /// Keys after a promotion the manager has not heard about yet.
-    promoted: Option<LinkSigning>,
+    vehicles: HashMap<u8, (SigningKey, Instant)>,
     last_sent: Option<u64>,
     following: bool,
     phase: SigningPhase,
 }
 
 impl Signing {
-    pub fn new(keys: LinkSigning, floor: u64) -> Self {
+    pub fn new(keys: LinkSigning, stored: SigningTimestamps) -> Self {
         Self {
             keys,
-            streams: HashMap::new(),
-            floor,
+            retired: None,
+            streams: stored,
             observed: None,
             vehicles: HashMap::new(),
-            promoted: None,
             last_sent: None,
             following: false,
             phase: SigningPhase::Listening { opened: None },
@@ -113,22 +119,46 @@ impl Signing {
         self.phase
     }
 
-    /// The newest timestamp accepted on this link, the stored floor included.
-    pub fn newest(&self) -> u64 {
-        self.observed
-            .map_or(self.floor, |(newest, _)| newest.max(self.floor))
+    pub fn timestamps(&self) -> &SigningTimestamps {
+        &self.streams
     }
 
-    /// The keys after a promotion, once.
-    pub fn take_promoted(&mut self) -> Option<LinkSigning> {
-        self.promoted.take()
+    /// The key versions in use at `now`.
+    pub fn keys(&mut self, now: Instant) -> SigningKeys {
+        self.expire_retired(now);
+        SigningKeys {
+            current: self.keys.current.version,
+            pending: self.keys.pending.as_ref().map(|pending| pending.version),
+            retired: self.retired.as_ref().map(|retired| retired.key.version),
+        }
     }
 
-    /// Keeps every observation. A key change can happen in flight and must not hold commands
-    /// again.
+    /// Keeps every observation and the retired key, unless the new keys include it. A key change
+    /// can happen in flight and must not hold commands again.
     pub fn replace_keys(&mut self, keys: LinkSigning) {
         self.keys = keys;
-        self.promoted = None;
+        let in_ring = |retired: &Retired| {
+            retired.key.key == self.keys.current.key
+                || self
+                    .keys
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.key == retired.key.key)
+        };
+        if self.retired.as_ref().is_some_and(in_ring) {
+            self.retired = None;
+        }
+    }
+
+    /// Drops the retired key if its version is `version` or older.
+    pub fn retire_through(&mut self, version: u32) {
+        if self
+            .retired
+            .as_ref()
+            .is_some_and(|retired| retired.key.version <= version)
+        {
+            self.retired = None;
+        }
     }
 
     /// Opens the wait for the FC again, unless the FC was already verified.
@@ -144,10 +174,11 @@ impl Signing {
     }
 
     pub fn check(&mut self, raw: &MAVLinkMessageRaw, at: Stamp) -> Verdict {
-        let (verdict, slot) = match raw {
+        self.expire_retired(at.mono);
+        let (verdict, key) = match raw {
             MAVLinkMessageRaw::V1(_) => (Verdict::Unsigned, None),
             MAVLinkMessageRaw::V2(frame) => match self.verify(frame, at.mono) {
-                Ok(slot) => (Verdict::Accepted, Some(slot)),
+                Ok(key) => (Verdict::Accepted, Some(key)),
                 Err(verdict) => (verdict, None),
             },
         };
@@ -158,8 +189,8 @@ impl Signing {
                     if !matches!(self.phase, SigningPhase::Verified { .. }) {
                         self.phase = SigningPhase::Verified { at };
                     }
-                    if let Some(slot) = slot {
-                        self.vehicles.insert(raw.system_id(), (slot, at.mono));
+                    if let (Some(key), Ok(system)) = (key, u8::try_from(raw.system_id())) {
+                        self.vehicles.insert(system, (key, at.mono));
                         self.promote_when_all_moved(at.mono);
                     }
                 }
@@ -174,56 +205,66 @@ impl Signing {
         verdict
     }
 
-    /// Makes the pending key current once every vehicle heard lately signs with it.
-    fn promote_when_all_moved(&mut self, now: Instant) {
-        if self.keys.pending.is_none() {
-            return;
-        }
-        self.vehicles
-            .retain(|_, (_, heard)| now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE);
-        if !self
-            .vehicles
-            .values()
-            .all(|(slot, _)| *slot == KeySlot::Pending)
+    fn expire_retired(&mut self, now: Instant) {
+        if self
+            .retired
+            .as_ref()
+            .is_some_and(|retired| retired.until <= now)
         {
-            return;
-        }
-        if let Some(pending) = self.keys.pending.take() {
-            self.keys.current = pending;
-            for (slot, _) in self.vehicles.values_mut() {
-                *slot = KeySlot::Current;
-            }
-            self.promoted = Some(self.keys.clone());
+            self.retired = None;
         }
     }
 
-    fn verify(&mut self, frame: &MAVLinkV2MessageRaw, now: Instant) -> Result<KeySlot, Verdict> {
+    /// Every key a frame may be signed with: current, pending, retired.
+    fn ring(&self) -> impl Iterator<Item = &SigningKey> {
+        [
+            Some(&self.keys.current.key),
+            self.keys.pending.as_ref().map(|pending| &pending.key),
+            self.retired.as_ref().map(|retired| &retired.key.key),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Makes the pending key current once every vehicle heard lately signs with it, and retires
+    /// the old current key.
+    fn promote_when_all_moved(&mut self, now: Instant) {
+        let Some(pending) = &self.keys.pending else {
+            return;
+        };
+        self.vehicles
+            .retain(|_, (_, heard)| now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE);
+        if !self.vehicles.values().all(|(key, _)| *key == pending.key) {
+            return;
+        }
+        if let Some(pending) = self.keys.pending.take() {
+            let old = std::mem::replace(&mut self.keys.current, pending);
+            self.retired = Some(Retired {
+                key: old,
+                until: now + RETIRED_KEY_TTL,
+            });
+        }
+    }
+
+    fn verify(&mut self, frame: &MAVLinkV2MessageRaw, now: Instant) -> Result<SigningKey, Verdict> {
         if frame.incompatibility_flags() & IFLAG_SIGNED == 0 {
             return Err(Verdict::Unsigned);
         }
-        let ring = [
-            Some((KeySlot::Current, &self.keys.current.key.0)),
-            self.keys
-                .pending
-                .as_ref()
-                .map(|pending| (KeySlot::Pending, &pending.key.0)),
-        ];
-        let slot = ring
-            .into_iter()
-            .flatten()
-            .find(|(_, key)| {
+        let key = self
+            .ring()
+            .find(|key| {
                 let mut expected = [0u8; 6];
-                frame.calculate_signature(key.as_slice(), &mut expected);
+                frame.calculate_signature(key.0.as_slice(), &mut expected);
                 constant_time_eq(&expected, frame.signature_value())
             })
-            .map(|(slot, _)| slot)
+            .cloned()
             .ok_or(Verdict::BadSignature)?;
         let timestamp = frame.signature_timestamp();
-        let stream = (
-            frame.signature_link_id(),
-            frame.system_id(),
-            frame.component_id(),
-        );
+        let stream = SigningStream {
+            link_id: frame.signature_link_id(),
+            system: u8::try_from(frame.system_id()).map_err(|_| Verdict::BadSignature)?,
+            component: frame.component_id(),
+        };
         match self.streams.get(&stream) {
             Some(seen) if timestamp <= *seen => return Err(Verdict::Replay),
             None if timestamp + NEW_STREAM_WINDOW < self.newest() => {
@@ -235,15 +276,45 @@ impl Signing {
         if self.observed.is_none_or(|(newest, _)| timestamp > newest) {
             self.observed = Some((timestamp, now));
         }
-        Ok(slot)
+        Ok(key)
     }
 
-    /// Signs a frame serialized with the signed flag set. A frame for a vehicle that already
-    /// signs with the pending key is signed with it; everything else with the current key.
+    /// The newest timestamp seen on the link, stored streams included.
+    fn newest(&self) -> u64 {
+        self.streams.values().copied().max().unwrap_or(0)
+    }
+
+    /// The key a frame to `to` is signed with, or, for a broadcast, every key a vehicle heard on
+    /// the link lately signs with, current first.
+    pub fn keys_for(&mut self, to: Option<Sysid>, now: Instant) -> Vec<SigningKey> {
+        self.expire_retired(now);
+        let active = |key: &SigningKey| self.ring().any(|ring| ring == key);
+        let current = self.keys.current.key.clone();
+        let Some(to) = to else {
+            let mut keys = vec![current];
+            for (key, heard) in self.vehicles.values() {
+                let recent = now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE;
+                if recent && active(key) && !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+            return keys;
+        };
+        let key = self
+            .vehicles
+            .get(&to.get())
+            .map(|(key, _)| key)
+            .filter(|key| active(key))
+            .cloned()
+            .unwrap_or(current);
+        vec![key]
+    }
+
+    /// Signs a frame serialized with the signed flag set.
     pub fn sign(
         &mut self,
         frame: &mut MAVLinkV2MessageRaw,
-        to: Option<Sysid>,
+        key: &SigningKey,
         wall: SystemTime,
         now: Instant,
     ) {
@@ -252,15 +323,8 @@ impl Signing {
             .signature_timestamp_bytes_mut()
             .copy_from_slice(&timestamp.to_le_bytes()[..6]);
         *frame.signature_link_id_mut() = GCS_SIGNING_LINK_ID;
-        let moved = to
-            .and_then(|sysid| self.vehicles.get(&u32::from(sysid.get())))
-            .is_some_and(|(slot, _)| *slot == KeySlot::Pending);
-        let key = match (&self.keys.pending, moved) {
-            (Some(pending), true) => &pending.key.0,
-            _ => &self.keys.current.key.0,
-        };
         let mut signature = [0u8; 6];
-        frame.calculate_signature(key, &mut signature);
+        frame.calculate_signature(&key.0, &mut signature);
         frame.signature_value_mut().copy_from_slice(&signature);
     }
 
@@ -297,18 +361,21 @@ impl Signing {
 /// A [`SigningTimestampStore`] that forgets everything when the process ends. The app replaces
 /// it with one backed by its database (G2-09).
 #[derive(Debug, Default)]
-pub struct MemorySigningTimestamps(Mutex<HashMap<LinkEndpoint, u64>>);
+pub struct MemorySigningTimestamps(Mutex<HashMap<LinkEndpoint, SigningTimestamps>>);
 
 impl SigningTimestampStore for MemorySigningTimestamps {
-    fn load(&self, endpoint: &LinkEndpoint) -> Option<u64> {
+    fn load(&self, endpoint: &LinkEndpoint) -> SigningTimestamps {
         let stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        stored.get(endpoint).copied()
+        stored.get(endpoint).cloned().unwrap_or_default()
     }
 
-    fn save(&self, endpoint: &LinkEndpoint, newest: u64) {
+    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps) {
         let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = stored.entry(endpoint.clone()).or_default();
-        *kept = (*kept).max(newest);
+        for (stream, newest) in timestamps {
+            let slot = kept.entry(*stream).or_default();
+            *slot = (*slot).max(*newest);
+        }
     }
 }
 
@@ -329,7 +396,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use ops_api::{SigningKey, VersionedKey};
     use simi_mavlink::mavlink::MavHeader;
     use simi_mavlink::mavlink::dialects::ardupilotmega::{HEARTBEAT_DATA, MavMessage};
 
@@ -345,6 +411,10 @@ mod tests {
             pending: pending.map(|byte| versioned(byte, 2)),
             enforce_inbound: true,
         }
+    }
+
+    fn fresh(keys: LinkSigning) -> Signing {
+        Signing::new(keys, SigningTimestamps::new())
     }
 
     fn stamp(mono: Instant) -> Stamp {
@@ -376,10 +446,14 @@ mod tests {
         MAVLinkMessageRaw::V2(raw)
     }
 
+    fn key_bytes(keys: &[SigningKey]) -> Vec<u8> {
+        keys.iter().map(|key| key.0[0]).collect()
+    }
+
     #[test]
     fn forged_frame_moves_nothing() {
         let now = Instant::now();
-        let mut signing = Signing::new(keys(1, None), 0);
+        let mut signing = fresh(keys(1, None));
         assert_eq!(
             signing.check(&vehicle_frame(9, 1_000_000_000, 1), stamp(now)),
             Verdict::BadSignature
@@ -398,87 +472,163 @@ mod tests {
     #[test]
     fn pending_key_is_promoted_once_every_vehicle_heard_uses_it() {
         let now = Instant::now();
-        let mut signing = Signing::new(keys(1, Some(2)), 0);
+        let mut signing = fresh(keys(1, Some(2)));
         signing.check(&frame_from(1, 1, 100, 1), stamp(now));
         signing.check(&frame_from(2, 1, 100, 1), stamp(now));
         assert_eq!(
             signing.check(&frame_from(1, 2, 101, 1), stamp(now)),
             Verdict::Accepted
         );
-        assert_eq!(
-            signing.keys.current.key,
-            SigningKey([1; 32]),
-            "vehicle 2 still signs with the old key"
-        );
-        assert!(signing.take_promoted().is_none());
+        let rolling = SigningKeys {
+            current: 1,
+            pending: Some(2),
+            retired: None,
+        };
+        assert_eq!(signing.keys(now), rolling, "vehicle 2 still signs with 1");
         signing.check(&frame_from(2, 2, 101, 1), stamp(now));
-        assert_eq!(signing.keys.current.key, SigningKey([2; 32]));
-        assert!(signing.keys.pending.is_none());
-        let promoted = signing.take_promoted().expect("the promotion is reported");
-        assert_eq!(promoted.current.key, SigningKey([2; 32]));
-        assert!(signing.take_promoted().is_none(), "reported once");
+        let promoted = SigningKeys {
+            current: 2,
+            pending: None,
+            retired: Some(1),
+        };
+        assert_eq!(signing.keys(now), promoted);
     }
 
     #[test]
-    fn frames_for_a_vehicle_on_the_pending_key_are_signed_with_it() {
+    fn frames_for_a_vehicle_go_out_under_the_key_it_signs_with() {
         let now = Instant::now();
-        let mut signing = Signing::new(keys(1, Some(2)), 0);
+        let mut signing = fresh(keys(1, Some(2)));
         signing.check(&frame_from(2, 1, 100, 1), stamp(now));
         signing.check(&frame_from(1, 2, 100, 1), stamp(now));
-        let signed_with = |signing: &mut Signing, to: Option<u8>| {
-            let mut raw = MAVLinkV2MessageRaw::new();
-            let header = MavHeader {
-                system_id: 255,
-                component_id: 0,
-                sequence: 0,
-            };
-            raw.serialize_message_for_signing(
-                header,
-                &MavMessage::HEARTBEAT(HEARTBEAT_DATA::DEFAULT),
-            );
-            let to = to.and_then(Sysid::new);
-            signing.sign(&mut raw, to, SystemTime::now(), now);
-            [1u8, 2].into_iter().find(|key| {
-                let mut expected = [0u8; 6];
-                raw.calculate_signature(&[*key; 32], &mut expected);
-                expected == raw.signature_value()
-            })
+        let to = |value| Sysid::new(value);
+        assert_eq!(key_bytes(&signing.keys_for(to(1), now)), [2]);
+        assert_eq!(key_bytes(&signing.keys_for(to(2), now)), [1]);
+        assert_eq!(key_bytes(&signing.keys_for(to(3), now)), [1], "never heard");
+        let mut broadcast = key_bytes(&signing.keys_for(None, now));
+        broadcast.sort_unstable();
+        assert_eq!(broadcast, [1, 2], "one broadcast copy per key in use");
+    }
+
+    #[test]
+    fn sign_uses_the_key_it_is_given() {
+        let now = Instant::now();
+        let mut signing = fresh(keys(1, None));
+        let mut raw = MAVLinkV2MessageRaw::new();
+        let header = MavHeader {
+            system_id: 255,
+            component_id: 0,
+            sequence: 0,
         };
-        assert_eq!(signed_with(&mut signing, Some(1)), Some(2));
-        assert_eq!(signed_with(&mut signing, Some(2)), Some(1));
-        assert_eq!(signed_with(&mut signing, None), Some(1));
+        raw.serialize_message_for_signing(header, &MavMessage::HEARTBEAT(HEARTBEAT_DATA::DEFAULT));
+        signing.sign(&mut raw, &SigningKey([7; 32]), SystemTime::now(), now);
+        let mut expected = [0u8; 6];
+        raw.calculate_signature(&[7; 32], &mut expected);
+        assert_eq!(expected, raw.signature_value());
     }
 
     #[test]
     fn a_vehicle_silent_for_five_seconds_does_not_hold_the_promotion() {
         let now = Instant::now();
-        let mut signing = Signing::new(keys(1, Some(2)), 0);
+        let mut signing = fresh(keys(1, Some(2)));
         signing.check(&frame_from(2, 1, 100, 1), stamp(now));
         let later = now + PROMOTE_AFTER_SILENCE;
         signing.check(&frame_from(1, 2, 101, 1), stamp(later));
-        assert_eq!(signing.keys.current.key, SigningKey([2; 32]));
+        assert_eq!(signing.keys(later).current, 2);
     }
 
     #[test]
-    fn stored_floor_turns_old_frames_of_a_new_stream_into_replays() {
+    fn retired_key_works_until_retired_or_a_day_old() {
         let now = Instant::now();
-        let floor = 1_000 * UNITS_PER_S;
-        let mut signing = Signing::new(keys(1, None), floor);
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(1, 2, 100, 1), stamp(now));
+        assert_eq!(signing.keys(now).retired, Some(1));
         assert_eq!(
-            signing.check(&vehicle_frame(1, 1_000, 1), stamp(now)),
-            Verdict::Replay
-        );
-        assert_eq!(
-            signing.check(&vehicle_frame(1, floor - NEW_STREAM_WINDOW, 1), stamp(now)),
+            signing.check(&frame_from(2, 1, 101, 1), stamp(now)),
             Verdict::Accepted,
-            "the spec's one minute behind the link's timestamp is allowed"
+            "a vehicle that missed the rollout still gets in"
         );
+        let to_two = Sysid::new(2);
+        assert_eq!(key_bytes(&signing.keys_for(to_two, now)), [1]);
+        signing.retire_through(0);
+        assert_eq!(signing.keys(now).retired, Some(1), "an older version");
+        signing.retire_through(1);
+        assert_eq!(signing.keys(now).retired, None);
+        assert_eq!(
+            signing.check(&frame_from(2, 1, 102, 1), stamp(now)),
+            Verdict::BadSignature
+        );
+        assert_eq!(key_bytes(&signing.keys_for(to_two, now)), [2]);
+
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(1, 2, 100, 1), stamp(now));
+        let almost = now + RETIRED_KEY_TTL - Duration::from_secs(1);
+        assert_eq!(
+            signing.check(&frame_from(2, 1, 101, 1), stamp(almost)),
+            Verdict::Accepted
+        );
+        let expired = now + RETIRED_KEY_TTL;
+        assert_eq!(
+            signing.check(&frame_from(2, 1, 102, 1), stamp(expired)),
+            Verdict::BadSignature
+        );
+    }
+
+    #[test]
+    fn replace_keys_relabels_vehicles_by_key() {
+        let now = Instant::now();
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(2, 1, 100, 1), stamp(now));
+        signing.check(&frame_from(1, 2, 100, 1), stamp(now));
+        signing.replace_keys(keys(2, Some(3)));
+        let to = |value| Sysid::new(value);
+        assert_eq!(
+            key_bytes(&signing.keys_for(to(1), now)),
+            [2],
+            "vehicle 1 signs with 2, now the current key"
+        );
+        assert_eq!(
+            key_bytes(&signing.keys_for(to(2), now)),
+            [2],
+            "vehicle 2's key 1 is in no ring any more"
+        );
+    }
+
+    #[test]
+    fn stored_streams_must_move_forward_and_bound_new_ones() {
+        let now = Instant::now();
+        let newest = 1_000 * UNITS_PER_S;
+        let stream = SigningStream {
+            link_id: 0,
+            system: 1,
+            component: 1,
+        };
+        let mut signing = Signing::new(keys(1, None), SigningTimestamps::from([(stream, newest)]));
+        assert_eq!(
+            signing.check(&vehicle_frame(1, newest - 1, 1), stamp(now)),
+            Verdict::Replay,
+            "a known stream gets no window"
+        );
+        assert_eq!(
+            signing.check(&vehicle_frame(1, newest - 6_000_000, 2), stamp(now)),
+            Verdict::Accepted,
+            "a new stream may be 60 s behind the newest timestamp on the link"
+        );
+        assert_eq!(
+            signing.check(&frame_from(2, 1, newest - 6_000_001, 1), stamp(now)),
+            Verdict::Replay,
+            "and no more"
+        );
+        assert_eq!(
+            signing.check(&vehicle_frame(1, newest + 1, 1), stamp(now)),
+            Verdict::Accepted
+        );
+        assert_eq!(signing.timestamps()[&stream], newest + 1);
     }
 
     #[test]
     fn listening_holds_commands_for_five_seconds_from_open() {
         let now = Instant::now();
-        let mut signing = Signing::new(keys(1, None), 0);
+        let mut signing = fresh(keys(1, None));
         assert!(signing.phase().holds_commands(now));
         signing.transport_opened(stamp(now));
         let phase = signing.phase();
@@ -491,7 +641,7 @@ mod tests {
     #[test]
     fn outgoing_timestamps_follow_an_fc_clock_far_behind() {
         let now = Instant::now();
-        let mut signing = Signing::new(keys(1, None), 0);
+        let mut signing = fresh(keys(1, None));
         let wall = SystemTime::now();
         let first = signing.next_timestamp(wall, now);
         assert_eq!(first, timestamp_at(wall));

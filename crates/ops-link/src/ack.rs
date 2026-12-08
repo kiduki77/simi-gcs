@@ -1,21 +1,31 @@
-//! COMMAND_ACK correlation and single flight (spec A-17, A-18).
+//! COMMAND_ACK correlation and single flight (spec A-17, A-18, A-19, A-26).
 //!
-//! MAVLink replies carry no request id, so two requests that a reply could answer must never be
-//! in flight together. Each request claims a [`FlightKey`]; a second claim of the same key is
-//! `request_in_flight`. A COMMAND_ACK answers only the request whose key it matches exactly,
-//! component included, that went out on the link the ACK came from, and only when nothing says
+//! MAVLink replies carry no request id. A COMMAND_ACK answers a command only when its key matches
+//! exactly, component included, it came from a link the command went out on, and nothing says
 //! another requester asked.
 //!
-//! A command key is held until the vehicle's final ACK. IN_PROGRESS answers the caller (spec
-//! A-19) and keeps the key until the final ACK. A command that ends without one (timeout,
-//! IN_PROGRESS and then silence, an identity conflict) keeps its key for [`ACK_QUARANTINE`] more,
-//! so a late ACK cannot confirm the next command with the same key.
+//! Each command key keeps every command an ACK may still answer. One rule settles every overlap:
+//! an ACK that either of two commands on the key could have caused, or that two devices answering
+//! as one sysid could have sent, never resolves the waiting command as a clean result. The caller
+//! hears `AckAmbiguous` and telemetry decides.
+//! - A second send while a command on the key waits for its ACK is `request_in_flight`. An A-26
+//!   emergency command that differs from the waiting one is never refused: it goes out and the
+//!   waiting caller hears `Superseded`.
+//! - IN_PROGRESS answers the caller as accepted and frees the key (A-19). The command stays on the
+//!   key until its final ACK, or until [`ACK_TIMEOUT`] plus [`ACK_QUARANTINE`] pass without an
+//!   IN_PROGRESS, so its final ACK cannot confirm the next command.
+//! - A command answered without its own ACK (timeout, identity conflict, superseded, ambiguous)
+//!   holds the key for [`ACK_QUARANTINE`] more. Only a byte-identical command or an emergency
+//!   command goes out then.
+//! - A byte-identical command replaces a quarantined or running one: an ACK for either says the
+//!   same thing.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ops_api::{LinkId, ParamName, SendError, Sysid, VehicleResult};
+use simi_mavlink::CommandLong;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{COMMAND_ACK_DATA, MavCmd, MavResult};
 use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
 use tokio::sync::oneshot;
@@ -24,13 +34,21 @@ use crate::link_task::LINK_TASK_COMMANDS;
 
 /// A COMMAND_ACK later than this leaves the command unknown: sent, maybe acted on.
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(3);
-/// How long a key stays claimed after its command ended without a final ACK.
+/// How long a command answered without its own ACK still holds its key.
 pub const ACK_QUARANTINE: Duration = ACK_TIMEOUT;
 
-/// What one request waits on. One of each may be in flight.
+/// Spec A-26: return, land, every mode change (hold and continue are mode changes) and speed
+/// change. The operator can always send these to a flying vehicle.
+const EMERGENCY_COMMANDS: [MavCmd; 4] = [
+    MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+    MavCmd::MAV_CMD_NAV_LAND,
+    MavCmd::MAV_CMD_DO_SET_MODE,
+    MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+];
+
+/// What one request waits on, other than commands. One of each may be in flight.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum FlightKey {
-    Command(CommandKey),
     Param { sysid: Sysid, name: ParamName },
     ParamList(Sysid),
     Mission(Sysid),
@@ -51,6 +69,28 @@ impl CommandKey {
             command: command as u32,
             component,
         }
+    }
+}
+
+/// A command as it goes on the wire, compared bit for bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sent {
+    command: u32,
+    params: [u32; 7],
+}
+
+impl Sent {
+    pub fn of(command: &CommandLong) -> Self {
+        Self {
+            command: command.command() as u32,
+            params: command.params().map(f32::to_bits),
+        }
+    }
+
+    pub fn emergency(self) -> bool {
+        EMERGENCY_COMMANDS
+            .iter()
+            .any(|command| *command as u32 == self.command)
     }
 }
 
@@ -136,63 +176,116 @@ pub(crate) struct Ack<'a> {
     pub autopilot_component: Option<u8>,
 }
 
+type Reply = oneshot::Sender<Result<(), SendError>>;
+
 enum Stage {
-    /// The caller waits for the first ACK.
-    Awaiting(oneshot::Sender<Result<(), SendError>>),
-    /// The vehicle said IN_PROGRESS and the caller has its answer. Each IN_PROGRESS moves the
-    /// deadline; the final ACK frees the key.
+    /// The caller waits for the first ACK. `two_devices` when it went out during an identity
+    /// conflict, so any ACK may come from the other device.
+    Awaiting { reply: Reply, two_devices: bool },
+    /// IN_PROGRESS answered the caller and freed the key. Each IN_PROGRESS keeps the command on
+    /// the key longer; the final ACK ends it.
     Running,
-    /// The caller was answered without a final ACK. Every ACK for the key is absorbed until the
-    /// deadline.
+    /// The caller was answered without the command's own ACK. Holds the key and absorbs ACKs.
     Quarantined,
 }
 
-struct CommandWait {
-    _flight: Flight,
-    /// The link the command went out on.
-    link: LinkId,
-    deadline: Instant,
+/// One command an ACK on its key may still answer.
+struct Outstanding {
+    sent: Sent,
+    /// The links it went out on.
+    links: Vec<LinkId>,
+    /// When it stops counting.
+    until: Instant,
     stage: Stage,
 }
 
-impl CommandWait {
+impl Outstanding {
     /// Answers a waiting caller with `error` and holds the key for [`ACK_QUARANTINE`].
-    fn quarantine(&mut self, error: SendError, now: Instant) {
-        if let Stage::Quarantined = self.stage {
-            return;
-        }
-        if let Stage::Awaiting(reply) = std::mem::replace(&mut self.stage, Stage::Quarantined) {
+    fn end(&mut self, error: SendError, now: Instant) {
+        if let Stage::Awaiting { reply, .. } =
+            std::mem::replace(&mut self.stage, Stage::Quarantined)
+        {
             let _ = reply.send(Err(error));
+            self.until = self.until.max(now) + ACK_QUARANTINE;
         }
-        self.deadline = now + ACK_QUARANTINE;
+    }
+
+    fn awaiting(&self) -> bool {
+        matches!(self.stage, Stage::Awaiting { .. })
     }
 }
 
-/// Commands sent and waiting for their COMMAND_ACK, and keys still held after their caller was
-/// answered.
+/// Applies an ACK that only `command` could have caused. True when the command is done.
+fn answer_one(command: &mut Outstanding, result: MavResult, now: Instant) -> bool {
+    let running = result == MavResult::MAV_RESULT_IN_PROGRESS;
+    match command.stage {
+        Stage::Awaiting {
+            two_devices: true, ..
+        } => {
+            command.end(SendError::AckAmbiguous, now);
+            false
+        }
+        Stage::Awaiting { .. } => {
+            if let Stage::Awaiting { reply, .. } =
+                std::mem::replace(&mut command.stage, Stage::Running)
+            {
+                let _ = reply.send(outcome(result));
+            }
+            command.until = now + ACK_TIMEOUT + ACK_QUARANTINE;
+            !running
+        }
+        Stage::Running => {
+            command.until = now + ACK_TIMEOUT + ACK_QUARANTINE;
+            !running
+        }
+        Stage::Quarantined => false,
+    }
+}
+
+/// Every command key with commands an ACK may still answer, oldest first.
 #[derive(Default)]
 pub(crate) struct CommandWaits {
-    waiting: HashMap<CommandKey, CommandWait>,
+    keys: HashMap<CommandKey, Vec<Outstanding>>,
 }
 
 impl CommandWaits {
+    /// Whether `sent` may go out on `key` now.
+    pub fn admit(&self, key: CommandKey, sent: Sent) -> Result<(), SendError> {
+        let blocked = self.keys.get(&key).is_some_and(|outstanding| {
+            outstanding.iter().any(|earlier| match earlier.stage {
+                Stage::Awaiting { .. } => earlier.sent == sent || !sent.emergency(),
+                Stage::Quarantined => earlier.sent != sent && !sent.emergency(),
+                Stage::Running => false,
+            })
+        });
+        if blocked {
+            return Err(SendError::RequestInFlight);
+        }
+        Ok(())
+    }
+
+    /// Records a command [`Self::admit`] let out on `links`. It replaces earlier identical
+    /// commands and supersedes the one waiting.
     pub fn insert(
         &mut self,
         key: CommandKey,
-        flight: Flight,
-        link: LinkId,
-        deadline: Instant,
-        reply: oneshot::Sender<Result<(), SendError>>,
+        sent: Sent,
+        links: Vec<LinkId>,
+        two_devices: bool,
+        now: Instant,
+        reply: Reply,
     ) {
-        self.waiting.insert(
-            key,
-            CommandWait {
-                _flight: flight,
-                link,
-                deadline,
-                stage: Stage::Awaiting(reply),
-            },
-        );
+        let outstanding = self.keys.entry(key).or_default();
+        outstanding.retain(|earlier| earlier.sent != sent);
+        for earlier in outstanding.iter_mut() {
+            earlier.end(SendError::Superseded, now);
+        }
+        outstanding.push(Outstanding {
+            sent,
+            links,
+            until: now + ACK_TIMEOUT,
+            stage: Stage::Awaiting { reply, two_devices },
+        });
     }
 
     /// Answers the command this ACK is for, if any. The key includes the component the ACK came
@@ -211,58 +304,71 @@ impl CommandWaits {
                 matches!(ack.source_component, 0 | 1) && *autopilot != ack.source_component
             })
             .map(|autopilot| CommandKey::new(ack.sysid, command, autopilot));
-        let running = ack.data.result == MavResult::MAV_RESULT_IN_PROGRESS;
         for key in [Some(direct), alias].into_iter().flatten() {
-            let Some(wait) = self.waiting.get_mut(&key) else {
-                continue;
-            };
-            if wait.link != ack.link {
-                continue;
-            }
-            match std::mem::replace(&mut wait.stage, Stage::Running) {
-                Stage::Awaiting(reply) => {
-                    let _ = reply.send(outcome(ack.data.result));
+            self.answer(key, ack.link, ack.data.result, now);
+        }
+    }
+
+    fn answer(&mut self, key: CommandKey, link: LinkId, result: MavResult, now: Instant) {
+        let Some(outstanding) = self.keys.get_mut(&key) else {
+            return;
+        };
+        let candidates: Vec<usize> = (0..outstanding.len())
+            .filter(|index| outstanding[*index].links.contains(&link))
+            .collect();
+        match candidates.as_slice() {
+            [] => {}
+            [index] => {
+                if answer_one(&mut outstanding[*index], result, now) {
+                    outstanding.remove(*index);
                 }
-                Stage::Running => {}
-                Stage::Quarantined => {
-                    wait.stage = Stage::Quarantined;
-                    continue;
+            }
+            several => {
+                for index in several {
+                    outstanding[*index].end(SendError::AckAmbiguous, now);
                 }
             }
-            if running {
-                wait.deadline = now + ACK_TIMEOUT;
-            } else {
-                self.waiting.remove(&key);
-            }
+        }
+        if outstanding.is_empty() {
+            self.keys.remove(&key);
         }
     }
 
     /// Answers every caller waiting on `sysid` with `error` and quarantines the keys.
     pub fn fail_vehicle(&mut self, sysid: Sysid, error: SendError, now: Instant) {
-        for (key, wait) in &mut self.waiting {
+        for (key, outstanding) in &mut self.keys {
             if key.sysid == sysid {
-                wait.quarantine(error, now);
+                for earlier in outstanding {
+                    earlier.end(error, now);
+                }
             }
         }
     }
 
-    /// Fails every caller past its deadline with `NoAck` and quarantines its key. Frees keys
-    /// whose quarantine is over.
+    /// Fails every caller past its deadline with `NoAck` and quarantines its key. Forgets the
+    /// commands no ACK may answer any more.
     pub fn expire(&mut self, now: Instant) {
-        self.waiting.retain(|_, wait| {
-            if wait.deadline > now {
-                return true;
-            }
-            if let Stage::Quarantined = wait.stage {
-                return false;
-            }
-            wait.quarantine(SendError::NoAck, now);
-            true
-        });
+        for outstanding in self.keys.values_mut() {
+            outstanding.retain_mut(|earlier| {
+                if earlier.until > now {
+                    return true;
+                }
+                if earlier.awaiting() {
+                    earlier.end(SendError::NoAck, now);
+                    return true;
+                }
+                false
+            });
+        }
+        self.keys.retain(|_, outstanding| !outstanding.is_empty());
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.waiting.values().map(|wait| wait.deadline).min()
+        self.keys
+            .values()
+            .flatten()
+            .map(|earlier| earlier.until)
+            .min()
     }
 }
 

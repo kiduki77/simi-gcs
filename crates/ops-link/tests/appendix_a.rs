@@ -619,7 +619,7 @@ async fn a15_identity_conflict_blocks_all_sends() {
 
     let conflict = SendError::LinkUnavailable(LinkUnavailable::IdentityConflict);
     let refused = manager
-        .send_command_long(vehicle, TargetComponent::Autopilot, CommandLong::rtl())
+        .send_command_long(vehicle, TargetComponent::Autopilot, CommandLong::arm())
         .await;
     assert_eq!(refused, Err(conflict));
     let param = ParamName::new("RTL_ALT").unwrap();
@@ -630,6 +630,31 @@ async fn a15_identity_conflict_blocks_all_sends() {
         ))
     );
     assert!(matches!(manager.begin_mission(vehicle).await, Err(error) if error == conflict));
+
+    // Decision 2026-12-08: RTL, LAND and HOLD still go out, to both devices.
+    let before: Vec<usize> = fakes.iter().map(mark).collect();
+    let rtl = send(&manager, 11, TargetComponent::Autopilot, CommandLong::rtl());
+    settle_all().await;
+    for (fake, mark) in fakes.iter().zip(&before) {
+        assert_eq!(
+            command_longs_to(fake, 11, *mark),
+            [(MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 1)],
+            "the emergency command reached both devices"
+        );
+    }
+    fakes[0].deliver(command_ack(
+        11,
+        1,
+        MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    settle_all().await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(SendError::AckAmbiguous),
+        "either device may have sent the ACK"
+    );
 
     // Both aircraft keep beating past the 30 s stream re-request.
     let marks: Vec<usize> = fakes.iter().map(mark).collect();
@@ -642,11 +667,23 @@ async fn a15_identity_conflict_blocks_all_sends() {
     }
     settle_all().await;
     for (fake, mark) in fakes.iter().zip(marks) {
+        let sent = sent_to(fake, 11, mark);
+        #[expect(deprecated, reason = "the probe is sent the way both firmwares answer")]
+        let probe = MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES;
+        let probes = sent
+            .iter()
+            .filter(|(header, message)| {
+                header.component_id == LINK_TASK_COMPONENT_ID
+                    && matches!(message, MavMessage::COMMAND_LONG(command)
+                        if command.command == probe)
+            })
+            .count();
         assert_eq!(
-            sent_to(fake, 11, mark),
-            [],
-            "nothing addressed to the sysid left either link, the link task's own requests included"
+            probes,
+            sent.len(),
+            "only the identity probe is addressed to the sysid; streams stay muted"
         );
+        assert_eq!(probes, 3, "the identity probe goes out every 10 s");
     }
 
     // Silent on every link, the record is forgotten; heard again, the vehicle is reachable.
@@ -858,11 +895,23 @@ async fn a25_discovered_switch_needs_15s_silence_3_beacons() {
     );
 }
 
+/// This machine's address on its default route. Discovery refuses loopback beacons, so the beacon
+/// test sends from here. A UDP connect sends nothing.
+fn lan_address() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
 #[tokio::test]
 async fn a25_beacon_port_never_sends() {
+    let Some(lan) = lan_address() else {
+        panic!("the beacon test needs an address other than loopback");
+    };
     let free = |socket: std::net::UdpSocket| socket.local_addr().unwrap();
-    let beacon_bind = free(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
-    let vehicle_link = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let beacon_bind = free(std::net::UdpSocket::bind((lan, 0)).unwrap());
+    let vehicle_link = UdpSocket::bind((lan, 0)).await.unwrap();
     let link_port = vehicle_link.local_addr().unwrap().port();
 
     let (beacons, beacon_rx) = mpsc::channel(16);
@@ -876,7 +925,7 @@ async fn a25_beacon_port_never_sends() {
         signing_timestamps: std::sync::Arc::new(ops_link::MemorySigningTimestamps::default()),
     });
 
-    let vehicle_beacon = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let vehicle_beacon = UdpSocket::bind((lan, 0)).await.unwrap();
     for _ in 0..5 {
         vehicle_beacon
             .send_to(&autopilot_heartbeat(11), beacon_bind)

@@ -18,18 +18,22 @@ pub mod transport;
 pub use ack::{ACK_QUARANTINE, ACK_TIMEOUT};
 pub use beacon::{
     AGREEING_BEACONS, BEACON_MIN_GAP, BEACON_PORT, Beacon, DISCOVERED_EXPIRY, MAX_DISCOVERED_LINKS,
-    REPLACE_AFTER_SILENCE, listen_beacons,
+    MAX_SYSIDS_PER_DISCOVERED_LINK, REPLACE_AFTER_SILENCE, listen_beacons,
 };
+pub use identity::{ANSWER_WINDOW, PROBE_EVERY};
 pub use link_task::{
     FIRST_HEARTBEAT_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, LINK_TASK_COMMANDS,
     LINK_TASK_COMPONENT_ID, LinkConfig, LinkEvent, LinkHandle, QueueError, STREAM_REQUEST_INTERVAL,
     StreamRate, spawn_link,
 };
 pub use manager::{
-    DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, VehicleLink, VehicleLinks,
+    DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, SIGNING_SAVE_EVERY,
+    VehicleLink, VehicleLinks,
 };
 pub use params::PARAM_TIMEOUT;
-pub use signing::{MemorySigningTimestamps, PROMOTE_AFTER_SILENCE, SIGNING_PENDING, SigningPhase};
+pub use signing::{
+    MemorySigningTimestamps, PROMOTE_AFTER_SILENCE, RETIRED_KEY_TTL, SIGNING_PENDING, SigningPhase,
+};
 pub use transport::{
     Connect, Destination, EndpointConnector, EndpointTransport, Inbound, Transport,
 };

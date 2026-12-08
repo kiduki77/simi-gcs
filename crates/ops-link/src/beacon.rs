@@ -9,9 +9,12 @@
 //! - A discovered link opens only after its address sent 3 beacons in a row for the sysid, and
 //!   moves to a new address only after the old link has not heard the sysid for 15 s and the new
 //!   address sent 3 beacons in a row. Beacons from one address closer than 500 ms count once.
-//! - A discovered link is bound to the sysids that beaconed for it. The manager ignores every
-//!   other sysid on it, ranks it below every configured role, and never owns, moves or removes a
-//!   link it did not discover.
+//! - A discovered link is bound to the sysids that beaconed for it, at most 16. The manager
+//!   ignores every other sysid on it, ranks it below every configured role, never takes its frames
+//!   as identity evidence, and never owns, moves or removes a link it did not discover.
+//! - A discovered link serves only sysids no configured link has ever heard and whose last route
+//!   was not signed. Once a configured link hears the sysid, discovery lets it go.
+//! - A beacon from a loopback, unspecified, broadcast or multicast address opens nothing.
 //! - A discovered link whose beacons stopped 60 s ago and that hears no vehicle is closed.
 
 use std::collections::BTreeMap;
@@ -39,6 +42,8 @@ pub const BEACON_MIN_GAP: Duration = Duration::from_millis(500);
 pub const DISCOVERED_EXPIRY: Duration = Duration::from_secs(60);
 /// Discovered links open at once at most. Beacons beyond it open nothing.
 pub const MAX_DISCOVERED_LINKS: usize = 32;
+/// Sysids one discovered link serves at most.
+pub const MAX_SYSIDS_PER_DISCOVERED_LINK: usize = 16;
 /// How often the manager looks for discovered links to close.
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
 
@@ -100,6 +105,17 @@ pub async fn listen_beacons(
     }))
 }
 
+/// An address a vehicle can be reached at. Loopback, unspecified, broadcast and multicast
+/// addresses are not.
+fn usable_host(host: IpAddr) -> bool {
+    match host {
+        IpAddr::V4(v4) => {
+            !(v4.is_loopback() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast())
+        }
+        IpAddr::V6(v6) => !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()),
+    }
+}
+
 /// What the manager does about one beacon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Discovery {
@@ -141,6 +157,9 @@ impl Discoveries {
         silence: impl Fn(LinkId) -> Duration,
     ) -> Discovery {
         let Beacon { sysid, host } = beacon;
+        if !usable_host(host) {
+            return Discovery::Keep;
+        }
         if let Some(owned) = self.owned.get_mut(&sysid)
             && owned.host == host
         {
@@ -205,6 +224,19 @@ impl Discoveries {
         self.owned
             .get(&sysid)
             .is_some_and(|owned| owned.link == link)
+    }
+
+    /// How many sysids are bound to `link`.
+    pub fn sysids_on(&self, link: LinkId) -> usize {
+        self.owned
+            .values()
+            .filter(|owned| owned.link == link)
+            .count()
+    }
+
+    /// The discovered link `sysid` is bound to.
+    pub fn link_of(&self, sysid: Sysid) -> Option<LinkId> {
+        self.owned.get(&sysid).map(|owned| owned.link)
     }
 
     pub fn link_removed(&mut self, link: LinkId) {

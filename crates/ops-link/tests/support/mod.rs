@@ -209,7 +209,7 @@ pub fn config() -> LinkConfig {
     LinkConfig {
         stream_rate: rate(10),
         signing: None,
-        replay_floor: 0,
+        timestamps: Default::default(),
     }
 }
 

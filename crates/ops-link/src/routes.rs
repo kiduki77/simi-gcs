@@ -55,6 +55,8 @@ impl Route {
 struct VehicleRoutes {
     candidates: BTreeMap<LinkId, Route>,
     current: Current,
+    /// A configured link has heard the vehicle at some time.
+    configured: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +77,9 @@ impl RouteTable {
         let vehicle = self.vehicles.entry(sysid).or_insert(VehicleRoutes {
             candidates: BTreeMap::new(),
             current: Current::Via(route.link),
+            configured: false,
         });
+        vehicle.configured |= route.rank != Rank::Discovered;
         vehicle.candidates.insert(route.link, route);
         vehicle.reselect(route.last_heartbeat, None);
     }
@@ -111,6 +115,27 @@ impl RouteTable {
             Current::Via(link) => vehicle.candidates.get(&link).copied(),
             Current::Lost { .. } => None,
         }
+    }
+
+    /// Every link that hears the vehicle.
+    pub fn candidates(&self, sysid: Sysid) -> Vec<Route> {
+        self.vehicles.get(&sysid).map_or_else(Vec::new, |vehicle| {
+            vehicle.candidates.values().copied().collect()
+        })
+    }
+
+    /// True when a configured link has ever heard the vehicle, or its route, live or last, was
+    /// signed. Discovery never serves such a vehicle.
+    pub fn known_elsewhere(&self, sysid: Sysid) -> bool {
+        let Some(vehicle) = self.vehicles.get(&sysid) else {
+            return false;
+        };
+        let signed = match self.state(sysid) {
+            LinkState::Alive { route, .. } => route.signed,
+            LinkState::Lost { last_route, .. } => last_route.signed,
+            LinkState::NeverSeen => false,
+        };
+        vehicle.configured || signed
     }
 
     /// The vehicle as `link` hears it, if it does.

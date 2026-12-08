@@ -1,11 +1,12 @@
 //! Parameter reads, writes and full fetches. A PARAM_VALUE carries no request id: a read or write
 //! is matched by vehicle and name, a fetch by vehicle and index, and every PARAM_VALUE goes to
-//! both so neither starves the other.
+//! both so neither starves the other. Each request answers only to a PARAM_VALUE from the link it
+//! went out on, and a fetch asks again on that link.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use ops_api::{ParamError, ParamName, ParamReading, Sysid};
+use ops_api::{LinkId, ParamError, ParamName, ParamReading, Sysid};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavMessage, PARAM_REQUEST_LIST_DATA, PARAM_REQUEST_READ_DATA, PARAM_VALUE_DATA,
 };
@@ -38,6 +39,7 @@ pub(crate) enum ParamOp {
 
 struct ParamWait {
     _flight: Flight,
+    link: LinkId,
     sysid: Sysid,
     name: ParamName,
     op: ParamOp,
@@ -52,6 +54,7 @@ struct ParamWait {
 
 struct ListFetch {
     _flight: Flight,
+    link: LinkId,
     convention: ParamConvention,
     count: Option<u16>,
     values: BTreeMap<u16, ParamReading>,
@@ -116,6 +119,7 @@ impl ParamWaits {
     pub fn insert_single(
         &mut self,
         flight: Flight,
+        link: LinkId,
         sysid: Sysid,
         name: ParamName,
         op: ParamOp,
@@ -125,6 +129,7 @@ impl ParamWaits {
     ) {
         self.singles.push(ParamWait {
             _flight: flight,
+            link,
             sysid,
             name,
             op,
@@ -138,6 +143,7 @@ impl ParamWaits {
     pub fn insert_list(
         &mut self,
         flight: Flight,
+        link: LinkId,
         sysid: Sysid,
         convention: ParamConvention,
         now: Instant,
@@ -147,6 +153,7 @@ impl ParamWaits {
             sysid,
             ListFetch {
                 _flight: flight,
+                link,
                 convention,
                 count: None,
                 values: BTreeMap::new(),
@@ -159,14 +166,14 @@ impl ParamWaits {
         );
     }
 
-    /// A PARAM_VALUE from the vehicle's autopilot.
-    pub fn on_value(&mut self, sysid: Sysid, value: &PARAM_VALUE_DATA) {
+    /// A PARAM_VALUE from the vehicle's autopilot, received on `link`.
+    pub fn on_value(&mut self, link: LinkId, sysid: Sysid, value: &PARAM_VALUE_DATA) {
         let name = value.param_id.to_str().ok().and_then(ParamName::new);
         let fetching = self.lists.contains_key(&sysid);
         let mut index = 0;
         while index < self.singles.len() {
             let wait = &mut self.singles[index];
-            if wait.sysid != sysid || Some(&wait.name) != name.as_ref() {
+            if wait.link != link || wait.sysid != sysid || Some(&wait.name) != name.as_ref() {
                 index += 1;
                 continue;
             }
@@ -188,6 +195,7 @@ impl ParamWaits {
             let _ = wait.reply.send(result);
         }
         if let Some(fetch) = self.lists.get_mut(&sysid)
+            && fetch.link == link
             && value.param_count > 0
         {
             fetch.count = Some(value.param_count);
@@ -207,8 +215,9 @@ impl ParamWaits {
     }
 
     /// Fails what is past its deadline, drops what nobody waits for any more, and returns the
-    /// re-requests stalled fetches need, per vehicle, addressed to `component`.
-    pub fn tick(&mut self, now: Instant, component: u8) -> Vec<(Sysid, Vec<MavMessage>)> {
+    /// re-requests stalled fetches need, per vehicle with the link they go out on, addressed to
+    /// `component`.
+    pub fn tick(&mut self, now: Instant, component: u8) -> Vec<(Sysid, LinkId, Vec<MavMessage>)> {
         let mut index = 0;
         while index < self.singles.len() {
             if self.singles[index].deadline <= now {
@@ -252,7 +261,7 @@ impl ParamWaits {
                     .map(|index| request_index(*sysid, component, index))
                     .collect(),
             };
-            resend.push((*sysid, messages));
+            resend.push((*sysid, fetch.link, messages));
         }
         for sysid in failed {
             if let Some(fetch) = self.lists.remove(&sysid) {

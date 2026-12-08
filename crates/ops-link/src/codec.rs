@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::time::{Instant, SystemTime};
 
-use ops_api::Sysid;
+use ops_api::{SigningKey, Sysid};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{MavAutopilot, MavMessage, MavType};
 use simi_mavlink::mavlink::error::MessageReadError;
 use simi_mavlink::mavlink::{
@@ -61,20 +61,19 @@ impl FrameParser {
     }
 }
 
-/// Encodes a MAVLink 2 frame, signed when the link signs.
+/// Encodes a MAVLink 2 frame, signed with `key` when the link signs.
 pub(crate) fn encode(
     header: MavHeader,
     message: &MavMessage,
-    signing: Option<&mut Signing>,
+    signing: Option<(&mut Signing, &SigningKey)>,
     wall: SystemTime,
     now: Instant,
 ) -> Vec<u8> {
     let mut raw = MAVLinkV2MessageRaw::new();
     match signing {
-        Some(signing) => {
+        Some((signing, key)) => {
             raw.serialize_message_for_signing(header, message);
-            let to = message.target_system_id().and_then(Sysid::new);
-            signing.sign(&mut raw, to, wall, now);
+            signing.sign(&mut raw, key, wall, now);
         }
         None => raw.serialize_message(header, message),
     }

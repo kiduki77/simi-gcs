@@ -12,10 +12,11 @@ pub use guard::{
     GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite, SysidSet,
 };
 pub use link::{
-    Baud, Host, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole,
-    LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame, ParamError,
-    ParamName, ParamReading, Priority, RouteSummary, SendError, SerialDevice, SigningKey,
-    SigningTimestampStore, TargetComponent, VehicleResult, VersionedKey,
+    Baud, BoardId, Host, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase,
+    LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame,
+    ParamError, ParamName, ParamReading, Priority, RouteSummary, SendError, SerialDevice,
+    SigningKey, SigningKeys, SigningStream, SigningTimestampStore, SigningTimestamps,
+    TargetComponent, VehicleResult, VersionedKey,
 };
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
