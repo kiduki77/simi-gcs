@@ -106,7 +106,9 @@ impl Vworld {
         let key = parse_key(key)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs().cast_signed());
+            .map_or(0, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            });
         let info = self
             .secrets
             .lock()

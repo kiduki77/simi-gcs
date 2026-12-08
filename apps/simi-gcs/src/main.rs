@@ -115,7 +115,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
     let registry = Registry::open(store.clone()).await?;
-    let profiles = Profiles::open(store.clone(), var.join("gcs-secrets.json")).await?;
+    let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
     let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
     let models = FleetModels::open(
         store.clone(),
@@ -312,7 +312,8 @@ async fn print_openapi() -> Result<(), Error> {
         ])
         .await?;
     let registry = Registry::open(store.clone()).await?;
-    let profiles = Profiles::open(store.clone(), dir.path().join("gcs-secrets.json")).await?;
+    let secrets = simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json"))?;
+    let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
     let ops = Ops::start(
         store.clone(),
         GcsConfig::default().mavlink_ports,
@@ -325,7 +326,7 @@ async fn print_openapi() -> Result<(), Error> {
         store.clone(),
         dir.path(),
         watched_ports(&GcsConfig::default()),
-        simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json"))?,
+        secrets,
     );
     let (router, openapi) = assembly::assemble(
         store.clone(),

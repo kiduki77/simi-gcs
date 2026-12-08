@@ -270,7 +270,10 @@ export interface components {
          *     it was set.
          */
         SecretInfo: {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
             updated_at: number;
             /**
              * Format: int32

@@ -46,6 +46,7 @@ impl fmt::Debug for Secret {
 pub struct SecretInfo {
     /// 1 for the first value, one more for each change.
     pub version: u32,
+    /// Unix milliseconds.
     pub updated_at: i64,
 }
 
@@ -121,7 +122,7 @@ impl SecretFile {
             .filter(move |key| key.starts_with(prefix))
     }
 
-    /// Stores `value` under `key` at `now` (Unix seconds) and returns its info.
+    /// Stores `value` under `key` at `now` (Unix milliseconds) and returns its info.
     pub fn set(&mut self, key: &str, value: &Secret, now: i64) -> io::Result<SecretInfo> {
         let version = self
             .info(key)

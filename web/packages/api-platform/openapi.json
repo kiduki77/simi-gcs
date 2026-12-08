@@ -242,6 +242,7 @@
         "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
         "properties": {
           "updated_at": {
+            "description": "Unix milliseconds.",
             "format": "int64",
             "type": "integer"
           },

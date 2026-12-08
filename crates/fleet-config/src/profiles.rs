@@ -8,19 +8,17 @@
 //! by sites only once the caller confirms that those sites lose it.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
+use simi_secrets::{Secret, SecretInfo, Secrets};
 use simi_store::rusqlite::{self, OptionalExtension, Row, Transaction, params};
 use simi_store::{Durability, Store};
-use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 use crate::error::ProfileError;
-use crate::secrets::{PasswordInfo, Secret, SecretFile};
 
 macro_rules! profile_id {
     ($name:ident) => {
@@ -169,7 +167,7 @@ pub struct RtkProfile {
     pub username: String,
     pub description: String,
     /// Whether a password is stored, never the password.
-    pub password: Option<PasswordInfo>,
+    pub password: Option<SecretInfo>,
     /// The site profiles that use this caster.
     pub sites: Vec<SiteProfileId>,
     pub created_at: i64,
@@ -212,8 +210,8 @@ pub struct Profiles {
 
 struct Inner {
     store: Store,
-    /// Held across each write, so the secrets file and the tables change in one order.
-    secrets: Mutex<SecretFile>,
+    /// Locked across each write, so the secrets file and the tables change in one order.
+    secrets: Secrets,
 }
 
 fn secret_key(id: &RtkProfileId) -> String {
@@ -539,14 +537,10 @@ fn write_rtk(
 }
 
 impl Profiles {
-    /// `store` must have `MIGRATIONS` applied. `secrets` is `var/gcs-secrets.json`. Passwords
-    /// of RTK profiles that no longer exist, left by a delete that stopped half way, are
-    /// removed here.
-    pub async fn open(store: Store, secrets: PathBuf) -> Result<Profiles, ProfileError> {
-        let mut file = SecretFile::load(secrets).map_err(|error| {
-            tracing::error!(%error, "could not read the secrets file");
-            ProfileError::Internal
-        })?;
+    /// `store` must have `MIGRATIONS` applied. `secrets` is the process's handle on
+    /// `var/gcs-secrets.json`. Passwords of RTK profiles that no longer exist, left by a delete
+    /// that stopped half way, are removed here.
+    pub async fn open(store: Store, secrets: Secrets) -> Result<Profiles, ProfileError> {
         let live: Vec<String> = store
             .read(|conn| {
                 let mut statement = conn.prepare("SELECT id FROM rtk_profiles")?;
@@ -557,17 +551,16 @@ impl Profiles {
             })
             .await?;
         let prefix = simi_wire::config_digest::RTK_SECRET_PREFIX;
+        let mut file = secrets.lock().await;
         let orphans: Vec<String> = file
             .keys_with_prefix(prefix)
             .filter(|key| !live.iter().any(|id| key[prefix.len()..] == *id))
             .map(str::to_owned)
             .collect();
         file.remove(&orphans).map_err(secrets_failed)?;
+        drop(file);
         Ok(Profiles {
-            inner: Arc::new(Inner {
-                store,
-                secrets: Mutex::new(file),
-            }),
+            inner: Arc::new(Inner { store, secrets }),
         })
     }
 
@@ -738,9 +731,7 @@ impl Profiles {
         {
             let mut secrets = self.inner.secrets.lock().await;
             if let RtkPasswordChange::Set { value } = &draft.password {
-                secrets
-                    .set_password(&key, value, now_ms())
-                    .map_err(secrets_failed)?;
+                secrets.set(&key, value, now_ms()).map_err(secrets_failed)?;
             }
             let created = id.clone();
             let written = self
@@ -777,9 +768,9 @@ impl Profiles {
                 draft.password == RtkPasswordChange::Keep && secrets.info(&key).is_some();
             match &draft.password {
                 RtkPasswordChange::Keep => {}
-                RtkPasswordChange::Set { value } => secrets
-                    .set_password(&key, value, now_ms())
-                    .map_err(secrets_failed)?,
+                RtkPasswordChange::Set { value } => {
+                    secrets.set(&key, value, now_ms()).map_err(secrets_failed)?;
+                }
                 RtkPasswordChange::Clear => secrets.remove(&[key]).map_err(secrets_failed)?,
             }
             let updated = id.clone();
@@ -855,7 +846,7 @@ impl Profiles {
         id: &RtkProfileId,
     ) -> Result<(RtkProfile, Option<Secret>), ProfileError> {
         let profile = self.rtk_profile(id).await?;
-        let password = self.inner.secrets.lock().await.password(&secret_key(id));
+        let password = self.inner.secrets.lock().await.get(&secret_key(id));
         Ok((profile, password))
     }
 }

@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use fleet_config::Profiles;
 use serde_json::{Value, json};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
+use simi_secrets::Secrets;
 use simi_store::Store;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -98,9 +99,8 @@ async fn open(dir: TempDir) -> Server {
         .migrate(&[simi_http::MIGRATIONS, fleet_config::MIGRATIONS])
         .await
         .unwrap();
-    let profiles = Profiles::open(store.clone(), dir.path().join("gcs-secrets.json"))
-        .await
-        .unwrap();
+    let secrets = Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+    let profiles = Profiles::open(store.clone(), secrets).await.unwrap();
     let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
         .nest(PREFIX, profiles.routes())
         .into_parts();
@@ -420,7 +420,7 @@ async fn rtk_password_not_in_db() {
     let secrets: Value =
         serde_json::from_str(&std::fs::read_to_string(server.secrets()).unwrap()).unwrap();
     let key = format!("secret://rtk/{}", created["id"].as_str().unwrap());
-    assert_eq!(secrets[&key]["password"], PASSWORD);
+    assert_eq!(secrets[&key]["value"], PASSWORD);
 
     let Server { store, dir, router } = server;
     drop(router);
@@ -446,7 +446,7 @@ async fn opening_drops_passwords_of_profiles_that_are_gone() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
         dir.path().join("gcs-secrets.json"),
-        r#"{"secret://rtk/00000000-0000-4000-8000-000000000000": {"password": "left over"},
+        r#"{"secret://rtk/00000000-0000-4000-8000-000000000000": {"value": "left over"},
             "secret://vworld/key": {"value": "kept"}}"#,
     )
     .unwrap();
