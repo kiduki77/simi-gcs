@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use ops_api::{LinkUnavailable, MissionError, ParamError, Sysid};
+use ops_api::{FenceName, LinkUnavailable, MissionError, ParamError, Sysid};
 use serde::{Deserialize, Serialize};
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, DomainError, Params, Role, RouteSpec, Routes,
@@ -18,8 +18,8 @@ use utoipa::ToSchema;
 
 use super::http::fence_name;
 use super::onboard::{
-    BreachAction, OnboardError, OnboardFences, OnboardRecord, ParamStep, Readback, Uploaded,
-    Verification, block_reason_name, onboard_name,
+    BreachAction, BreachRisk, OnboardError, OnboardFences, OnboardRecord, ParamStep, Readback,
+    Uploaded, Verification, block_reason_name, onboard_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -143,9 +143,9 @@ impl From<Verification> for OnboardFenceVerification {
 
 #[derive(Debug, Deserialize, ToSchema, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-struct ClearQuery {
-    /// The `vehicle_name` a `confirm_required` answer named, to clear the fence of a vehicle that
-    /// is armed or whose armed state is unknown.
+struct ConfirmQuery {
+    /// The `vehicle_name` a `confirm_required` answer named, to upload to or clear the fence of a
+    /// vehicle that is armed or whose armed state is unknown.
     confirm: Option<String>,
 }
 
@@ -184,11 +184,14 @@ pub fn routes(onboard: OnboardFences) -> Routes {
 
 /// Uploads the named fences to the vehicle with the breach action, turns the onboard fence on,
 /// reads everything back, and records it only when the read-back hash and parameters match.
-/// Multicopters on ArduPilot or PX4 only.
+/// Multicopters on ArduPilot or PX4 only. While the vehicle is armed or its armed state is
+/// unknown, the first call answers 409 `confirm_required` with `vehicle_name`, and a second call
+/// with `?confirm=<vehicle_name>` uploads. A vehicle whose fresh position would breach one of the
+/// fences, or whose position is not known then, gets 409 `vehicle_would_breach` either way.
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/onboard-fence",
-    params(("sysid" = u8, Path, minimum = 1, maximum = 250)),
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250), ConfirmQuery),
     request_body = UploadBody,
     responses((status = 200, body = OnboardFenceUploaded))
 )]
@@ -196,6 +199,7 @@ async fn upload_onboard_fence(
     actor: Actor,
     State(onboard): State<OnboardFences>,
     Path(sysid): Path<u8>,
+    Query(query): Query<ConfirmQuery>,
     Json(body): Json<UploadBody>,
 ) -> Result<Json<OnboardFenceUploaded>, OnboardError> {
     let sysid = Sysid::new(sysid).ok_or(OnboardError::UnknownVehicle)?;
@@ -205,7 +209,7 @@ async fn upload_onboard_fence(
         .map(|name| fence_name(name).ok_or(OnboardError::UnknownFenceName(name.clone())))
         .collect::<Result<Vec<_>, _>>()?;
     let Uploaded { record, vertices } = onboard
-        .upload(sysid, names, body.action.into(), actor)
+        .upload(sysid, names, body.action.into(), query.confirm, actor)
         .await?;
     Ok(Json(OnboardFenceUploaded {
         record: OnboardRecordView::from(&record),
@@ -236,14 +240,14 @@ async fn verify_onboard_fence(
 #[utoipa::path(
     delete,
     path = "/vehicles/{sysid}/onboard-fence",
-    params(("sysid" = u8, Path, minimum = 1, maximum = 250), ClearQuery),
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250), ConfirmQuery),
     responses((status = 204))
 )]
 async fn clear_onboard_fence(
     actor: Actor,
     State(onboard): State<OnboardFences>,
     Path(sysid): Path<u8>,
-    Query(query): Query<ClearQuery>,
+    Query(query): Query<ConfirmQuery>,
 ) -> Result<StatusCode, OnboardError> {
     let sysid = Sysid::new(sysid).ok_or(OnboardError::UnknownVehicle)?;
     onboard.clear(sysid, query.confirm, actor).await?;
@@ -272,9 +276,16 @@ fn param_error_name(error: &ParamError) -> &'static str {
     }
 }
 
+fn risk_name(risk: BreachRisk) -> &'static str {
+    match risk {
+        BreachRisk::WrongSide => "wrong_side",
+        BreachRisk::PositionUnknown => "position_unknown",
+    }
+}
+
 impl DomainError for OnboardError {
     fn code(&self) -> &'static str {
-        match self {
+        match self.cause() {
             Self::UnknownVehicle => "unknown_vehicle",
             Self::ProfileUnresolved => "profile_unresolved",
             Self::UnsupportedVehicle => "fence_unsupported_vehicle",
@@ -295,12 +306,14 @@ impl DomainError for OnboardError {
             },
             Self::NotVerified { .. } => "fence_verification_failed",
             Self::ConfirmRequired { .. } => "confirm_required",
+            Self::WouldBreach { .. } => "vehicle_would_breach",
+            Self::AfterWrite(_) => unreachable!("cause() unwraps AfterWrite"),
             Self::StorageUnavailable => "storage_unavailable",
         }
     }
 
     fn status(&self) -> StatusCode {
-        match self {
+        match self.cause() {
             Self::UnknownVehicle => StatusCode::NOT_FOUND,
             Self::ProfileUnresolved
             | Self::UnsupportedVehicle
@@ -312,9 +325,10 @@ impl DomainError for OnboardError {
                 "codec_unverified" => StatusCode::CONFLICT,
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             },
-            Self::Busy | Self::Transfer(MissionError::Busy) | Self::ConfirmRequired { .. } => {
-                StatusCode::CONFLICT
-            }
+            Self::Busy
+            | Self::Transfer(MissionError::Busy)
+            | Self::ConfirmRequired { .. }
+            | Self::WouldBreach { .. } => StatusCode::CONFLICT,
             Self::Transfer(MissionError::LinkUnavailable { reason, .. }) => match reason {
                 LinkUnavailable::NoRoute | LinkUnavailable::Congested => {
                     StatusCode::SERVICE_UNAVAILABLE
@@ -326,6 +340,7 @@ impl DomainError for OnboardError {
             | Self::Param { .. }
             | Self::NotVerified { .. } => StatusCode::BAD_GATEWAY,
             Self::RegistryUnread | Self::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::AfterWrite(_) => unreachable!("cause() unwraps AfterWrite"),
         }
     }
 
@@ -334,7 +349,7 @@ impl DomainError for OnboardError {
         let mut put = |key: &str, value: serde_json::Value| {
             params.insert(key.to_owned(), value);
         };
-        match self {
+        match self.cause() {
             Self::UnknownFence(name) | Self::NotForVehicle(name) => {
                 put("fence", name.as_str().into());
             }
@@ -357,11 +372,16 @@ impl DomainError for OnboardError {
                 put("vehicle_name", vehicle_name.as_str().into());
                 put("reason", block_reason_name(*reason).into());
             }
+            Self::WouldBreach { fences, risk } => {
+                let names: Vec<&str> = fences.iter().map(FenceName::as_str).collect();
+                put("fences", names.into());
+                put("reason", risk_name(*risk).into());
+            }
             _ => {}
         }
         if matches!(
             self,
-            Self::Transfer(_) | Self::Param { .. } | Self::NotVerified { .. }
+            Self::Transfer(_) | Self::Param { .. } | Self::NotVerified { .. } | Self::AfterWrite(_)
         ) {
             put("onboard", onboard_name(self.onboard()).into());
         }

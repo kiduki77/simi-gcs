@@ -294,7 +294,10 @@ export interface paths {
         /**
          * Uploads the named fences to the vehicle with the breach action, turns the onboard fence on,
          *     reads everything back, and records it only when the read-back hash and parameters match.
-         *     Multicopters on ArduPilot or PX4 only.
+         *     Multicopters on ArduPilot or PX4 only. While the vehicle is armed or its armed state is
+         *     unknown, the first call answers 409 `confirm_required` with `vehicle_name`, and a second call
+         *     with `?confirm=<vehicle_name>` uploads. A vehicle whose fresh position would breach one of the
+         *     fences, or whose position is not known then, gets 409 `vehicle_would_breach` either way.
          */
         post: operations["upload_onboard_fence"];
         /**
@@ -2089,7 +2092,13 @@ export interface operations {
     };
     upload_onboard_fence: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The `vehicle_name` a `confirm_required` answer named, to upload to or clear the fence of a
+                 *     vehicle that is armed or whose armed state is unknown.
+                 */
+                confirm?: string;
+            };
             header?: never;
             path: {
                 sysid: number;
@@ -2134,8 +2143,8 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description The `vehicle_name` a `confirm_required` answer named, to clear the fence of a vehicle that
-                 *     is armed or whose armed state is unknown.
+                 * @description The `vehicle_name` a `confirm_required` answer named, to upload to or clear the fence of a
+                 *     vehicle that is armed or whose armed state is unknown.
                  */
                 confirm?: string;
             };

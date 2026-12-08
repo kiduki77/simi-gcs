@@ -72,6 +72,7 @@ impl Ops {
             Arc::new(manager.clone()),
             Arc::clone(&vehicles),
             guard.clone(),
+            Arc::new(SystemClock),
             fences.subscribe(),
             store,
             Arc::clone(&names),

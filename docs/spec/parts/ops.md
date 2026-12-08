@@ -293,8 +293,11 @@
   - 올리기·확인·지우기를 기체 actor의 펜스 거래 하나로 처리한다. 같은 기체의 임무 거래와 겹치면 `mission_busy`로 거절한다(지금 규칙, 부록 A-17 결정).
   - 올리기가 검증까지 끝나면 (등록부 펜스 해시, 검증 시각, FENCE_ACTION)을 기체별로 SQLite에 저장한다. 지도 배지와 준비 상태(OPS-12)는 이 기록과 OPS-15의 현재 해시를 비교해 보여 준다. 기체에서 다시 읽는 확인은 운용자가 누를 때만 한다.
   - 지우기는 기체가 시동 상태이거나 시동 상태를 모르면 펜스가 꺼진다는 경고와 함께 다시 확인을 받는다. 막지는 않는다. 비행 중 잘못 올린 펜스를 풀어야 할 수 있기 때문이다. 이 결정은 감사에 남긴다.
+  - 올리기는 비행 컨트롤러가 뜻밖에 침범 동작을 하게 만들지 않는다. 기체가 시동 상태이거나 시동 상태를 모르면 먼저 신선한 위치를 본다. 올릴 keep-in 밖, keep-out 안, 또는 그 경계에서 3 m 안이면 `vehicle_would_breach`로 거부한다. 위치를 모르거나 stale이어도 같다(`position_unknown`). 재확인으로 풀리지 않는다. 위치가 괜찮으면 `confirm_required`로 기체 이름을 다시 받고, 올린 결정을 감사에 남긴다. 판정은 항목을 보내기 전과 파라미터를 쓰기 전마다 다시 한다(부록 B 결정 2026-12-09).
+  - 쓰기 순서는 동작 파라미터, 항목, 켜기다. ArduPilot은 `FENCE_ACTION`, 항목, `FENCE_TYPE`, `FENCE_ENABLE=1`, PX4는 `GF_ACTION`, 항목이다. 첫 쓰기 뒤 실패는 `onboard: unknown`으로 답하고 결과와 함께 감사한다.
+  - 결정(2026-12-09, 조정자). SITL에서 떠 있는 ArduCopter에 기체가 바깥에 있는 keep-in을 `land`로 올리자 기체가 바로 착륙했다. 그래서 올리기에도 `GuardSite::OnboardFenceUpload` 판정과 위치 검사를 둔다.
   - FENCE_ACTION 기본값 없음, ArduPilot 멀티콥터 외에는 올리지 않고 그 사실을 말함, 켜기까지 성공해야 성공이라고 답함은 그대로 둔다(코드: `docs/core/contracts.md` "펜스는 기체에 올린다").
-- 안전: A-17, A-24, B(지우기 확인에 `ArmedGuard` 판정을 읽기 전용으로 씀)
+- 안전: A-17, A-24, B(`OnboardFenceUpload`는 확인과 위치 거부, `OnboardFenceClear`는 확인만. 둘 다 `ArmedGuard` 판정을 씀)
 
 ### MAVLink 링크
 

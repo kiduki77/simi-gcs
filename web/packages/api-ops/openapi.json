@@ -4705,7 +4705,7 @@
             }
           },
           {
-            "description": "The `vehicle_name` a `confirm_required` answer named, to clear the fence of a vehicle that\nis armed or whose armed state is unknown.",
+            "description": "The `vehicle_name` a `confirm_required` answer named, to upload to or clear the fence of a\nvehicle that is armed or whose armed state is unknown.",
             "in": "query",
             "name": "confirm",
             "required": false,
@@ -4757,6 +4757,15 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "description": "The `vehicle_name` a `confirm_required` answer named, to upload to or clear the fence of a\nvehicle that is armed or whose armed state is unknown.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -4805,7 +4814,7 @@
             "session": []
           }
         ],
-        "summary": "Uploads the named fences to the vehicle with the breach action, turns the onboard fence on,\nreads everything back, and records it only when the read-back hash and parameters match.\nMulticopters on ArduPilot or PX4 only."
+        "summary": "Uploads the named fences to the vehicle with the breach action, turns the onboard fence on,\nreads everything back, and records it only when the read-back hash and parameters match.\nMulticopters on ArduPilot or PX4 only. While the vehicle is armed or its armed state is\nunknown, the first call answers 409 `confirm_required` with `vehicle_name`, and a second call\nwith `?confirm=<vehicle_name>` uploads. A vehicle whose fresh position would breach one of the\nfences, or whose position is not known then, gets 409 `vehicle_would_breach` either way."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/onboard-fence/verify": {
