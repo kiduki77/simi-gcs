@@ -20,9 +20,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ops_api::{
-    ArmedGuard, BlockReason, Clock, FenceKind, FenceName, Firmware, Freshness, GuardDecision,
-    GuardScope, GuardSite, LinkControl, LinkEpoch, MissionError, MissionTransfer, Onboard,
-    ParamError, ParamName, ParamReading, Profile, Sysid, SysidSet, VehicleClass, VehicleStates,
+    ArmedGuard, BlockReason, Clock, Confirmation, FenceKind, FenceName, Firmware, Freshness,
+    GuardDecision, GuardScope, GuardSite, LinkControl, LinkEpoch, MissionError, MissionTransfer,
+    Onboard, ParamError, ParamName, ParamReading, Profile, Sysid, SysidSet, VehicleClass,
+    VehicleStates,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -196,13 +197,6 @@ pub enum BreachRisk {
     WrongSide,
     /// The vehicle may be flying and its position is unknown, stale, untrusted, or not a fix.
     PositionUnknown,
-}
-
-/// The operator named a vehicle the guard blocked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Confirmed {
-    vehicle_name: String,
-    reason: BlockReason,
 }
 
 /// The parameter step that failed.
@@ -698,18 +692,17 @@ impl Inner {
         sysid: Sysid,
         reason: BlockReason,
         confirm: Option<&str>,
-    ) -> Result<Confirmed, OnboardError> {
-        let vehicle_name = (self.names)(sysid);
-        if confirm != Some(vehicle_name.as_str()) {
-            return Err(OnboardError::ConfirmRequired {
-                vehicle_name,
-                reason,
-            });
-        }
-        Ok(Confirmed {
-            vehicle_name,
+    ) -> Result<Confirmation, OnboardError> {
+        let asked = Confirmation {
+            vehicle_name: (self.names)(sysid),
             reason,
-        })
+        };
+        asked
+            .given(confirm)
+            .map_err(|asked| OnboardError::ConfirmRequired {
+                vehicle_name: asked.vehicle_name,
+                reason: asked.reason,
+            })
     }
 
     /// A fresh disarmed vehicle passes. Any other must be clear of `fences` at a fresh position,
@@ -719,7 +712,7 @@ impl Inner {
         sysid: Sysid,
         fences: &[Arc<Fence>],
         confirm: Option<&str>,
-    ) -> Result<Option<Confirmed>, OnboardError> {
+    ) -> Result<Option<Confirmation>, OnboardError> {
         let Some(reason) = self.blocked(GuardSite::OnboardFenceUpload, sysid) else {
             return Ok(None);
         };
@@ -912,12 +905,12 @@ fn polygon(fence: &Fence) -> FencePolygon {
 }
 
 /// The confirmation, if any, in an audit row.
-fn confirmation(audited: &mut Value, site: &str, confirmed: Option<&Confirmed>) {
+fn confirmation(audited: &mut Value, site: &str, confirmed: Option<&Confirmation>) {
     audited["confirmed"] = confirmed.is_some().into();
     if let Some(confirmed) = confirmed {
         audited["guard_site"] = site.into();
         audited["vehicle_name"] = confirmed.vehicle_name.as_str().into();
-        audited["reason"] = block_reason_name(confirmed.reason).into();
+        audited["reason"] = confirmed.reason.as_str().into();
     }
 }
 
@@ -954,15 +947,6 @@ pub(crate) fn onboard_name(onboard: Onboard) -> &'static str {
     match onboard {
         Onboard::Untouched => "untouched",
         Onboard::Unknown => "unknown",
-    }
-}
-
-pub(crate) fn block_reason_name(reason: BlockReason) -> &'static str {
-    match reason {
-        BlockReason::Armed => "armed",
-        BlockReason::ArmedUnknown => "armed_unknown",
-        BlockReason::Stale => "stale",
-        BlockReason::LinkLost => "link_lost",
     }
 }
 
