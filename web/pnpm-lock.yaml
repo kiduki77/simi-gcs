@@ -38,6 +38,9 @@ importers:
       '@simi/api-gcs':
         specifier: workspace:*
         version: link:../../packages/api-gcs
+      '@simi/api-platform':
+        specifier: workspace:*
+        version: link:../../packages/api-platform
       '@simi/auth':
         specifier: workspace:*
         version: link:../../packages/auth
@@ -144,6 +147,12 @@ importers:
         version: 5.1.0(jsdom@25.0.1)(vite@8.3.6(jiti@2.7.0))
 
   packages/api-ops:
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/api-platform:
     devDependencies:
       typescript:
         specifier: 5.9.3

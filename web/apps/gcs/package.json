@@ -14,6 +14,7 @@
   "dependencies": {
     "@simi/api-fleet": "workspace:*",
     "@simi/api-gcs": "workspace:*",
+    "@simi/api-platform": "workspace:*",
     "@simi/auth": "workspace:*",
     "@simi/i18n": "workspace:*",
     "@simi/map": "workspace:*",
