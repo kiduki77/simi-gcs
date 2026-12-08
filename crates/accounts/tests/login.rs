@@ -268,7 +268,16 @@ async fn login_lockout() {
         "failures from one host do not lock the user out elsewhere"
     );
 
-    tokio::time::sleep(Duration::from_millis(2100)).await;
+    server.clock.advance(Duration::from_millis(1500));
+    let still = login(router, HOME, "admin", PASSWORD).await;
+    assert_eq!(
+        still.envelope().params["retry_after_s"],
+        1,
+        "the wait left is rounded up to whole seconds"
+    );
+    assert_eq!(still.headers[header::RETRY_AFTER], "1");
+
+    server.clock.advance(Duration::from_millis(500));
     let reply = login(router, HOME, "admin", PASSWORD).await;
     assert_eq!(
         reply.status,
@@ -430,6 +439,13 @@ async fn the_resync_deletes_revoked_and_expired_rows() {
             .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
             .unwrap()
     };
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(rows(), 1, "only the first admin's live session is left");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while rows() != 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} rows left, want only the first admin's live session",
+            rows()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
