@@ -165,6 +165,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/identity-alert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What makes the paired device's identity doubtful now: a response signature that failed, or an
+         *     encryption key a re-pairing replaced. An empty list means neither.
+         */
+        get: operations["identity_alert"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/identity-alert/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Records that an admin saw the alert. The alert stays until its cause goes away, and nothing about
+         *     authentication changes: no key is pinned and no unverified response is trusted.
+         */
+        post: operations["acknowledge_identity_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
         parameters: {
             query?: never;
@@ -206,6 +246,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AcknowledgeAlert: {
+            code: components["schemas"]["AlertCode"];
+        };
+        Acknowledgement: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at: number;
+            /** @description The account that acknowledged. */
+            by: string;
+        };
         /** @description `dxsky_agent.models.HealthReport`. */
         AgentHealth: {
             agent_version: string;
@@ -215,6 +267,8 @@ export interface components {
             status: components["schemas"]["HealthStatus"];
             subsystems?: components["schemas"]["SubsystemHealth"][];
         };
+        /** @enum {string} */
+        AlertCode: "response_authentication_failed" | "encryption_key_changed";
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
          * @enum {string}
@@ -311,6 +365,32 @@ export interface components {
             /** Format: double */
             amsl_m: number;
             position: components["schemas"]["Position"];
+        };
+        IdentityAlert: {
+            acknowledged?: components["schemas"]["Acknowledgement"] | null;
+            code: components["schemas"]["AlertCode"];
+            /**
+             * Format: int64
+             * @description The new key's epoch, for `encryption_key_changed`.
+             */
+            epoch?: number | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            first_seen_at: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            last_seen_at: number;
+        };
+        /** @description The identity alerts of the device paired for a sysid. Empty when its identity holds. */
+        IdentityAlerts: {
+            alerts: components["schemas"]["IdentityAlert"][];
+            device_id: string;
+            /** Format: int32 */
+            sysid: number;
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -1330,6 +1410,88 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Diagnostics"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    identity_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityAlerts"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    acknowledge_identity_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcknowledgeAlert"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityAlerts"];
                 };
             };
             /** @description ErrorEnvelope */

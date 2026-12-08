@@ -2,6 +2,7 @@
 //! frames: one task reads the fleet every [`FRAME_EVERY`], serializes the frame once, and
 //! publishes it. A connection always sends the newest frame, so a slow client skips frames
 //! instead of falling behind, and a client that reconnects gets the newest frame at once.
+//! The enrollment candidates (spec FLT-01) go the same way, but only when they change.
 //! `Socket::run` ends a client that takes no frame for two seconds.
 
 use std::time::Duration;
@@ -9,7 +10,8 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
-use fleet_registry::{RegisteredVehicles, VehicleColor};
+use fleet_agent::discovery::{Candidate, Candidates, Discovery};
+use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
 use futures_util::{Stream, stream};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_vehicle::http::{Moment, Reader, Vehicle};
@@ -27,6 +29,33 @@ pub const FRAME_EVERY: Duration = Duration::from_millis(500);
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum GcsStreamMessage {
     Snapshot(OpsFrame),
+    Fleet(FleetMessage),
+}
+
+/// Fleet changes, sent when they happen and once when a client connects.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum FleetMessage {
+    Candidates(CandidateList),
+}
+
+/// Devices whose signed beacons were heard, for an admin to enroll.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CandidateList {
+    /// By device id. Hidden ones are left out.
+    pub candidates: Vec<CandidateRow>,
+    /// Hidden candidates that are still beaconing.
+    pub hidden: usize,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CandidateRow {
+    #[serde(flatten)]
+    pub candidate: Candidate,
+    /// The sysid this device is enrolled as here.
+    pub enrolled_sysid: Option<u8>,
+    /// Another paired device holds the sysid this one beacons (spec A-15).
+    pub sysid_taken_by: Option<String>,
 }
 
 /// What the operations screens show, read at `server_time`.
@@ -54,15 +83,31 @@ pub struct VehicleLabel {
     pub visible: bool,
 }
 
-/// The newest serialized frame.
+/// The newest serialized frame and candidate list.
 #[derive(Clone)]
-struct Frames(watch::Receiver<Utf8Bytes>);
+struct Frames {
+    snapshot: watch::Receiver<Utf8Bytes>,
+    candidates: watch::Receiver<Utf8Bytes>,
+}
 
 /// The vehicle registry as the frame task reads it.
 type Registered = watch::Receiver<RegisteredVehicles>;
 
 /// The stream route, for `/api/gcs/v1`. Starts the frame task, which runs while the routes do.
-pub fn routes(states: &dyn VehicleStates, registered: Registered, reader: Reader) -> Routes {
+pub fn routes(
+    states: &dyn VehicleStates,
+    registry: &Registry,
+    discovery: &Discovery,
+    reader: Reader,
+) -> Routes {
+    let frames = Frames {
+        snapshot: spawn_frames(states, registry.subscribe(), reader),
+        candidates: spawn_candidates(
+            discovery.subscribe(),
+            registry.subscribe_devices(),
+            registry.subscribe_hidden_candidates(),
+        ),
+    };
     Routes::new()
         .route(
             simi_http::handler!(stream_route),
@@ -72,7 +117,7 @@ pub fn routes(states: &dyn VehicleStates, registered: Registered, reader: Reader
                 assistant: AssistantClass::Forbidden,
             },
         )
-        .with_state(spawn_frames(states, registered, reader))
+        .with_state(frames)
 }
 
 /// Opens the app stream. Each text frame is one `GcsStreamMessage`. Closes with 4401 when the
@@ -83,10 +128,14 @@ pub fn routes(states: &dyn VehicleStates, registered: Registered, reader: Reader
     responses((status = 101, description = "WebSocket of GcsStreamMessage text frames", body = GcsStreamMessage))
 )]
 async fn stream_route(State(frames): State<Frames>, ws: WsUpgrade) -> Response {
-    ws.on_upgrade(move |socket: Socket| socket.run(connection(frames.0)))
+    ws.on_upgrade(move |socket: Socket| socket.run(connection(frames)))
 }
 
-fn spawn_frames(states: &dyn VehicleStates, registered: Registered, reader: Reader) -> Frames {
+fn spawn_frames(
+    states: &dyn VehicleStates,
+    registered: Registered,
+    reader: Reader,
+) -> watch::Receiver<Utf8Bytes> {
     let fleet = states.subscribe();
     let first = frame_text(&fleet.borrow().clone(), &registered.borrow(), &reader);
     let (tx, rx) = watch::channel(first);
@@ -103,7 +152,79 @@ fn spawn_frames(states: &dyn VehicleStates, registered: Registered, reader: Read
             }
         }
     });
-    Frames(rx)
+    rx
+}
+
+/// Publishes the candidate list again whenever the candidates, the paired devices, or the hidden
+/// marks change.
+fn spawn_candidates(
+    mut candidates: watch::Receiver<Candidates>,
+    mut devices: watch::Receiver<Devices>,
+    mut hidden: watch::Receiver<HiddenCandidates>,
+) -> watch::Receiver<Utf8Bytes> {
+    let text = |candidates: &watch::Receiver<Candidates>,
+                devices: &watch::Receiver<Devices>,
+                hidden: &watch::Receiver<HiddenCandidates>| {
+        candidates_text(&candidates.borrow(), &devices.borrow(), &hidden.borrow())
+    };
+    let (tx, rx) = watch::channel(text(&candidates, &devices, &hidden));
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = changed(&mut candidates) => {}
+                () = changed(&mut devices) => {}
+                () = changed(&mut hidden) => {}
+            }
+            if tx.send(text(&candidates, &devices, &hidden)).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The next change. An input whose sender is gone never changes again.
+async fn changed<T>(input: &mut watch::Receiver<T>) {
+    if input.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+fn candidates_text(
+    candidates: &Candidates,
+    devices: &Devices,
+    hidden: &HiddenCandidates,
+) -> Utf8Bytes {
+    let paired = |device_id: &str| {
+        devices
+            .get(device_id)
+            .filter(|device| device.released_at.is_none())
+    };
+    let (hidden_rows, shown): (Vec<_>, Vec<_>) = candidates
+        .iter()
+        .partition(|candidate| hidden.contains(&candidate.device_id));
+    let rows = shown
+        .into_iter()
+        .map(|candidate| CandidateRow {
+            enrolled_sysid: paired(&candidate.device_id).map(|device| device.sysid.get()),
+            sysid_taken_by: devices
+                .values()
+                .find(|device| {
+                    device.released_at.is_none()
+                        && device.sysid.get() == candidate.sysid
+                        && device.device_id != candidate.device_id
+                })
+                .map(|device| device.device_id.clone()),
+            candidate: candidate.clone(),
+        })
+        .collect();
+    let message = GcsStreamMessage::Fleet(FleetMessage::Candidates(CandidateList {
+        candidates: rows,
+        hidden: hidden_rows.len(),
+    }));
+    serde_json::to_string(&message)
+        .expect("a candidate list serializes")
+        .into()
 }
 
 fn frame_text(
@@ -132,13 +253,24 @@ fn frame_text(
         .into()
 }
 
-/// The newest frame now, then each newer one. Frames published while the client was busy are
-/// skipped.
-fn connection(mut frames: watch::Receiver<Utf8Bytes>) -> impl Stream<Item = Message> + Unpin {
-    frames.mark_changed();
+/// The candidate list and the newest frame now, then each newer one. Frames published while the
+/// client was busy are skipped.
+fn connection(mut frames: Frames) -> impl Stream<Item = Message> + Unpin {
+    frames.candidates.mark_changed();
+    frames.snapshot.mark_changed();
     Box::pin(stream::unfold(frames, |mut frames| async move {
-        frames.changed().await.ok()?;
-        let text = frames.borrow_and_update().clone();
+        // Candidates first: they change rarely, so frames are never starved.
+        let text = tokio::select! {
+            biased;
+            changed = frames.candidates.changed() => {
+                changed.ok()?;
+                frames.candidates.borrow_and_update().clone()
+            }
+            changed = frames.snapshot.changed() => {
+                changed.ok()?;
+                frames.snapshot.borrow_and_update().clone()
+            }
+        };
         Some((Message::Text(text), frames))
     }))
 }
@@ -170,7 +302,9 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::assembly::{AllowedHosts, Domains, NoRegistry, assemble};
+    use crate::assembly::fleet::RegistryAgents;
+    use crate::assembly::{AllowedHosts, Domains, assemble};
+    use fleet_agent::discovery::Discovery;
 
     /// The std clock as tokio's (paused) clock moves it.
     struct TokioClock;
@@ -273,12 +407,94 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
+    /// A connection past its first frame, the candidate list, which never changes after.
+    async fn snapshots_of(
+        snapshot: &watch::Receiver<Utf8Bytes>,
+    ) -> impl Stream<Item = Message> + Unpin {
+        let (candidates_tx, candidates) = watch::channel(Utf8Bytes::from_static("{}"));
+        std::mem::forget(candidates_tx);
+        let mut connection = connection(Frames {
+            snapshot: snapshot.clone(),
+            candidates,
+        });
+        assert_eq!(next_text(&mut connection).await.as_str(), "{}");
+        connection
+    }
+
+    fn device(device_id: &str, sysid: u8, released: bool) -> fleet_registry::Device {
+        fleet_registry::Device {
+            device_id: device_id.to_owned(),
+            public_key: String::new(),
+            address: "192.0.2.1:8765".to_owned(),
+            sysid: Sysid::new(sysid).unwrap(),
+            encryption_key: String::new(),
+            encryption_key_epoch: 1,
+            paired_at: 0,
+            released_at: released.then_some(1),
+            key_change: None,
+        }
+    }
+
+    fn candidate(device_id: &str, sysid: u8) -> Candidate {
+        Candidate {
+            device_id: device_id.to_owned(),
+            public_key: String::new(),
+            sysid,
+            host: "192.0.2.9".to_owned(),
+        }
+    }
+
+    #[test]
+    fn candidates_show_enrollment_and_sysid_conflicts_and_count_hidden_ones() {
+        let candidates = Arc::new(vec![
+            candidate("dx-A", 1),
+            candidate("dx-B", 2),
+            candidate("dx-C", 3),
+            candidate("dx-D", 4),
+        ]);
+        let devices = Arc::new(BTreeMap::from([
+            ("dx-A".to_owned(), device("dx-A", 1, false)),
+            ("dx-X".to_owned(), device("dx-X", 2, false)),
+            ("dx-Y".to_owned(), device("dx-Y", 3, true)),
+        ]));
+        let hidden = Arc::new(std::collections::BTreeSet::from(["dx-D".to_owned()]));
+        let message = parse(&candidates_text(&candidates, &devices, &hidden));
+        assert_eq!(message["type"], "fleet");
+        assert_eq!(message["data"]["type"], "candidates");
+        let list = &message["data"]["data"];
+        assert_eq!(
+            list["hidden"], 1,
+            "a hidden candidate is counted, not listed"
+        );
+        let rows: Vec<(Value, Value, Value)> = list["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["device_id"].clone(),
+                    row["enrolled_sysid"].clone(),
+                    row["sysid_taken_by"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("dx-A".into(), 1.into(), Value::Null),
+                ("dx-B".into(), Value::Null, "dx-X".into()),
+                ("dx-C".into(), Value::Null, Value::Null),
+            ],
+            "a released device holds no sysid"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stream_shares_one_serialization() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
         let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut first = connection(frames.0.clone());
-        let mut second = connection(frames.0.clone());
+        let mut first = snapshots_of(&frames).await;
+        let mut second = snapshots_of(&frames).await;
 
         let a = next_text(&mut first).await;
         let b = next_text(&mut second).await;
@@ -314,7 +530,7 @@ mod tests {
     async fn slow_or_new_connections_get_the_newest_frame_not_a_backlog() {
         let fleet = fleet_of([]);
         let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut slow = connection(frames.0.clone());
+        let mut slow = snapshots_of(&frames).await;
         let first = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -327,7 +543,7 @@ mod tests {
             .unwrap();
         assert_eq!(caught_up - first, 2_000, "the newest frame, skipping three");
 
-        let mut reconnected = connection(frames.0.clone());
+        let mut reconnected = snapshots_of(&frames).await;
         let at_once = parse(&next_text(&mut reconnected).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -338,7 +554,7 @@ mod tests {
     async fn a_vehicle_that_goes_silent_turns_stale_in_later_frames() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
         let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut connection = connection(frames.0.clone());
+        let mut connection = snapshots_of(&frames).await;
         let fresh = parse(&next_text(&mut connection).await);
         assert_eq!(fresh["data"]["vehicles"][0]["position"]["state"], "fresh");
 
@@ -446,9 +662,10 @@ mod tests {
                 registry: &registry,
                 agent: &FleetAgent::open(
                     &dir.path().join("gcs-identity.key"),
-                    Arc::new(NoRegistry),
+                    Arc::new(RegistryAgents(registry.clone())),
                 )
                 .unwrap(),
+                discovery: &Arc::new(Discovery::default()),
                 ops: &ops,
             },
             dir.path(),
@@ -607,6 +824,16 @@ mod tests {
         let cookie = login(&served.router).await;
         let mut client = open_stream(&served, &cookie).await;
 
+        let next = tokio::time::timeout(Duration::from_secs(2), client.next()).await;
+        let Ok(Some(Ok(Frame::Text(text)))) = next else {
+            panic!("expected the candidate list, got {next:?}");
+        };
+        let message = parse(&text);
+        assert_eq!(message["type"], "fleet", "the candidate list comes first");
+        assert_eq!(
+            message["data"]["data"],
+            serde_json::json!({ "candidates": [], "hidden": 0 })
+        );
         let mut snapshots = 0;
         while snapshots < 2 {
             let next = tokio::time::timeout(Duration::from_secs(2), client.next()).await;

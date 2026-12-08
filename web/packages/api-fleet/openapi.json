@@ -35,6 +35,93 @@
         ],
         "type": "object"
       },
+      "Airframe": {
+        "enum": [
+          "quad",
+          "hexa",
+          "octo",
+          "fixed_wing",
+          "vtol"
+        ],
+        "type": "string"
+      },
+      "CandidateVisibility": {
+        "additionalProperties": false,
+        "properties": {
+          "hidden": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hidden"
+        ],
+        "type": "object"
+      },
+      "Device": {
+        "description": "A companion device this GCS paired.",
+        "properties": {
+          "address": {
+            "description": "Where its agent listens, `ip:port`.",
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "encryption_key": {
+            "description": "The X25519 key secrets are sealed to, in base64url.",
+            "type": "string"
+          },
+          "encryption_key_epoch": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key_change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/KeyChange",
+                "description": "The last time a re-pairing replaced the encryption key."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paired_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "public_key": {
+            "description": "The Ed25519 key every connection to it is pinned to, in base64url.",
+            "type": "string"
+          },
+          "released_at": {
+            "description": "Unix milliseconds. A released device is paired to no sysid.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "maximum": 250,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "public_key",
+          "address",
+          "sysid",
+          "encryption_key",
+          "encryption_key_epoch",
+          "paired_at"
+        ],
+        "type": "object"
+      },
       "DxmodelContents": {
         "properties": {
           "labels": {
@@ -50,6 +137,90 @@
         "required": [
           "manifest",
           "labels"
+        ],
+        "type": "object"
+      },
+      "EnrollRequest": {
+        "additionalProperties": false,
+        "description": "`POST /enrollments`.",
+        "properties": {
+          "address": {
+            "description": "`ip:port` of the agent, as the probe reports it.",
+            "type": "string"
+          },
+          "device_id": {
+            "description": "The device the probe found at `address`.",
+            "type": "string"
+          },
+          "hardware": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Hardware"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "description": "Required when the sysid is not registered yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pairing_code": {
+            "description": "The 10 characters `dxsky pair` shows on the drone.",
+            "type": "string"
+          },
+          "sysid": {
+            "description": "When given, the drone must declare the same one.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "address",
+          "pairing_code"
+        ],
+        "type": "object"
+      },
+      "Enrollment": {
+        "properties": {
+          "claimed": {
+            "description": "False when the device was already paired with this GCS and was not claimed again.",
+            "type": "boolean"
+          },
+          "declared_sysid": {
+            "description": "What the drone declared, or the number it was enrolled with when it was not claimed again.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "device": {
+            "$ref": "#/components/schemas/Device"
+          },
+          "encryption_key_changed": {
+            "description": "This enrollment replaced the device's encryption key.",
+            "type": "boolean"
+          },
+          "vehicle": {
+            "$ref": "#/components/schemas/RegistryVehicle"
+          }
+        },
+        "required": [
+          "vehicle",
+          "device",
+          "claimed",
+          "encryption_key_changed"
         ],
         "type": "object"
       },
@@ -74,6 +245,110 @@
           "params"
         ],
         "type": "object"
+      },
+      "Hardware": {
+        "additionalProperties": false,
+        "description": "What a vehicle is built from, as an admin enters it. One form for enrollment and for the\nvehicle's own page. Absent and `unknown` mean nobody said.",
+        "properties": {
+          "airframe": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Airframe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "arm_span_mm": {
+            "description": "Motor to motor across the frame.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "flight_controller": {
+            "description": "At most 100 characters, as every text field here.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gps_module": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link_transport": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkTransport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lte_modem": {
+            "$ref": "#/components/schemas/Tristate"
+          },
+          "propeller": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rtk": {
+            "$ref": "#/components/schemas/Tristate"
+          }
+        },
+        "type": "object"
+      },
+      "KeyChange": {
+        "description": "A re-pairing replaced a device's encryption key with one of a later epoch.",
+        "properties": {
+          "acknowledged_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "acknowledged_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "epoch": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "epoch",
+          "at"
+        ],
+        "type": "object"
+      },
+      "LinkTransport": {
+        "description": "How the vehicle's MAVLink reaches the ground.",
+        "enum": [
+          "udp",
+          "tcp",
+          "serial"
+        ],
+        "type": "string"
       },
       "Metadata": {
         "description": "What the list shows from inside the file. Formats the GCS does not read\nhave none.",
@@ -466,6 +741,17 @@
               }
             ]
           },
+          "hardware": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Hardware",
+                "description": "Replaces the whole hardware form, so a field the admin cleared stays cleared."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": [
               "string",
@@ -493,6 +779,9 @@
         "properties": {
           "color": {
             "$ref": "#/components/schemas/VehicleColor"
+          },
+          "hardware": {
+            "$ref": "#/components/schemas/Hardware"
           },
           "name": {
             "$ref": "#/components/schemas/VehicleName"
@@ -527,6 +816,7 @@
           "color",
           "visible",
           "notes",
+          "hardware",
           "registered_at",
           "updated_at"
         ],
@@ -557,6 +847,14 @@
           "shape"
         ],
         "type": "object"
+      },
+      "Tristate": {
+        "enum": [
+          "unknown",
+          "yes",
+          "no"
+        ],
+        "type": "string"
       },
       "UploadForm": {
         "description": "The multipart form of an upload. Only `file` is required.",
@@ -634,6 +932,112 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/fleet/v1/candidates/{device_id}/hidden": {
+      "put": {
+        "operationId": "hide_candidate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateVisibility"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Hides an enrollment candidate from the list, or shows it again. Kept across restarts. A hidden\ndevice that beacons again is counted, not listed."
+      }
+    },
+    "/api/fleet/v1/enrollments": {
+      "post": {
+        "operationId": "enroll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Enrollment"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Pairs the device at `address` with the code its operator reads off the drone, and registers its\nvehicle under the sysid the drone flies as. Sending the same request again is safe: a device\nalready paired with this GCS is not claimed again, and a claim whose enrollment failed is\nfinished with rather than lost."
+      }
+    },
     "/api/fleet/v1/models": {
       "get": {
         "operationId": "list",

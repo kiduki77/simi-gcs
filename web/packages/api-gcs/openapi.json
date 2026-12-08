@@ -9,6 +9,85 @@
         ],
         "type": "string"
       },
+      "Candidate": {
+        "description": "One device that beaconed.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "host": {
+            "description": "Where its beacons come from.",
+            "type": "string"
+          },
+          "public_key": {
+            "description": "The Ed25519 key the beacon was signed with, in base64url.",
+            "type": "string"
+          },
+          "sysid": {
+            "description": "The sysid the device says it flies as.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "public_key",
+          "sysid",
+          "host"
+        ],
+        "type": "object"
+      },
+      "CandidateList": {
+        "description": "Devices whose signed beacons were heard, for an admin to enroll.",
+        "properties": {
+          "candidates": {
+            "description": "By device id. Hidden ones are left out.",
+            "items": {
+              "$ref": "#/components/schemas/CandidateRow"
+            },
+            "type": "array"
+          },
+          "hidden": {
+            "description": "Hidden candidates that are still beaconing.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "candidates",
+          "hidden"
+        ],
+        "type": "object"
+      },
+      "CandidateRow": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Candidate"
+          },
+          {
+            "properties": {
+              "enrolled_sysid": {
+                "description": "The sysid this device is enrolled as here.",
+                "format": "int32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "sysid_taken_by": {
+                "description": "Another paired device holds the sysid this one beacons (spec A-15).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
         "properties": {
@@ -110,6 +189,29 @@
           }
         ]
       },
+      "FleetMessage": {
+        "description": "Fleet changes, sent when they happen and once when a client connects.",
+        "oneOf": [
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/CandidateList"
+              },
+              "type": {
+                "enum": [
+                  "candidates"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "FrameVehicle": {
         "allOf": [
           {
@@ -145,6 +247,24 @@
               "type": {
                 "enum": [
                   "snapshot"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/FleetMessage"
+              },
+              "type": {
+                "enum": [
+                  "fleet"
                 ],
                 "type": "string"
               }

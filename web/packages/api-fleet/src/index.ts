@@ -4,6 +4,48 @@
  */
 
 export interface paths {
+    "/api/fleet/v1/candidates/{device_id}/hidden": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Hides an enrollment candidate from the list, or shows it again. Kept across restarts. A hidden
+         *     device that beacons again is counted, not listed.
+         */
+        put: operations["hide_candidate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/enrollments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pairs the device at `address` with the code its operator reads off the drone, and registers its
+         *     vehicle under the sysid the drone flies as. Sending the same request again is safe: a device
+         *     already paired with this GCS is not claimed again, and a claim whose enrollment failed is
+         *     finished with rather than lost.
+         */
+        post: operations["enroll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/models": {
         parameters: {
             query?: never;
@@ -112,9 +154,69 @@ export interface components {
             /** @description The Ed25519 key its TLS handshake proved, in base64url. Pairing pins this key. */
             public_key: string;
         };
+        /** @enum {string} */
+        Airframe: "quad" | "hexa" | "octo" | "fixed_wing" | "vtol";
+        CandidateVisibility: {
+            hidden: boolean;
+        };
+        /** @description A companion device this GCS paired. */
+        Device: {
+            /** @description Where its agent listens, `ip:port`. */
+            address: string;
+            device_id: string;
+            /** @description The X25519 key secrets are sealed to, in base64url. */
+            encryption_key: string;
+            /** Format: int64 */
+            encryption_key_epoch: number;
+            key_change?: components["schemas"]["KeyChange"] | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            paired_at: number;
+            /** @description The Ed25519 key every connection to it is pinned to, in base64url. */
+            public_key: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds. A released device is paired to no sysid.
+             */
+            released_at?: number | null;
+            /** Format: int32 */
+            sysid: number;
+        };
         DxmodelContents: {
             labels: string[];
             manifest: Record<string, unknown>;
+        };
+        /** @description `POST /enrollments`. */
+        EnrollRequest: {
+            /** @description `ip:port` of the agent, as the probe reports it. */
+            address: string;
+            /** @description The device the probe found at `address`. */
+            device_id: string;
+            hardware?: components["schemas"]["Hardware"] | null;
+            /** @description Required when the sysid is not registered yet. */
+            name?: string | null;
+            /** @description The 10 characters `dxsky pair` shows on the drone. */
+            pairing_code: string;
+            /**
+             * Format: int32
+             * @description When given, the drone must declare the same one.
+             */
+            sysid?: number | null;
+        };
+        Enrollment: {
+            /** @description False when the device was already paired with this GCS and was not claimed again. */
+            claimed: boolean;
+            /**
+             * Format: int32
+             * @description What the drone declared, or the number it was enrolled with when it was not claimed again.
+             */
+            declared_sysid?: number | null;
+            device: components["schemas"]["Device"];
+            /** @description This enrollment replaced the device's encryption key. */
+            encryption_key_changed: boolean;
+            vehicle: components["schemas"]["RegistryVehicle"];
         };
         /** @description The body of every error response. */
         ErrorEnvelope: {
@@ -123,6 +225,46 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /**
+         * @description What a vehicle is built from, as an admin enters it. One form for enrollment and for the
+         *     vehicle's own page. Absent and `unknown` mean nobody said.
+         */
+        Hardware: {
+            airframe?: components["schemas"]["Airframe"] | null;
+            /**
+             * Format: int32
+             * @description Motor to motor across the frame.
+             */
+            arm_span_mm?: number | null;
+            /** @description At most 100 characters, as every text field here. */
+            flight_controller?: string | null;
+            gps_module?: string | null;
+            link_transport?: components["schemas"]["LinkTransport"] | null;
+            lte_modem?: components["schemas"]["Tristate"];
+            propeller?: string | null;
+            rtk?: components["schemas"]["Tristate"];
+        };
+        /** @description A re-pairing replaced a device's encryption key with one of a later epoch. */
+        KeyChange: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            acknowledged_at?: number | null;
+            acknowledged_by?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at: number;
+            /** Format: int64 */
+            epoch: number;
+        };
+        /**
+         * @description How the vehicle's MAVLink reaches the ground.
+         * @enum {string}
+         */
+        LinkTransport: "udp" | "tcp" | "serial";
         /**
          * @description What the list shows from inside the file. Formats the GCS does not read
          *     have none.
@@ -225,6 +367,7 @@ export interface components {
          */
         RegistryPatch: {
             color?: components["schemas"]["VehicleColor"] | null;
+            hardware?: components["schemas"]["Hardware"] | null;
             name?: string | null;
             /** @description At most 2000 characters. */
             notes?: string | null;
@@ -233,6 +376,7 @@ export interface components {
         /** @description One registered vehicle. */
         RegistryVehicle: {
             color: components["schemas"]["VehicleColor"];
+            hardware: components["schemas"]["Hardware"];
             name: components["schemas"]["VehicleName"];
             notes: string;
             /**
@@ -257,6 +401,8 @@ export interface components {
             /** @description Each dimension as written: a number, a symbolic name, or `?`. */
             shape: string[];
         };
+        /** @enum {string} */
+        Tristate: "unknown" | "yes" | "no";
         /** @description The multipart form of an upload. Only `file` is required. */
         UploadForm: {
             /**
@@ -291,6 +437,88 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    hide_candidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CandidateVisibility"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    enroll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnrollRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Enrollment"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: never;

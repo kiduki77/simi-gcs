@@ -1,7 +1,7 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -10,8 +10,12 @@ use fleet_agent::diagnostics::{
     CAPABILITIES_PATH, DeclarationsReading, Diagnostics, HEALTH_PATH, HealthReading, HealthStatus,
     ReadFailure,
 };
+use fleet_agent::identity_alert::Acknowledgement;
 use fleet_agent::probe::{AgentIdentity, ProbeError};
-use fleet_agent::{FleetAgent, PairedAgent, PairedAgents, ProbeReport, ProbeResult};
+use fleet_agent::{
+    FleetAgent, KeyChange, PairedAgent, PairedAgents, PairedDevice, ProbeReport, ProbeResult,
+    RegistryUnavailable,
+};
 use ops_api::Sysid;
 use serde_json::{Value, json};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, ErrorEnvelope, Role};
@@ -49,17 +53,35 @@ impl Authenticator for FakeAuth {
     }
 }
 
-struct Registry(HashMap<u8, PairedAgent>);
+struct Registry(Mutex<HashMap<u8, PairedDevice>>);
 
 impl PairedAgents for Registry {
-    fn paired_agent(&self, sysid: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
-        let found = self.0.get(&sysid.get()).cloned();
+    fn paired_device(&self, sysid: Sysid) -> BoxFuture<'_, Option<PairedDevice>> {
+        let found = self.0.lock().unwrap().get(&sysid.get()).cloned();
         Box::pin(async move { found })
+    }
+
+    fn acknowledge_key_change(
+        &self,
+        sysid: Sysid,
+        by: String,
+    ) -> BoxFuture<'_, Result<bool, RegistryUnavailable>> {
+        let mut devices = self.0.lock().unwrap();
+        let change = devices
+            .get_mut(&sysid.get())
+            .and_then(|device| device.key_change.as_mut());
+        let found = change.is_some();
+        if let Some(change) = change {
+            change.acknowledged = Some(Acknowledgement { by, at: 1 });
+        }
+        Box::pin(async move { Ok(found) })
     }
 }
 
 struct Server {
     router: Router,
+    registry: Arc<Registry>,
+    store: Store,
     _dir: TempDir,
 }
 
@@ -67,16 +89,28 @@ async fn server(paired: HashMap<u8, PairedAgent>) -> Server {
     let dir = TempDir::new().unwrap();
     let store = Store::open(&dir.path().join("gcs.db")).unwrap();
     store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
-    let agent = FleetAgent::open(
-        &dir.path().join("gcs-identity.key"),
-        Arc::new(Registry(paired)),
-    )
-    .unwrap();
-    let (router, _) = Api::new(ApiContext::new(store, Arc::new(FakeAuth)))
+    let devices = paired
+        .into_iter()
+        .map(|(sysid, agent)| {
+            let device = PairedDevice {
+                agent,
+                key_change: None,
+            };
+            (sysid, device)
+        })
+        .collect();
+    let registry = Arc::new(Registry(Mutex::new(devices)));
+    let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), registry.clone()).unwrap();
+    let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
         .nest("/api/fleet/v1", agent.fleet_routes())
         .nest("/api/ops/v1", agent.ops_routes())
         .into_parts();
-    Server { router, _dir: dir }
+    Server {
+        router,
+        registry,
+        store,
+        _dir: dir,
+    }
 }
 
 async fn call(
@@ -312,4 +346,153 @@ async fn diagnostics_need_a_paired_device() {
         assert_eq!(envelope.code, "device_not_paired");
         assert_eq!(envelope.params["sysid"], sysid);
     }
+}
+
+async fn identity_alert(router: &Router) -> (StatusCode, Value) {
+    call(
+        router,
+        Request::get("/api/ops/v1/vehicles/7/identity-alert").header("x-test-actor", "operator"),
+        Body::empty(),
+    )
+    .await
+}
+
+async fn acknowledge(router: &Router, role: &str, code: &str) -> (StatusCode, Value) {
+    call(
+        router,
+        Request::post("/api/ops/v1/vehicles/7/identity-alert/ack")
+            .header("x-test-actor", role)
+            .header(header::CONTENT_TYPE, "application/json"),
+        Body::from(json!({ "code": code }).to_string()),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn ack_does_not_bypass_auth() {
+    let (keys, other) = (Keys::new(DRONE), Keys::new(OTHER));
+    let forger = other.signing.clone();
+    let device_id = keys.device().device_id().to_owned();
+    let agent = serve(keys.tls(), move |request| {
+        Reply::json(200, &health()).signed(&forger, &device_id, request)
+    })
+    .await;
+    let server = server(HashMap::from([(7, agent.paired(&keys))])).await;
+
+    let (status, body) = identity_alert(&server.router).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["alerts"],
+        json!([]),
+        "no alert before any exchange failed"
+    );
+
+    let (_, diagnostics) = get_diagnostics(&server.router, 7).await;
+    let forged = json!({"status": "unavailable", "reason": {"code": "response_signature_invalid"}});
+    assert_eq!(diagnostics["health"], forged);
+    let (_, body) = identity_alert(&server.router).await;
+    assert_eq!(body["device_id"], keys.device().device_id());
+    let alerts = body["alerts"].as_array().unwrap();
+    assert_eq!(alerts.len(), 1, "{body}");
+    assert_eq!(alerts[0]["code"], "response_authentication_failed");
+    assert_eq!(alerts[0]["acknowledged"], Value::Null);
+
+    let (status, _) =
+        acknowledge(&server.router, "operator", "response_authentication_failed").await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "operators see alerts, admins acknowledge them"
+    );
+    let (status, body) =
+        acknowledge(&server.router, "admin", "response_authentication_failed").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["alerts"][0]["acknowledged"]["by"], "user");
+
+    let (_, diagnostics) = get_diagnostics(&server.router, 7).await;
+    assert_eq!(
+        diagnostics["health"], forged,
+        "an acknowledged alert lets no unverified response through"
+    );
+    let (_, body) = identity_alert(&server.router).await;
+    assert_eq!(
+        body["alerts"][0]["code"], "response_authentication_failed",
+        "still open"
+    );
+    assert_eq!(body["alerts"][0]["acknowledged"]["by"], "user");
+    let paired = server.registry.0.lock().unwrap()[&7].agent.clone();
+    assert_eq!(
+        paired,
+        agent.paired(&keys),
+        "no key was pinned by acknowledging"
+    );
+
+    let audited: Vec<(String, String)> = server
+        .store
+        .read(|conn| {
+            let mut statement = conn.prepare("SELECT kind, actor FROM audit_events ORDER BY id")?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, simi_store::StoreError>(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        audited,
+        [("ops.identity_alert.ack".to_owned(), "user:user".to_owned())],
+        "who acknowledged and when is audited"
+    );
+}
+
+#[tokio::test]
+async fn a_key_change_is_acknowledged_and_stays_listed() {
+    let keys = Keys::new(DRONE);
+    let key = keys.signing.clone();
+    let device_id = keys.device().device_id().to_owned();
+    let agent = serve(keys.tls(), move |request| {
+        Reply::json(200, &health()).signed(&key, &device_id, request)
+    })
+    .await;
+    let server = server(HashMap::from([(7, agent.paired(&keys))])).await;
+
+    let (status, body) = acknowledge(&server.router, "admin", "encryption_key_changed").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "no_identity_alert");
+
+    server
+        .registry
+        .0
+        .lock()
+        .unwrap()
+        .get_mut(&7)
+        .unwrap()
+        .key_change = Some(KeyChange {
+        epoch: 4,
+        at: 1_800_000_000_000,
+        acknowledged: None,
+    });
+    let (_, body) = identity_alert(&server.router).await;
+    assert_eq!(
+        body["alerts"],
+        json!([{
+            "code": "encryption_key_changed",
+            "first_seen_at": 1_800_000_000_000_i64,
+            "last_seen_at": 1_800_000_000_000_i64,
+            "epoch": 4,
+            "acknowledged": null,
+        }])
+    );
+    let (status, body) = acknowledge(&server.router, "admin", "encryption_key_changed").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["alerts"][0]["acknowledged"]["by"], "user");
+
+    let (_, diagnostics) = get_diagnostics(&server.router, 7).await;
+    assert_eq!(diagnostics["health"]["status"], "observed");
+    let (_, body) = identity_alert(&server.router).await;
+    assert_eq!(
+        body["alerts"].as_array().unwrap().len(),
+        1,
+        "a verified response clears only the signature alert"
+    );
 }

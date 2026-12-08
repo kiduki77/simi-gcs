@@ -50,6 +50,35 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        /** @description One device that beaconed. */
+        Candidate: {
+            device_id: string;
+            /** @description Where its beacons come from. */
+            host: string;
+            /** @description The Ed25519 key the beacon was signed with, in base64url. */
+            public_key: string;
+            /**
+             * Format: int32
+             * @description The sysid the device says it flies as.
+             */
+            sysid: number;
+        };
+        /** @description Devices whose signed beacons were heard, for an admin to enroll. */
+        CandidateList: {
+            /** @description By device id. Hidden ones are left out. */
+            candidates: components["schemas"]["CandidateRow"][];
+            /** @description Hidden candidates that are still beaconing. */
+            hidden: number;
+        };
+        CandidateRow: components["schemas"]["Candidate"] & {
+            /**
+             * Format: int32
+             * @description The sysid this device is enrolled as here.
+             */
+            enrolled_sysid?: number | null;
+            /** @description Another paired device holds the sysid this one beacons (spec A-15). */
+            sysid_taken_by?: string | null;
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -64,6 +93,12 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        /** @description Fleet changes, sent when they happen and once when a client connects. */
+        FleetMessage: {
+            data: components["schemas"]["CandidateList"];
+            /** @enum {string} */
+            type: "candidates";
+        };
         /** @description One vehicle's state and what the registry calls it. */
         FrameVehicle: components["schemas"]["Vehicle"] & {
             registry?: components["schemas"]["VehicleLabel"] | null;
@@ -73,6 +108,10 @@ export interface components {
             data: components["schemas"]["OpsFrame"];
             /** @enum {string} */
             type: "snapshot";
+        } | {
+            data: components["schemas"]["FleetMessage"];
+            /** @enum {string} */
+            type: "fleet";
         };
         /** @description The altitude is above mean sea level. */
         Home: {

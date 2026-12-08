@@ -4,8 +4,10 @@ sysids = [1]
 server = "udpin:0.0.0.0:14550"
 # The router's inject output, a separate mavp2p listener from the GCS uplink.
 observer = "tcp:127.0.0.1:14558"
+# The agent's TLS-only port. The bench runs it with host networking on its default 127.0.0.1:8765.
+agent = "127.0.0.1:8765"
 # Everything runs with host networking; these are the host ports the bench binds.
-host_ports = ["14540/udp", "14541/udp", "14558/tcp", "14560/tcp", "14561/tcp"]
+host_ports = ["8765/tcp", "14540/udp", "14541/udp", "14558/tcp", "14560/tcp", "14561/tcp"]
 
 # The images are in no registry. They are built from a dx-sky_drone checkout at parity/pins.toml
 # drone_commit, named by SIMI_DRONE_REPO, and tagged with that commit. CI checks that commit out.

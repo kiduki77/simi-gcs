@@ -11,12 +11,14 @@ use std::sync::Arc;
 use accounts::Accounts;
 use catalog::Catalog;
 use fleet_agent::FleetAgent;
+use fleet_agent::discovery::Discovery;
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
 use simi_store::Store;
 
+use crate::assembly::fleet::RegistryAgents;
 use crate::assembly::ops::Ops;
-use crate::assembly::{AllowedHosts, Domains, NoRegistry};
+use crate::assembly::{AllowedHosts, Domains};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
@@ -99,7 +101,12 @@ async fn serve(root: &Path) -> Result<(), Error> {
         },
     )
     .await?;
-    let agent = FleetAgent::open(&var.join("gcs-identity.key"), Arc::new(NoRegistry))?;
+    let agent = FleetAgent::open(
+        &var.join("gcs-identity.key"),
+        Arc::new(RegistryAgents(registry.clone())),
+    )?;
+    // No beacon source yet: discovery stays off by default (spec A-25).
+    let discovery = Arc::new(Discovery::default());
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -121,6 +128,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             models: &models,
             registry: &registry,
             agent: &agent,
+            discovery: &discovery,
             ops: &ops,
         },
         &web_dir,
@@ -188,7 +196,11 @@ async fn print_openapi() -> Result<(), Error> {
         namer(&registry),
     )
     .await?;
-    let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
+    let agent = FleetAgent::open(
+        &dir.path().join("gcs-identity.key"),
+        Arc::new(RegistryAgents(registry.clone())),
+    )?;
+    let discovery = Arc::new(Discovery::default());
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -197,6 +209,7 @@ async fn print_openapi() -> Result<(), Error> {
             models: &models,
             registry: &registry,
             agent: &agent,
+            discovery: &discovery,
             ops: &ops,
         },
         dir.path(),

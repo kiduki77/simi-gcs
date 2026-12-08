@@ -1,6 +1,7 @@
 //! The composition root. Every domain's routes come together here, under
 //! one gate, one OpenAPI document, and one `Host` check.
 
+pub mod fleet;
 mod links;
 pub mod ops;
 pub mod platform;
@@ -21,14 +22,14 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
-use fleet_agent::{FleetAgent, PairedAgent, PairedAgents};
+use fleet_agent::FleetAgent;
+use fleet_agent::discovery::Discovery;
 use ops::Ops;
-use ops_api::{Sysid, SystemClock};
+use ops_api::SystemClock;
 use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
-    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, BoxFuture, DomainError, RouteSpec,
-    Routes,
+    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
 };
 use simi_store::Store;
 use tower::ServiceExt;
@@ -52,6 +53,8 @@ pub struct Domains<'a> {
     pub models: &'a fleet_models::FleetModels,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
+    /// Enrollment candidates from identity beacons.
+    pub discovery: &'a Arc<Discovery>,
     pub ops: &'a Ops,
 }
 
@@ -69,6 +72,7 @@ pub fn assemble(
         models,
         registry,
         agent,
+        discovery,
         ops,
     } = *domains;
     let document = Arc::new(OnceLock::new());
@@ -83,10 +87,14 @@ pub fn assemble(
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
         .nest(
             GCS_API,
-            stream::routes(vehicles.as_ref(), registry.subscribe(), reader.clone()),
+            stream::routes(vehicles.as_ref(), registry, discovery, reader.clone()),
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
+        .nest(
+            FLEET_API,
+            registry.enrollment_routes(Arc::new(fleet::AgentPairing(agent.clone()))),
+        )
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
@@ -104,16 +112,6 @@ pub fn assemble(
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
     (router, openapi)
-}
-
-/// Which device is paired for a sysid. No registry exists yet (G5-04), so
-/// none is, and diagnostics answer `device_not_paired`.
-pub struct NoRegistry;
-
-impl PairedAgents for NoRegistry {
-    fn paired_agent(&self, _: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
-        Box::pin(async { None })
-    }
 }
 
 type Document = Arc<OnceLock<Value>>;

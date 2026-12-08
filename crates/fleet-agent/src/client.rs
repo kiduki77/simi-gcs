@@ -30,6 +30,8 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use crate::identity_alert::ResponseAuthentication;
+
 /// One exchange, connection and handshake included, gives up after this long.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -48,6 +50,8 @@ pub struct AgentClient {
     gcs: Arc<GcsIdentity>,
     agent: PairedAgent,
     tls: TlsConnector,
+    /// Told whether each response verified, when the client belongs to a [`crate::FleetAgent`].
+    alerts: Option<Arc<ResponseAuthentication>>,
 }
 
 pub type AgentWebSocket = WebSocketStream<TlsStream<TcpStream>>;
@@ -59,7 +63,13 @@ impl AgentClient {
             gcs,
             agent,
             tls: TlsConnector::from(Arc::new(pinned)),
+            alerts: None,
         }
+    }
+
+    pub(crate) fn reporting_to(mut self, alerts: Arc<ResponseAuthentication>) -> Self {
+        self.alerts = Some(alerts);
+        self
     }
 
     pub fn agent(&self) -> &PairedAgent {
@@ -146,14 +156,18 @@ impl AgentClient {
                 .to_bytes()
                 .to_vec();
             drop(connection);
-            verify_response(
+            let verified = verify_response(
                 &self.agent.device,
                 signed.signature(),
                 status,
                 signature.as_deref(),
                 body,
-            )
-            .map_err(AgentError::ResponseSignatureInvalid)
+            );
+            if let Some(alerts) = &self.alerts {
+                let device_id = self.agent.device.device_id();
+                alerts.observe(device_id, verified.is_ok(), unix_now_ms());
+            }
+            verified.map_err(AgentError::ResponseSignatureInvalid)
         })
         .await
     }
@@ -261,8 +275,12 @@ impl<T> Drop for AbortOnDrop<T> {
 }
 
 pub(crate) fn unix_now() -> i64 {
+    unix_now_ms() / 1000
+}
+
+pub(crate) fn unix_now_ms() -> i64 {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
