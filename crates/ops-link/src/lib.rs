@@ -24,7 +24,7 @@ pub use beacon::{
     AGREEING_BEACONS, BEACON_MIN_GAP, BEACON_PORT, Beacon, DISCOVERED_EXPIRY, MAX_DISCOVERED_LINKS,
     MAX_SYSIDS_PER_DISCOVERED_LINK, REPLACE_AFTER_SILENCE, listen_beacons,
 };
-pub use book::{BookError, LinkBook, vehicle_name};
+pub use book::{BookError, LinkBook, VehicleNamer};
 pub use identity::{ANSWER_WINDOW, PROBE_EVERY};
 pub use link_task::{
     FIRST_HEARTBEAT_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, LINK_TASK_COMMANDS,

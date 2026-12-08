@@ -11,7 +11,7 @@ import {
   type Session,
 } from './store'
 
-const AUTH = '/api/auth/v1'
+export const AUTH = '/api/auth/v1'
 
 export type FirstAdminRequest = components['schemas']['FirstAdminRequest']
 

@@ -12,10 +12,11 @@ use accounts::Accounts;
 use catalog::Catalog;
 use fleet_agent::FleetAgent;
 use fleet_models::FleetModels;
+use fleet_registry::Registry;
 use simi_store::Store;
 
 use crate::assembly::ops::Ops;
-use crate::assembly::{AllowedHosts, NoRegistry};
+use crate::assembly::{AllowedHosts, Domains, NoRegistry};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
@@ -80,13 +81,15 @@ async fn serve(root: &Path) -> Result<(), Error> {
             accounts::MIGRATIONS,
             catalog::MIGRATIONS,
             fleet_models::MIGRATIONS,
+            fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_records::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
-    let ops = Ops::start(store.clone(), config.mavlink_ports).await?;
+    let registry = Registry::open(store.clone()).await?;
+    let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
@@ -111,11 +114,14 @@ async fn serve(root: &Path) -> Result<(), Error> {
     }
     let (router, _) = assembly::assemble(
         store,
-        &accounts,
-        &catalog,
-        &models,
-        &agent,
-        &ops,
+        &Domains {
+            accounts: &accounts,
+            catalog: &catalog,
+            models: &models,
+            registry: &registry,
+            agent: &agent,
+            ops: &ops,
+        },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
     );
@@ -137,6 +143,12 @@ async fn serve(root: &Path) -> Result<(), Error> {
     ops.recorder.flush().await;
     tracing::info!("stopped");
     Ok(())
+}
+
+/// Link confirmations name vehicles as the registry does.
+fn namer(registry: &Registry) -> ops_link::VehicleNamer {
+    let registry = registry.clone();
+    std::sync::Arc::new(move |sysid| registry.name_of(sysid))
 }
 
 /// Builds the same router `serve` does, on a throwaway store, and prints
@@ -162,17 +174,30 @@ async fn print_openapi() -> Result<(), Error> {
     )
     .await?;
     store
-        .migrate(&[ops_link::MIGRATIONS, ops_records::MIGRATIONS])
+        .migrate(&[
+            fleet_registry::MIGRATIONS,
+            ops_link::MIGRATIONS,
+            ops_records::MIGRATIONS,
+        ])
         .await?;
-    let ops = Ops::start(store.clone(), GcsConfig::default().mavlink_ports).await?;
+    let registry = Registry::open(store.clone()).await?;
+    let ops = Ops::start(
+        store.clone(),
+        GcsConfig::default().mavlink_ports,
+        namer(&registry),
+    )
+    .await?;
     let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
-        &accounts,
-        &catalog,
-        &models,
-        &agent,
-        &ops,
+        &Domains {
+            accounts: &accounts,
+            catalog: &catalog,
+            models: &models,
+            registry: &registry,
+            agent: &agent,
+            ops: &ops,
+        },
         dir.path(),
         AllowedHosts::new(&[]),
     );

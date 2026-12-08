@@ -40,6 +40,11 @@ export const API_ERROR_CODES = [
   'username_taken',
   'storage_unavailable',
   'password_change_required',
+  'invalid_signup',
+  'last_admin',
+  'cannot_reset_self',
+  'user_not_found',
+  'signup_request_not_found',
   // catalog CatalogError
   'part_not_found',
   'part_photo_not_found',

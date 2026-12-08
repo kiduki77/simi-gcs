@@ -432,6 +432,106 @@
           }
         ]
       },
+      "RegistryList": {
+        "properties": {
+          "can_edit": {
+            "description": "The caller may change the registry. Screens lock their edit controls when false.",
+            "type": "boolean"
+          },
+          "vehicles": {
+            "description": "By sysid.",
+            "items": {
+              "$ref": "#/components/schemas/RegistryVehicle"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vehicles",
+          "can_edit"
+        ],
+        "type": "object"
+      },
+      "RegistryPatch": {
+        "additionalProperties": false,
+        "description": "A change to one vehicle. Absent fields stay as they are. A sysid with no row is registered,\nand then `name` is required and `color` defaults to the first free one.",
+        "properties": {
+          "color": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VehicleColor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "description": "At most 2000 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visible": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "RegistryVehicle": {
+        "description": "One registered vehicle.",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor"
+          },
+          "name": {
+            "$ref": "#/components/schemas/VehicleName"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "registered_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "sysid": {
+            "format": "int32",
+            "maximum": 250,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "updated_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "visible": {
+            "description": "Shown on the operations map.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sysid",
+          "name",
+          "color",
+          "visible",
+          "notes",
+          "registered_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "TensorInfo": {
         "properties": {
           "elem_type": {
@@ -496,6 +596,24 @@
           "file"
         ],
         "type": "object"
+      },
+      "VehicleColor": {
+        "description": "A vehicle's identity color on every screen. The server picks the first one no other vehicle\nhas, in this order.",
+        "enum": [
+          "blue",
+          "emerald",
+          "purple",
+          "orange",
+          "pink",
+          "cyan",
+          "yellow",
+          "red"
+        ],
+        "type": "string"
+      },
+      "VehicleName": {
+        "description": "What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is\nthe drone config's `vehicle.name` limit.",
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -717,6 +835,111 @@
           }
         ],
         "summary": "Asks whatever answers at an address whether it is a drone agent, before pairing. A failed probe\nis a result, not an error: its kind says what to fix."
+      }
+    },
+    "/api/fleet/v1/vehicles": {
+      "get": {
+        "operationId": "list_vehicles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}": {
+      "patch": {
+        "operationId": "patch_vehicle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistryPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryVehicle"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Changes a vehicle's name, color, visibility or notes. A sysid that is not registered yet is\nregistered by this call."
       }
     }
   }

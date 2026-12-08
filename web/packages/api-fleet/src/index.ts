@@ -60,6 +60,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_vehicles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Changes a vehicle's name, color, visibility or notes. A sysid that is not registered yet is
+         *     registered by this call.
+         */
+        patch: operations["patch_vehicle"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -177,6 +213,43 @@ export interface components {
             /** @enum {string} */
             status: "failed";
         };
+        RegistryList: {
+            /** @description The caller may change the registry. Screens lock their edit controls when false. */
+            can_edit: boolean;
+            /** @description By sysid. */
+            vehicles: components["schemas"]["RegistryVehicle"][];
+        };
+        /**
+         * @description A change to one vehicle. Absent fields stay as they are. A sysid with no row is registered,
+         *     and then `name` is required and `color` defaults to the first free one.
+         */
+        RegistryPatch: {
+            color?: components["schemas"]["VehicleColor"] | null;
+            name?: string | null;
+            /** @description At most 2000 characters. */
+            notes?: string | null;
+            visible?: boolean | null;
+        };
+        /** @description One registered vehicle. */
+        RegistryVehicle: {
+            color: components["schemas"]["VehicleColor"];
+            name: components["schemas"]["VehicleName"];
+            notes: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            registered_at: number;
+            /** Format: int32 */
+            sysid: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at: number;
+            /** @description Shown on the operations map. */
+            visible: boolean;
+        };
         TensorInfo: {
             /** @description Such as `float32`; `None` for a non-tensor value. */
             elem_type?: string | null;
@@ -198,6 +271,17 @@ export interface components {
             notes?: string | null;
             version?: string | null;
         };
+        /**
+         * @description A vehicle's identity color on every screen. The server picks the first one no other vehicle
+         *     has, in this order.
+         * @enum {string}
+         */
+        VehicleColor: "blue" | "emerald" | "purple" | "orange" | "pink" | "cyan" | "yellow" | "red";
+        /**
+         * @description What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is
+         *     the drone config's `vehicle.name` limit.
+         */
+        VehicleName: string;
     };
     responses: never;
     parameters: never;
@@ -351,6 +435,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProbeReport"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_vehicles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patch_vehicle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistryPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryVehicle"];
                 };
             };
             /** @description ErrorEnvelope */
