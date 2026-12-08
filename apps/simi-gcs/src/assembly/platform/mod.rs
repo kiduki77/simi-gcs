@@ -1,5 +1,6 @@
 //! `/api/platform/v1`: the GCS itself, as opposed to a domain.
 
+pub mod first_run;
 pub mod install_token;
 pub mod network;
 pub mod settings;

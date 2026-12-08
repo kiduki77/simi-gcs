@@ -364,8 +364,9 @@ async fn change_password(
 async fn first_admin_status(
     State(accounts): State<Accounts>,
 ) -> Result<Json<FirstAdminStatus>, AuthError> {
-    let exists = accounts.inner.store.read(db::admin_exists).await?;
-    Ok(Json(FirstAdminStatus { needed: !exists }))
+    Ok(Json(FirstAdminStatus {
+        needed: accounts.first_admin_needed().await?,
+    }))
 }
 
 /// Creates the first admin, only while there is none, and logs them in.

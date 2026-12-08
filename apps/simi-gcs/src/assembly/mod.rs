@@ -59,6 +59,7 @@ pub struct Domains<'a> {
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
     pub host: &'a platform::Host,
+    pub first_run: &'a platform::first_run::FirstRun,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -79,6 +80,7 @@ pub fn assemble(
         ops,
         studio_link,
         host,
+        first_run,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -122,6 +124,7 @@ pub fn assemble(
         .nest(OPS_API, records)
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
+        .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())
         .nest(PLATFORM_API, studio_link.admin_routes())
         .static_files(APP, app_files(web_dir));
@@ -230,34 +233,6 @@ fn app_files(
             Ok(response)
         }
     })
-}
-
-/// Whether the login screen should offer the first admin, asked through
-/// the accounts route itself.
-pub async fn first_admin_needed(router: &Router) -> Result<bool, String> {
-    let path = format!("{AUTH_API}/first-admin");
-    let request = Request::get(&path)
-        .header(header::HOST, "localhost")
-        .body(Body::empty())
-        .expect("a valid request");
-    let response = router
-        .clone()
-        .oneshot(request)
-        .await
-        .unwrap_or_else(|never| match never {});
-    let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .map_err(|error| format!("GET {path}: {error}"))?;
-    if status != StatusCode::OK {
-        return Err(format!(
-            "GET {path} answered {status}: {}",
-            String::from_utf8_lossy(&body)
-        ));
-    }
-    serde_json::from_slice::<accounts::FirstAdminStatus>(&body)
-        .map(|status| status.needed)
-        .map_err(|error| format!("GET {path}: {error}"))
 }
 
 /// The `Host` names the server answers: loopback plus the configured

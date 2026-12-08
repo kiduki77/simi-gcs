@@ -18,6 +18,19 @@
         ],
         "type": "object"
       },
+      "AdminStep": {
+        "additionalProperties": false,
+        "properties": {
+          "security_acknowledged": {
+            "description": "Must be `true`: the admin has seen where the install token is and who can read it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "security_acknowledged"
+        ],
+        "type": "object"
+      },
       "CheckCode": {
         "description": "What a check found. Each code has one sentence in each screen catalog.",
         "enum": [
@@ -97,6 +110,87 @@
         ],
         "type": "object"
       },
+      "FirstRunAdminView": {
+        "description": "What the login screen needs before anyone can log in.",
+        "properties": {
+          "admin_needed": {
+            "type": "boolean"
+          },
+          "install_token": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InstallTokenReport",
+                "description": "Where the install token is and who can read it, never its value. `null` once an admin\nexists."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "admin_needed"
+        ],
+        "type": "object"
+      },
+      "FirstRunStep": {
+        "enum": [
+          "admin",
+          "network",
+          "link",
+          "video",
+          "map",
+          "done"
+        ],
+        "type": "string"
+      },
+      "FirstRunStepView": {
+        "properties": {
+          "done": {
+            "type": "boolean"
+          },
+          "step": {
+            "$ref": "#/components/schemas/FirstRunStep"
+          }
+        },
+        "required": [
+          "step",
+          "done"
+        ],
+        "type": "object"
+      },
+      "FirstRunView": {
+        "description": "The wizard's progress.",
+        "properties": {
+          "next": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FirstRunStep",
+                "description": "The step to do now; `null` once `done` is done."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restart_required": {
+            "description": "`gcs-config.json` binds differently from this process. `POST /first-run/restart`\napplies it.",
+            "type": "boolean"
+          },
+          "steps": {
+            "description": "Every step, in order.",
+            "items": {
+              "$ref": "#/components/schemas/FirstRunStepView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps",
+          "restart_required"
+        ],
+        "type": "object"
+      },
       "GeneralSettings": {
         "additionalProperties": false,
         "properties": {
@@ -158,6 +252,159 @@
         ],
         "type": "object"
       },
+      "LinkEndpointBody": {
+        "description": "Where a link connects. A serial port is a telemetry radio; the others are IP links.",
+        "oneOf": [
+          {
+            "properties": {
+              "baud": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "device": {
+                "type": "string"
+              },
+              "transport": {
+                "enum": [
+                  "serial"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "device",
+              "baud",
+              "transport"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Listens on `address:port`. `port` must be one of the GCS MAVLink ports.",
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "port": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "transport": {
+                "enum": [
+                  "udp_listen"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "address",
+              "port",
+              "transport"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "transport": {
+                "enum": [
+                  "udp_client"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "host",
+              "port",
+              "transport"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "transport": {
+                "enum": [
+                  "tcp_client"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "host",
+              "port",
+              "transport"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LinkStep": {
+        "additionalProperties": false,
+        "properties": {
+          "endpoints": {
+            "description": "The fixed links, exactly. Ones not listed are removed, unless that strands a vehicle\nthat may be armed.",
+            "items": {
+              "$ref": "#/components/schemas/LinkEndpointBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "endpoints"
+        ],
+        "type": "object"
+      },
+      "MapStep": {
+        "additionalProperties": false,
+        "properties": {
+          "vworld_key": {
+            "description": "Stored and tried at once. `null` keeps the key as it is, for a site with no internet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "MapStepView": {
+        "properties": {
+          "progress": {
+            "$ref": "#/components/schemas/FirstRunView"
+          },
+          "test": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VworldTest",
+                "description": "How one tile with the stored key went; `null` when no key was sent."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "progress"
+        ],
+        "type": "object"
+      },
       "NetworkAdapter": {
         "properties": {
           "addresses": {
@@ -206,6 +453,27 @@
         },
         "required": [
           "adapters"
+        ],
+        "type": "object"
+      },
+      "NetworkStep": {
+        "additionalProperties": false,
+        "properties": {
+          "hostnames": {
+            "description": "The names and addresses browsers on other PCs reach this GCS by, besides loopback.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "listen": {
+            "description": "Loopback, `0.0.0.0` or `::` (every adapter), or an address of one of this PC's adapters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "listen",
+          "hostnames"
         ],
         "type": "object"
       },
@@ -319,7 +587,7 @@
           {
             "properties": {
               "doc": {
-                "$ref": "#/components/schemas/NoSettingsYet"
+                "$ref": "#/components/schemas/VideoSettings"
               },
               "section": {
                 "enum": [
@@ -576,7 +844,8 @@
           "malformed",
           "required",
           "too_long",
-          "invalid_characters"
+          "invalid_characters",
+          "address_not_allowed"
         ],
         "type": "string"
       },
@@ -662,6 +931,26 @@
         ],
         "type": "string"
       },
+      "VideoSettings": {
+        "additionalProperties": false,
+        "description": "Read whenever the video server is set up, never copied at start, so a saved change applies\nwithout a restart.",
+        "properties": {
+          "advertise_address": {
+            "description": "The address vehicles push video to and browsers play it from. `null` is this PC's\nloopback, for a GCS that only shows its own sim vehicles. Loopback, private, link-local,\nor IPv6 unique local only, as the old video test allowed, so a name cannot resolve\nanywhere.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "VworldKeyView": {
         "properties": {
           "stored": {
@@ -740,6 +1029,505 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/platform/v1/first-run": {
+      "get": {
+        "operationId": "get_first_run",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The wizard's steps, which are done, and which comes next."
+      }
+    },
+    "/api/platform/v1/first-run/admin": {
+      "get": {
+        "operationId": "get_first_run_admin",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunAdminView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Whether the first admin is still needed and, while it is, where the install token is. No\nsession needed: before the first admin nobody can log in."
+      },
+      "post": {
+        "operationId": "post_admin_step",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`first_run_complete`, or `first_run_step_out_of_order` with `params.next`"
+          },
+          "422": {
+            "description": "`security_not_acknowledged`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Finishes the admin step once the admin acknowledges where the install token is."
+      }
+    },
+    "/api/platform/v1/first-run/done": {
+      "post": {
+        "operationId": "post_done_step",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`first_run_complete`, or `first_run_step_out_of_order` with `params.next`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Completes the wizard once every other step is done."
+      }
+    },
+    "/api/platform/v1/first-run/link": {
+      "post": {
+        "operationId": "post_link_step",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`maintenance_blocked` with `params.blockers`, `duplicate_link`, `first_run_complete`, or `first_run_step_out_of_order`"
+          },
+          "422": {
+            "description": "`invalid_link_endpoint` with `params.field`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Makes the fixed MAVLink links exactly these, at once. A fixed link whose removal leaves a\nvehicle that may be armed with no route is refused, and then nothing changes."
+      }
+    },
+    "/api/platform/v1/first-run/map": {
+      "post": {
+        "operationId": "post_map_step",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapStepView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`first_run_complete`, or `first_run_step_out_of_order` with `params.next`"
+          },
+          "422": {
+            "description": "`vworld_key_malformed`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Stores the VWorld key, when one is sent, and tries one tile with it. The step is done\nwhatever the tile answers, so a site with no internet still finishes."
+      }
+    },
+    "/api/platform/v1/first-run/network": {
+      "post": {
+        "operationId": "post_network_step",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`first_run_complete`, or `first_run_step_out_of_order` with `params.next`"
+          },
+          "422": {
+            "description": "`invalid_network`; `params.field` is `listen` or `hostnames`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`config_unwritable` or `adapters_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves the HTTP binding to `gcs-config.json`. It applies at the next start;\n`restart_required` says whether that differs from now."
+      }
+    },
+    "/api/platform/v1/first-run/reset": {
+      "post": {
+        "operationId": "post_reset",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`maintenance_blocked`; `params.blockers` lists each vehicle and why"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Opens the wizard again from its first step. Refused while any vehicle the GCS knows is\narmed or not known to be disarmed."
+      }
+    },
+    "/api/platform/v1/first-run/restart": {
+      "post": {
+        "operationId": "post_restart",
+        "responses": {
+          "202": {
+            "description": "Stopping; it exits once open requests finish"
+          },
+          "409": {
+            "description": "`maintenance_blocked`; `params.blockers` lists each vehicle and why"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Stops the GCS so the service manager starts it again with the saved binding. Refused while\nany vehicle the GCS knows is armed or not known to be disarmed."
+      }
+    },
+    "/api/platform/v1/first-run/video": {
+      "post": {
+        "operationId": "post_video_step",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstRunView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`first_run_complete`, or `first_run_step_out_of_order` with `params.next`"
+          },
+          "422": {
+            "description": "`invalid_settings`; `params` holds the field errors"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves the video settings section. Nothing holds a copy from start, so it applies at once."
+      }
+    },
     "/api/platform/v1/install-token": {
       "get": {
         "operationId": "get_install_token",
