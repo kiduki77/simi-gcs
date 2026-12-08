@@ -159,6 +159,14 @@ def _container_config(stack) -> dict:
     return json.loads(out.stdout)
 
 
+def _drone_on_ground(stack) -> bool:
+    """The provisioner's own flight guard, from the recorder's snapshot, which lags the GCS link."""
+    probe = "from dxsky_common.flight_state import flight_state_unsafe as f; print(f() or 'ground')"
+    out = subprocess.run(["docker", "compose", "-p", stack.project, "exec", "-T", "agent", "python", "-c", probe],
+                         capture_output=True, encoding="utf-8", timeout=60, check=False)
+    return out.stdout.strip() == "ground"
+
+
 @pytest.fixture
 def gcs_exe() -> Path:
     cargo = shutil.which("cargo")
@@ -220,6 +228,7 @@ def test_pushed_config_lands_with_the_digest_the_gcs_computed(name, sitl, gcs_ex
 
         vehicle.armed.clear()
         _until(lambda: gcs.preview()["guard"]["allowed"] is True, LINK_S, "the GCS sees the vehicle disarmed")
+        _until(lambda: _drone_on_ground(stack), LINK_S, "the container sees the vehicle disarmed")
         status, job = gcs.call("POST", f"/api/fleet/v1/vehicles/{SYSID}/config/push", {"token": preview["token"]})
         assert status == 202, job
         assert job["digest"] == preview["desired"]["digest"]
