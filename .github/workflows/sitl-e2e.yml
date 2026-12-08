@@ -53,20 +53,23 @@ jobs:
           print(f"tag={pins['drone_commit'][:12]}")
           EOF
       # actions/checkout would fail after its retries with a bare "repository not found". This names the pin too.
-      - name: drone repository reachable
+      # The drone source is a private mirror (the upstream company repo has no CI access).
+      # DRONE_DEPLOY_KEY is a read-only deploy key on that mirror.
+      - name: drone deploy key present
         env:
-          GIT_TERMINAL_PROMPT: "0"
-          URL: https://github.com/${{ steps.drone.outputs.repo }}.git
+          KEY: ${{ secrets.DRONE_DEPLOY_KEY }}
+          REPO: ${{ steps.drone.outputs.repo }}
           COMMIT: ${{ steps.drone.outputs.commit }}
         run: |
-          git ls-remote --heads "$URL" > /dev/null && exit 0
-          echo "::error title=dx-sky_drone unreachable::$URL cannot be read without credentials. The agent and px4-companion stacks build from it at parity/pins.toml drone_commit $COMMIT."
+          [ -n "$KEY" ] && exit 0
+          echo "::error title=dx-sky_drone unreachable::secret DRONE_DEPLOY_KEY is missing, so $REPO cannot be read. The agent and px4-companion stacks build from it at parity/pins.toml drone_commit $COMMIT."
           exit 1
       - uses: actions/checkout@v5
         with:
           repository: ${{ steps.drone.outputs.repo }}
           ref: ${{ steps.drone.outputs.commit }}
           path: dx-sky_drone
+          ssh-key: ${{ secrets.DRONE_DEPLOY_KEY }}
           persist-credentials: false
       - run: pip install -r parity/requirements.txt
       - name: runner meta tests

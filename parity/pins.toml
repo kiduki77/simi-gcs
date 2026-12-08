@@ -1,9 +1,9 @@
 # Exact versions of everything parity tooling runs. Change a pin in its own commit.
 
-# dx-sky_drone on GitHub and the commit the companion stacks build from (parity/sitl/stacks/agent.toml,
+# The private CI mirror of dx-sky_drone (upstream synctechno/dx-sky_drone) and the commit the companion stacks build from (parity/sitl/stacks/agent.toml,
 # px4-companion.toml). sitl-e2e.yml checks out exactly this commit. The drone wire vectors in
 # crates/simi-wire/vectors/ come from this commit too.
-drone_repo = "synctechno/dx-sky_drone"
+drone_repo = "kiduki77/dx-sky_drone"
 drone_commit = "6a8b4d12738cd17328269b9124f825f02404edc2"
 
 # dx-sky_gcs commit the GCS-side vector copies and the fixture dumps come from.
