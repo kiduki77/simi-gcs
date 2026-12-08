@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use simi_wire::StrictJsonError;
 use simi_wire::config_digest::{
-    ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, LIVE_APPLY_PREFIXES, MAX_REGIONS,
+    ConfigDigest, ConfigError, DIGEST_EXCLUDES, DesiredConfig, LIVE_APPLY_PREFIXES, MAX_REGIONS,
     OPTIONAL_SECTIONS, PUBLIC_FIELDS, REGION_POINTS, SCHEMA_VERSION,
 };
 
@@ -237,6 +238,72 @@ fn a_full_document_dumps_exactly_the_public_fields() {
         fields.sort_unstable();
     }
     assert_eq!(sections, public);
+}
+
+fn verdict(document: &Value) -> Result<(), String> {
+    DesiredConfig::from_json(document)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn tolerances_and_whitespace_match_the_drone() {
+    let config = config_vectors();
+
+    // x + w may pass 1.0 by ROI_TOLERANCE (1e-9), the slack 0.1 + 0.9 needs in binary.
+    let mut roi = config["task_profile_regions"]["with_regions"]["input"].clone();
+    roi["ai"]["task_profile"]["body"]["regions"] = Value::Null;
+    for (w, accepted) in [(0.500_000_000_5, true), (0.500_000_002, false)] {
+        roi["ai"]["task_profile"]["body"]["roi"] = json!({"x": 0.5, "y": 0.0, "w": w, "h": 1.0});
+        assert_eq!(verdict(&roi).is_ok(), accepted, "w = {w}");
+    }
+
+    // A mount rotation's norm may miss 1.0 by QUATERNION_NORM_TOLERANCE (1e-6).
+    let mut camera = config["payload_camera"]["with_camera"]["input"].clone();
+    for (x, accepted) in [(0.001, true), (0.0015, false)] {
+        camera["payload"]["camera"]["mount_rotation"] =
+            json!({"w": 1.0, "x": x, "y": 0.0, "z": 0.0});
+        assert_eq!(verdict(&camera).is_ok(), accepted, "x = {x}");
+    }
+
+    // str.isspace counts the information separators U+001C to U+001F.
+    let mut named = config["document"]["input"].clone();
+    for separator in ['\u{1c}', '\u{1f}'] {
+        named["vehicle"]["name"] = json!(format!("a{separator}b"));
+        assert!(verdict(&named).is_err(), "{separator:?}");
+    }
+    named["vehicle"]["name"] = json!("a-b");
+    assert!(verdict(&named).is_ok());
+}
+
+#[test]
+fn a_config_text_reads_one_way_or_is_refused() {
+    let config = config_vectors();
+    let mut document = config["task_profile_regions"]["with_regions"]["input"].clone();
+    document["ai"]["task_profile"]["body"]["regions"] = Value::Null;
+    document["ai"]["task_profile"]["body"]["roi"] = json!({"x": 0, "y": 0.0, "w": 0.5, "h": 0.5});
+    let document = document.to_string();
+    assert!(DesiredConfig::from_json_text(document.as_bytes()).is_ok());
+
+    // Python reads `-0` as the int 0, which pydantic dumps as 0.0; serde_json reads it as -0.0.
+    let negative_zero = document.replacen(r#""x":0,"#, r#""x":-0,"#, 1);
+    assert_ne!(negative_zero, document);
+    assert_eq!(
+        DesiredConfig::from_json_text(negative_zero.as_bytes()),
+        Err(ConfigError::Text(StrictJsonError::NegativeZeroInteger))
+    );
+
+    let repeated = document.replacen(
+        r#""schema_version":1"#,
+        r#""schema_version":1,"schema_version":1"#,
+        1,
+    );
+    assert_eq!(
+        DesiredConfig::from_json_text(repeated.as_bytes()),
+        Err(ConfigError::Text(StrictJsonError::DuplicateKey(
+            "schema_version".to_owned()
+        )))
+    );
 }
 
 #[test]

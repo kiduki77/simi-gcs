@@ -16,6 +16,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::canonical::{CanonicalError, ContentHash, to_canonical};
+use crate::pystr::python_isspace;
+use crate::strict_text::{self, StrictJsonError};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -473,6 +475,8 @@ impl FromStr for ConfigDigest {
 /// Why a document is not one the vehicle accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
+    /// The text is not strict JSON ([`strict_text`]).
+    Text(StrictJsonError),
     /// The JSON does not have the document's shape: an unknown key, a missing required key, or a value
     /// of the wrong type.
     Shape(String),
@@ -487,6 +491,7 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Text(error) => write!(f, "config document: {error}"),
             Self::Shape(message) => write!(f, "config document shape: {message}"),
             Self::Invalid { field, problem } => write!(f, "config {field}: {problem}"),
             Self::Canonical(error) => error.fmt(f),
@@ -509,6 +514,13 @@ impl DesiredConfig {
             Self::deserialize(document).map_err(|error| ConfigError::Shape(error.to_string()))?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// [`Self::from_json`] over JSON text, read with [`strict_text::parse`]. Use it for any document
+    /// that arrives as text, so a big integer or a repeated key is refused rather than read one way here
+    /// and another on the vehicle.
+    pub fn from_json_text(text: &[u8]) -> Result<Self, ConfigError> {
+        Self::from_json(&strict_text::parse(text).map_err(ConfigError::Text)?)
     }
 
     /// The bytes the digest hashes.
@@ -1196,11 +1208,6 @@ fn ingest_url(field: &str, value: &str, min: usize, max: usize) -> Result<(), Co
         return invalid(field, "credentials do not go in the ingest URL");
     }
     Ok(())
-}
-
-/// `str.isspace`: Unicode White_Space plus the four information separators U+001C to U+001F.
-pub(crate) fn python_isspace(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
 /// `^secret://[a-z0-9]+/[A-Za-z0-9._@-]+$`

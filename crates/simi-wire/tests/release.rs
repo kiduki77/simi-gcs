@@ -1,3 +1,4 @@
+use std::io::Read as _;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -5,8 +6,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 use simi_wire::ContentHash;
 use simi_wire::release::{
-    BundleError, FileDigest, LABELS_FILE, MANIFEST_FILE, MAX_BUNDLE_BYTES, MODEL_FILE, ModelBundle,
-    ReleaseDocument, ReleaseRejected, SIGNATURE_FILE, SignatureRejected, TrustedKeys, parse_labels,
+    BundleError, FileDigest, LABELS_FILE, MANIFEST_FILE, MAX_BUNDLE_BYTES,
+    MAX_RELEASE_CONTENT_BYTES, MAX_SIDECAR_BYTES, MODEL_FILE, ModelBundle, ReleaseDocument,
+    ReleaseRejected, SIGNATURE_FILE, SignatureRejected, TrustedKeys, parse_labels,
     verify_model_signature, verify_release,
 };
 
@@ -108,6 +110,8 @@ fn labels_split_like_python() {
         ["person", "car", "truck", "bus"]
     );
     assert!(parse_labels(" \n\t\n").is_empty());
+    // U+001F is not a line break for splitlines, but str.strip removes it.
+    assert_eq!(parse_labels("\u{1f}person\u{1f}"), ["person"]);
 }
 
 #[test]
@@ -328,6 +332,293 @@ fn drone_release_signatures_judged_like_the_drone() {
 
 fn trusted_of(case: &Value) -> TrustedKeys {
     TrustedKeys::parse(text(case, "/trusted_keys").as_bytes()).expect("trust store")
+}
+
+/// The first two members of a drone release bundle, read back.
+fn signed_members(bundle: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut archive = tar::Archive::new(liblzma::read::XzDecoder::new(bundle));
+    let mut entries = archive.entries().expect("tar");
+    let mut next = || {
+        let mut data = Vec::new();
+        entries
+            .next()
+            .expect("member")
+            .expect("header")
+            .read_to_end(&mut data)
+            .expect("data");
+        data
+    };
+    let manifest = next();
+    (manifest, next())
+}
+
+fn drone_bundle(manifest: &[u8], signature: &[u8]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, data) in [("manifest.json", manifest), ("manifest.sig", signature)] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, data)
+            .expect("tar member");
+    }
+    let mut xz = Vec::new();
+    liblzma::read::XzEncoder::new(tar.into_inner().expect("tar").as_slice(), 6)
+        .read_to_end(&mut xz)
+        .expect("xz");
+    xz
+}
+
+#[test]
+fn a_verified_release_names_the_bytes_it_read() {
+    let case = &fixture_cases("drone_release")[0];
+    let bundle = STANDARD
+        .decode(text(case, "/bundle_base64"))
+        .expect("base64");
+    let signed = verify_release(bundle.as_slice(), &trusted_of(case)).expect("verified");
+    assert_eq!(signed.bundle_sha256, FileDigest::of(&bundle));
+
+    // What follows the signed members is hashed, not decompressed: these bytes are not even xz, and
+    // there are more of them than any read buffer holds.
+    let mut longer = bundle.clone();
+    longer.extend(std::iter::repeat_n(0xa5, 1024 * 1024));
+    let signed = verify_release(longer.as_slice(), &trusted_of(case)).expect("verified");
+    assert_eq!(signed.bundle_sha256, FileDigest::of(&longer));
+}
+
+#[test]
+fn a_bundle_asking_for_more_decoder_memory_than_the_limit_is_refused() {
+    let case = &fixture_cases("drone_release")[0];
+    let trusted = trusted_of(case);
+    let original = STANDARD
+        .decode(text(case, "/bundle_base64"))
+        .expect("base64");
+    let (manifest, signature) = signed_members(&original);
+    let mut bundle = drone_bundle(&manifest, &signature);
+    assert!(verify_release(bundle.as_slice(), &trusted).is_ok());
+
+    // The block header after the 12-byte stream header: size byte, flags, then the LZMA2 filter
+    // (id 0x21, one property byte holding the dictionary size), padding, and a CRC32 over the rest.
+    assert_eq!(&bundle[12..16], &[0x02, 0x00, 0x21, 0x01]);
+    // Property 31 is a 192 MiB dictionary: more than MAX_XZ_DECODER_BYTES, though the data needs less.
+    bundle[16] = 31;
+    let crc = crc32fast::hash(&bundle[12..20]);
+    bundle[20..24].copy_from_slice(&crc.to_le_bytes());
+    assert!(
+        matches!(
+            verify_release(bundle.as_slice(), &trusted),
+            Err(ReleaseRejected::BadBundle(_))
+        ),
+        "a 192 MiB dictionary was allocated"
+    );
+}
+
+#[test]
+fn a_drone_signature_document_is_strict_json() {
+    let case = &fixture_cases("drone_release")[0];
+    let trusted = trusted_of(case);
+    let original = STANDARD
+        .decode(text(case, "/bundle_base64"))
+        .expect("base64");
+    let (manifest, signature) = signed_members(&original);
+    let rewrapped = drone_bundle(&manifest, &signature);
+    assert!(verify_release(rewrapped.as_slice(), &trusted).is_ok());
+
+    let document: Value = serde_json::from_slice(&signature).expect("signature json");
+    let sig = text(&document, "/sig");
+    let repeated = format!(
+        "{{\"key_id\":\"{}\",\"alg\":\"ed25519\",\"sig\":\"{sig}\",\"sig\":\"{sig}\"}}",
+        text(&document, "/key_id")
+    );
+    for refused in [
+        [b"\xef\xbb\xbf".as_slice(), &signature].concat(),
+        repeated.into_bytes(),
+    ] {
+        assert_eq!(
+            verify_release(drone_bundle(&manifest, &refused).as_slice(), &trusted),
+            Err(ReleaseRejected::Signature(
+                SignatureRejected::BadSignatureDocument
+            )),
+            "{}",
+            String::from_utf8_lossy(&refused)
+        );
+    }
+}
+
+#[test]
+fn a_manifest_number_reads_one_way_or_is_refused() {
+    let entries = ModelBundle::read(&bundle_bytes(&ai()))
+        .expect("reads")
+        .entries()
+        .clone();
+    let blob = digest(&ai(), "/release_bundle/blob_sha256");
+    let release = |manifest: &str| {
+        let mut entries = entries.clone();
+        entries.insert(MANIFEST_FILE.to_owned(), manifest.as_bytes().to_vec());
+        ModelBundle::new(entries)
+            .expect("entries ok")
+            .release_document(blob)
+    };
+    // Python reads the first of each pair as an int and the second as a float, so their digests differ.
+    // serde_json alone reads both as the same f64.
+    for (refused, accepted) in [
+        (
+            r#"{"x":18446744073709551616}"#,
+            r#"{"x":1.8446744073709552e19}"#,
+        ),
+        (
+            r#"{"x":-9223372036854775809}"#,
+            r#"{"x":-9.223372036854776e18}"#,
+        ),
+        (r#"{"x":-0}"#, r#"{"x":-0.0}"#),
+    ] {
+        assert_eq!(release(refused), Err(BundleError::Manifest), "{refused}");
+        assert!(release(accepted).is_ok(), "{accepted}");
+    }
+    assert!(release(r#"{"x":18446744073709551615,"y":-9223372036854775808}"#).is_ok());
+}
+
+/// A stored zip written member by member, whose central directory a test may then bend.
+struct RawZip {
+    locals: Vec<u8>,
+    central: Vec<CentralRecord>,
+}
+
+struct CentralRecord {
+    name: String,
+    mode: u32,
+    offset: usize,
+    data_start: usize,
+    size: usize,
+}
+
+impl RawZip {
+    fn new(members: &[(&str, &[u8])]) -> Self {
+        let mut zip = Self {
+            locals: Vec::new(),
+            central: Vec::new(),
+        };
+        for &(name, data) in members {
+            let offset = zip.locals.len();
+            zip.locals.extend_from_slice(b"PK\x03\x04");
+            zip.locals
+                .extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+            zip.locals
+                .extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+            for _ in 0..2 {
+                zip.locals
+                    .extend_from_slice(&(data.len() as u32).to_le_bytes());
+            }
+            zip.locals
+                .extend_from_slice(&(name.len() as u16).to_le_bytes());
+            zip.locals.extend_from_slice(&[0, 0]);
+            zip.locals.extend_from_slice(name.as_bytes());
+            let data_start = zip.locals.len();
+            zip.locals.extend_from_slice(data);
+            zip.central.push(CentralRecord {
+                name: name.to_owned(),
+                mode: 0o100_644,
+                offset,
+                data_start,
+                size: data.len(),
+            });
+        }
+        zip
+    }
+
+    fn finish(&self) -> Vec<u8> {
+        let mut out = self.locals.clone();
+        let central_at = out.len() as u32;
+        for record in &self.central {
+            let data = &self.locals[record.data_start..record.data_start + record.size];
+            out.extend_from_slice(b"PK\x01\x02");
+            out.extend_from_slice(&[20, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+            out.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+            for _ in 0..2 {
+                out.extend_from_slice(&(record.size as u32).to_le_bytes());
+            }
+            out.extend_from_slice(&(record.name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&[0; 8]);
+            out.extend_from_slice(&(record.mode << 16).to_le_bytes());
+            out.extend_from_slice(&(record.offset as u32).to_le_bytes());
+            out.extend_from_slice(record.name.as_bytes());
+        }
+        let central_size = out.len() as u32 - central_at;
+        let count = (self.central.len() as u16).to_le_bytes();
+        out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+        out.extend_from_slice(&count);
+        out.extend_from_slice(&count);
+        out.extend_from_slice(&central_size.to_le_bytes());
+        out.extend_from_slice(&central_at.to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out
+    }
+}
+
+const REQUIRED: [(&str, &[u8]); 2] = [(MANIFEST_FILE, b"{}"), (LABELS_FILE, b"person\n")];
+
+fn zip_with(extra: &[(&str, &[u8])]) -> RawZip {
+    RawZip::new(&[REQUIRED.as_slice(), extra].concat())
+}
+
+fn refused_entry(bytes: &[u8]) -> &'static str {
+    match ModelBundle::read(bytes) {
+        Err(BundleError::Entry { problem, .. }) => problem,
+        other => panic!("expected an entry refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn hostile_zips_are_refused_as_python_zipfile_and_the_drone_refuse_them() {
+    let honest = zip_with(&[("test/a.json", b"{}"), ("test/b.bin", b"frame")]);
+    assert!(ModelBundle::read(&honest.finish()).is_ok());
+
+    let mut symlink = zip_with(&[("test/link", b"/etc/passwd")]);
+    symlink.central[2].mode = 0o120_777;
+    assert_eq!(refused_entry(&symlink.finish()), "a symbolic link");
+
+    let case_fold = zip_with(&[("test/a.json", b"{}"), ("test/A.json", b"{}")]);
+    assert_eq!(
+        refused_entry(&case_fold.finish()),
+        "duplicate entry (names compare ignoring case)"
+    );
+
+    let names: Vec<String> = (0..63).map(|index| format!("test/f{index}.bin")).collect();
+    let many: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (name.as_str(), &b"x"[..]))
+        .collect();
+    assert_eq!(
+        refused_entry(&zip_with(&many).finish()),
+        "more than 64 entries"
+    );
+    assert!(ModelBundle::read(&zip_with(&many[..62]).finish()).is_ok());
+
+    let big_sidecar = vec![b' '; MAX_SIDECAR_BYTES + 1];
+    assert_eq!(
+        refused_entry(&zip_with(&[("test/big.json", &big_sidecar)]).finish()),
+        "sidecar larger than 1 MiB"
+    );
+    let big_asset = vec![0; MAX_RELEASE_CONTENT_BYTES];
+    assert_eq!(
+        refused_entry(&zip_with(&[("test/big.bin", &big_asset)]).finish()),
+        "more than 31 MiB of content"
+    );
+
+    // An extractor that trusts the local header would write a name the checks never saw.
+    let mut renamed = zip_with(&[("test/a.bin", b"x")]);
+    renamed.central[2].name = "test/b.bin".to_owned();
+    assert_eq!(
+        ModelBundle::read(&renamed.finish()),
+        Err(BundleError::NotAZip("local and central names differ"))
+    );
+
+    // test/a.bin claims its own bytes plus all of test/b.bin, header included.
+    let mut overlapping = zip_with(&[("test/a.bin", b"x"), ("test/b.bin", b"frame")]);
+    overlapping.central[2].size = overlapping.locals.len() - overlapping.central[2].data_start;
+    assert_eq!(
+        ModelBundle::read(&overlapping.finish()),
+        Err(BundleError::NotAZip("overlapping entries"))
+    );
 }
 
 #[test]

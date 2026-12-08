@@ -2,11 +2,13 @@ use std::path::Path;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::Value;
+use simi_wire::release::FileDigest;
 use simi_wire::signing::{
-    CLOCK_SKEW_S, DeviceKey, KEY_BYTES, NONCE_BYTES, NewlineInField, PUBLIC_REQUESTS,
-    RESPONSE_SCHEME, RequestSignature, RequestToSign, ResponseRejected, SIGNING_SCHEME,
-    b64url_decode, b64url_encode, device_id_for, gcs_id_for, is_unsigned_response_path,
-    response_message, verify_response,
+    CLOCK_SKEW_S, DeviceKey, DownloadMismatch, HEADER_CONTENT_TYPE, HEADER_DEVICE, HEADER_GCS,
+    HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, KEY_BYTES, NONCE_BYTES, NONCE_LENGTH, Nonce,
+    NonceError, PUBLIC_REQUESTS, RESPONSE_SCHEME, RequestSignature, RequestToSign,
+    ResponseRejected, SIGNING_SCHEME, UnsignableField, b64url_decode, b64url_encode, device_id_for,
+    gcs_id_for, is_unsigned_response_path, response_message, verify_download, verify_response,
 };
 
 fn contract() -> Value {
@@ -30,7 +32,11 @@ fn seed(contract: &Value, name: &str) -> SigningKey {
     SigningKey::from_bytes(&bytes.try_into().expect("32-byte seed"))
 }
 
-fn request<'a>(case: &'a Value) -> RequestToSign<'a> {
+fn nonce(case: &Value) -> Nonce {
+    Nonce::parse(text(case, "/nonce")).expect("vector nonce")
+}
+
+fn request<'a>(case: &'a Value, nonce: &'a Nonce) -> RequestToSign<'a> {
     RequestToSign {
         device_id: text(case, "/device_id"),
         method: text(case, "/method"),
@@ -38,7 +44,7 @@ fn request<'a>(case: &'a Value) -> RequestToSign<'a> {
         raw_query: text(case, "/raw_query"),
         content_type: text(case, "/content_type"),
         timestamp: case["timestamp"].as_i64().expect("timestamp"),
-        nonce: text(case, "/nonce"),
+        nonce,
         body: text(case, "/body_utf8").as_bytes(),
     }
 }
@@ -47,11 +53,13 @@ fn device(contract: &Value) -> DeviceKey {
     DeviceKey::parse(text(contract, "/identities/device_public_key")).expect("device key")
 }
 
-fn first_request_signature(contract: &Value) -> RequestSignature {
-    let case = &contract["request_signing"][0];
-    request(case)
+fn signature_of_request(contract: &Value, index: usize) -> RequestSignature {
+    let case = &contract["request_signing"][index];
+    request(case, &nonce(case))
         .sign(&seed(contract, "gcs_ed25519"))
         .expect("signs")
+        .signature()
+        .clone()
 }
 
 #[test]
@@ -113,25 +121,40 @@ fn signing_vectors() {
     assert_eq!(cases.len(), 3);
     for case in cases {
         let why = text(case, "/why");
-        let request = request(case);
+        let nonce = nonce(case);
+        let request = request(case, &nonce);
         assert_eq!(
             request.canonical().as_deref(),
             Ok(text(case, "/canonical").as_bytes()),
             "{why}"
         );
+        let signed = request.sign(&gcs).expect("signs");
         assert_eq!(
-            request
-                .sign(&gcs)
-                .map(|signature| signature.to_string())
-                .as_deref(),
-            Ok(text(case, "/gcs_signature")),
+            signed.signature().as_str(),
+            text(case, "/gcs_signature"),
             "{why}"
         );
+
+        // The headers carry exactly the values that were signed.
+        let mut expected = vec![
+            (HEADER_DEVICE, text(case, "/device_id")),
+            (HEADER_GCS, text(&contract, "/identities/gcs_id")),
+            (HEADER_TIMESTAMP, &case["timestamp"].to_string()),
+            (HEADER_NONCE, text(case, "/nonce")),
+            (HEADER_SIGNATURE, text(case, "/gcs_signature")),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name, value.to_owned()))
+        .collect::<Vec<_>>();
+        if !request.content_type.is_empty() {
+            expected.push((HEADER_CONTENT_TYPE, request.content_type.to_owned()));
+        }
+        assert_eq!(signed.headers(), expected, "{why}");
     }
 
     let device_seed = seed(&contract, "device_ed25519");
     let device = device(&contract);
-    let request_signature = first_request_signature(&contract);
+    let request_signature = signature_of_request(&contract, 0);
     let cases = contract["response_signing"]
         .as_array()
         .expect("response_signing");
@@ -161,38 +184,128 @@ fn signing_vectors() {
 }
 
 #[test]
-fn a_line_break_in_any_field_is_not_signed() {
+fn only_fields_the_agent_sees_byte_for_byte_are_signed() {
     let contract = contract();
     let gcs = seed(&contract, "gcs_ed25519");
     let case = &contract["request_signing"][0];
-    let broken = [
-        RequestToSign {
-            raw_path: "/api/v1/config\n",
-            ..request(case)
-        },
-        RequestToSign {
-            raw_query: "a=1\rb=2",
-            ..request(case)
-        },
-        RequestToSign {
-            content_type: "application/json\n",
-            ..request(case)
-        },
-        RequestToSign {
-            nonce: "CAgI\nCAgI",
-            ..request(case)
-        },
-        RequestToSign {
-            device_id: "dx-PRQ8CZX2YCXFWRPN\n",
-            ..request(case)
-        },
-        RequestToSign {
-            method: "POST\n",
-            ..request(case)
-        },
+    let nonce = nonce(case);
+    let base = request(case, &nonce);
+    let refused = [
+        (
+            "raw_path",
+            RequestToSign {
+                raw_path: "/api/v1/config\n",
+                ..base
+            },
+        ),
+        (
+            "raw_path",
+            RequestToSign {
+                raw_path: "/api/v1/a b",
+                ..base
+            },
+        ),
+        (
+            "raw_path",
+            RequestToSign {
+                raw_path: "/api/v1/caf\u{e9}",
+                ..base
+            },
+        ),
+        (
+            "raw_path",
+            RequestToSign {
+                raw_path: "api/v1/config",
+                ..base
+            },
+        ),
+        (
+            "raw_query",
+            RequestToSign {
+                raw_query: "a=1\rb=2",
+                ..base
+            },
+        ),
+        (
+            "raw_query",
+            RequestToSign {
+                raw_query: "a=1\tb=2",
+                ..base
+            },
+        ),
+        (
+            "content_type",
+            RequestToSign {
+                content_type: "application/json\n",
+                ..base
+            },
+        ),
+        (
+            "content_type",
+            RequestToSign {
+                content_type: " application/json",
+                ..base
+            },
+        ),
+        (
+            "content_type",
+            RequestToSign {
+                content_type: "application/json ",
+                ..base
+            },
+        ),
+        (
+            "device_id",
+            RequestToSign {
+                device_id: "dx-PRQ8CZX2YCXFWRPN\n",
+                ..base
+            },
+        ),
+        (
+            "method",
+            RequestToSign {
+                method: "POST\n",
+                ..base
+            },
+        ),
+        ("method", RequestToSign { method: "", ..base }),
     ];
-    for request in broken {
-        assert_eq!(request.sign(&gcs), Err(NewlineInField), "{request:?}");
+    for (field, request) in refused {
+        assert_eq!(
+            request.sign(&gcs),
+            Err(UnsignableField(field)),
+            "{request:?}"
+        );
+    }
+    let charset = RequestToSign {
+        content_type: "application/json; charset=utf-8",
+        ..base
+    };
+    assert!(charset.sign(&gcs).is_ok());
+}
+
+#[test]
+fn nonces_have_the_one_shape_the_agent_takes() {
+    let shape = |nonce: &Nonce| {
+        nonce.as_str().len() == NONCE_LENGTH
+            && nonce
+                .as_str()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let first = Nonce::generate();
+    let second = Nonce::generate();
+    assert!(shape(&first) && shape(&second), "{first:?} {second:?}");
+    assert_ne!(first, second);
+    assert_eq!(Nonce::parse(first.as_str()), Ok(first));
+    for bad in [
+        "CAgI\nCAgI",
+        "CAgICAgICAgICAgICAgIC",
+        "CAgICAgICAgICAgICAgICAg",
+        "CAgICAgICAgICAgICAgI+A",
+        "CAgICAgICAgICAgICAgI=A",
+    ] {
+        assert_eq!(Nonce::parse(bad), Err(NonceError), "{bad:?}");
     }
 }
 
@@ -200,7 +313,7 @@ fn a_line_break_in_any_field_is_not_signed() {
 fn response_signature_checked_before_parse() {
     let contract = contract();
     let device = device(&contract);
-    let request_signature = first_request_signature(&contract);
+    let request_signature = signature_of_request(&contract, 0);
     let case = &contract["response_signing"][1];
     assert_eq!(text(case, "/why"), "error_envelope");
     let signature = text(case, "/device_signature");
@@ -220,9 +333,7 @@ fn response_signature_checked_before_parse() {
 
     let mut tampered = body.clone();
     tampered[12] ^= 1;
-    let other_request = request(&contract["request_signing"][1])
-        .sign(&seed(&contract, "gcs_ed25519"))
-        .expect("signs");
+    let other_request = signature_of_request(&contract, 1);
     let other_device =
         DeviceKey::parse(text(&contract, "/identities/gcs_public_key")).expect("key");
     let refused = [
@@ -324,12 +435,37 @@ fn public_requests_and_unsigned_responses_agree() {
             "{path}"
         );
     }
-    for path in [
-        "/api/v1/sorties//files/x",
-        "/api/v1/sorties/s-1/files/",
-        "/api/v1/captures/",
-        "/api/v1/captures/a/b",
+    // Python's re.match: `.` stops at a line break, `$` also matches before one final `\n`.
+    for (path, unsigned) in [
+        ("/api/v1/sorties//files/x", false),
+        ("/api/v1/sorties/s-1/files/", false),
+        ("/api/v1/captures/", false),
+        ("/api/v1/captures/a/b", false),
+        ("/api/v1/sorties/s/files/a\n", true),
+        ("/api/v1/sorties/s/files/a\nb", false),
+        ("/api/v1/sorties/s/files/a\n\n", false),
+        ("/api/v1/sorties/s/files/\n", false),
+        ("/api/v1/sorties/s\n/files/a", true),
+        ("/api/v1/captures/a\nb", true),
     ] {
-        assert!(!is_unsigned_response_path(path), "{path}");
+        assert_eq!(is_unsigned_response_path(path), unsigned, "{path:?}");
     }
+}
+
+#[test]
+fn an_unsigned_download_is_used_only_at_its_listed_digest() {
+    let body = b"flight log".to_vec();
+    let listed = FileDigest::of(&body);
+    let verified = verify_download(listed, body.clone()).expect("listed bytes");
+    assert_eq!(verified.bytes(), body.as_slice());
+
+    let mut changed = body;
+    changed[0] ^= 1;
+    assert_eq!(
+        verify_download(listed, changed.clone()),
+        Err(DownloadMismatch {
+            expected: listed,
+            actual: FileDigest::of(&changed),
+        })
+    );
 }

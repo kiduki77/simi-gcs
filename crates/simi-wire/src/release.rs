@@ -11,21 +11,21 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, BufRead, Read as _, Write};
+use std::io::{self, Read};
 use std::str::FromStr;
 
 use base64::Engine as _;
 use base64::alphabet::STANDARD;
 use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use ed25519_dalek::{Signature, VerifyingKey};
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::canonical::{CanonicalError, ContentHash, canonical_json};
-use crate::config_digest::python_isspace;
 use crate::digest::{ParseDigestError, parse_hex, write_hex};
+use crate::pystr::python_isspace;
+use crate::strict_text;
 
 pub const RELEASE_SCHEMA: &str = "dx-release/1";
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -44,6 +44,10 @@ pub const DRONE_MANIFEST_NAME: &str = "manifest.json";
 pub const DRONE_SIGNATURE_NAME: &str = "manifest.sig";
 pub const MAX_DRONE_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_DRONE_SIGNATURE_BYTES: u64 = 16 * 1024;
+/// What the xz decoder may allocate. `xz -9` streams need 65 MiB; the drone's bundle builder uses
+/// Python's default preset 6, which needs 9 MiB. A header asking for more is refused before any
+/// allocation.
+pub const MAX_XZ_DECODER_BYTES: u64 = 128 * 1024 * 1024;
 
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -284,7 +288,7 @@ impl ModelBundle {
     ) -> Result<ReleaseDocument, BundleError> {
         let sidecar = |name: &str| self.entries.get(name).map(|data| strip_bom(data));
         let manifest = sidecar(MANIFEST_FILE)
-            .and_then(strict_json_object)
+            .and_then(|text| strict_text::parse_object(text).ok())
             .ok_or(BundleError::Manifest)?;
         let labels_text = sidecar(LABELS_FILE).ok_or(BundleError::Labels)?;
         let labels =
@@ -455,6 +459,9 @@ fn check_entries<'a>(
 struct ZipEntry<'a> {
     name: String,
     mode: u32,
+    /// Offsets of the local header and of the byte after the data.
+    local: usize,
+    end: usize,
     data: &'a [u8],
 }
 
@@ -479,7 +486,8 @@ fn read_stored_zip(bytes: &[u8]) -> Result<Vec<ZipEntry<'_>>, BundleError> {
         .find(|&at| bytes[at..].starts_with(b"PK\x05\x06"))
         .ok_or(BundleError::NotAZip("no end of central directory"))?;
     let count = usize::from(field16(end + 10)?);
-    let mut at = field32(end + 16)? as usize;
+    let central = field32(end + 16)? as usize;
+    let mut at = central;
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         if bytes.get(at..at + 4) != Some(b"PK\x01\x02") {
@@ -520,94 +528,44 @@ fn read_stored_zip(bytes: &[u8]) -> Result<Vec<ZipEntry<'_>>, BundleError> {
         if bytes.get(local..local + 4) != Some(b"PK\x03\x04") {
             return Err(BundleError::NotAZip("local header"));
         }
-        let start =
-            local + 30 + usize::from(field16(local + 26)?) + usize::from(field16(local + 28)?);
+        let local_name_len = usize::from(field16(local + 26)?);
+        // Python's zipfile refuses a member whose two headers disagree on its name; an extractor that
+        // trusts the local one would write a file the checks never saw.
+        if bytes.get(local + 30..local + 30 + local_name_len) != Some(name_bytes) {
+            return Err(BundleError::NotAZip("local and central names differ"));
+        }
+        let start = local + 30 + local_name_len + usize::from(field16(local + 28)?);
         let data = bytes
             .get(start..start + size as usize)
             .ok_or(BundleError::NotAZip("truncated"))?;
         if crc32fast::hash(data) != crc {
             return Err(BundleError::NotAZip("CRC mismatch"));
         }
-        entries.push(ZipEntry { name, mode, data });
+        entries.push(ZipEntry {
+            name,
+            mode,
+            local,
+            end: start + data.len(),
+            data,
+        });
+    }
+    // Each member must end before the next local header, and the last before the central directory,
+    // as Python's zipfile requires. Overlapping members are how a small zip claims many large files.
+    let mut by_offset: Vec<&ZipEntry<'_>> = entries.iter().collect();
+    by_offset.sort_by_key(|entry| entry.local);
+    let next_starts = by_offset
+        .iter()
+        .skip(1)
+        .map(|entry| entry.local)
+        .chain([central]);
+    if by_offset
+        .iter()
+        .zip(next_starts)
+        .any(|(entry, next)| entry.end > next)
+    {
+        return Err(BundleError::NotAZip("overlapping entries"));
     }
     Ok(entries)
-}
-
-/// A JSON object parsed the drone's strict way (`load_json_strict`): UTF-8, no NaN or infinities, and
-/// no key twice in one object. Parsers disagree on which duplicate wins, so a manifest carrying one
-/// would hash differently on each side.
-fn strict_json_object(bytes: &[u8]) -> Option<Map<String, Value>> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let value = UniqueKeys.deserialize(&mut deserializer).ok()?;
-    deserializer.end().ok()?;
-    match value {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy)]
-struct UniqueKeys;
-
-impl<'de> DeserializeSeed<'de> for UniqueKeys {
-    type Value = Value;
-
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for UniqueKeys {
-    type Value = Value;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JSON")
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
-        Ok(Value::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
-        serde_json::Number::from_f64(value)
-            .map(Value::Number)
-            .ok_or_else(|| E::custom("non-finite number"))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
-        Ok(Value::String(value.to_owned()))
-    }
-
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(self)? {
-            items.push(item);
-        }
-        Ok(Value::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut object = Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value_seed(self)?;
-            if object.insert(key, value).is_some() {
-                return Err(de::Error::custom("duplicate key"));
-            }
-        }
-        Ok(Value::Object(object))
-    }
 }
 
 /// Ed25519 keys by id, the `{key_id: base64}` file both the model and drone software trust stores use.
@@ -661,13 +619,7 @@ impl TrustedKeys {
     }
 
     /// `{key_id, alg: "ed25519", sig: base64}` checked over `message`. Returns the key id that signed.
-    fn verify(
-        &self,
-        signature_document: &[u8],
-        message: &[u8],
-    ) -> Result<String, SignatureRejected> {
-        let document: Value = serde_json::from_slice(strip_bom(signature_document))
-            .map_err(|_| SignatureRejected::BadSignatureDocument)?;
+    fn verify(&self, document: &Value, message: &[u8]) -> Result<String, SignatureRejected> {
         let field = |name| document.get(name).and_then(Value::as_str);
         let (Some(key_id), Some("ed25519"), Some(sig)) =
             (field("key_id"), field("alg"), field("sig"))
@@ -727,13 +679,16 @@ impl fmt::Display for SignatureRejected {
 
 impl std::error::Error for SignatureRejected {}
 
-/// `model_signature.check_signature`: `signature.json` signs the release digest's hex text.
+/// `model_signature.check_signature`: `signature.json` signs the release digest's hex text. The drone
+/// reads it with plain `json.loads` after dropping one UTF-8 BOM, so this does too.
 pub fn verify_model_signature(
     signature_json: &[u8],
     release_digest: &ContentHash,
     trusted: &TrustedKeys,
 ) -> Result<String, SignatureRejected> {
-    trusted.verify(signature_json, release_digest.to_string().as_bytes())
+    let document: Value = serde_json::from_slice(strip_bom(signature_json))
+        .map_err(|_| SignatureRejected::BadSignatureDocument)?;
+    trusted.verify(&document, release_digest.to_string().as_bytes())
 }
 
 /// A drone software bundle whose manifest a trusted key signed.
@@ -743,6 +698,9 @@ pub struct SignedRelease {
     /// The signed `manifest.json` bytes. Its file list carries the sha256 of every payload file, which
     /// the drone checks while it extracts.
     pub manifest: Vec<u8>,
+    /// sha256 of the whole compressed bundle as read. A caller that hands the bundle on checks the bytes
+    /// it sends against this, so what leaves is what was verified.
+    pub bundle_sha256: FileDigest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -750,6 +708,8 @@ pub enum ReleaseRejected {
     /// Not a `.tar.xz` starting with `manifest.json` and `manifest.sig` as small regular files.
     BadBundle(&'static str),
     Signature(SignatureRejected),
+    /// Reading the bundle failed after the signature checked out, so its digest is unknown.
+    Read(io::ErrorKind),
 }
 
 impl fmt::Display for ReleaseRejected {
@@ -757,6 +717,7 @@ impl fmt::Display for ReleaseRejected {
         match self {
             Self::BadBundle(problem) => write!(f, "not a drone release bundle: {problem}"),
             Self::Signature(rejected) => rejected.fmt(f),
+            Self::Read(kind) => write!(f, "the release bundle could not be read: {kind}"),
         }
     }
 }
@@ -764,22 +725,68 @@ impl fmt::Display for ReleaseRejected {
 impl std::error::Error for ReleaseRejected {}
 
 /// Checks a drone software bundle's signature as the drone's installer does (`read_signed_manifest`,
-/// `TrustedReleaseKeys.verify`). Only the two leading members are decompressed.
-pub fn verify_release<R: BufRead>(
-    mut bundle: R,
+/// `TrustedReleaseKeys.verify`). Only the two leading members are decompressed, by a streaming decoder
+/// held to [`MAX_XZ_DECODER_BYTES`] and to the bytes those members can occupy, so a small bundle that
+/// inflates to gigabytes costs no more than an honest one. Once the signature checks out, the rest of
+/// the stream is read without decompressing it, to hash it.
+pub fn verify_release<R: Read>(
+    bundle: R,
     trusted: &TrustedKeys,
 ) -> Result<SignedRelease, ReleaseRejected> {
     // Both members, their tar headers, PAX records, and padding fit well inside this.
-    const PREFIX: usize =
-        (MAX_DRONE_MANIFEST_BYTES + MAX_DRONE_SIGNATURE_BYTES) as usize + 64 * 1024;
-    let mut prefix = Prefix {
-        data: Vec::new(),
-        limit: PREFIX,
+    const PREFIX: u64 = MAX_DRONE_MANIFEST_BYTES + MAX_DRONE_SIGNATURE_BYTES + 64 * 1024;
+    let mut source = Hashing {
+        inner: bundle,
+        sha256: Sha256::new(),
     };
-    // The decoder stops with an error once the prefix is full, or where the stream breaks. Either way
-    // the members decide: like the drone's streaming `tarfile`, damage past them is found at install.
-    let _ = lzma_rs::xz_decompress(&mut bundle, &mut prefix);
-    let mut archive = tar::Archive::new(prefix.data.as_slice());
+    let stream = liblzma::stream::Stream::new_stream_decoder(
+        MAX_XZ_DECODER_BYTES,
+        liblzma::stream::CONCATENATED,
+    )
+    .map_err(|_| ReleaseRejected::BadBundle("the xz decoder could not start"))?;
+    // Where the stream breaks or the limit cuts it, the members decide: like the drone's streaming
+    // `tarfile`, damage past them is found at install.
+    let decoded = liblzma::read::XzDecoder::new_stream(&mut source, stream).take(PREFIX);
+    let mut archive = tar::Archive::new(decoded);
+    let (manifest, signature) = signed_members(&mut archive)?;
+    drop(archive);
+    if trusted.is_empty() {
+        return Err(ReleaseRejected::Signature(SignatureRejected::NoTrustedKeys));
+    }
+    // `release.py` `_strict_json`: no BOM, no repeated key.
+    let document = strict_text::parse(&signature)
+        .map_err(|_| ReleaseRejected::Signature(SignatureRejected::BadSignatureDocument))?;
+    let mut message = DRONE_SIGNING_CONTEXT.to_vec();
+    message.extend_from_slice(&manifest);
+    let key_id = trusted
+        .verify(&document, &message)
+        .map_err(ReleaseRejected::Signature)?;
+    io::copy(&mut source, &mut io::sink()).map_err(|error| ReleaseRejected::Read(error.kind()))?;
+    Ok(SignedRelease {
+        key_id,
+        manifest,
+        bundle_sha256: FileDigest(source.sha256.finalize().into()),
+    })
+}
+
+/// Hashes every byte read through it.
+struct Hashing<R> {
+    inner: R,
+    sha256: Sha256,
+}
+
+impl<R: Read> Read for Hashing<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.sha256.update(&buf[..read]);
+        Ok(read)
+    }
+}
+
+/// `manifest.json` then `manifest.sig`, the first two members.
+fn signed_members<R: Read>(
+    archive: &mut tar::Archive<R>,
+) -> Result<(Vec<u8>, Vec<u8>), ReleaseRejected> {
     let mut members = archive
         .entries()
         .map_err(|_| ReleaseRejected::BadBundle("not a tar archive"))?;
@@ -809,35 +816,5 @@ pub fn verify_release<R: BufRead>(
     };
     let manifest = member(DRONE_MANIFEST_NAME, MAX_DRONE_MANIFEST_BYTES)?;
     let signature = member(DRONE_SIGNATURE_NAME, MAX_DRONE_SIGNATURE_BYTES)?;
-    if trusted.is_empty() {
-        return Err(ReleaseRejected::Signature(SignatureRejected::NoTrustedKeys));
-    }
-    let mut message = DRONE_SIGNING_CONTEXT.to_vec();
-    message.extend_from_slice(&manifest);
-    let key_id = trusted
-        .verify(&signature, &message)
-        .map_err(ReleaseRejected::Signature)?;
-    Ok(SignedRelease { key_id, manifest })
-}
-
-/// Keeps the first `limit` decompressed bytes, then stops the decoder.
-struct Prefix {
-    data: Vec<u8>,
-    limit: usize,
-}
-
-impl Write for Prefix {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let room = self.limit - self.data.len();
-        if room == 0 {
-            return Err(io::Error::other("prefix full"));
-        }
-        let taken = bytes.len().min(room);
-        self.data.extend_from_slice(&bytes[..taken]);
-        Ok(taken)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    Ok((manifest, signature))
 }

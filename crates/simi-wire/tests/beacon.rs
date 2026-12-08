@@ -2,8 +2,8 @@ use std::path::Path;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::Value;
-use simi_wire::beacon::{BEACON_MAX_BYTES, BEACON_SCHEME, BeaconRejected, parse_beacon};
-use simi_wire::signing::b64url_encode;
+use simi_wire::beacon::{BEACON_MAX_BYTES, BEACON_SCHEME, BeaconRejected, NotFresh, parse_beacon};
+use simi_wire::signing::{CLOCK_SKEW_S, b64url_encode};
 
 fn contract() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors/contract-vectors.json");
@@ -98,4 +98,20 @@ fn a_beacon_is_judged_on_its_own_bytes() {
         Err(BeaconRejected::Malformed)
     );
     assert_eq!(parse_beacon(b"\xff"), Err(BeaconRejected::Malformed));
+}
+
+#[test]
+fn a_fresh_beacon_is_near_our_clock_and_newer_than_the_last() {
+    let contract = contract();
+    let beacon = parse_beacon(text(&contract, "/beacon_identity/accepted/0/datagram").as_bytes())
+        .expect("vector beacon");
+    let stamp = beacon.timestamp_ms;
+    let skew = CLOCK_SKEW_S * 1000;
+    assert_eq!(beacon.fresh(stamp, None), Ok(()));
+    assert_eq!(beacon.fresh(stamp + skew, Some(stamp - 1)), Ok(()));
+    assert_eq!(beacon.fresh(stamp - skew, None), Ok(()));
+    assert_eq!(beacon.fresh(stamp + skew + 1, None), Err(NotFresh::Stale));
+    assert_eq!(beacon.fresh(stamp - skew - 1, None), Err(NotFresh::Stale));
+    assert_eq!(beacon.fresh(stamp, Some(stamp)), Err(NotFresh::Replay));
+    assert_eq!(beacon.fresh(stamp, Some(stamp + 1)), Err(NotFresh::Replay));
 }

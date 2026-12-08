@@ -9,7 +9,11 @@ publish.workspace = true
 base64 = "0.22"
 crc32fast = "1"
 ed25519-dalek = "3"
-lzma-rs = "0.3"
+# Random request nonces from the OS. The line tempfile already pulls in.
+getrandom = "0.4"
+# liblzma itself (0BSD C, built from the bundled source by `static`): a streaming xz decoder with a
+# memory limit. Without default features no bindgen or libclang is needed.
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
 # Shortest digits with ties to even, as Python's repr. std's `{:e}` rounds exact ties up instead.
 ryu = "1"
 serde = { version = "1", features = ["derive"] }
@@ -21,6 +25,8 @@ sha2 = "0.11"
 tar = "0.4"
 
 [dev-dependencies]
+# Counts the heap a decompression bomb test holds. The workspace forbids writing the allocator here.
+peak_alloc = "0.3"
 serde = { version = "1", features = ["derive"] }
 
 [lints]

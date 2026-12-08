@@ -14,6 +14,8 @@ use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 
+use crate::release::FileDigest;
+
 pub const SIGNING_SCHEME: &str = "dxsky-v1";
 pub const RESPONSE_SCHEME: &str = "dxsky-resp-v2";
 
@@ -39,21 +41,80 @@ pub const PUBLIC_REQUESTS: [(&str, &str); 3] = [
 ];
 
 /// The two artifact downloads the agent streams without a response signature
-/// (`dxsky_agent.response_signing.UNSIGNED_PATHS`). Their bytes are checked against the sha256 in the
-/// signed listing that named them, not here.
+/// (`dxsky_agent.response_signing.UNSIGNED_PATHS`). Their bytes are checked with [`verify_download`]
+/// against the sha256 in the signed listing that named them.
+///
+/// `path` is the percent-decoded path, as the agent's ASGI scope carries it, not the raw path that was
+/// signed. The patterns are matched as Python's `re.match` does: `.` stops at a line break, and `$` also
+/// matches before one final `\n`.
 pub fn is_unsigned_response_path(path: &str) -> bool {
     if let Some(rest) = path.strip_prefix("/api/v1/sorties/") {
         // ^/api/v1/sorties/[^/]+/files/.+$
         return rest.split_once('/').is_some_and(|(sortie, tail)| {
             !sortie.is_empty()
-                && tail
-                    .strip_prefix("files/")
-                    .is_some_and(|file| !file.is_empty())
+                && tail.strip_prefix("files/").is_some_and(|file| {
+                    let file = file.strip_suffix('\n').unwrap_or(file);
+                    !file.is_empty() && !file.contains('\n')
+                })
         });
     }
     // ^/api/v1/captures/[^/]+$
     path.strip_prefix("/api/v1/captures/")
         .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
+/// Bytes of an unsigned artifact download whose sha256 is the one the signed listing named. The
+/// fields are private and [`verify_download`] is the only constructor:
+///
+/// ```compile_fail,E0451
+/// let download = simi_wire::signing::VerifiedDownload { body: Vec::new() };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedDownload {
+    body: Vec<u8>,
+}
+
+impl VerifiedDownload {
+    pub fn bytes(&self) -> &[u8] {
+        &self.body
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.body
+    }
+}
+
+/// The download's sha256 is not the one the signed listing named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadMismatch {
+    pub expected: FileDigest,
+    pub actual: FileDigest,
+}
+
+impl fmt::Display for DownloadMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the download hashes to {} where the signed listing names {}",
+            self.actual, self.expected
+        )
+    }
+}
+
+impl std::error::Error for DownloadMismatch {}
+
+/// Checks an artifact download from an [`is_unsigned_response_path`] route against the sha256 its
+/// signed listing carried.
+pub fn verify_download(
+    expected: FileDigest,
+    body: Vec<u8>,
+) -> Result<VerifiedDownload, DownloadMismatch> {
+    let actual = FileDigest::of(&body);
+    if actual == expected {
+        Ok(VerifiedDownload { body })
+    } else {
+        Err(DownloadMismatch { expected, actual })
+    }
 }
 
 /// Padding-free base64url, the encoding of every key, nonce, and signature on the wire.
@@ -164,9 +225,57 @@ impl fmt::Display for DeviceKeyError {
 
 impl std::error::Error for DeviceKeyError {}
 
+/// The `X-DXSky-Nonce` value: 22 characters of `[A-Za-z0-9_-]`, the only shape the agent takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nonce(String);
+
+pub const NONCE_LENGTH: usize = 22;
+
+impl Nonce {
+    /// [`NONCE_BYTES`] from the operating system's random source, in base64url.
+    ///
+    /// # Panics
+    ///
+    /// When the operating system has no random source to give. No request can be signed safely then.
+    pub fn generate() -> Self {
+        let mut raw = [0; NONCE_BYTES];
+        getrandom::fill(&mut raw).expect("the operating system random source failed");
+        Self(b64url_encode(&raw))
+    }
+
+    /// A nonce given as text, for test vectors and replays of recorded requests.
+    pub fn parse(text: &str) -> Result<Self, NonceError> {
+        let shaped = text.len() == NONCE_LENGTH
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if shaped {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(NonceError)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The text is not 22 characters of `[A-Za-z0-9_-]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NonceError;
+
+impl fmt::Display for NonceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a nonce is 22 characters of [A-Za-z0-9_-]")
+    }
+}
+
+impl std::error::Error for NonceError {}
+
 /// What the GCS signs for one request. `raw_path` and `raw_query` are the percent-encoded bytes that go
 /// on the wire (query without `?`): the agent hashes what it received, so re-encoding either side breaks
-/// the signature.
+/// the signature. Take both from the URL the request is sent to, as the HTTP client will write it.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestToSign<'a> {
     pub device_id: &'a str,
@@ -175,24 +284,40 @@ pub struct RequestToSign<'a> {
     pub raw_query: &'a str,
     pub content_type: &'a str,
     pub timestamp: i64,
-    pub nonce: &'a str,
+    pub nonce: &'a Nonce,
     pub body: &'a [u8],
 }
 
 impl RequestToSign<'_> {
-    /// `canonical_request`: nine lines joined by `\n`, no trailing newline. A field holding `\r` or `\n`
-    /// would let two requests share one string, so it is refused, as the agent refuses it with 400.
-    pub fn canonical(&self) -> Result<Vec<u8>, NewlineInField> {
-        let fields = [
-            self.device_id,
-            self.method,
-            self.raw_path,
-            self.raw_query,
-            self.content_type,
-            self.nonce,
+    /// `canonical_request`: nine lines joined by `\n`, no trailing newline.
+    ///
+    /// Every field must reach the agent byte for byte. A line break would let two requests share one
+    /// string. A path or query with anything but visible ASCII would be encoded again on the way, and an
+    /// HTTP server strips the space around a header value, so a padded content type would be signed one
+    /// way and checked another. Each is refused here rather than sent to fail.
+    pub fn canonical(&self) -> Result<Vec<u8>, UnsignableField> {
+        let visible = |text: &str| text.bytes().all(|b| b.is_ascii_graphic());
+        let checks = [
+            (
+                "device_id",
+                !self.device_id.is_empty() && visible(self.device_id),
+            ),
+            ("method", !self.method.is_empty() && visible(self.method)),
+            (
+                "raw_path",
+                self.raw_path.starts_with('/') && visible(self.raw_path),
+            ),
+            ("raw_query", visible(self.raw_query)),
+            (
+                "content_type",
+                self.content_type
+                    .bytes()
+                    .all(|b| b == b' ' || b.is_ascii_graphic())
+                    && self.content_type.trim() == self.content_type,
+            ),
         ];
-        if fields.iter().any(|field| field.contains(['\n', '\r'])) {
-            return Err(NewlineInField);
+        if let Some(&(field, _)) = checks.iter().find(|(_, ok)| !ok) {
+            return Err(UnsignableField(field));
         }
         let lines = [
             SIGNING_SCHEME.to_owned(),
@@ -202,30 +327,68 @@ impl RequestToSign<'_> {
             self.raw_query.to_owned(),
             self.content_type.to_lowercase(),
             self.timestamp.to_string(),
-            self.nonce.to_owned(),
+            self.nonce.as_str().to_owned(),
             sha256_hex(self.body),
         ];
         Ok(lines.join("\n").into_bytes())
     }
 
-    /// The `X-DXSky-Signature` value: base64url Ed25519 over [`Self::canonical`].
-    pub fn sign(&self, gcs_key: &SigningKey) -> Result<RequestSignature, NewlineInField> {
-        let signature = gcs_key.sign(&self.canonical()?);
-        Ok(RequestSignature(b64url_encode(&signature.to_bytes())))
+    /// Signs with the GCS key and returns the headers to send. Nothing else may set them: the agent
+    /// checks the signature against exactly these values.
+    pub fn sign(&self, gcs_key: &SigningKey) -> Result<SignedRequest, UnsignableField> {
+        let signature =
+            RequestSignature(b64url_encode(&gcs_key.sign(&self.canonical()?).to_bytes()));
+        let mut headers = vec![
+            (HEADER_DEVICE, self.device_id.to_owned()),
+            (HEADER_GCS, gcs_id_for(gcs_key.verifying_key().as_bytes())),
+            (HEADER_TIMESTAMP, self.timestamp.to_string()),
+            (HEADER_NONCE, self.nonce.as_str().to_owned()),
+            (HEADER_SIGNATURE, signature.0.clone()),
+        ];
+        if !self.content_type.is_empty() {
+            headers.push((HEADER_CONTENT_TYPE, self.content_type.to_owned()));
+        }
+        Ok(SignedRequest { headers, signature })
     }
 }
 
-/// A request field carried `\r` or `\n`.
+/// `Content-Type` is signed, so [`RequestToSign::sign`] sets it with the others.
+pub const HEADER_CONTENT_TYPE: &str = "Content-Type";
+
+/// The headers of one signed request, and the signature its response must cover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedRequest {
+    headers: Vec<(&'static str, String)>,
+    signature: RequestSignature,
+}
+
+impl SignedRequest {
+    /// `X-DXSky-Device`, `-GCS`, `-Timestamp`, `-Nonce`, `-Signature`, and `Content-Type` when the
+    /// request has one.
+    pub fn headers(&self) -> &[(&'static str, String)] {
+        &self.headers
+    }
+
+    pub fn signature(&self) -> &RequestSignature {
+        &self.signature
+    }
+}
+
+/// A request field the agent would not see byte for byte. Names the field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NewlineInField;
+pub struct UnsignableField(pub &'static str);
 
-impl fmt::Display for NewlineInField {
+impl fmt::Display for UnsignableField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a signed request field may not contain a line break")
+        write!(
+            f,
+            "the signed request field {} must be visible ASCII with no surrounding space",
+            self.0
+        )
     }
 }
 
-impl std::error::Error for NewlineInField {}
+impl std::error::Error for UnsignableField {}
 
 /// The base64url signature the GCS sent in `X-DXSky-Signature`. The device's response signature covers
 /// it, which binds each answer to the one question it answers.

@@ -55,8 +55,7 @@ const PYTHON: Dialect<CanonicalError> = Dialect {
 
 /// Bytes match Python for every `Value`. Parsing JSON text into a `Value` can lose what Python keeps:
 /// serde_json reads the integer `-0` as the float `-0.0` and integers beyond 64 bits as floats, where
-/// Python keeps `int`. Python's `json.dumps` never writes `-0`, and no integer in the drone vectors
-/// passes 64 bits.
+/// Python keeps `int`. Read hashed text with [`crate::strict_text::parse`], which refuses both.
 pub fn to_canonical(value: &Value) -> Result<String, CanonicalError> {
     write_json(&PYTHON, value)
 }

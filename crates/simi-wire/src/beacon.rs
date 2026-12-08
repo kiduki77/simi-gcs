@@ -6,20 +6,55 @@
 use std::fmt;
 use std::num::NonZeroU8;
 
-use crate::signing::{DeviceKey, SIGNATURE_BYTES, b64url_decode};
+use crate::signing::{CLOCK_SKEW_S, DeviceKey, SIGNATURE_BYTES, b64url_decode};
 
 pub const BEACON_SCHEME: &str = "dxsky-beacon-v1";
 pub const BEACON_MAX_BYTES: usize = 512;
 
 /// A beacon whose signature checked out against the key it carries, and whose device_id is the one
-/// that key derives. Freshness (clock skew) and replay (timestamps must rise per device) depend on the
-/// receiver's clock and memory, so the listener judges them.
+/// that key derives. Whether it is fresh depends on the listener's clock and on the last timestamp it
+/// accepted from this device, so the listener asks [`Self::fresh`] before it believes the claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BeaconIdentity {
     pub device: DeviceKey,
     pub sysid: NonZeroU8,
     pub timestamp_ms: u64,
 }
+
+impl BeaconIdentity {
+    /// The rest of the old GCS's `_identity_verdict`, after the signature: the timestamp is within
+    /// [`CLOCK_SKEW_S`] of `now_ms`, and later than `last_ms`, the last one accepted from this device.
+    /// The listener records `timestamp_ms` as the new `last_ms` only when this passes, so a forged or
+    /// replayed beacon never moves it.
+    pub fn fresh(&self, now_ms: u64, last_ms: Option<u64>) -> Result<(), NotFresh> {
+        if self.timestamp_ms.abs_diff(now_ms) > CLOCK_SKEW_S * 1000 {
+            return Err(NotFresh::Stale);
+        }
+        if last_ms.is_some_and(|last| self.timestamp_ms <= last) {
+            return Err(NotFresh::Replay);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotFresh {
+    /// The vehicle's clock is more than two minutes from the GCS's.
+    Stale,
+    /// Not later than a beacon already accepted from this device.
+    Replay,
+}
+
+impl fmt::Display for NotFresh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Stale => "the beacon's clock is more than two minutes from ours",
+            Self::Replay => "the beacon is not newer than one already accepted",
+        })
+    }
+}
+
+impl std::error::Error for NotFresh {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BeaconRejected {
@@ -44,8 +79,8 @@ impl fmt::Display for BeaconRejected {
 
 impl std::error::Error for BeaconRejected {}
 
-/// Parses and verifies one datagram, as the old GCS's `parse_beacon_identity` and `_identity_verdict`
-/// did together.
+/// Parses one datagram and checks its signature, as the old GCS's `parse_beacon_identity` and the
+/// signature step of `_identity_verdict` did. Freshness is [`BeaconIdentity::fresh`].
 pub fn parse_beacon(datagram: &[u8]) -> Result<BeaconIdentity, BeaconRejected> {
     use BeaconRejected::Malformed;
     if datagram.len() > BEACON_MAX_BYTES || !datagram.is_ascii() {
