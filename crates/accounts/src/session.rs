@@ -154,7 +154,7 @@ enum Slot {
 }
 
 pub(crate) enum Lookup {
-    Live(Actor),
+    Live(SessionUser),
     /// Revoked or past a lifetime.
     Ended,
     /// Not in memory; the table decides.
@@ -191,7 +191,7 @@ impl Sessions {
             }
             Slot::Live(live) => {
                 live.last_seen = now;
-                Lookup::Live(live.user.actor())
+                Lookup::Live(live.user.clone())
             }
             Slot::Ended { .. } => Lookup::Ended,
         }
@@ -220,12 +220,12 @@ impl Sessions {
         let mut slots = self.slots.lock().expect("sessions lock");
         match slots.entry(key) {
             Entry::Vacant(vacant) => {
-                let actor = stored.user.actor();
+                let user = stored.user.clone();
                 vacant.insert(Slot::Live(Live::new(stored.user, now + left, now)));
-                Lookup::Live(actor)
+                Lookup::Live(user)
             }
             Entry::Occupied(occupied) => match occupied.get() {
-                Slot::Live(live) => Lookup::Live(live.user.actor()),
+                Slot::Live(live) => Lookup::Live(live.user.clone()),
                 Slot::Ended { .. } => Lookup::Ended,
             },
         }
