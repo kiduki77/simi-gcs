@@ -32,7 +32,11 @@ async fn main() {
     let link = spawn_link(
         LinkId::new(1),
         EndpointConnector::new(endpoint),
-        rate,
+        ops_link::LinkConfig {
+            stream_rate: rate,
+            signing: None,
+            replay_floor: 0,
+        },
         events,
     );
 

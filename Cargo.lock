@@ -772,6 +772,7 @@ checksum = "ff9827ded6087bf5adbb2f4d4450c167096888c1a1619b16834fe9bfb9759d0b"
 dependencies = [
  "crc-any",
  "memchr",
+ "sha2",
 ]
 
 [[package]]

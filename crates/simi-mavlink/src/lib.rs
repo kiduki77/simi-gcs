@@ -17,3 +17,8 @@ pub use encode::{
 pub use modes::{FlightMode, Mode, ModeCategory, ModeTable, SettableMode, mode_table};
 pub use param::{IntType, ParamConvention, ParamEncodeError, ParamType, ParamValue};
 pub use profile::{Firmware, Profile, VehicleClass};
+
+/// The GCS identity on every link. Gimbal manager commands carry these values as parameters, and
+/// PX4 takes component 0 as primary control.
+pub const GCS_SYSTEM_ID: u8 = 255;
+pub const GCS_COMPONENT_ID: u8 = 0;

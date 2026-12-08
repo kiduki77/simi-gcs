@@ -15,7 +15,7 @@ pub use link::{
     Baud, Host, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole,
     LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame, ParamError,
     ParamName, ParamReading, Priority, RouteSummary, SendError, SerialDevice, SigningKey,
-    TargetComponent, VehicleResult, VersionedKey,
+    SigningTimestampStore, TargetComponent, VehicleResult, VersionedKey,
 };
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{

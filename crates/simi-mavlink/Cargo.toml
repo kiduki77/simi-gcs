@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-mavlink = { version = "0.21", default-features = false, features = ["std", "dialect-ardupilotmega", "dialect-common"] }
+mavlink = { version = "0.21", default-features = false, features = ["std", "dialect-ardupilotmega", "dialect-common", "mav2-message-extensions", "mav2-message-signing"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
