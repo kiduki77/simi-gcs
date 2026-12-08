@@ -86,7 +86,7 @@ impl Airframe {
 pub struct DesignSummary {
     /// Everything that flies, battery and payload included.
     pub takeoff_mass_kg: f64,
-    pub center_of_mass: Option<Position>,
+    pub center_of_mass: Option<BodyPosition>,
     /// About the centre of mass.
     pub inertia_kg_m2: Option<Inertia>,
     /// Battery current in a hover at takeoff mass.
@@ -97,7 +97,7 @@ pub struct DesignSummary {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Position {
+pub struct BodyPosition {
     pub forward_m: f64,
     pub right_m: f64,
     pub down_m: f64,
@@ -130,7 +130,7 @@ pub struct BomLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rotor {
-    pub position: Position,
+    pub position: BodyPosition,
     pub spin: Spin,
     /// A motor line of `parts`.
     pub motor: Option<PartRef>,
@@ -168,7 +168,7 @@ pub struct Station {
     pub id: StationId,
     /// What screens call it.
     pub label: String,
-    pub position: Position,
+    pub position: BodyPosition,
     /// The payload the design puts here: a camera, gimbal, gimbal camera, or misc payload
     /// line of `parts`.
     pub part: Option<PartRef>,
