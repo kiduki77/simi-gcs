@@ -209,6 +209,178 @@
         ],
         "type": "object"
       },
+      "NtripOutcome": {
+        "description": "What the admin does next follows from the outcome.",
+        "oneOf": [
+          {
+            "description": "A whole RTCM 3 frame with a valid CRC arrived.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "first_rtcm"
+                ],
+                "type": "string"
+              },
+              "message_type": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "message_type",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The caster accepted the request but sent nothing in time. A VRS mountpoint may wait\nfor the vehicle's position (GGA) first.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "no_data"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Data arrived, but no RTCM 3 frame within the time or byte limit.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "not_rtcm"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The caster refused the account (401).",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "unauthorized"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The mountpoint does not exist: a 404, or the caster sent its source table.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "mount_not_found"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "unreachable"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/UnreachableReason"
+              }
+            },
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "timed_out"
+                ],
+                "type": "string"
+              },
+              "step": {
+                "$ref": "#/components/schemas/Step"
+              }
+            },
+            "required": [
+              "step",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Any other response; `status_line` shows it.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "unexpected_response"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "NtripTest": {
+        "properties": {
+          "bytes_received": {
+            "description": "Body bytes received after the response head.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "elapsed_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/NtripOutcome"
+          },
+          "status_line": {
+            "description": "The caster's first response line, at most 120 characters, when it sent one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tested_from": {
+            "$ref": "#/components/schemas/TestedFrom"
+          }
+        },
+        "required": [
+          "tested_from",
+          "outcome",
+          "bytes_received",
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
       "OnnxMetadata": {
         "properties": {
           "inputs": {
@@ -247,6 +419,78 @@
           "ir_version",
           "inputs",
           "outputs"
+        ],
+        "type": "object"
+      },
+      "PasswordChange": {
+        "description": "What happens to the password on a create or replace.",
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "keep"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "set"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "format": "password",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "clear"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PasswordInfo": {
+        "description": "What a response may say about a stored password: that it exists, which change it is, and\nwhen it was set.",
+        "properties": {
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "description": "1 for the first password, one more for each change.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -350,6 +594,336 @@
         ],
         "type": "object"
       },
+      "RtkDeleted": {
+        "properties": {
+          "released_sites": {
+            "description": "The sites that used the profile and now have none.",
+            "items": {
+              "$ref": "#/components/schemas/SiteProfileId"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "released_sites"
+        ],
+        "type": "object"
+      },
+      "RtkProfile": {
+        "properties": {
+          "caster": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/RtkProfileId"
+          },
+          "mountpoint": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PasswordInfo",
+                "description": "Whether a password is stored, never the password."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sites": {
+            "description": "The site profiles that use this caster.",
+            "items": {
+              "$ref": "#/components/schemas/SiteProfileId"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "caster",
+          "port",
+          "mountpoint",
+          "username",
+          "description",
+          "sites",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "RtkProfileDraft": {
+        "additionalProperties": false,
+        "description": "What an admin sends to create or replace an RTK profile.",
+        "properties": {
+          "caster": {
+            "description": "A bare host name or address. `user:pass@host` is refused.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "mountpoint": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "$ref": "#/components/schemas/PasswordChange",
+            "description": "Write only. Left out, the stored password stays."
+          },
+          "port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "caster",
+          "mountpoint"
+        ],
+        "type": "object"
+      },
+      "RtkProfileId": {
+        "description": "A random UUID, so an id is never reused after a delete.",
+        "type": "string"
+      },
+      "RtkProfileList": {
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "profiles": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/RtkProfile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profiles",
+          "can_edit"
+        ],
+        "type": "object"
+      },
+      "SiteAssignment": {
+        "additionalProperties": false,
+        "properties": {
+          "site_profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SiteProfileId",
+                "description": "`null` takes the vehicle off every site."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SiteDeleted": {
+        "properties": {
+          "moved_to": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SiteProfileId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vehicles": {
+            "description": "The vehicles that were at the site.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "SiteProfile": {
+        "properties": {
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/SiteProfileId"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "rtk_profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RtkProfileId",
+                "description": "`None` with `rtk_required` means the site needs RTK and has no caster; readiness\nshows it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rtk_required": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "vehicle_naming": {
+            "type": "string"
+          },
+          "vehicles": {
+            "description": "The sysids of the vehicles at this site, ascending.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "video_enabled": {
+            "type": "boolean"
+          },
+          "video_record": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "rtk_required",
+          "video_enabled",
+          "video_record",
+          "vehicle_naming",
+          "notes",
+          "is_default",
+          "vehicles",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SiteProfileDraft": {
+        "additionalProperties": false,
+        "description": "What an admin sends to create or replace a site profile.",
+        "properties": {
+          "is_default": {
+            "description": "The site new vehicles start at. Making one site the default makes no other site it.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "rtk_profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RtkProfileId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rtk_required": {
+            "type": "boolean"
+          },
+          "vehicle_naming": {
+            "description": "The name suggested for a new vehicle at this site. `{n}` becomes a number.",
+            "type": "string"
+          },
+          "video_enabled": {
+            "type": "boolean"
+          },
+          "video_record": {
+            "description": "Onboard recording.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "SiteProfileId": {
+        "description": "A random UUID, so an id is never reused after a delete.",
+        "type": "string"
+      },
+      "SiteProfileList": {
+        "properties": {
+          "can_edit": {
+            "description": "The caller may change site profiles. Screens lock their edit controls when false.",
+            "type": "boolean"
+          },
+          "profiles": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/SiteProfile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profiles",
+          "can_edit"
+        ],
+        "type": "object"
+      },
+      "Step": {
+        "enum": [
+          "connect",
+          "response"
+        ],
+        "type": "string"
+      },
       "TensorInfo": {
         "properties": {
           "elem_type": {
@@ -375,6 +949,21 @@
           "shape"
         ],
         "type": "object"
+      },
+      "TestedFrom": {
+        "description": "Where the test ran. Always the GCS: a vehicle on another network may still fail.",
+        "enum": [
+          "gcs"
+        ],
+        "type": "string"
+      },
+      "UnreachableReason": {
+        "enum": [
+          "unknown_host",
+          "connection_refused",
+          "network_error"
+        ],
+        "type": "string"
       },
       "UploadForm": {
         "description": "The multipart form of an upload. Only `file` is required.",
@@ -432,6 +1021,29 @@
       "VehicleName": {
         "description": "What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is\nthe drone config's `vehicle.name` limit.",
         "type": "string"
+      },
+      "VehicleSite": {
+        "properties": {
+          "site_profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SiteProfileId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -603,6 +1215,585 @@
         ]
       }
     },
+    "/api/fleet/v1/rtk-profiles": {
+      "get": {
+        "operationId": "list_rtks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RtkProfileList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create_rtk",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RtkProfileDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RtkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/rtk-profiles/{id}": {
+      "delete": {
+        "operationId": "delete_rtk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Confirms that the sites using the profile lose it.",
+            "in": "query",
+            "name": "release_sites",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RtkDeleted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes an RTK profile and its password. With sites using it and no `release_sites`, the\nanswer is 409 `rtk_profile_in_use` listing them."
+      },
+      "get": {
+        "operationId": "get_rtk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RtkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "update_rtk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RtkProfileDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RtkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/rtk-profiles/{id}/test": {
+      "post": {
+        "operationId": "test_rtk_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NtripTest"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Connects from the GCS to the profile's caster with its stored account and waits for the\nfirst RTCM 3 frame. Answers within about 20 s whatever the caster does."
+      }
+    },
+    "/api/fleet/v1/site-profiles": {
+      "get": {
+        "operationId": "list_sites",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteProfileList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create_site",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteProfileDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/site-profiles/{id}": {
+      "delete": {
+        "operationId": "delete_site",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Moves the site's vehicles to this site.",
+            "in": "query",
+            "name": "move_vehicles_to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Leaves the site's vehicles with no site.",
+            "in": "query",
+            "name": "release_vehicles",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteDeleted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes a site profile. With vehicles at the site, one of `move_vehicles_to` or\n`release_vehicles` must say where they go; without either the answer is 409\n`site_profile_in_use` listing them."
+      },
+      "get": {
+        "operationId": "get_site",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "update_site",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteProfileDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/fleet/v1/vehicles": {
       "get": {
         "operationId": "list_vehicles",
@@ -706,6 +1897,70 @@
           }
         ],
         "summary": "Changes a vehicle's name, color, visibility or notes. A sysid that is not registered yet is\nregistered by this call."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/site-profile": {
+      "put": {
+        "operationId": "assign_site",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteAssignment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleSite"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Puts a vehicle at a site."
       }
     }
   }

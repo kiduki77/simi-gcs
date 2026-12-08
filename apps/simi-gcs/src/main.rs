@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use accounts::Accounts;
 use catalog::Catalog;
+use fleet_config::Profiles;
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
 use simi_store::Store;
@@ -77,6 +78,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             simi_http::MIGRATIONS,
             accounts::MIGRATIONS,
             catalog::MIGRATIONS,
+            fleet_config::MIGRATIONS,
             fleet_models::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
@@ -86,6 +88,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
     let registry = Registry::open(store.clone()).await?;
+    let profiles = Profiles::open(store.clone(), var.join("gcs-secrets.json")).await?;
     let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
     let models = FleetModels::open(
         store.clone(),
@@ -114,6 +117,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             accounts: &accounts,
             catalog: &catalog,
             models: &models,
+            profiles: &profiles,
             registry: &registry,
             ops: &ops,
         },
@@ -170,12 +174,14 @@ async fn print_openapi() -> Result<(), Error> {
     .await?;
     store
         .migrate(&[
+            fleet_config::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_records::MIGRATIONS,
         ])
         .await?;
     let registry = Registry::open(store.clone()).await?;
+    let profiles = Profiles::open(store.clone(), dir.path().join("gcs-secrets.json")).await?;
     let ops = Ops::start(
         store.clone(),
         GcsConfig::default().mavlink_ports,
@@ -188,6 +194,7 @@ async fn print_openapi() -> Result<(), Error> {
             accounts: &accounts,
             catalog: &catalog,
             models: &models,
+            profiles: &profiles,
             registry: &registry,
             ops: &ops,
         },
