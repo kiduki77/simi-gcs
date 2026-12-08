@@ -38,7 +38,7 @@ pub fn ensure(path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(unix)]
-fn create_private(path: &Path) -> io::Result<File> {
+pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .write(true)
@@ -51,7 +51,7 @@ fn create_private(path: &Path) -> io::Result<File> {
 /// grants only the file's owner, SYSTEM, and Administrators, by SID so that
 /// a localized Windows reads it the same. The file is still empty then.
 #[cfg(windows)]
-fn create_private(path: &Path) -> io::Result<File> {
+pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     const OWNER_RIGHTS: &str = "*S-1-3-4:F";
     const SYSTEM: &str = "*S-1-5-18:F";
     const ADMINISTRATORS: &str = "*S-1-5-32-544:F";

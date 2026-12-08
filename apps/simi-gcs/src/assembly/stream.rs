@@ -440,6 +440,16 @@ mod tests {
         let (identity, _) =
             simi_identity::GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))
                 .unwrap();
+        let health = crate::assembly::platform::health::Health::new(
+            store.clone(),
+            &ops,
+            tokio::sync::watch::channel(
+                crate::assembly::platform::listener::ListenerState::Serving,
+            )
+            .1,
+            Arc::new(accounts.clone()),
+            None,
+        );
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -457,6 +467,7 @@ mod tests {
                     &identity,
                     accounts.clone(),
                 ),
+                health: &health,
             },
             dir.path(),
             AllowedHosts::new(&[]),
