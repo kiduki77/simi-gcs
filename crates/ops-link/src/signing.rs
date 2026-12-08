@@ -294,7 +294,6 @@ impl Signing {
         if !all_moved && now.saturating_duration_since(since) < PROMOTE_DEADLINE {
             return;
         }
-        self.pending_since = None;
         if let Some(pending) = self.keys.pending.take() {
             let old = std::mem::replace(&mut self.keys.current, pending);
             self.retired = Some(Retired {

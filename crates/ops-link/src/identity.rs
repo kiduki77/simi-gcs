@@ -419,6 +419,30 @@ mod tests {
     }
 
     #[test]
+    fn keeping_the_other_board_later_lifts_its_links() {
+        let sysid = Sysid::new(5).unwrap();
+        let (a, b) = (LinkId::new(1), LinkId::new(2));
+        let start = Instant::now();
+        let mut identities = Identities::default();
+        identities.observe(sysid, seen_at(a, 1, false, start), false);
+        identities.observe(sysid, seen_at(b, 2, false, start), false);
+        let first = start + ANSWER_WINDOW;
+        identities.observe(sysid, seen_at(b, 2, false, first), false);
+        identities.probe(first);
+        assert_eq!(identities.excluded(sysid), BTreeSet::from([a]));
+        assert!(identities.observe(sysid, seen_at(a, 1, false, first), false));
+        let second = first + ANSWER_WINDOW;
+        identities.observe(sysid, seen_at(a, 1, false, second), false);
+        identities.probe(second);
+        assert_eq!(identities.boards(sysid), vec![BoardId::Uid(1)]);
+        assert_eq!(
+            identities.excluded(sysid),
+            BTreeSet::from([b]),
+            "board 1 is kept now, so its link carries routes again"
+        );
+    }
+
+    #[test]
     fn a_late_conflict_counts_the_window_from_its_start() {
         let sysid = Sysid::new(5).unwrap();
         let a = LinkId::new(1);

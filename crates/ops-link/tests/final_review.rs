@@ -331,6 +331,7 @@ async fn an_old_key_holder_neither_pulls_a_vehicle_back_nor_stalls_the_rollout()
     assert_eq!(keys().pending, Some(2));
     assert_eq!(keys().behind, [sysid(13)], "13 holds the rollout");
 
+    assert_eq!(PROMOTE_DEADLINE, Duration::from_secs(10 * 60));
     let start = now();
     let step = Duration::from_secs(2);
     assert!(step < PROMOTE_AFTER_SILENCE && step < HEARTBEAT_TIMEOUT);
