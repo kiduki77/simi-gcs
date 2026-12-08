@@ -1,6 +1,85 @@
 {
   "components": {
     "schemas": {
+      "AcknowledgementView": {
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at"
+        ],
+        "type": "object"
+      },
+      "AlertKindName": {
+        "enum": [
+          "identity_conflict",
+          "link_loss",
+          "low_battery",
+          "gps_loss",
+          "source_fallback",
+          "device_identity"
+        ],
+        "type": "string"
+      },
+      "AlertView": {
+        "description": "One standing alert. It stays listed until its condition clears, acknowledged or not.",
+        "properties": {
+          "acknowledged": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AcknowledgementView",
+                "description": "The first acknowledgement. `null` until someone acknowledges."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail_code": {
+            "description": "Which case of `kind`, for the screen's message.",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertKindName"
+          },
+          "params": {
+            "description": "The message's arguments as they were when the alert rose.",
+            "type": "object"
+          },
+          "raised": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/SeverityName"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "sysid",
+          "kind",
+          "severity",
+          "detail_code",
+          "params",
+          "raised"
+        ],
+        "type": "object"
+      },
       "ArmedBasis": {
         "description": "An arm or disarm ACK shows at once; the next telemetry wins.",
         "enum": [
@@ -84,6 +163,31 @@
                 ]
               }
             },
+            "type": "object"
+          }
+        ]
+      },
+      "CheckView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/OutcomeView"
+          },
+          {
+            "properties": {
+              "hint_code": {
+                "description": "What the operator can do next. `null` when there is no one thing to do.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
             "type": "object"
           }
         ]
@@ -492,6 +596,26 @@
             "type": "object"
           },
           {
+            "description": "Every vehicle's readiness, after one changed.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ReadinessList",
+                "description": "Every vehicle's readiness, after one changed."
+              },
+              "type": {
+                "enum": [
+                  "readiness_changed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "data": {
                 "$ref": "#/components/schemas/FleetMessage"
@@ -584,6 +708,14 @@
         "properties": {
           "fix": {
             "$ref": "#/components/schemas/FixType"
+          },
+          "hdop": {
+            "description": "Horizontal dilution of precision. `null` when the receiver did not report it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "satellites": {
             "format": "int32",
@@ -1331,6 +1463,14 @@
                   "fix": {
                     "$ref": "#/components/schemas/FixType"
                   },
+                  "hdop": {
+                    "description": "Horizontal dilution of precision. `null` when the receiver did not report it.",
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
                   "satellites": {
                     "format": "int32",
                     "minimum": 0,
@@ -1368,6 +1508,14 @@
                 "properties": {
                   "fix": {
                     "$ref": "#/components/schemas/FixType"
+                  },
+                  "hdop": {
+                    "description": "Horizontal dilution of precision. `null` when the receiver did not report it.",
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
                   },
                   "satellites": {
                     "format": "int32",
@@ -1766,6 +1914,13 @@
       "OpsFrame": {
         "description": "What the operations screens show, read at `server_time`.",
         "properties": {
+          "alerts": {
+            "description": "Every standing alert, critical first.",
+            "items": {
+              "$ref": "#/components/schemas/AlertView"
+            },
+            "type": "array"
+          },
           "server_time": {
             "$ref": "#/components/schemas/Moment"
           },
@@ -1778,9 +1933,69 @@
         },
         "required": [
           "server_time",
-          "vehicles"
+          "vehicles",
+          "alerts"
         ],
         "type": "object"
+      },
+      "OutcomeView": {
+        "description": "`unknown` is never a pass.",
+        "oneOf": [
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "pass"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "fail"
+                ],
+                "type": "string"
+              },
+              "reason_code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason_code",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "cause": {
+                "$ref": "#/components/schemas/UnknownCauseName"
+              },
+              "outcome": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "reason_code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "cause",
+              "reason_code",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "PadBlocker": {
         "properties": {
@@ -1930,6 +2145,61 @@
         ],
         "type": "object"
       },
+      "ReadinessList": {
+        "description": "Every vehicle's readiness, by sysid.",
+        "properties": {
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/ReadinessView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "ReadinessStatusName": {
+        "enum": [
+          "ready",
+          "not_ready",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ReadinessView": {
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckView"
+            },
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReadinessStatusName",
+            "description": "Guidance, not a gate: the vehicle and its flight controller decide arming."
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "status",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "SeverityName": {
+        "enum": [
+          "critical",
+          "warning"
+        ],
+        "type": "string"
+      },
       "SourceKind": {
         "enum": [
           "companion",
@@ -1980,6 +2250,14 @@
           "current"
         ],
         "type": "object"
+      },
+      "UnknownCauseName": {
+        "enum": [
+          "unreachable",
+          "unreadable",
+          "not_configured"
+        ],
+        "type": "string"
       },
       "UnknownReason": {
         "enum": [

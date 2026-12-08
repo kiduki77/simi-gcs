@@ -45,6 +45,27 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AcknowledgementView: {
+            at: components["schemas"]["Moment"];
+            by: string;
+        };
+        /** @enum {string} */
+        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity";
+        /** @description One standing alert. It stays listed until its condition clears, acknowledged or not. */
+        AlertView: {
+            acknowledged?: components["schemas"]["AcknowledgementView"] | null;
+            /** @description Which case of `kind`, for the screen's message. */
+            detail_code: string;
+            /** Format: int64 */
+            id: number;
+            kind: components["schemas"]["AlertKindName"];
+            /** @description The message's arguments as they were when the alert rose. */
+            params: Record<string, unknown>;
+            raised: components["schemas"]["Moment"];
+            severity: components["schemas"]["SeverityName"];
+            /** Format: int32 */
+            sysid: number;
+        };
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
          * @enum {string}
@@ -78,6 +99,11 @@ export interface components {
             enrolled_sysid?: number | null;
             /** @description Another paired device holds the sysid this one beacons (spec A-15). */
             sysid_taken_by?: string | null;
+        };
+        CheckView: components["schemas"]["OutcomeView"] & {
+            /** @description What the operator can do next. `null` when there is no one thing to do. */
+            hint_code?: string | null;
+            id: string;
         };
         /** @description One push to one vehicle. */
         ConfigJob: components["schemas"]["JobState"] & {
@@ -189,6 +215,11 @@ export interface components {
             /** @enum {string} */
             type: "fence_changed";
         } | {
+            /** @description Every vehicle's readiness, after one changed. */
+            data: components["schemas"]["ReadinessList"];
+            /** @enum {string} */
+            type: "readiness_changed";
+        } | {
             data: components["schemas"]["FleetMessage"];
             /** @enum {string} */
             type: "fleet";
@@ -210,6 +241,11 @@ export interface components {
         };
         GpsFix: {
             fix: components["schemas"]["FixType"];
+            /**
+             * Format: double
+             * @description Horizontal dilution of precision. `null` when the receiver did not report it.
+             */
+            hdop?: number | null;
             /** Format: int32 */
             satellites?: number | null;
         };
@@ -419,6 +455,11 @@ export interface components {
             state: "fresh";
             value: {
                 fix: components["schemas"]["FixType"];
+                /**
+                 * Format: double
+                 * @description Horizontal dilution of precision. `null` when the receiver did not report it.
+                 */
+                hdop?: number | null;
                 /** Format: int32 */
                 satellites?: number | null;
             };
@@ -428,6 +469,11 @@ export interface components {
             state: "stale";
             value: {
                 fix: components["schemas"]["FixType"];
+                /**
+                 * Format: double
+                 * @description Horizontal dilution of precision. `null` when the receiver did not report it.
+                 */
+                hdop?: number | null;
                 /** Format: int32 */
                 satellites?: number | null;
             };
@@ -542,8 +588,24 @@ export interface components {
         };
         /** @description What the operations screens show, read at `server_time`. */
         OpsFrame: {
+            /** @description Every standing alert, critical first. */
+            alerts: components["schemas"]["AlertView"][];
             server_time: components["schemas"]["Moment"];
             vehicles: components["schemas"]["FrameVehicle"][];
+        };
+        /** @description `unknown` is never a pass. */
+        OutcomeView: {
+            /** @enum {string} */
+            outcome: "pass";
+        } | {
+            /** @enum {string} */
+            outcome: "fail";
+            reason_code: string;
+        } | {
+            cause: components["schemas"]["UnknownCauseName"];
+            /** @enum {string} */
+            outcome: "unknown";
+            reason_code: string;
         };
         PadBlocker: {
             reason: components["schemas"]["WaitReason"];
@@ -581,6 +643,21 @@ export interface components {
             position: components["schemas"]["Position"];
             source: components["schemas"]["SourceKind"];
         };
+        /** @description Every vehicle's readiness, by sysid. */
+        ReadinessList: {
+            vehicles: components["schemas"]["ReadinessView"][];
+        };
+        /** @enum {string} */
+        ReadinessStatusName: "ready" | "not_ready" | "unknown";
+        ReadinessView: {
+            checks: components["schemas"]["CheckView"][];
+            /** @description Guidance, not a gate: the vehicle and its flight controller decide arming. */
+            status: components["schemas"]["ReadinessStatusName"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        SeverityName: "critical" | "warning";
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
@@ -593,6 +670,8 @@ export interface components {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
+        /** @enum {string} */
+        UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
         UnknownReason: "agent_unreachable" | "timeout" | "digest_disagrees" | "dry_run_mismatch" | "record_lost" | "changed_after_failure";
         /** @description One vehicle as the server read it at one moment. */

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::watch;
@@ -53,6 +54,25 @@ pub enum Airborne {
 pub enum VehicleOrigin {
     Real,
     Sim { studio: String, run_id: String },
+}
+
+/// One unbroken stretch in which the GCS hears the vehicle on a live link with a trusted identity.
+/// A new epoch begins each time that stretch ends: the link is lost, or the identity stops being
+/// trusted or keeps another board. A fact read from the vehicle in one epoch says nothing about
+/// the next, because another board may answer on the same sysid by then. Unique within one server
+/// run, across vehicles too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LinkEpoch(u64);
+
+impl LinkEpoch {
+    /// The epoch of a snapshot built outside the fleet, as tests do.
+    pub const INITIAL: Self = Self(0);
+
+    /// An epoch nothing in this run has used.
+    pub fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 /// Spec A-15. Two devices answering as one sysid make every observation of it untrustworthy.
@@ -178,6 +198,53 @@ impl FixType {
 pub struct GpsFix {
     pub fix: FixType,
     pub satellites: Option<u8>,
+    pub hdop: Option<Hdop>,
+}
+
+/// Horizontal dilution of precision in hundredths, as GPS_RAW_INT `eph` carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hdop(u16);
+
+impl Hdop {
+    /// `None` for `u16::MAX`, which MAVLink uses for unknown.
+    pub const fn from_eph(eph: u16) -> Option<Self> {
+        match eph {
+            u16::MAX => None,
+            value => Some(Self(value)),
+        }
+    }
+
+    pub const fn hundredths(self) -> u16 {
+        self.0
+    }
+
+    pub fn value(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+/// One onboard sensor as SYS_STATUS reports it. Absent and disabled are not failures: a missing
+/// sensor is not a broken one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SensorState {
+    Ok,
+    Fail,
+    Absent,
+    Disabled,
+}
+
+/// The SYS_STATUS sensors the arming checks rest on. `ekf` is the AHRS bit, which ArduPilot and
+/// PX4 set from the estimator's health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SensorHealth {
+    pub gyro: SensorState,
+    pub accel: SensorState,
+    pub mag: SensorState,
+    pub baro: SensorState,
+    pub gps: SensorState,
+    pub ekf: SensorState,
+    pub rc: SensorState,
+    pub prearm_check: SensorState,
 }
 
 /// The vehicle's home. Its altitude is above mean sea level, unlike [`Altitude`].
@@ -269,6 +336,7 @@ pub struct VehicleSnapshot {
     pub origin: VehicleOrigin,
     pub profile: Profile,
     pub link: LinkState,
+    pub link_epoch: LinkEpoch,
     pub identity: IdentityState,
     pub source: TelemetrySource,
     pub armed: Fresh<(Armed, ArmedBasis)>,
@@ -279,6 +347,7 @@ pub struct VehicleSnapshot {
     pub velocity: Fresh<Velocity>,
     pub battery: Fresh<Battery>,
     pub gps: Fresh<GpsFix>,
+    pub sensors: Fresh<SensorHealth>,
     pub home: Option<Home>,
     pub mission: Fresh<MissionCurrent>,
     pub target_intel: Option<TargetIntel>,
@@ -310,6 +379,7 @@ impl VehicleSnapshot {
             origin,
             profile: Profile::Unresolved,
             link,
+            link_epoch: LinkEpoch::INITIAL,
             identity,
             source: TelemetrySource {
                 current: Source::Mavlink,
@@ -323,6 +393,7 @@ impl VehicleSnapshot {
             velocity: Fresh::unknown(),
             battery: Fresh::unknown(),
             gps: Fresh::unknown(),
+            sensors: Fresh::unknown(),
             home: None,
             mission: Fresh::unknown(),
             target_intel: None,
