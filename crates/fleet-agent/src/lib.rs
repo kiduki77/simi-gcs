@@ -1,35 +1,73 @@
 //! The GCS's side of the drone companion agent: the signed, pinned client, the probe before pairing,
-//! and the agent's own diagnostics.
+//! pairing itself, enrollment candidates, device identity alerts, and the agent's own diagnostics.
 //!
 //! The GCS talks to a device only over TLS pinned to the key it paired with ([`AgentClient`]). The
-//! one exception is the probe, which goes through `simi_identity::first_contact` and reads the
-//! identity document alone.
+//! exceptions are the probe and the first step of pairing, which go through
+//! `simi_identity::first_contact` and read the identity document alone.
 
 mod client;
 pub mod diagnostics;
+pub mod discovery;
+pub mod identity_alert;
+pub mod pairing;
 pub mod probe;
 mod routes;
 
 use std::path::Path;
 use std::sync::Arc;
 
+use std::net::SocketAddr;
+
 use ops_api::Sysid;
+use serde::Deserialize;
 use simi_http::{BoxFuture, Routes};
+use simi_identity::first_contact::IDENTITY_PATH;
 use simi_identity::{GcsIdentity, IdentityError, KeyOrigin};
 
 pub use client::{AgentClient, AgentError, AgentWebSocket, PairedAgent, TIMEOUT};
+use identity_alert::{Acknowledgement, ResponseAuthentication};
+use pairing::{PairError, Paired};
 pub use routes::{FleetAgentError, ProbeReport, ProbeRequest, ProbeResult};
 
-/// Which device is paired for a sysid. The assembly answers it from the registry.
+/// The paired devices as the registry keeps them. The assembly answers from the registry.
 pub trait PairedAgents: Send + Sync + 'static {
-    fn paired_agent(&self, sysid: Sysid) -> BoxFuture<'_, Option<PairedAgent>>;
+    /// The device paired for `sysid`.
+    fn paired_device(&self, sysid: Sysid) -> BoxFuture<'_, Option<PairedDevice>>;
+    /// Marks the recorded encryption key change of the device paired for `sysid` seen by `by`.
+    /// `Ok(false)` when none is recorded.
+    fn acknowledge_key_change(
+        &self,
+        sysid: Sysid,
+        by: String,
+    ) -> BoxFuture<'_, Result<bool, RegistryUnavailable>>;
 }
+
+/// A paired device and what the registry recorded about its keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub agent: PairedAgent,
+    pub key_change: Option<KeyChange>,
+}
+
+/// A re-pairing replaced the device's encryption key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChange {
+    pub epoch: u64,
+    /// Unix milliseconds.
+    pub at: i64,
+    pub acknowledged: Option<Acknowledgement>,
+}
+
+/// The registry could not be read or written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistryUnavailable;
 
 /// The GCS identity and the paired devices. Cheap to clone.
 #[derive(Clone)]
 pub struct FleetAgent {
     gcs: Arc<GcsIdentity>,
     agents: Arc<dyn PairedAgents>,
+    alerts: Arc<ResponseAuthentication>,
 }
 
 impl FleetAgent {
@@ -45,11 +83,41 @@ impl FleetAgent {
         Ok(FleetAgent {
             gcs: Arc::new(gcs),
             agents,
+            alerts: Arc::default(),
         })
     }
 
+    /// A client to a paired device. Each response that fails its signature raises the device's
+    /// identity alert, and each that verifies clears it.
     pub fn client(&self, agent: PairedAgent) -> AgentClient {
-        AgentClient::new(Arc::clone(&self.gcs), agent)
+        AgentClient::new(Arc::clone(&self.gcs), agent).reporting_to(Arc::clone(&self.alerts))
+    }
+
+    /// Claims the agent at `address`, which must be `device_id`, with the operator's pairing code.
+    pub async fn pair(
+        &self,
+        address: SocketAddr,
+        device_id: &str,
+        code: &str,
+    ) -> Result<Paired, PairError> {
+        pairing::pair(&self.gcs, address, device_id, code).await
+    }
+
+    /// Whether the agent, asked over its pin with a signed request, says it is paired with this
+    /// GCS. The agent names its paired GCS only to that GCS's signature.
+    pub async fn paired_with_us(&self, agent: PairedAgent) -> bool {
+        #[derive(Deserialize)]
+        struct Identity {
+            paired: bool,
+            paired_gcs_id: Option<String>,
+        }
+        let Ok(answer) = self.client(agent).get(IDENTITY_PATH).await else {
+            return false;
+        };
+        answer.status() == 200
+            && answer.json::<Identity>().is_ok_and(|identity| {
+                identity.paired && identity.paired_gcs_id.as_deref() == Some(self.gcs.gcs_id())
+            })
     }
 
     /// The routes to nest under `/api/fleet/v1`.

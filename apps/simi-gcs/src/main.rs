@@ -11,6 +11,7 @@ use std::sync::Arc;
 use accounts::Accounts;
 use catalog::Catalog;
 use fleet_agent::FleetAgent;
+use fleet_agent::discovery::Discovery;
 use fleet_config::Profiles;
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
@@ -19,13 +20,14 @@ use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
 
+use crate::assembly::agents::RegistryAgents;
 use crate::assembly::ops::Ops;
 use crate::assembly::platform::Host;
 use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
 use crate::assembly::studio_link::{self, StudioLink};
-use crate::assembly::{AllowedHosts, Domains, NoRegistry};
+use crate::assembly::{AllowedHosts, Domains};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
@@ -129,7 +131,12 @@ async fn serve(root: &Path) -> Result<(), Error> {
         },
     )
     .await?;
-    let agent = FleetAgent::open(&var.join("gcs-identity.key"), Arc::new(NoRegistry))?;
+    let agent = FleetAgent::open(
+        &var.join("gcs-identity.key"),
+        Arc::new(RegistryAgents(registry.clone())),
+    )?;
+    // No beacon source yet: discovery stays off by default (spec A-25).
+    let discovery = Arc::new(Discovery::default());
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -170,6 +177,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             profiles: &profiles,
             registry: &registry,
             agent: &agent,
+            discovery: &discovery,
             ops: &ops,
             studio_link: &link,
             health: &health,
@@ -353,7 +361,11 @@ async fn print_openapi() -> Result<(), Error> {
         namer(&registry),
     )
     .await?;
-    let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
+    let agent = FleetAgent::open(
+        &dir.path().join("gcs-identity.key"),
+        Arc::new(RegistryAgents(registry.clone())),
+    )?;
+    let discovery = Arc::new(Discovery::default());
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
     let host = Host::new(
         store.clone(),
@@ -370,6 +382,7 @@ async fn print_openapi() -> Result<(), Error> {
             profiles: &profiles,
             registry: &registry,
             agent: &agent,
+            discovery: &discovery,
             ops: &ops,
             studio_link: &StudioLink::new(&identity, accounts.clone()),
             health: &Health::new(
