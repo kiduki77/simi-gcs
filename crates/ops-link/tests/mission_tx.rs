@@ -6,10 +6,11 @@ mod support;
 
 use std::time::Duration;
 
-use ops_api::{BoardId, LinkAdmin, LinkControl, LinkId, LinkRole, LinkUnavailable, Sysid};
-use ops_link::{
-    Downloaded, LinkManager, MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT, MissionError, Onboard,
+use ops_api::{
+    BoardId, Downloaded, LinkAdmin, LinkControl, LinkId, LinkRole, LinkUnavailable, MissionError,
+    Onboard, Sysid,
 };
+use ops_link::{LinkManager, MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     AUTOPILOT_VERSION_DATA, MISSION_ACK_DATA, MISSION_COUNT_DATA, MISSION_ITEM_INT_DATA,
     MISSION_REQUEST_INT_DATA, MavAutopilot, MavCmd, MavFrame, MavMessage, MavMissionResult,

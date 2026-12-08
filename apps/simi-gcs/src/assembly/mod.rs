@@ -106,6 +106,10 @@ pub fn assemble(
                 reader.clone(),
             ),
         )
+        .nest(
+            OPS_API,
+            ops_vehicle::fence::onboard_http::routes(ops.onboard.clone()),
+        )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(
             OPS_API,

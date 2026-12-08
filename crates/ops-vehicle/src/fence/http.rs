@@ -396,7 +396,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
 }
 
-fn fence_name(name: &str) -> Option<FenceName> {
+pub(crate) fn fence_name(name: &str) -> Option<FenceName> {
     let printable = name.chars().all(|c| !c.is_control() && c != '/');
     (name.chars().count() <= MAX_NAME_CHARS && printable)
         .then(|| FenceName::new(name))

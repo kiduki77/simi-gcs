@@ -282,6 +282,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/onboard-fence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Uploads the named fences to the vehicle with the breach action, turns the onboard fence on,
+         *     reads everything back, and records it only when the read-back hash and parameters match.
+         *     Multicopters on ArduPilot or PX4 only.
+         */
+        post: operations["upload_onboard_fence"];
+        /**
+         * Turns the onboard fence off and clears its items. While the vehicle is armed or its armed
+         *     state is unknown, the first call answers 409 `confirm_required` with `vehicle_name`, and a
+         *     second call with `?confirm=<vehicle_name>` clears it.
+         */
+        delete: operations["clear_onboard_fence"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/onboard-fence/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads the fence and its parameters back from the vehicle and compares them with the record.
+         *     A match refreshes the record; a mismatch removes it.
+         */
+        post: operations["verify_onboard_fence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -305,6 +351,8 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        /** @enum {string} */
+        BreachActionName: "report" | "rtl" | "land" | "brake";
         /** @description What a goto to the point would do now. */
         ClampPreview: {
             /** @enum {string} */
@@ -989,6 +1037,37 @@ export interface components {
                 ground_mps: number;
             };
         };
+        OnboardFenceUploaded: {
+            record: components["schemas"]["OnboardRecordView"];
+            vertex_count: number;
+        };
+        OnboardFenceVerification: {
+            readback: components["schemas"]["ReadbackView"];
+            record?: components["schemas"]["OnboardRecordView"] | null;
+            /**
+             * @description The record's fences in the registry now differ from what was uploaded, or some are gone.
+             *     `null` without a record or while the registry is unread.
+             */
+            registry_changed?: boolean | null;
+            /**
+             * @description The vehicle holds what the record says, and the record was refreshed. When false, any
+             *     record is gone.
+             */
+            verified: boolean;
+        };
+        /** @description What the GCS last verified the vehicle holds. */
+        OnboardRecordView: {
+            action: components["schemas"]["BreachActionName"];
+            fences: string[];
+            /** @description SHA-256 of the fence items as the flight controller stores them, hex. */
+            set_hash: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            verified_at_ms: number;
+            verified_by: string;
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -1027,6 +1106,13 @@ export interface components {
         } | {
             /** @enum {string} */
             code: "unreadable";
+        };
+        /** @description The fence and its parameters as read from the vehicle. */
+        ReadbackView: {
+            action?: components["schemas"]["BreachActionName"] | null;
+            enabled: boolean;
+            set_hash: string;
+            vertex_count: number;
         };
         RecordedEvent: {
             /**
@@ -1103,6 +1189,12 @@ export interface components {
         TelemetrySource: {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
+        };
+        UploadBody: {
+            /** @description What the flight controller does on a breach. There is no default. */
+            action: components["schemas"]["BreachActionName"];
+            /** @description Registered fence names, each applying to this vehicle. Order does not matter. */
+            fences: string[];
         };
         /** @description One vehicle as the server read it at one moment. */
         Vehicle: {
@@ -1973,6 +2065,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessagePage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_onboard_fence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardFenceUploaded"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clear_onboard_fence: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The `vehicle_name` a `confirm_required` answer named, to clear the fence of a vehicle that
+                 *     is armed or whose armed state is unknown.
+                 */
+                confirm?: string;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    verify_onboard_fence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardFenceVerification"];
                 };
             };
             /** @description ErrorEnvelope */

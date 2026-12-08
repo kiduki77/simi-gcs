@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ops_api::{ArmedGuard, SystemClock, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, Recorder};
+use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::{
     Commander, Delivery, FenceRegistry, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind,
 };
@@ -26,6 +27,8 @@ pub struct Ops {
     pub book: Arc<LinkBook>,
     /// The geofence registry the fleet judges moves and breaches by.
     pub fences: FenceRegistry,
+    /// Uploads, verifies and clears each vehicle's onboard fence.
+    pub onboard: OnboardFences,
     /// UDP ports a listening link may bind: the ones the installer opens in the firewall.
     pub udp_ports: PortRange,
 }
@@ -33,7 +36,7 @@ pub struct Ops {
 impl Ops {
     /// `store` must have `ops_link::MIGRATIONS`, `ops_records::MIGRATIONS` and
     /// `ops_vehicle::fence::MIGRATIONS` applied. Every saved link starts. `names` names vehicles in
-    /// link confirmations.
+    /// link and onboard fence confirmations.
     pub async fn start(
         store: Store,
         udp_ports: PortRange,
@@ -41,7 +44,7 @@ impl Ops {
     ) -> Result<Ops, ops_link::BookError> {
         let recorder = Recorder::spawn(store.clone());
         let fences = FenceRegistry::open(store.clone());
-        let links = LinkStore::new(store);
+        let links = LinkStore::new(store.clone());
         let manager = LinkManager::spawn(ManagerConfig {
             stream_rates: links.stream_rates().await?,
             // Off by default (spec A-25); a setting turns it on later.
@@ -64,6 +67,15 @@ impl Ops {
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet);
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
+        let onboard = OnboardFences::new(
+            Arc::new(manager.clone()),
+            Arc::new(manager.clone()),
+            Arc::clone(&vehicles),
+            guard.clone(),
+            fences.subscribe(),
+            store,
+            Arc::clone(&names),
+        );
         let book = LinkBook::open(manager.clone(), links, guard, names).await?;
         Ok(Ops {
             manager,
@@ -72,6 +84,7 @@ impl Ops {
             recorder,
             book: Arc::new(book),
             fences,
+            onboard,
             udp_ports,
         })
     }

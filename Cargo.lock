@@ -1366,6 +1366,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "simi-geo",
  "simi-http",
  "simi-mavlink",
