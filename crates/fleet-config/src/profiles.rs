@@ -421,6 +421,15 @@ fn read_rtks(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<RtkProfile>> {
     .collect()
 }
 
+fn rtk_caster(tx: &Transaction<'_>, id: &RtkProfileId) -> rusqlite::Result<Option<(String, u16)>> {
+    tx.query_row(
+        "SELECT caster, port FROM rtk_profiles WHERE id = ?1",
+        [id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
 fn exists(tx: &Transaction<'_>, table: &str, id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
         &format!("SELECT 1 FROM {table} WHERE id = ?1"),
@@ -751,7 +760,9 @@ impl Profiles {
         self.rtk_profile(&id).await
     }
 
-    /// The row changes first, so a refused change (a taken name) leaves the password alone.
+    /// A new password is written before the row and put back if the row is refused, so a
+    /// failed update changes nothing. Keeping a stored password while moving to another caster
+    /// is refused, because the password would go to a host it was not given for.
     pub async fn update_rtk(
         &self,
         id: &RtkProfileId,
@@ -760,26 +771,37 @@ impl Profiles {
         draft.check()?;
         {
             let mut secrets = self.inner.secrets.lock().await;
+            let key = secret_key(id);
+            let before = secrets.snapshot();
+            let keeps_password =
+                draft.password == PasswordChange::Keep && secrets.info(&key).is_some();
+            match &draft.password {
+                PasswordChange::Keep => {}
+                PasswordChange::Set { value } => secrets
+                    .set_password(&key, value, now_ms())
+                    .map_err(secrets_failed)?,
+                PasswordChange::Clear => secrets.remove(&[key]).map_err(secrets_failed)?,
+            }
             let updated = id.clone();
-            let password = draft.password.clone();
-            self.inner
+            let written = self
+                .inner
                 .store
                 .write(Durability::Normal, move |tx| {
-                    if !exists(tx, "rtk_profiles", updated.as_str())? {
+                    let Some((caster, port)) = rtk_caster(tx, &updated)? else {
                         return Err(ProfileError::RtkProfileNotFound);
+                    };
+                    let moves = !caster.eq_ignore_ascii_case(&draft.caster) || port != draft.port;
+                    if keeps_password && moves {
+                        return Err(ProfileError::PasswordRequiredForNewHost);
                     }
                     write_rtk(tx, &updated, &draft, now_ms())
                 })
-                .await?;
-            let key = secret_key(id);
-            match password {
-                PasswordChange::Keep => {}
-                PasswordChange::Set { value } => {
-                    secrets
-                        .set_password(&key, &value, now_ms())
-                        .map_err(secrets_failed)?;
+                .await;
+            if let Err(error) = written {
+                if let Err(io) = secrets.restore(before) {
+                    tracing::error!(error = %io, "the caster password changed but the profile did not");
                 }
-                PasswordChange::Clear => secrets.remove(&[key]).map_err(secrets_failed)?,
+                return Err(error);
             }
         }
         self.rtk_profile(id).await

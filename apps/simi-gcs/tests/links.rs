@@ -134,7 +134,7 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
         assert_eq!(duplicate.status, 409);
         assert_eq!(json(&duplicate)["code"], "duplicate_link");
 
-        let listen_outside = json!({ "endpoint": { "transport": "udp_listen", "address": "0.0.0.0", "port": 14550 } });
+        let listen_outside = json!({ "endpoint": { "transport": "udp_listen", "address": "127.0.0.1", "port": 14550 } });
         let refused = call(
             &server,
             "POST",

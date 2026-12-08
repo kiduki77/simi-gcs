@@ -27,6 +27,8 @@ pub enum ProfileError {
     RtkProfileInUse {
         sites: Vec<SiteProfileId>,
     },
+    /// The caster host or port changes while the stored password is kept.
+    PasswordRequiredForNewHost,
     /// Not 1..=250.
     InvalidSysid,
     Internal,
@@ -43,6 +45,7 @@ impl DomainError for ProfileError {
             ProfileError::RtkProfileNameTaken => "rtk_profile_name_taken",
             ProfileError::RtkProfileNotFound => "rtk_profile_not_found",
             ProfileError::RtkProfileInUse { .. } => "rtk_profile_in_use",
+            ProfileError::PasswordRequiredForNewHost => "password_required_for_new_host",
             ProfileError::InvalidSysid => "invalid_sysid",
             ProfileError::Internal => "internal_error",
         }
@@ -52,6 +55,7 @@ impl DomainError for ProfileError {
         match self {
             ProfileError::InvalidSiteProfile { .. }
             | ProfileError::InvalidRtkProfile { .. }
+            | ProfileError::PasswordRequiredForNewHost
             | ProfileError::InvalidSysid => StatusCode::UNPROCESSABLE_ENTITY,
             ProfileError::SiteProfileNameTaken
             | ProfileError::SiteProfileInUse { .. }

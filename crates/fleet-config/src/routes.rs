@@ -221,6 +221,8 @@ async fn create_rtk(
     Ok((StatusCode::CREATED, Json(profiles.create_rtk(draft).await?)))
 }
 
+/// Replaces an RTK profile. Moving to another caster host or port while keeping a stored
+/// password is refused with 422 `password_required_for_new_host`.
 #[utoipa::path(put, path = "/rtk-profiles/{id}", params(("id" = String, Path)),
     request_body = RtkProfileDraft, responses((status = 200, body = RtkProfile)))]
 async fn update_rtk(

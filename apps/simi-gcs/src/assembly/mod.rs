@@ -4,6 +4,7 @@
 mod fleet;
 mod links;
 pub mod ops;
+pub mod platform;
 mod stream;
 
 use std::collections::HashSet;
@@ -21,12 +22,14 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
+use fleet_agent::{FleetAgent, PairedAgent, PairedAgents};
 use ops::Ops;
-use ops_api::SystemClock;
+use ops_api::{Sysid, SystemClock};
 use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
-    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
+    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, BoxFuture, DomainError, RouteSpec,
+    Routes,
 };
 use simi_store::Store;
 use tower::ServiceExt;
@@ -39,6 +42,7 @@ pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
 pub const FLEET_API: &str = "/api/fleet/v1";
 pub const OPS_API: &str = "/api/ops/v1";
+pub const PLATFORM_API: &str = "/api/platform/v1";
 pub const APP: &str = "/gcs";
 
 /// Every domain whose routes the server serves.
@@ -49,6 +53,7 @@ pub struct Domains<'a> {
     pub models: &'a fleet_models::FleetModels,
     pub profiles: &'a fleet_config::Profiles,
     pub registry: &'a fleet_registry::Registry,
+    pub agent: &'a FleetAgent,
     pub ops: &'a Ops,
 }
 
@@ -66,6 +71,7 @@ pub fn assemble(
         models,
         profiles,
         registry,
+        agent,
         ops,
     } = *domains;
     let document = Arc::new(OnceLock::new());
@@ -73,6 +79,7 @@ pub fn assemble(
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let settings = platform::settings::Settings::new(store.clone());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
@@ -85,9 +92,12 @@ pub fn assemble(
         .nest(FLEET_API, registry.routes())
         .nest(FLEET_API, profiles.routes())
         .nest(FLEET_API, fleet::routes(profiles))
+        .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
+        .nest(PLATFORM_API, platform::settings::routes(settings))
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
@@ -99,6 +109,16 @@ pub fn assemble(
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
     (router, openapi)
+}
+
+/// Which device is paired for a sysid. No registry exists yet (G5-04), so
+/// none is, and diagnostics answer `device_not_paired`.
+pub struct NoRegistry;
+
+impl PairedAgents for NoRegistry {
+    fn paired_agent(&self, _: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
+        Box::pin(async { None })
+    }
 }
 
 type Document = Arc<OnceLock<Value>>;

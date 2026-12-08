@@ -18,6 +18,7 @@ const PACKAGES: &[(&str, &str)] = &[
     ("/api/fleet/v1/", "api-fleet"),
     ("/api/gcs/v1/", "api-gcs"),
     ("/api/ops/v1/", "api-ops"),
+    ("/api/platform/v1/", "api-platform"),
 ];
 
 const SCHEMA_REF: &str = "#/components/schemas/";

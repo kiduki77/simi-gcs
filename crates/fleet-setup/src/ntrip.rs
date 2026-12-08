@@ -6,6 +6,8 @@
 //! The password travels only in the `Authorization` header. It is never logged and never
 //! put in the result.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt;
 use std::io;
 use std::time::Duration;
@@ -121,7 +123,9 @@ pub enum Step {
 }
 
 const MAX_HEAD_BYTES: usize = 8 * 1024;
-const MAX_BODY_BYTES: usize = 64 * 1024;
+/// Many times the longest RTCM 3 frame (1029 bytes), and small enough that a hostile caster
+/// cannot make the frame search costly.
+const MAX_BODY_BYTES: u64 = 16 * 1024;
 const MAX_STATUS_CHARS: usize = 120;
 const RTCM3_PREAMBLE: u8 = 0xD3;
 
@@ -208,24 +212,29 @@ impl Exchange {
             _ => return NtripOutcome::UnexpectedResponse,
         }
 
-        let mut body = buffer.split_off(body_start);
+        let mut fresh = buffer.split_off(body_start);
+        let mut chunks = head.chunked.then(Dechunker::default);
+        let mut data = Vec::new();
+        let mut scanner = RtcmScanner::default();
         let deadline = Instant::now() + limits.first_rtcm;
         loop {
-            self.body_bytes = body.len() as u64;
-            let decoded = if head.chunked {
-                dechunk(&body)
-            } else {
-                body.clone()
-            };
-            if let Some(message_type) = first_rtcm(&decoded) {
+            self.body_bytes += fresh.len() as u64;
+            match &mut chunks {
+                Some(chunks) => chunks.feed(&fresh, &mut data),
+                None => data.extend_from_slice(&fresh),
+            }
+            if let Some(message_type) = scanner.scan(&data) {
                 return NtripOutcome::FirstRtcm { message_type };
             }
-            if body.len() >= MAX_BODY_BYTES {
+            if self.body_bytes >= MAX_BODY_BYTES {
                 return NtripOutcome::NotRtcm;
             }
-            match read_more(&mut stream, &mut body, deadline).await {
+            fresh.clear();
+            match read_more(&mut stream, &mut fresh, deadline).await {
                 Read::Data => {}
-                Read::Closed | Read::TimedOut if body.is_empty() => return NtripOutcome::NoData,
+                Read::Closed | Read::TimedOut if self.body_bytes == 0 => {
+                    return NtripOutcome::NoData;
+                }
                 Read::Closed | Read::TimedOut => return NtripOutcome::NotRtcm,
                 Read::Failed => return NETWORK_ERROR,
             }
@@ -377,64 +386,163 @@ fn status_text(buffer: &[u8]) -> String {
         .collect()
 }
 
-/// The data of the complete chunks in `body`, plus whatever has arrived of the next one.
-fn dechunk(body: &[u8]) -> Vec<u8> {
-    let mut data = Vec::new();
-    let mut rest = body;
-    loop {
-        let Some(line_end) = rest.windows(2).position(|pair| pair == b"\r\n") else {
-            return data;
-        };
-        let size_text = String::from_utf8_lossy(&rest[..line_end]);
-        let size_text = size_text.split(';').next().unwrap_or_default().trim();
-        let Ok(size) = usize::from_str_radix(size_text, 16) else {
-            return data;
-        };
-        if size == 0 {
-            return data;
-        }
-        rest = &rest[line_end + 2..];
-        if rest.len() < size {
-            data.extend_from_slice(rest);
-            return data;
-        }
-        data.extend_from_slice(&rest[..size]);
-        rest = rest.get(size + 2..).unwrap_or_default();
+/// Decodes a chunked body as it arrives. A malformed size line ends the data.
+enum Dechunker {
+    Size(Vec<u8>),
+    Data(usize),
+    /// The CRLF after a chunk's data; its bytes are not checked.
+    DataEnd(u8),
+    Done,
+}
+
+impl Default for Dechunker {
+    fn default() -> Self {
+        Dechunker::Size(Vec::new())
     }
 }
 
-/// The message type of the first whole RTCM 3 frame in `data` whose CRC-24Q checks out.
-fn first_rtcm(data: &[u8]) -> Option<u16> {
-    (0..data.len()).find_map(|start| {
-        let frame = &data[start..];
-        if frame.len() < 6 || frame[0] != RTCM3_PREAMBLE || frame[1] & 0xFC != 0 {
-            return None;
-        }
-        let length = usize::from(frame[1] & 0x03) << 8 | usize::from(frame[2]);
-        let end = 3 + length;
-        if length < 2 || frame.len() < end + 3 {
-            return None;
-        }
-        let crc = u32::from(frame[end]) << 16
-            | u32::from(frame[end + 1]) << 8
-            | u32::from(frame[end + 2]);
-        (crc24q(&frame[..end]) == crc).then(|| u16::from(frame[3]) << 4 | u16::from(frame[4] >> 4))
-    })
-}
+const MAX_SIZE_LINE_BYTES: usize = 64;
 
-fn crc24q(bytes: &[u8]) -> u32 {
-    const POLY: u32 = 0x0186_4CFB;
-    let mut crc = 0u32;
-    for &byte in bytes {
-        crc ^= u32::from(byte) << 16;
-        for _ in 0..8 {
-            crc <<= 1;
-            if crc & 0x0100_0000 != 0 {
-                crc ^= POLY;
+impl Dechunker {
+    fn feed(&mut self, mut input: &[u8], data: &mut Vec<u8>) {
+        while let Some((&byte, rest)) = input.split_first() {
+            match self {
+                Dechunker::Size(line) => {
+                    input = rest;
+                    line.push(byte);
+                    if line.ends_with(b"\r\n") {
+                        *self = match chunk_size(&line[..line.len() - 2]) {
+                            Some(0) | None => Dechunker::Done,
+                            Some(size) => Dechunker::Data(size),
+                        };
+                    } else if line.len() > MAX_SIZE_LINE_BYTES {
+                        *self = Dechunker::Done;
+                    }
+                }
+                Dechunker::Data(left) => {
+                    let take = (*left).min(input.len());
+                    data.extend_from_slice(&input[..take]);
+                    input = &input[take..];
+                    *left -= take;
+                    if *left == 0 {
+                        *self = Dechunker::DataEnd(2);
+                    }
+                }
+                Dechunker::DataEnd(left) => {
+                    input = rest;
+                    *left -= 1;
+                    if *left == 0 {
+                        *self = Dechunker::default();
+                    }
+                }
+                Dechunker::Done => return,
             }
         }
     }
-    crc & 0x00FF_FFFF
+}
+
+fn chunk_size(line: &[u8]) -> Option<usize> {
+    let line = String::from_utf8_lossy(line);
+    let size = line.split(';').next().unwrap_or_default().trim();
+    usize::from_str_radix(size, 16).ok()
+}
+
+/// Finds the first RTCM 3 frame with a valid CRC-24Q in data that grows between calls. Each
+/// start position is examined once and each candidate frame checked once, so the work over a
+/// whole body stays linear in its length times the longest frame.
+#[derive(Default)]
+struct RtcmScanner {
+    /// The first start position not yet examined.
+    scan_from: usize,
+    /// Candidates whose frame has not fully arrived, as `(end, start)`, nearest end first.
+    waiting: BinaryHeap<Reverse<(usize, usize)>>,
+}
+
+impl RtcmScanner {
+    fn scan(&mut self, data: &[u8]) -> Option<u16> {
+        while let Some(&Reverse((end, start))) = self.waiting.peek() {
+            if end > data.len() {
+                break;
+            }
+            self.waiting.pop();
+            if let Some(message_type) = checked_frame(&data[start..end]) {
+                return Some(message_type);
+            }
+        }
+        while self.scan_from < data.len() {
+            let start = self.scan_from;
+            match frame_len(&data[start..]) {
+                Candidate::Incomplete => return None,
+                Candidate::No => {}
+                Candidate::Frame(len) if start + len <= data.len() => {
+                    if let Some(message_type) = checked_frame(&data[start..start + len]) {
+                        return Some(message_type);
+                    }
+                }
+                Candidate::Frame(len) => self.waiting.push(Reverse((start + len, start))),
+            }
+            self.scan_from += 1;
+        }
+        None
+    }
+}
+
+enum Candidate {
+    No,
+    /// A preamble with too few bytes after it to read the length.
+    Incomplete,
+    /// The whole frame's length, header and CRC included.
+    Frame(usize),
+}
+
+fn frame_len(from: &[u8]) -> Candidate {
+    match from {
+        [RTCM3_PREAMBLE] | [RTCM3_PREAMBLE, _] => Candidate::Incomplete,
+        [RTCM3_PREAMBLE, high, low, ..] if high & 0xFC == 0 => {
+            let length = usize::from(high & 0x03) << 8 | usize::from(*low);
+            if length < 2 {
+                Candidate::No
+            } else {
+                Candidate::Frame(3 + length + 3)
+            }
+        }
+        _ => Candidate::No,
+    }
+}
+
+/// The message type of `frame` when its CRC-24Q checks out.
+fn checked_frame(frame: &[u8]) -> Option<u16> {
+    let (body, crc) = frame.split_at(frame.len() - 3);
+    let crc = u32::from(crc[0]) << 16 | u32::from(crc[1]) << 8 | u32::from(crc[2]);
+    (crc24q(body) == crc).then(|| u16::from(body[3]) << 4 | u16::from(body[4] >> 4))
+}
+
+const CRC24Q_POLY: u32 = 0x0186_4CFB;
+
+const CRC24Q_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut crc = (index as u32) << 16;
+        let mut bit = 0;
+        while bit < 8 {
+            crc <<= 1;
+            if crc & 0x0100_0000 != 0 {
+                crc ^= CRC24Q_POLY;
+            }
+            bit += 1;
+        }
+        table[index] = crc & 0x00FF_FFFF;
+        index += 1;
+    }
+    table
+};
+
+fn crc24q(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0u32, |crc, &byte| {
+        let index = usize::from(crc.to_be_bytes()[1] ^ byte);
+        (crc << 8 ^ CRC24Q_TABLE[index]) & 0x00FF_FFFF
+    })
 }
 
 #[cfg(test)]
@@ -710,5 +818,72 @@ mod tests {
     fn crc24q_matches_the_rtcm_check_value() {
         // CRC-24/LTE-A (the RTCM 3 polynomial) of "123456789".
         assert_eq!(crc24q(b"123456789"), 0x00CD_E703);
+    }
+
+    fn crc24q_bitwise(bytes: &[u8]) -> u32 {
+        let mut crc = 0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte) << 16;
+            for _ in 0..8 {
+                crc <<= 1;
+                if crc & 0x0100_0000 != 0 {
+                    crc ^= CRC24Q_POLY;
+                }
+            }
+        }
+        crc & 0x00FF_FFFF
+    }
+
+    #[test]
+    fn table_crc24q_matches_the_bitwise_one_on_random_input() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..2000 {
+            let len = usize::try_from(next() % 1100).unwrap();
+            let bytes: Vec<u8> = (0..len).map(|_| next().to_le_bytes()[0]).collect();
+            assert_eq!(crc24q(&bytes), crc24q_bitwise(&bytes), "{bytes:02x?}");
+        }
+    }
+
+    #[test]
+    fn dechunks_a_body_fed_one_byte_at_a_time() {
+        let body = b"4\r\nabcd\r\n3;ext=1\r\nefg\r\n0\r\n\r\nignored";
+        let mut chunks = Dechunker::default();
+        let mut data = Vec::new();
+        for byte in body {
+            chunks.feed(std::slice::from_ref(byte), &mut data);
+        }
+        assert_eq!(data, b"abcdefg");
+    }
+
+    #[tokio::test]
+    async fn a_body_of_false_frame_starts_is_not_rtcm_quickly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _caster = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = socket.read(&mut buffer).await;
+            let mut reply = ok_head();
+            reply.extend([0xD3, 0x03].repeat(100_000));
+            // The test stops reading at the body cap, so the rest of the write may fail.
+            let _ = socket.write_all(&reply).await;
+        });
+        let started = Instant::now();
+        let result = test(&caster(port), &Limits::DEFAULT).await;
+        let elapsed = started.elapsed();
+        assert_eq!(result.outcome, NtripOutcome::NotRtcm);
+        // The full-rescan search took 3.9 s optimized and 34 s unoptimized on this body.
+        let bound = if cfg!(debug_assertions) {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(200)
+        };
+        assert!(elapsed < bound, "{elapsed:?}");
     }
 }

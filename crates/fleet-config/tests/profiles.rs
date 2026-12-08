@@ -304,6 +304,47 @@ async fn rtk_profiles_keep_the_password_write_only() {
 }
 
 #[tokio::test]
+async fn a_kept_password_never_goes_to_a_new_caster() {
+    let server = server().await;
+    let mut body = caster("Base A");
+    body["password"] = json!({ "action": "set", "value": PASSWORD });
+    let (_, created) = server.admin("POST", "/rtk-profiles", Some(body)).await;
+    let path = format!("/rtk-profiles/{}", created["id"].as_str().unwrap());
+    server
+        .admin("POST", "/rtk-profiles", Some(caster("Base B")))
+        .await;
+
+    for (field, value) in [("caster", json!("evil.example.net")), ("port", json!(2102))] {
+        let mut moved = caster("Base A");
+        moved[field] = value;
+        let (status, error) = server.admin("PUT", &path, Some(moved)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}");
+        assert_eq!(error["code"], "password_required_for_new_host");
+    }
+    let mut renamed_case = caster("Base A");
+    renamed_case["caster"] = json!("RTK.example.net");
+    let (status, _) = server.admin("PUT", &path, Some(renamed_case)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut refused = caster("Base B");
+    refused["password"] = json!({ "action": "set", "value": "another-one" });
+    let (status, _) = server.admin("PUT", &path, Some(refused)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, unchanged) = server.admin("GET", &path, None).await;
+    assert_eq!(unchanged["password"]["version"], 1);
+    let secrets = std::fs::read_to_string(server.secrets()).unwrap();
+    assert!(secrets.contains(PASSWORD) && !secrets.contains("another-one"));
+
+    let mut moved = caster("Base A");
+    moved["caster"] = json!("other.example.net");
+    moved["password"] = json!({ "action": "set", "value": "another-one" });
+    let (status, moved) = server.admin("PUT", &path, Some(moved)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(moved["caster"], "other.example.net");
+    assert_eq!(moved["password"]["version"], 2);
+}
+
+#[tokio::test]
 async fn deleting_an_rtk_profile_a_site_uses_needs_confirmation() {
     let server = server().await;
     let mut body = caster("Base A");

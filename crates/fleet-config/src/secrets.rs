@@ -117,6 +117,18 @@ impl SecretFile {
         self.replace(entries)
     }
 
+    /// The entries as they are, for `restore` when a change elsewhere fails.
+    pub(crate) fn snapshot(&self) -> Map<String, Value> {
+        self.entries.clone()
+    }
+
+    pub(crate) fn restore(&mut self, entries: Map<String, Value>) -> io::Result<()> {
+        if entries == self.entries {
+            return Ok(());
+        }
+        self.replace(entries)
+    }
+
     fn replace(&mut self, entries: Map<String, Value>) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(&entries).map_err(io::Error::other)?;
         let staging = self.path.with_extension("json.staging");

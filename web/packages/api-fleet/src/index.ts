@@ -40,6 +40,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks whatever answers at an address whether it is a drone agent, before pairing. A failed probe
+         *     is a result, not an error: its kind says what to fix.
+         */
+        post: operations["probe_address"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/rtk-profiles": {
         parameters: {
             query?: never;
@@ -64,6 +84,10 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_rtk"];
+        /**
+         * Replaces an RTK profile. Moving to another caster host or port while keeping a stored
+         *     password is refused with 422 `password_required_for_new_host`.
+         */
         put: operations["update_rtk"];
         post?: never;
         /**
@@ -190,6 +214,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description What a drone agent says about itself before pairing. */
+        AgentIdentity: {
+            /** @description Told only while a pairing offer is open. */
+            agent_version?: string | null;
+            device_id: string;
+            /** @description Paired with some GCS, not necessarily this one. */
+            paired: boolean;
+            /** @description `dxsky pair` is running on the drone, so a pairing code can be entered now. */
+            pairing_open: boolean;
+            /** @description The Ed25519 key its TLS handshake proved, in base64url. Pairing pins this key. */
+            public_key: string;
+        };
         DxmodelContents: {
             labels: string[];
             manifest: Record<string, unknown>;
@@ -324,6 +360,41 @@ export interface components {
              * @description 1 for the first password, one more for each change.
              */
             version: number;
+        };
+        /** @description Why the address did not answer as a drone agent this GCS can talk to. */
+        ProbeError: {
+            /** @enum {string} */
+            kind: "unreachable";
+        } | {
+            /** @enum {string} */
+            kind: "tls_pin_mismatch";
+        } | {
+            /** @enum {string} */
+            kind: "not_an_agent";
+        } | {
+            /** Format: int32 */
+            agent: number;
+            /** Format: int32 */
+            gcs: number;
+            /** @enum {string} */
+            kind: "contract_incompatible";
+        };
+        ProbeReport: {
+            /** @description The address asked, after name resolution. */
+            address: string;
+            result: components["schemas"]["ProbeResult"];
+        };
+        ProbeRequest: {
+            /** @description `host`, `host:port`, or an IP address. The port defaults to 8765. */
+            address: string;
+        };
+        ProbeResult: (components["schemas"]["AgentIdentity"] & {
+            /** @enum {string} */
+            status: "agent";
+        }) | {
+            error: components["schemas"]["ProbeError"];
+            /** @enum {string} */
+            status: "failed";
         };
         RegistryList: {
             /** @description The caller may change the registry. Screens lock their edit controls when false. */
@@ -608,6 +679,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Model"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    probe_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProbeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeReport"];
                 };
             };
             /** @description ErrorEnvelope */
