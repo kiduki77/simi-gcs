@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use ops_api::{Armed, Mode, Source, Stamp, SwitchReason, Sysid, VehicleStatus};
+use ops_api::{
+    Armed, Breach, ClearReason, FenceKind, Mode, Source, Stamp, SwitchReason, Sysid, VehicleStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use simi_store::rusqlite::{self, Connection, Transaction, params};
@@ -45,6 +47,11 @@ pub enum EventKind {
         from: VehicleStatus,
         to: VehicleStatus,
     },
+    GeofenceBreached(Breach),
+    GeofenceCleared {
+        fence: String,
+        reason: ClearReason,
+    },
     /// Events lost before they reached the table.
     EventsDropped {
         count: u64,
@@ -63,16 +70,20 @@ pub enum EventKindName {
     ModeChanged,
     SourceSwitched,
     StatusChanged,
+    GeofenceBreached,
+    GeofenceCleared,
     EventsDropped,
     MessagesDropped,
 }
 
 impl EventKindName {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
         Self::StatusChanged,
+        Self::GeofenceBreached,
+        Self::GeofenceCleared,
         Self::EventsDropped,
         Self::MessagesDropped,
     ];
@@ -83,6 +94,8 @@ impl EventKindName {
             Self::ModeChanged => "mode_changed",
             Self::SourceSwitched => "source_switched",
             Self::StatusChanged => "status_changed",
+            Self::GeofenceBreached => "geofence_breached",
+            Self::GeofenceCleared => "geofence_cleared",
             Self::EventsDropped => "events_dropped",
             Self::MessagesDropped => "messages_dropped",
         }
@@ -100,6 +113,8 @@ impl EventKind {
             Self::ModeChanged(_) => EventKindName::ModeChanged,
             Self::SourceSwitched { .. } => EventKindName::SourceSwitched,
             Self::StatusChanged { .. } => EventKindName::StatusChanged,
+            Self::GeofenceBreached(_) => EventKindName::GeofenceBreached,
+            Self::GeofenceCleared { .. } => EventKindName::GeofenceCleared,
             Self::EventsDropped { .. } => EventKindName::EventsDropped,
             Self::MessagesDropped { .. } => EventKindName::MessagesDropped,
         }
@@ -122,6 +137,27 @@ impl EventKind {
             Self::StatusChanged { from, to } => {
                 json!({ "from": status_name(*from), "to": status_name(*to) })
             }
+            Self::GeofenceBreached(breach) => json!({
+                "fence": breach.fence.as_str(),
+                "kind": match breach.kind {
+                    FenceKind::KeepIn => "keep_in",
+                    FenceKind::KeepOut => "keep_out",
+                },
+                "distance_m": breach.distance_m,
+                "lat_deg": breach.basis.position.lat_deg,
+                "lon_deg": breach.basis.position.lon_deg,
+                "source": source_name(breach.basis.source),
+                "gps_fix": breach.basis.gps.map(|gps| gps.fix.to_mavlink()),
+                "satellites": breach.basis.gps.and_then(|gps| gps.satellites),
+            }),
+            Self::GeofenceCleared { fence, reason } => json!({
+                "fence": fence,
+                "reason": match reason {
+                    ClearReason::Returned => "returned",
+                    ClearReason::FenceRemoved => "fence_removed",
+                    ClearReason::FenceRedefined => "fence_redefined",
+                },
+            }),
             Self::EventsDropped { count } | Self::MessagesDropped { count } => {
                 json!({ "count": count })
             }

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::Value;
-use simi_wire::geo::{
+use simi_geo::drone::{
     CameraModel, Distortion, ErrorBudget, GeoError, Geodetic, GimbalFrame, GimbalState, ImagePoint,
     Intrinsics, LevelGround, LocalNed, Localization, Mounting, Outcome, Platform, RandomSource,
     SystematicSource, UnitQuat, VehicleState, ZoomEntry, camera_pose, distort, locate, mat_vec,

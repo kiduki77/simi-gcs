@@ -103,6 +103,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_records::MIGRATIONS,
+            ops_vehicle::fence::MIGRATIONS,
             assembly::platform::settings::MIGRATIONS,
         ])
         .await?;
@@ -264,6 +265,7 @@ async fn print_openapi() -> Result<(), Error> {
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_records::MIGRATIONS,
+            ops_vehicle::fence::MIGRATIONS,
         ])
         .await?;
     let registry = Registry::open(store.clone()).await?;

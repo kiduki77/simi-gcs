@@ -87,12 +87,25 @@ pub fn assemble(
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
         .nest(
             GCS_API,
-            stream::routes(vehicles.as_ref(), registry.subscribe(), reader.clone()),
+            stream::routes(
+                vehicles.as_ref(),
+                registry.subscribe(),
+                reader.clone(),
+                ops.fences.subscribe(),
+            ),
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
+        .nest(
+            OPS_API,
+            ops_vehicle::fence::http::routes(
+                ops.fences.clone(),
+                Arc::clone(&vehicles),
+                reader.clone(),
+            ),
+        )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(
             OPS_API,

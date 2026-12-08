@@ -7,11 +7,12 @@ use std::time::{Duration, SystemTime};
 
 use ops_api::link::BoxFuture;
 use ops_api::{
-    FenceName, IdentityState, LinkAdminError, LinkControl, LinkId, LinkSigning, LinkSpec,
-    LinkState, LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Position, Priority,
-    RouteSummary, SendError, Stamp, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    IdentityState, LinkAdminError, LinkControl, LinkId, LinkSigning, LinkSpec, LinkState,
+    LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RouteSummary,
+    SendError, Stamp, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
-use ops_vehicle::{Clamp, Commander, FenceCheck, Fleet, LinkView, LinkViews, LogYield, MoveCheck};
+use ops_vehicle::fence::FenceSet;
+use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavMessage,
@@ -39,6 +40,7 @@ pub fn now() -> Stamp {
 pub struct Rig {
     pub frames: broadcast::Sender<MavlinkFrame>,
     pub links: watch::Sender<LinkViews>,
+    pub fences: watch::Sender<Fences>,
     pub fleet: Fleet,
 }
 
@@ -46,10 +48,12 @@ impl Rig {
     pub fn new() -> Self {
         let (frames, frames_rx) = broadcast::channel(4_096);
         let (links, links_rx) = watch::channel(LinkViews::new());
-        let fleet = Fleet::spawn(frames_rx, links_rx, LinkViews::clone);
+        let (fences, fences_rx) = watch::channel(Fences::NotLoaded);
+        let fleet = Fleet::spawn(frames_rx, links_rx, LinkViews::clone, fences_rx);
         Self {
             frames,
             links,
+            fences,
             fleet,
         }
     }
@@ -346,29 +350,15 @@ impl LinkControl for FakeControl {
     }
 }
 
-/// The issuer over `rig`'s fleet and `link`, with every fence move allowed.
+/// The issuer over `rig`'s fleet and `link`, judged by a read registry with no fences.
 pub fn commander(rig: &Rig, link: &FakeControl, log_yield: Option<Arc<dyn LogYield>>) -> Commander {
+    let no_fences = Fences::Loaded(Arc::new(FenceSet::default()));
     Commander::new(
         rig.fleet.clone(),
         Arc::new(link.clone()),
-        Arc::new(OpenFences),
+        watch::Sender::new(no_fences).subscribe(),
         log_yield,
     )
-}
-
-/// A read fence registry where no fence touches any move.
-pub struct OpenFences;
-
-impl FenceCheck for OpenFences {
-    fn moves(&self) -> Option<&dyn MoveCheck> {
-        Some(self)
-    }
-}
-
-impl MoveCheck for OpenFences {
-    fn check_move(&self, _: &VehicleSnapshot, _: Position) -> Result<Option<Clamp>, FenceName> {
-        Ok(None)
-    }
 }
 
 pub fn px4_heartbeat(custom_mode: u32, armed: bool) -> MavMessage {

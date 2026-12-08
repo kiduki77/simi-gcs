@@ -816,3 +816,74 @@ async fn validation_reads_freshness_at_the_send() {
     );
     commander.issue(sysid(1), Command::Disarm).await.unwrap();
 }
+
+/// A keep-in square 200 m across, centred where `flying` puts the vehicle.
+fn square_field() -> ops_vehicle::fence::Fence {
+    use simi_geo::{LonLat, Utmk, ValidPolygon, from_utmk, to_utmk};
+    let c = to_utmk(LonLat {
+        lon: 127.0,
+        lat: 37.5,
+    });
+    let ring = [
+        (-100.0, -100.0),
+        (100.0, -100.0),
+        (100.0, 100.0),
+        (-100.0, 100.0),
+    ]
+    .iter()
+    .map(|(u, v)| {
+        from_utmk(Utmk {
+            x: c.x + u,
+            y: c.y + v,
+        })
+    })
+    .collect();
+    ops_vehicle::fence::Fence::new(
+        ops_api::FenceName::new("field").unwrap(),
+        ops_api::FenceKind::KeepIn,
+        ValidPolygon::from_ring(ring).unwrap(),
+        ops_vehicle::fence::AppliesTo::All,
+        1,
+        "test".to_owned(),
+        0,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a06_a_command_is_judged_by_the_registry_as_it_stands() {
+    use ops_vehicle::Fences;
+    use ops_vehicle::fence::FenceSet;
+
+    let rig = Rig::new();
+    flying(&rig);
+    settle().await;
+    let link = FakeControl::default();
+    let commander = ops_vehicle::Commander::new(
+        rig.fleet.clone(),
+        Arc::new(link.clone()),
+        rig.fences.subscribe(),
+        None,
+    );
+    let east = || Command::Goto {
+        lat: Lat::new(37.5).unwrap(),
+        lon: Lon::new(127.01).unwrap(),
+        alt_m: AltM::new(30.0).unwrap(),
+    };
+
+    assert!(matches!(
+        commander.issue(sysid(1), east()).await,
+        Err(IssueError::Rejected(RejectReason::GeofenceUnknown))
+    ));
+    assert!(link.messages().is_empty());
+
+    rig.fences
+        .send_replace(Fences::Loaded(Arc::new(FenceSet::new([square_field()]))));
+    let outcome = commander.issue(sysid(1), east()).await.unwrap();
+    let clamp = outcome.adjusted.expect("pulled back to the field");
+    assert_eq!(clamp.fence.as_str(), "field");
+    let [MavMessage::COMMAND_INT(goto)] = &link.messages()[..] else {
+        panic!("one COMMAND_INT, got {:?}", link.messages());
+    };
+    assert_eq!(goto.y, (clamp.applied.lon_deg * 1e7).round() as i32);
+    assert!(clamp.applied.lon_deg < 127.0012, "95 m east, not 880 m");
+}

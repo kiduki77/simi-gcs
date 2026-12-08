@@ -31,6 +31,129 @@
         ],
         "type": "object"
       },
+      "FenceBreach": {
+        "description": "The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,\ncleared 3 m back inside the legal side (spec A-6).",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/PositionBasis",
+            "description": "The position sample that raised it."
+          },
+          "distance_m": {
+            "description": "From the boundary, at `basis`.",
+            "format": "double",
+            "type": "number"
+          },
+          "fence": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FenceKindName"
+          }
+        },
+        "required": [
+          "fence",
+          "kind",
+          "basis",
+          "distance_m"
+        ],
+        "type": "object"
+      },
+      "FenceKindName": {
+        "enum": [
+          "keep_in",
+          "keep_out"
+        ],
+        "type": "string"
+      },
+      "FenceRegistryView": {
+        "description": "The registry. `not_loaded` until the table was read: every fenced move is then refused as\n`geofence_unknown`, which is not the same as no fences.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_loaded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "fences": {
+                "items": {
+                  "$ref": "#/components/schemas/FenceView"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "loaded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "fences",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FenceView": {
+        "description": "One registered fence.",
+        "properties": {
+          "applies_to": {
+            "description": "`null` for every vehicle.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FenceKindName"
+          },
+          "name": {
+            "type": "string"
+          },
+          "polygon": {
+            "description": "A GeoJSON Polygon geometry, one ring of `[lon, lat]`.",
+            "type": "object"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at_ms": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "polygon",
+          "revision",
+          "updated_by",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
       "Firmware": {
         "enum": [
           "px4",
@@ -154,6 +277,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "The whole fence registry, after it changed.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/FenceRegistryView",
+                "description": "The whole fence registry, after it changed."
+              },
+              "type": {
+                "enum": [
+                  "fence_changed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -225,6 +368,25 @@
             "type": "object"
           }
         ]
+      },
+      "GpsFix": {
+        "properties": {
+          "fix": {
+            "$ref": "#/components/schemas/FixType"
+          },
+          "satellites": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "fix"
+        ],
+        "type": "object"
       },
       "Home": {
         "description": "The altitude is above mean sea level.",
@@ -1104,6 +1266,36 @@
         ],
         "type": "object"
       },
+      "PositionBasis": {
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "gps": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GpsFix",
+                "description": "The GPS fix fresh at `at`; `null` when none was."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceKind"
+          }
+        },
+        "required": [
+          "position",
+          "at",
+          "source"
+        ],
+        "type": "object"
+      },
       "SourceKind": {
         "enum": [
           "companion",
@@ -1173,6 +1365,13 @@
           },
           "battery": {
             "$ref": "#/components/schemas/Observed_Battery"
+          },
+          "breaches": {
+            "description": "Open geofence breaches, by fence name. A breach stays open while the position is unknown\nor stale. Always sent; optional in the schema only until the web fixtures carry it.",
+            "items": {
+              "$ref": "#/components/schemas/FenceBreach"
+            },
+            "type": "array"
           },
           "gimbal_pointing": {
             "$ref": "#/components/schemas/GimbalPointing",

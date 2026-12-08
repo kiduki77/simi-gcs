@@ -48,7 +48,14 @@ async fn main() {
         discovery: None,
         signing_timestamps: Arc::new(MemorySigningTimestamps::default()),
     });
-    let fleet = Fleet::spawn(manager.subscribe_frames(), manager.vehicle_links(), views);
+    // No registry: the probe shows telemetry only, and every fenced move reads geofence_unknown.
+    let (_fences, no_fences) = tokio::sync::watch::channel(ops_vehicle::Fences::NotLoaded);
+    let fleet = Fleet::spawn(
+        manager.subscribe_frames(),
+        manager.vehicle_links(),
+        views,
+        no_fences,
+    );
     manager
         .add_link(LinkSpec {
             endpoint: LinkEndpoint::TcpClient { host, port },

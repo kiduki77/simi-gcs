@@ -1366,8 +1366,11 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "simi-geo",
  "simi-http",
  "simi-mavlink",
+ "simi-store",
+ "tempfile",
  "tokio",
  "tracing",
  "utoipa",
@@ -1916,6 +1919,14 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "utoipa",
+]
+
+[[package]]
+name = "simi-geo"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
