@@ -148,6 +148,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency
+         *     command its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,
+         *     where the vehicle may or may not have acted.
+         */
+        post: operations["issue_command"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/diagnostics": {
         parameters: {
             query?: never;
@@ -206,6 +227,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Adjustment: {
+            applied: components["schemas"]["Position"];
+            fence: string;
+            requested: components["schemas"]["Position"];
+        };
         /** @description `dxsky_agent.models.HealthReport`. */
         AgentHealth: {
             agent_version: string;
@@ -220,6 +246,150 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        /** @description The vehicle accepted the command. */
+        CommandAccepted: {
+            adjusted?: components["schemas"]["Adjustment"] | null;
+            confirmed_by: components["schemas"]["ConfirmedBy"];
+            /** @description An ArduPilot arm paused the companion's flight log download first. */
+            log_download_paused: boolean;
+        };
+        /** @description One operator command. Ranges are checked on arrival. */
+        CommandBody: {
+            /** @enum {string} */
+            verb: "arm";
+        } | {
+            /** @enum {string} */
+            verb: "disarm";
+        } | {
+            /**
+             * Format: double
+             * @description Metres above home.
+             */
+            alt_m: number;
+            /** @enum {string} */
+            verb: "takeoff";
+        } | {
+            /** @enum {string} */
+            verb: "land";
+        } | {
+            /** @enum {string} */
+            verb: "rtl";
+        } | {
+            mode: string;
+            /** @enum {string} */
+            verb: "set_mode";
+        } | {
+            /**
+             * Format: double
+             * @description Ground speed in metres per second.
+             */
+            mps: number;
+            /** @enum {string} */
+            verb: "change_speed";
+        } | {
+            /** @enum {string} */
+            verb: "pause";
+        } | {
+            /** @enum {string} */
+            verb: "continue";
+        } | {
+            /** Format: int32 */
+            first_item?: number;
+            /** @enum {string} */
+            verb: "mission_start";
+        } | {
+            /** Format: int32 */
+            item: number;
+            /** @enum {string} */
+            verb: "set_current";
+        } | {
+            /**
+             * Format: double
+             * @description Metres above home.
+             */
+            alt_m: number;
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            /** @enum {string} */
+            verb: "goto";
+        } | {
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            /** @enum {string} */
+            verb: "land_here";
+        } | {
+            /**
+             * Format: double
+             * @description Metres above home.
+             */
+            alt_m: number;
+            /** @enum {string} */
+            verb: "change_altitude";
+        } | {
+            /**
+             * Format: double
+             * @description A heading 0 to 360, or with `relative` a turn -360 to 360, positive clockwise.
+             */
+            heading_deg: number;
+            relative?: boolean;
+            /** @enum {string} */
+            verb: "set_yaw";
+        } | {
+            /** @enum {string} */
+            verb: "hold_yaw";
+        } | {
+            /** @enum {string} */
+            verb: "capture";
+        } | {
+            /**
+             * Format: double
+             * @description Positive up.
+             */
+            pitch_deg: number;
+            /** @enum {string} */
+            verb: "gimbal";
+            /**
+             * Format: double
+             * @description From the nose, positive right.
+             */
+            yaw_deg: number;
+        } | {
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            /** @enum {string} */
+            verb: "point_gimbal_at";
+        } | {
+            /** @enum {string} */
+            verb: "point_gimbal_clear";
+        } | {
+            /** @enum {string} */
+            verb: "stop_tracking";
+        } | {
+            /** Format: double */
+            duration_s: number;
+            /** Format: int32 */
+            motor: number;
+            /** Format: double */
+            throttle_pct: number;
+            /** @enum {string} */
+            verb: "motor_test";
+        } | {
+            /**
+             * Format: int32
+             * @description Required on PX4, ignored on ArduPilot.
+             */
+            motor?: number | null;
+            /** @enum {string} */
+            verb: "motor_stop";
+        };
+        /** @enum {string} */
+        ConfirmedBy: "ack" | "mode_observed";
         /** @description `GET /api/v1/capabilities`: its headline fields, and the whole document as declared. */
         Declarations: {
             agent_version: string;
@@ -293,6 +463,21 @@ export interface components {
         FixType: "no_gps" | "no_fix" | "fix2d" | "fix3d" | "dgps" | "rtk_float" | "rtk_fixed" | "static" | "ppp" | {
             /** Format: int32 */
             other: number;
+        };
+        GimbalPointing: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Position"];
+            since: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "active";
+        } | {
+            /** @enum {string} */
+            state: "cleared";
+        } | {
+            /** @enum {string} */
+            state: "overridden";
         };
         /** @description Observed values. */
         HealthReading: {
@@ -774,7 +959,14 @@ export interface components {
         Vehicle: {
             altitude: components["schemas"]["Observed_Altitude"];
             armed: components["schemas"]["Observed_ArmedState"];
+            /**
+             * @description For every verb, whether issuing it now would pass validation and why not. The same
+             *     function decides at issue time (spec OPS-07). Link-stage refusals are not shown here.
+             */
+            availability: components["schemas"]["VerbAvailability"][];
             battery: components["schemas"]["Observed_Battery"];
+            /** @description This server's last map pointing request (spec OPS-10). */
+            gimbal_pointing: components["schemas"]["GimbalPointing"];
             gps: components["schemas"]["Observed_GpsFix"];
             heading: components["schemas"]["Observed_Heading"];
             home?: components["schemas"]["Home"] | null;
@@ -906,6 +1098,18 @@ export interface components {
         };
         /** @enum {string} */
         VehicleStatus: "unknown" | "offline" | "landed" | "ready" | "flying" | "returning";
+        /** @description One verb's verdict. `reason` and `params` are the error code and params issuing it would get. */
+        VerbAvailability: {
+            allowed: boolean;
+            params: Record<string, unknown>;
+            reason?: string | null;
+            verb: components["schemas"]["VerbName"];
+        };
+        /**
+         * @description Every verb, as the command body's `verb` names it.
+         * @enum {string}
+         */
+        VerbName: "arm" | "disarm" | "takeoff" | "land" | "rtl" | "set_mode" | "change_speed" | "pause" | "continue" | "mission_start" | "set_current" | "goto" | "land_here" | "change_altitude" | "set_yaw" | "hold_yaw" | "capture" | "gimbal" | "point_gimbal_at" | "point_gimbal_clear" | "stop_tracking" | "motor_test" | "motor_stop";
     };
     responses: never;
     parameters: never;
@@ -1291,6 +1495,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VehicleReading"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    issue_command: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommandBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandAccepted"];
                 };
             };
             /** @description ErrorEnvelope */

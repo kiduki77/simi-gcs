@@ -16,8 +16,9 @@ use tower::ServiceExt;
 
 pub const HOST: &str = "gcs.local:8000";
 
-/// Reads `x-test-actor`: `admin`, `operator`, `service`, or `broken` (the
-/// session store is down). Sessions end when `end_sessions` is called.
+/// Reads `x-test-actor`: `admin`, `operator`, `service`, `broken` (the
+/// session store is down), or `must_change` (an operator who must change
+/// their password first, admitted only on `Auth::OwnAccount` routes). Sessions end when `end_sessions` is called.
 pub struct FakeAuth {
     ended: watch::Sender<bool>,
 }
@@ -56,9 +57,23 @@ impl Authenticator for FakeAuth {
                 scope: Scope::SimAttach,
             })),
             Some("broken") => Err(HttpError::Status(StatusCode::SERVICE_UNAVAILABLE).into()),
+            Some("must_change") => Err(HttpError::Forbidden.into()),
             Some(other) => panic!("unknown test actor {other}"),
         };
         Box::pin(async move { found })
+    }
+
+    fn identify_own_account<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        if headers
+            .get("x-test-actor")
+            .is_some_and(|v| v == "must_change")
+        {
+            return Box::pin(async { Ok(Some(user(Role::Operator))) });
+        }
+        self.identify(headers)
     }
 
     fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {

@@ -94,6 +94,10 @@ pub fn assemble(
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(
+            OPS_API,
+            ops_vehicle::command::http::routes(ops.commander.clone()),
+        )
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
         .nest(PLATFORM_API, platform::settings::routes(settings))

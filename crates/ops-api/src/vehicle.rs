@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use simi_mavlink::{Mode, Profile};
@@ -175,6 +176,39 @@ pub struct Home {
     pub amsl_m: f64,
 }
 
+/// One MAVLink component of one vehicle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComponentAddress {
+    pub sysid: Sysid,
+    pub component: NonZeroU8,
+}
+
+/// What the companion computer's capability report says about pointing and tracking (spec A-13,
+/// OPS-10). The fleet agent hands it to the vehicle actor; until a report arrives the snapshot
+/// has none and every tracking verb is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TargetIntel {
+    pub available: bool,
+    pub pointing: bool,
+    /// The only component tracking and ROI commands go to.
+    pub tracking_component: Option<ComponentAddress>,
+    /// The gimbal manager it announced. Operator gimbal angles go there.
+    pub gimbal_manager: Option<ComponentAddress>,
+}
+
+/// The last map pointing request this server made to the vehicle's gimbal (spec OPS-10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GimbalPointing {
+    /// None since the server started. One made before a restart may still hold.
+    Unknown,
+    /// The tracking component accepted pointing at `at`.
+    Active { at: Position, since: Stamp },
+    /// The operator cleared it.
+    Cleared,
+    /// An operator gimbal command took the gimbal back.
+    Overridden,
+}
+
 /// Where the fields the companion computer also reports come from right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -216,8 +250,8 @@ pub enum VehicleStatus {
 }
 
 /// One vehicle as the vehicle actor last published it. Immutable; the actor publishes a new one at
-/// the end of each reduce and whenever time alone changes a verdict. Breaches, mission, gimbal and
-/// pending state join with the PRs that compute them.
+/// the end of each reduce and whenever time alone changes a verdict. Breaches, mission and pending
+/// state join with the PRs that compute them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSnapshot {
     pub sysid: Sysid,
@@ -235,6 +269,8 @@ pub struct VehicleSnapshot {
     pub battery: Fresh<Battery>,
     pub gps: Fresh<GpsFix>,
     pub home: Option<Home>,
+    pub target_intel: Option<TargetIntel>,
+    pub pointing: GimbalPointing,
     pub status: VehicleStatus,
     /// What `ops_vehicle::availability` computed from the rest of this snapshot, as of `updated`.
     pub availability: Availabilities,
@@ -271,6 +307,8 @@ impl VehicleSnapshot {
             battery: Fresh::unknown(),
             gps: Fresh::unknown(),
             home: None,
+            target_intel: None,
+            pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,
             availability,
             updated,

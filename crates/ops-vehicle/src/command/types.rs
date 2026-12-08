@@ -40,14 +40,14 @@ bounded!(
     |value| (-180.0..=180.0).contains(&value)
 );
 bounded!(
-    /// Metres above home, more than 0.
+    /// Metres above home, more than 0 and at most [`AltM::MAX`].
     AltM,
-    |value| value > 0.0
+    |value| positive_on_wire(value) && value <= AltM::MAX
 );
 bounded!(
-    /// Metres per second, more than 0 (spec A-26).
+    /// Metres per second, more than 0 (spec A-26) and at most [`Mps::MAX`].
     Mps,
-    |value| value > 0.0
+    |value| positive_on_wire(value) && value <= Mps::MAX
 );
 bounded!(
     /// A heading to hold, 0 to 360 degrees clockwise from north (spec A-9).
@@ -72,12 +72,12 @@ bounded!(
 bounded!(
     /// Motor test throttle, more than 0 and at most 30 percent (spec A-10).
     ThrottlePct,
-    |value| value > 0.0 && value <= 30.0
+    |value| positive_on_wire(value) && value <= 30.0
 );
 bounded!(
     /// Motor test duration, more than 0 and at most 3 seconds (spec A-10).
     TestSecs,
-    |value| value > 0.0 && value <= 3.0
+    |value| positive_on_wire(value) && value <= 3.0
 );
 
 /// A motor number, 1 or more.
@@ -234,4 +234,20 @@ pub struct Clamp {
     pub requested: Position,
     pub applied: Position,
     pub fence: FenceName,
+}
+
+impl AltM {
+    /// No multicopter or small fixed-wing reaches 10 km above home. The spec names no ceiling;
+    /// this bound only keeps the value sane on the wire. Fences set the operational limit.
+    pub const MAX: f64 = 10_000.0;
+}
+
+impl Mps {
+    /// Faster than any ArduPilot or PX4 vehicle this GCS flies. The spec names no limit.
+    pub const MAX: f64 = 100.0;
+}
+
+/// More than 0, and still more than 0 as the f32 MAVLink carries.
+fn positive_on_wire(value: f64) -> bool {
+    value > 0.0 && value as f32 > 0.0
 }

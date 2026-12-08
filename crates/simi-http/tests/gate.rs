@@ -82,9 +82,9 @@ async fn set_thing(
 }
 
 #[utoipa::path(post, path = "/vehicles/{sysid}/command", params(("sysid" = u8, Path)))]
-async fn command(State(probe): State<Probe>, actor: Actor) -> String {
+async fn command(State(probe): State<Probe>, actor: Actor, body: String) -> String {
     probe.runs.fetch_add(1, Ordering::SeqCst);
-    format!("{actor:?}")
+    format!("{actor:?} {body}")
 }
 
 #[utoipa::path(post, path = "/sim/attach")]
@@ -96,6 +96,11 @@ async fn attach() -> StatusCode {
 async fn get_thing(State(probe): State<Probe>) -> &'static str {
     probe.runs.fetch_add(1, Ordering::SeqCst);
     "{}"
+}
+
+#[utoipa::path(get, path = "/me")]
+async fn whoami(actor: Actor) -> String {
+    format!("{actor:?}")
 }
 
 #[utoipa::path(post, path = "/explode")]
@@ -143,6 +148,14 @@ fn routes(probe: Probe) -> Routes {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::Audited(EventKind::flight_command("test.vehicle.command")),
                 assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(whoami),
+            RouteSpec {
+                auth: Auth::OwnAccount,
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
             },
         )
         .route(
@@ -302,6 +315,30 @@ async fn route_auth_refuses_missing_and_insufficient_credentials() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_user_who_must_change_their_password_reaches_only_own_account_routes() {
+    let (api, _) = api().await;
+    let cases = [
+        ("/api/test/v1/me", Some("must_change"), StatusCode::OK),
+        (
+            "/api/test/v1/things",
+            Some("must_change"),
+            StatusCode::FORBIDDEN,
+        ),
+        ("/api/test/v1/me", Some("operator"), StatusCode::OK),
+        ("/api/test/v1/me", Some("service"), StatusCode::FORBIDDEN),
+        ("/api/test/v1/me", None, StatusCode::UNAUTHORIZED),
+    ];
+    for (path, actor, status) in cases {
+        let mut builder = request("GET", path);
+        if let Some(actor) = actor {
+            builder = builder.header("x-test-actor", actor);
+        }
+        let (got, _) = send(&api.router, builder.body(Body::empty()).unwrap()).await;
+        assert_eq!(got, status, "GET {path} as {actor:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn errors_leave_as_code_envelopes_without_prose() {
     let (api, _) = api().await;
 
@@ -428,6 +465,43 @@ async fn flight_command_is_audited_with_its_actor() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+}
+
+/// The row says what was asked, and the handler still gets the whole body.
+#[tokio::test(flavor = "multi_thread")]
+async fn flight_command_row_carries_its_body() {
+    let (api, _) = api().await;
+    for body in [r#"{"verb":"takeoff","alt_m":10}"#, r#"["arm"]"#, "not json"] {
+        let command = request("POST", "/api/test/v1/vehicles/3/command")
+            .header("x-test-actor", "operator")
+            .body(Body::from(body))
+            .unwrap();
+        let (status, answer) = send(&api.router, command).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            String::from_utf8(answer).unwrap().ends_with(body),
+            "the handler reads the body the gate read"
+        );
+    }
+    // A flight command's row is written after the answer.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let rows = loop {
+        let rows = audit_rows(&api.store).await;
+        if rows.len() == 3 || tokio::time::Instant::now() > deadline {
+            break rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    let params: Vec<String> = rows.into_iter().map(|row| row.3).collect();
+    assert_eq!(
+        params,
+        [
+            r#"{"body":{"alt_m":10,"verb":"takeoff"},"sysid":"3"}"#.to_owned(),
+            r#"{"sysid":"3"}"#.to_owned(),
+            r#"{"sysid":"3"}"#.to_owned(),
+        ],
+        "only a JSON object goes into the row"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

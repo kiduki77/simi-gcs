@@ -13,8 +13,8 @@ pub mod profile;
 pub use mavlink;
 
 pub use encode::{
-    CommandAltitude, CommandInt, CommandLong, GlobalPoint, HomeUnknown, MotorTest, Target,
-    Unsupported, Yaw,
+    CommandAltitude, CommandInt, CommandLong, GlobalPoint, HomeUnknown, MavCommand, MotorTest,
+    Target, Unsupported, Wire, Yaw,
 };
 pub use fence_codec::{FenceKind, FencePolygon, Vertex};
 pub use mission_codec::{CodecError, MissionCodec, MissionKind, WireItem};

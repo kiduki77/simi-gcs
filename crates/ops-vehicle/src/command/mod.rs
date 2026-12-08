@@ -1,5 +1,9 @@
-//! Command validation and availability (spec OPS-07, appendix A).
+//! Command validation, availability and issue (spec OPS-06, OPS-07, appendix A).
 
+pub mod arm_yield;
 pub mod availability;
+mod gimbal;
+pub mod http;
+pub mod issue;
 pub mod types;
 pub mod validate;

@@ -10,7 +10,9 @@ pub mod http;
 pub mod status;
 
 pub use actor::{Delivery, VehicleEvent, VehicleEventKind, VehicleEvents};
+pub use command::arm_yield::{LOG_YIELD_WAIT, LogYield};
 pub use command::availability::availability;
+pub use command::issue::{CONFIRM_WINDOW, CommandOutcome, Commander, Confirmation, IssueError};
 pub use command::types::{
     AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,
     Mps, OutOfRange, TestSecs, ThrottlePct, TurnDeg, YawTarget,

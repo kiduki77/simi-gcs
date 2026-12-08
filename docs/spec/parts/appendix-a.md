@@ -190,6 +190,7 @@
 - 이유: COMMAND_LONG의 float32 param5·6은 위도 37°에서 약 0.5 m를 잃는다(`ab4512cae4`, 2026-08-21). 버림은 왕복마다 1e-7 한 칸씩 밀려서 `8a076cb955`(2026-08-27)가 반올림으로 바꿨다.
 - 출처: `dispatch.py:308-368`, `:521-535`, `:1105`.
 - 옛 시험: `test_commands.py`의 `test_goto_sends_command_int_not_command_long`, `test_goto_keeps_full_coordinate_precision`, `test_change_altitude_carries_observed_position_and_new_altitude`.
+- Rust: `crates/ops-vehicle/src/command/issue.rs`의 `encode`. goto와 change_altitude는 `CommandInt::reposition`, point_gimbal_at은 `CommandInt::roi_location`이다. 1e7 반올림은 `GlobalPoint::from_degrees`(`crates/simi-mavlink/src/encode.rs`)가 한 번만 한다. 클램프한 goto는 클램프한 점을 인코딩한다. 링크 관리자는 `MavCommand`(`Long` 또는 `Int`)를 그대로 보내고 ACK 상관 키에 `Wire`(command, frame, param 일곱 개의 비트)를 쓴다.
 - 시험: `a12_coordinate_commands_use_command_int_1e7`
 - PR: G2-15
 
@@ -203,6 +204,7 @@
 - 이유: ROI를 오토파일럿에 보내면 ArduCopter나 PX4 navigator가 기수를 돌린다. "기체는 움직이지 않는다"는 약속이 깨진다(`dispatch.py:179-180` 주석, 옛 `docs/core/contracts.md:123`). `ad07b54e9a`(2026-10-02).
 - 출처: `dispatch.py:181`(`_TRACKING_VERBS`), `:186`, `:890-891`, `:937-938`, `:1003-1070`.
 - 옛 시험: `tests/commands/test_gimbal_geo_pointing.py`의 `test_pointing_goes_to_the_tracking_component_with_dem_relative_altitude`, `test_manual_aim_stops_the_pointing_this_gcs_started_first`, `test_manual_aim_does_not_send_a_stop_when_nothing_is_pointing`, `test_a_failed_stop_does_not_hold_back_the_operator`.
+- Rust: 대상은 `crates/ops-vehicle/src/command/gimbal.rs`의 `tracking_component`다. 스냅샷 `target_intel`(`ops_api::TargetIntel`)의 추적 컴포넌트가 같은 sysid일 때만 쓴다. 없으면 `no_tracking_component`, 능력 보고가 지향을 막으면 point_gimbal_at만 `pointing_unavailable`이다(둘 다 옛 `target_intel_unavailable` 상황). 덮기는 `gimbal::take_back`이다. 이 서버의 지향(`GimbalPointing::Active`)이 살아 있으면 `Overridden`으로 바꾸고 stop을 링크 관리자 대기열에 먼저 넣은 뒤 답을 기다리지 않는다. 짐벌 primary가 추적 컴포넌트인 경우는 `GIMBAL_MANAGER_STATUS`를 아직 읽지 않아 보지 못한다(후속).
 - 시험: `a13_tracking_only_reported_component`, `a13_operator_gimbal_overrides_tracking`
 - PR: G2-15
 - 참고: `params.component`로 추적 verb를 돌릴 수 없다는 옛 시험은 없다. `a13_tracking_only_reported_component`가 처음 고정한다.
@@ -213,6 +215,7 @@
 - 이유: rate 명령은 정지 명령이 따라와야 끝난다. 무선 링크가 끊기면 짐벌이 계속 돈다. `c708424540`(2026-09-08).
 - 출처: `dispatch.py:83-91`(`_target_component`), `:163-169`, `:460-493`, `:1072-1094`(`_claim_gimbal`).
 - 옛 시험: `test_commands.py`의 `test_gimbal_sends_angles_and_leaves_the_rates_empty`, `test_gimbal_rejects_angles_that_have_no_meaning`, `test_gimbal_works_on_the_ground`.
+- Rust: `CommandLong::gimbal_pitch_yaw`(`crates/simi-mavlink/src/encode.rs`), 대상은 `crates/ops-vehicle/src/command/gimbal.rs`의 `angles_target`(알린 짐벌 매니저, 없으면 100)이다. 범위는 `GimbalPitch`, `GimbalYaw`가 만들 때 막는다. 클라이언트가 대상 컴포넌트를 고르는 칸은 없다. `DO_GIMBAL_MANAGER_CONFIGURE`로 primary 잡기는 매니저 상태를 읽은 뒤의 일이라 후속이다.
 - 시험: `a14_gimbal_angles_only_rates_nan`
 - PR: G2-15
 
@@ -317,7 +320,7 @@
 - 이유: IN_PROGRESS를 거부로 보면 보정 같은 긴 명령이 실패로 보고된다. 최종 ACK를 기다리면 HTTP 요청이 붙잡히고, 같은 command_id의 취소 명령이 단일 비행에 막힌다. `36996d5231`(2026-08-28).
 - 출처: `pymavlink_command_transport.py:77-80`. `pymavlink_shared.py:17`, `:19`.
 - 옛 시험: `test_comms_adapter.py`의 `test_진행_보고는_거부가_아니라_수락이다`, `test_진행_중인_명령을_같은_id로_취소할_수_있다`.
-- Rust: `LinkControl::send_command_long` 계약(`crates/ops-api/src/link.rs:290-291`). 거부 결과는 `VehicleResult`(`link.rs:231`)로 나눈다(OPS-06).
+- Rust: `LinkControl::send_command` 계약(`crates/ops-api/src/link.rs`). 거부 결과는 `VehicleResult`로 나눈다(OPS-06). 시험은 `crates/ops-link/tests/appendix_a.rs`. HTTP는 깨끗한 수락만 200이다. `AckAmbiguous`는 504 `ack_ambiguous`다. 다만 A-26 비상 명령(rtl, land, set_mode, pause, continue)은 기체가 요청한 모드로 바뀌는 것을 텔레메트리가 보이면 `confirmed_by: mode_observed`로 200이다. 송신 직전 모드가 믿는 신원의 신선한 값이고 요청한 모드(rtl, land는 같은 범주)가 아니어야 한다. 송신 뒤 받은 보고가 송신 시각부터 3 s 안에 요청한 모드를 보여야 한다. 기다리는 동안 신원 상태가 송신 때와 달라지면 모호한 채 끝난다(`crates/ops-vehicle/src/command/issue.rs`의 `Candidate`). change_speed는 모드로 확인할 수 없어 모호한 채 끝난다.
 - 시험: `a19_in_progress_counts_as_accepted`
 - PR: G2-15
 - 참고: 시험은 IN_PROGRESS 뒤 같은 command_id 요청이 단일 비행에 막히지 않는 것까지 본다.
@@ -374,6 +377,7 @@
 - 이유: 화면 안내대로 모두 ARM하면 순서 제어가 풀려 3대가 동시에 떴다(ISS-182). 운용자 arm과 mission_start는 순서를 지키게 고쳤다. 첫 구현은 `e661a3c2ec`(2026-10-27), 수정은 `fc089b51f0`, `aa081ff182`(2026-11-04, PR #306)다.
 - 출처: `backend/commands/pad_order_sequencer.py:36-40`(`ORDER_NEUTRAL_VERBS`, `ORDER_START_VERBS`), `:243-254`, `:305`. `dispatch.py:905-909`.
 - 옛 시험: `tests/commands/test_pad_order_sequencer.py`의 `test_a_mission_start_to_a_drone_held_for_landing_is_refused`, `test_a_mission_start_while_the_pause_is_in_flight_is_refused`, `test_camera_gimbal_speed_and_ground_only_commands_keep_the_pad_order`, `test_a_flight_command_the_gcs_refused_does_not_release_the_drone`, `test_any_flight_command_that_goes_out_releases_the_drone`.
+- Rust: `crates/ops-vehicle/src/command/http.rs`의 `CommandBody`(`deny_unknown_fields`). 모르는 칸은 400 `invalid_command`, 범위 밖 값은 400 `invalid_param {field}`다. `CommandSource`는 아직 만들지 않았다. 값이 운용자 하나뿐이어서다. 서버 안 발행자가 생기는 G2-18이 만든다.
 - 시험: `a22_pad_order_held_rejects_mission_start`, `a22_operator_command_releases_hold`, `a22_client_cannot_set_source`
 - PR: G2-18, G2-15(`a22_client_cannot_set_source`)
 - **결정(2026-12-08)**: 명령 출처는 서버만 붙인다. HTTP body `Command`에는 출처 칸이 없다. 클라이언트가 보낸 `source`(예 `pad_order`)는 HTTP 경계에서 모르는 칸으로 400 거부한다. 시퀀서, 지정 착륙, 운용자 짐벌 덮기는 서버 안에서 출처를 붙여 발행한다. 시험은 `a22_client_cannot_set_source`(G2-15)다.
@@ -385,6 +389,7 @@
 - 이유: 동반 컴퓨터가 로그를 받는 동안 ArduPilot이 "PreArm: Downloading logs"로 시동을 거부해, 배터리 교체 뒤 비행이 최대 30분 막혔다(ISS-192, dx-sky_drone #24). `66d824f079`(2026-11-04, PR #320).
 - 출처: `dispatch.py:55`(`FLIGHT_LOG_YIELD_WAIT_S = 2.0`), `:849-850`, `:912-922`, `:958-966`.
 - 옛 시험: `tests/commands/test_arm_flight_log_yield.py` 9개(`test_the_wait_before_arm_is_bounded_at_two_seconds`, `test_a_companion_that_fails_does_not_stop_the_arm`, `test_a_command_arriving_during_the_yield_wait_drops_the_pending_arm`, `test_the_arm_is_validated_again_against_the_state_after_the_wait`, `test_a_px4_vehicle_is_never_asked_because_px4_arms_while_logs_download` 등).
+- Rust: `crates/ops-vehicle/src/command/arm_yield.rs`(`LOG_YIELD_WAIT`, `LogYield`, 기체별 최신 명령 번호 `Latest`)와 `issue.rs`의 `Commander::issue`. 취소는 409 `arm_cancelled`다(옛 `precondition_failed` 상황). 앱은 아직 훅을 넘기지 않는다. 동반 컴퓨터에 묻는 길은 함대 에이전트(G5)가 만든다.
 - 시험: `a23_ardupilot_arm_waits_log_yield_2s_then_revalidates`
 - PR: G2-15
 

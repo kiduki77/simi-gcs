@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavMessage;
-use simi_mavlink::{CommandLong, ParamType, ParamValue};
+use simi_mavlink::{MavCommand, ParamType, ParamValue};
 
 use crate::time::Stamp;
 use crate::vehicle::Sysid;
@@ -407,11 +407,11 @@ pub trait LinkControl: Send + Sync {
     /// A-26 emergency commands (return, land, mode change, speed change) are never refused for
     /// another command in flight or an identity conflict; their answer is `AckAmbiguous` when the
     /// ACK cannot be tied to them.
-    fn send_command_long(
+    fn send_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
-        command: CommandLong,
+        command: MavCommand,
     ) -> BoxFuture<'_, Result<(), SendError>>;
 
     fn read_param(
