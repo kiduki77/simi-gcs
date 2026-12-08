@@ -64,6 +64,10 @@ pub fn assemble(
         .nest(FLEET_API, models.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(
+            OPS_API,
+            ops_vehicle::command::http::routes(ops.commander.clone()),
+        )
         .nest(OPS_API, records)
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();

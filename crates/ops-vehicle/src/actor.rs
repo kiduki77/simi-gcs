@@ -7,9 +7,9 @@ use std::time::{Instant, SystemTime};
 
 use ops_api::{
     Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, FleetSnapshot, Fresh,
-    GpsFix, Heading, Home, IdentityState, LinkState, MavlinkFrame, Position, Source, SourceSwitch,
-    Stamp, SwitchReason, Sysid, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus,
-    Velocity,
+    GimbalPointing, GpsFix, Heading, Home, IdentityState, LinkState, MavlinkFrame, Position,
+    Source, SourceSwitch, Stamp, SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin,
+    VehicleSnapshot, VehicleStatus, Velocity,
 };
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -42,6 +42,8 @@ pub enum VehicleEventKind {
         from: VehicleStatus,
         to: VehicleStatus,
     },
+    /// This server's map pointing request changed (spec OPS-10).
+    GimbalPointing(GimbalPointing),
 }
 
 /// What a subscriber gets. A subscriber that falls behind loses the oldest events and learns how
@@ -69,6 +71,13 @@ impl VehicleEvents {
 pub(crate) enum Input {
     Frame(Box<MavlinkFrame>),
     Companion(Tagged),
+    /// The vehicle accepted an arm or disarm at `at` with its own ACK.
+    ArmAck {
+        armed: Armed,
+        at: Stamp,
+    },
+    Pointing(GimbalPointing),
+    TargetIntel(Option<TargetIntel>),
 }
 
 /// Spec OPS-03 reduce step 2, as one table: the groups the companion computer reports lead from
@@ -112,6 +121,8 @@ struct Vehicle {
     battery: Fresh<Battery>,
     gps: Fresh<GpsFix>,
     home: Option<Home>,
+    target_intel: Option<TargetIntel>,
+    pointing: GimbalPointing,
     status: VehicleStatus,
 }
 
@@ -136,6 +147,8 @@ impl Vehicle {
             battery: Fresh::unknown(),
             gps: Fresh::unknown(),
             home: None,
+            target_intel: None,
+            pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,
         }
     }
@@ -187,6 +200,25 @@ impl Vehicle {
             DecodedTelemetry::Battery(battery) => self.battery = Fresh::observed(battery, at),
             DecodedTelemetry::Gps(gps) => self.gps = Fresh::observed(gps, at),
             DecodedTelemetry::Home(home) => self.home = Some(home),
+        }
+    }
+
+    /// An accepted arm or disarm shows at once. Telemetry observed at the same moment or later
+    /// wins, and the next telemetry replaces it.
+    fn arm_ack(&mut self, armed: Armed, at: Stamp, events: &mut Vec<VehicleEventKind>) {
+        if self.armed.at().is_some_and(|seen| seen.mono >= at.mono) {
+            return;
+        }
+        if self.armed.value().map(|(previous, _)| *previous) != Some(armed) {
+            events.push(VehicleEventKind::ArmedChanged(armed));
+        }
+        self.armed = Fresh::observed((armed, ArmedBasis::CommandAck), at);
+    }
+
+    fn point(&mut self, pointing: GimbalPointing, events: &mut Vec<VehicleEventKind>) {
+        if self.pointing != pointing {
+            self.pointing = pointing;
+            events.push(VehicleEventKind::GimbalPointing(pointing));
         }
     }
 
@@ -278,6 +310,8 @@ impl Vehicle {
             battery: self.battery,
             gps: self.gps,
             home: self.home,
+            target_intel: self.target_intel,
+            pointing: self.pointing,
             status: self.status,
             availability: Availabilities::from_fn(|_| Availability::Allowed),
             updated,
@@ -340,6 +374,9 @@ pub(crate) async fn run(
                     }
                 }
                 Some(Input::Companion(tagged)) => vehicle.apply(tagged, now(), &mut events),
+                Some(Input::ArmAck { armed, at }) => vehicle.arm_ack(armed, at, &mut events),
+                Some(Input::Pointing(pointing)) => vehicle.point(pointing, &mut events),
+                Some(Input::TargetIntel(intel)) => vehicle.target_intel = intel,
             },
             changed = views.changed(), if views_open => match changed {
                 Ok(()) => {

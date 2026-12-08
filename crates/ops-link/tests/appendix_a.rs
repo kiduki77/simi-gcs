@@ -299,7 +299,7 @@ fn send(
     let manager = manager.clone();
     tokio::spawn(async move {
         manager
-            .send_command_long(sysid(vehicle), component, command)
+            .send_command(sysid(vehicle), component, command.into())
             .await
     })
 }
@@ -511,7 +511,11 @@ async fn a17_single_flight_command_param_mission() {
     let first = send(&manager, 11, TargetComponent::Autopilot, CommandLong::arm());
     settle_all().await;
     let duplicate = manager
-        .send_command_long(vehicle, TargetComponent::Autopilot, CommandLong::disarm())
+        .send_command(
+            vehicle,
+            TargetComponent::Autopilot,
+            CommandLong::disarm().into(),
+        )
         .await;
     assert_eq!(duplicate, Err(SendError::RequestInFlight));
     let other_component = send(&manager, 11, camera, CommandLong::arm());
@@ -583,6 +587,40 @@ async fn a17_single_flight_command_param_mission() {
     assert!(manager.begin_mission(vehicle).await.is_ok());
 }
 
+/// Spec A-19 as decided: IN_PROGRESS answers the caller as accepted and frees the key, so a
+/// different command with the same command id (a disarm after an arm) goes out at once.
+#[tokio::test(start_paused = true)]
+async fn a19_in_progress_counts_as_accepted() {
+    let (_net, manager, fake) = one_vehicle(11).await;
+    let arm = send(&manager, 11, TargetComponent::Autopilot, CommandLong::arm());
+    settle_all().await;
+    fake.deliver(command_ack(
+        11,
+        1,
+        MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+        MavResult::MAV_RESULT_IN_PROGRESS,
+        (255, 0),
+    ));
+    settle_all().await;
+    assert!(arm.is_finished(), "IN_PROGRESS answers at once");
+    assert_eq!(arm.await.unwrap(), Ok(()), "IN_PROGRESS counts as accepted");
+
+    let before = mark(&fake);
+    let disarm = send(
+        &manager,
+        11,
+        TargetComponent::Autopilot,
+        CommandLong::disarm(),
+    );
+    settle_all().await;
+    assert_eq!(
+        command_longs_to(&fake, 11, before),
+        [(MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, 1)],
+        "the key is free: the disarm went out, not request_in_flight"
+    );
+    disarm.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a15_identity_conflict_blocks_all_sends() {
     let net = FakeNet::default();
@@ -619,7 +657,11 @@ async fn a15_identity_conflict_blocks_all_sends() {
 
     let conflict = SendError::LinkUnavailable(LinkUnavailable::IdentityConflict);
     let refused = manager
-        .send_command_long(vehicle, TargetComponent::Autopilot, CommandLong::arm())
+        .send_command(
+            vehicle,
+            TargetComponent::Autopilot,
+            CommandLong::arm().into(),
+        )
         .await;
     assert_eq!(refused, Err(conflict));
     let param = ParamName::new("RTL_ALT").unwrap();
@@ -794,13 +836,21 @@ async fn a16_signed_link_rejects_until_fc_time_known() {
         settle_all().await;
         assert!(route_link(&manager, sysid(12)).is_some());
         let held = manager
-            .send_command_long(sysid(12), TargetComponent::Autopilot, CommandLong::arm())
+            .send_command(
+                sysid(12),
+                TargetComponent::Autopilot,
+                CommandLong::arm().into(),
+            )
             .await;
         assert_eq!(held, pending, "held at {second} s");
     }
     run_until(opened + SIGNING_PENDING - Duration::from_millis(1)).await;
     let held = manager
-        .send_command_long(sysid(12), TargetComponent::Autopilot, CommandLong::arm())
+        .send_command(
+            sysid(12),
+            TargetComponent::Autopilot,
+            CommandLong::arm().into(),
+        )
         .await;
     assert_eq!(held, pending);
     run_until(opened + SIGNING_PENDING).await;

@@ -251,10 +251,15 @@ impl Identities {
             phase: Phase::Open(None),
             reports: BTreeMap::new(),
         });
-        record.reports.insert(evidence.link, evidence.board);
         if signed_route && !evidence.signed {
+            // Unsigned, it never puts its link on the allow-list. Naming another board than the
+            // link last did, it still takes the link off.
+            if record.reports.get(&evidence.link) != Some(&evidence.board) {
+                record.reports.remove(&evidence.link);
+            }
             return false;
         }
+        record.reports.insert(evidence.link, evidence.board);
         let was_conflict = matches!(record.phase, Phase::Conflict { .. });
         if signed_route {
             record.step(|phase| phase.filtered(|seen| seen.signed));
@@ -696,19 +701,31 @@ mod tests {
     }
 
     #[test]
-    fn an_unsigned_report_still_takes_its_link_off_the_allow_list() {
+    fn on_a_signed_route_only_signed_reports_put_a_link_on_the_allow_list() {
         let sysid = Sysid::new(5).unwrap();
         let (a, b) = (LinkId::new(1), LinkId::new(2));
         let mut identities = Identities::default();
         identities.observe(sysid, seen(a, 1, true), true);
         identities.observe(sysid, seen(b, 1, false), true);
         assert!(identities.acknowledge(sysid, BoardId::Uid(1), Instant::now()));
+        assert_eq!(
+            identities.gate(sysid),
+            kept(&[a]),
+            "b named the kept board only unsigned"
+        );
+        identities.observe(sysid, seen(b, 1, true), true);
         assert_eq!(identities.gate(sysid), kept(&[a, b]));
+        identities.observe(sysid, seen(b, 1, false), true);
+        assert_eq!(
+            identities.gate(sysid),
+            kept(&[a, b]),
+            "an unsigned report of the same board changes nothing"
+        );
         assert!(!identities.observe(sysid, seen(b, 2, false), true));
         assert_eq!(
             identities.gate(sysid),
             kept(&[a]),
-            "an unsigned report moves no state, but b last named another board"
+            "an unsigned report moves no state, but takes b off when it names another board"
         );
     }
 

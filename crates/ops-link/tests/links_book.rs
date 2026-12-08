@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ops_api::{
-    Armed, ArmedBasis, ArmedGuard, FleetSnapshot, Fresh, IdentityState, LinkAdminError,
-    LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkState, RouteSummary, Stamp, Sysid,
-    SystemClock, VehicleOrigin, VehicleSnapshot, VehicleStates,
+    Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
+    IdentityState, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkRole,
+    LinkState, RouteSummary, Stamp, Sysid, SystemClock, VehicleOrigin, VehicleSnapshot,
+    VehicleStates,
 };
 use ops_link::{
     BookError, LinkBook, LinkManager, LinkStore, ManagerConfig, StreamRate, StreamRates,
@@ -45,6 +46,7 @@ impl Vehicles {
                     last_heartbeat: now,
                 },
                 IdentityState::Ok,
+                Availabilities::from_fn(|_| Availability::Allowed),
                 now,
             )
         };

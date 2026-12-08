@@ -29,7 +29,7 @@ const RESTRICTED: SendError = SendError::LinkUnavailable(LinkUnavailable::Identi
 fn send(m: &LinkManager, v: u8, c: CommandLong) -> JoinHandle<Result<(), SendError>> {
     let m = m.clone();
     tokio::spawn(async move {
-        m.send_command_long(sysid(v), TargetComponent::Autopilot, c)
+        m.send_command(sysid(v), TargetComponent::Autopilot, c.into())
             .await
     })
 }
@@ -595,4 +595,31 @@ async fn silence_on_every_link_never_hands_the_vehicle_to_the_dropped_board() {
         settle_all().await;
         assert_eq!(sent(second, s, ARM), 1);
     }
+}
+
+/// Round-4 follow-up 1. A command goes out on a link that names the kept board, and the link
+/// names another board before the ACK arrives. That ACK may be the other board's.
+#[tokio::test(start_paused = true)]
+async fn an_ack_from_a_link_that_stopped_naming_the_kept_board_is_never_clean() {
+    let fleet = two_boards().await;
+    fleet
+        .manager
+        .acknowledge_identity(sysid(11), BoardId::Uid(1))
+        .await
+        .unwrap();
+    settle_all().await;
+    assert_eq!(
+        identity(&fleet.manager, sysid(11)),
+        restricted(1, vec![fleet.secondary_id])
+    );
+    let mark = fleet.second.sent().len();
+    let arm = send(&fleet.manager, 11, CommandLong::arm());
+    settle_all().await;
+    assert_eq!(sent(&fleet.second, mark, ARM), 1);
+    fleet.second.deliver(autopilot_version(11, 2));
+    settle_all().await;
+    assert_eq!(identity(&fleet.manager, sysid(11)), restricted(1, vec![]));
+    fleet.second.deliver(accepted(ARM));
+    settle_all().await;
+    assert_eq!(result(arm).await, Some(Err(SendError::AckAmbiguous)));
 }

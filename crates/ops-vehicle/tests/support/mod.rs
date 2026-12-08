@@ -1,18 +1,22 @@
 #![allow(dead_code)]
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use ops_api::link::BoxFuture;
 use ops_api::{
-    IdentityState, LinkId, LinkState, MavlinkFrame, Priority, RouteSummary, Stamp, Sysid,
-    VehicleSnapshot, VehicleStates,
+    FenceName, IdentityState, LinkAdminError, LinkControl, LinkId, LinkSigning, LinkSpec,
+    LinkState, LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Position, Priority,
+    RouteSummary, SendError, Stamp, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
-use ops_vehicle::{Fleet, LinkView, LinkViews};
+use ops_vehicle::{Clamp, Commander, FenceCheck, Fleet, LinkView, LinkViews, LogYield, MoveCheck};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavMessage,
     MavModeFlag, MavType,
 };
+use simi_mavlink::{MavCommand, ParamType, Target};
 use tokio::sync::{broadcast, watch};
 
 pub const L1: LinkId = LinkId::new(1);
@@ -153,4 +157,162 @@ pub fn lat_e7(snapshot: &VehicleSnapshot) -> Option<i64> {
         .position
         .value()
         .map(|position| (position.lat_deg * 1e7).round() as i64)
+}
+
+/// One command the issuer handed to the link manager.
+#[derive(Debug, Clone)]
+pub struct Sent {
+    pub sysid: Sysid,
+    pub component: TargetComponent,
+    pub command: MavCommand,
+}
+
+impl Sent {
+    /// The message as it goes on the wire to `sysid`'s autopilot component 1.
+    pub fn message(&self) -> MavMessage {
+        let component = match self.component {
+            TargetComponent::Autopilot => 1,
+            TargetComponent::Id(id) => id.get(),
+        };
+        self.command.to_message(Target {
+            system: self.sysid.get(),
+            component,
+        })
+    }
+}
+
+/// A scripted result; `None` never answers.
+pub type Answer = Option<Result<(), SendError>>;
+
+/// A link manager that records each command and answers with the next scripted result, `Ok`
+/// once the script runs out. A result scripted as `None` never answers, like a vehicle that
+/// stays silent.
+#[derive(Clone, Default)]
+pub struct FakeControl {
+    sent: Arc<Mutex<Vec<Sent>>>,
+    answers: Arc<Mutex<VecDeque<Answer>>>,
+    delay: Arc<Mutex<Duration>>,
+}
+
+impl FakeControl {
+    pub fn answer(&self, result: Answer) {
+        self.answers.lock().unwrap().push_back(result);
+    }
+
+    /// Every later answer comes `delay` after the send.
+    pub fn delay(&self, delay: Duration) {
+        *self.delay.lock().unwrap() = delay;
+    }
+
+    pub fn sent(&self) -> Vec<Sent> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    pub fn messages(&self) -> Vec<MavMessage> {
+        self.sent().iter().map(Sent::message).collect()
+    }
+}
+
+impl LinkControl for FakeControl {
+    fn add_link(&self, _: LinkSpec) -> BoxFuture<'_, Result<LinkId, LinkAdminError>> {
+        unimplemented!("commands only")
+    }
+
+    fn remove_link(&self, _: LinkId) -> BoxFuture<'_, Result<(), LinkAdminError>> {
+        unimplemented!("commands only")
+    }
+
+    fn link_statuses(&self) -> Vec<LinkStatus> {
+        Vec::new()
+    }
+
+    fn set_link_signing(
+        &self,
+        _: LinkId,
+        _: Option<LinkSigning>,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
+        unimplemented!("commands only")
+    }
+
+    fn send_command(
+        &self,
+        sysid: Sysid,
+        component: TargetComponent,
+        command: MavCommand,
+    ) -> BoxFuture<'_, Result<(), SendError>> {
+        self.sent.lock().unwrap().push(Sent {
+            sysid,
+            component,
+            command,
+        });
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Some(Ok(())));
+        let delay = *self.delay.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            match answer {
+                Some(result) => result,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn read_param(
+        &self,
+        _: Sysid,
+        _: ParamName,
+    ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
+        unimplemented!("commands only")
+    }
+
+    fn write_param(
+        &self,
+        _: Sysid,
+        _: ParamName,
+        _: f64,
+        _: ParamType,
+    ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
+        unimplemented!("commands only")
+    }
+
+    fn fetch_params(&self, _: Sysid) -> BoxFuture<'_, Result<Vec<ParamReading>, ParamError>> {
+        unimplemented!("commands only")
+    }
+}
+
+/// The issuer over `rig`'s fleet and `link`, with every fence move allowed.
+pub fn commander(rig: &Rig, link: &FakeControl, log_yield: Option<Arc<dyn LogYield>>) -> Commander {
+    Commander::new(
+        rig.fleet.clone(),
+        Arc::new(link.clone()),
+        Arc::new(OpenFences),
+        log_yield,
+    )
+}
+
+/// A read fence registry where no fence touches any move.
+pub struct OpenFences;
+
+impl FenceCheck for OpenFences {
+    fn moves(&self) -> Option<&dyn MoveCheck> {
+        Some(self)
+    }
+}
+
+impl MoveCheck for OpenFences {
+    fn check_move(&self, _: &VehicleSnapshot, _: Position) -> Result<Option<Clamp>, FenceName> {
+        Ok(None)
+    }
+}
+
+pub fn px4_heartbeat(custom_mode: u32, armed: bool) -> MavMessage {
+    let MavMessage::HEARTBEAT(mut data) = heartbeat(custom_mode, armed) else {
+        unreachable!()
+    };
+    data.autopilot = MavAutopilot::MAV_AUTOPILOT_PX4;
+    MavMessage::HEARTBEAT(data)
 }
