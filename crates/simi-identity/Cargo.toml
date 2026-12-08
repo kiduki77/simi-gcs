@@ -1,0 +1,31 @@
+[package]
+name = "simi-identity"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+base64 = "0.22"
+ed25519-dalek = "3"
+getrandom = "0.4"
+hkdf = "0.13"
+hmac = { version = "0.13", features = ["zeroize"] }
+scrypt = { version = "0.12", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+simi-wire = { path = "../simi-wire" }
+tracing = "0.1"
+x25519-dalek = { version = "3", features = ["getrandom", "static_secrets"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-permissions = "0.2.4"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
