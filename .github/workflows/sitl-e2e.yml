@@ -8,6 +8,7 @@ on:
       - "parity/e2e/**"
       - "parity/pins.toml"
       - "parity/requirements.txt"
+      - "crates/simi-identity/**"
       - ".github/workflows/sitl-e2e.yml"
       - "crates/ops-*/**"
       - "crates/fleet-*/**"
@@ -27,10 +28,11 @@ concurrency:
 jobs:
   ubuntu:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A drone_commit move compiles PX4 from source once, about half an hour; later runs hit the cache.
+    timeout-minutes: 90
     env:
-      # px4-companion builds from the private dx-sky_drone checkout, which CI does not have.
-      SIMI_SITL_STACKS: ardupilot,px4,swarm,video
+      SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion
+      SIMI_DRONE_REPO: ${{ github.workspace }}/dx-sky_drone
       # Leave containers up so the failure step can print their logs.
       SIMI_SITL_KEEP: "1"
     steps:
@@ -40,6 +42,35 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: parity/requirements.txt
+      - name: drone pin
+        id: drone
+        run: |
+          python - <<'EOF' >> "$GITHUB_OUTPUT"
+          import tomllib
+          pins = tomllib.load(open("parity/pins.toml", "rb"))
+          print(f"repo={pins['drone_repo']}")
+          print(f"commit={pins['drone_commit']}")
+          print(f"tag={pins['drone_commit'][:12]}")
+          EOF
+      # actions/checkout would fail after its retries with a bare "repository not found". This names the pin too.
+      # The drone source is a private mirror (the upstream company repo has no CI access).
+      # DRONE_DEPLOY_KEY is a read-only deploy key on that mirror.
+      - name: drone deploy key present
+        env:
+          KEY: ${{ secrets.DRONE_DEPLOY_KEY }}
+          REPO: ${{ steps.drone.outputs.repo }}
+          COMMIT: ${{ steps.drone.outputs.commit }}
+        run: |
+          [ -n "$KEY" ] && exit 0
+          echo "::error title=dx-sky_drone unreachable::secret DRONE_DEPLOY_KEY is missing, so $REPO cannot be read. The agent and px4-companion stacks build from it at parity/pins.toml drone_commit $COMMIT."
+          exit 1
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ steps.drone.outputs.repo }}
+          ref: ${{ steps.drone.outputs.commit }}
+          path: dx-sky_drone
+          ssh-key: ${{ secrets.DRONE_DEPLOY_KEY }}
+          persist-credentials: false
       - run: pip install -r parity/requirements.txt
       - name: runner meta tests
         run: python -m pytest parity/e2e/tests -p no:cacheprovider -rA
@@ -50,6 +81,30 @@ jobs:
           import tomllib
           print("\n".join(tomllib.load(open("parity/pins.toml", "rb"))["images"].values()))
           EOF
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # g1_handshake runs simi-identity's handshake example. Building it here keeps compile time out of the scenario.
+      - run: cargo build --locked -p simi-identity --examples
+      # The harness and compose build on this builder too, so their builds hit the layers restored here.
+      - uses: docker/setup-buildx-action@v3
+      - name: drone companion image
+        uses: docker/build-push-action@v6
+        with:
+          context: dx-sky_drone
+          build-args: BUILD_SHA=${{ steps.drone.outputs.commit }}
+          tags: dx-sky-drone:${{ steps.drone.outputs.tag }}
+          load: true
+          cache-from: type=gha,scope=dx-sky-drone
+          cache-to: type=gha,scope=dx-sky-drone,mode=max
+      - name: drone PX4 SITL image
+        uses: docker/build-push-action@v6
+        with:
+          context: dx-sky_drone
+          file: dx-sky_drone/Dockerfile.px4
+          tags: dx-sky-px4:${{ steps.drone.outputs.tag }}
+          load: true
+          cache-from: type=gha,scope=dx-sky-px4
+          cache-to: type=gha,scope=dx-sky-px4,mode=max
       - name: scenarios
         run: python parity/e2e/runner.py --junit sitl-e2e-junit.xml
       - name: container logs

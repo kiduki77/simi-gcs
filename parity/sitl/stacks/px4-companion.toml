@@ -7,8 +7,8 @@ observer = "tcp:127.0.0.1:14558"
 # Everything runs with host networking; these are the host ports the bench binds.
 host_ports = ["14540/udp", "14541/udp", "14558/tcp", "14560/tcp", "14561/tcp"]
 
-# The drone repository is private, so the images are built from a local checkout
-# at parity/pins.toml drone_commit and tagged with that commit.
+# The images are in no registry. They are built from a dx-sky_drone checkout at parity/pins.toml
+# drone_commit, named by SIMI_DRONE_REPO, and tagged with that commit. CI checks that commit out.
 [compose_file]
 repo_env = "SIMI_DRONE_REPO"
 path = "docker-compose-sitl.yml"
