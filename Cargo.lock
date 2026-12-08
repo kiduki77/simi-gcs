@@ -1219,6 +1219,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ops-records"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "ops-api",
+ "serde",
+ "serde_json",
+ "simi-http",
+ "simi-store",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "ops-vehicle"
 version = "0.0.0"
 dependencies = [
