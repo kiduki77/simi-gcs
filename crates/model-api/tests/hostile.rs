@@ -245,7 +245,16 @@ fn an_entry_inflating_past_its_declared_size_is_refused() {
     );
     assert!(bomb.len() < 1024 * 1024, "zeros deflate small");
     declare_size(&mut bomb, package::MODEL_FILE, 1000);
-    assert_eq!(read(&bomb), "corrupt_entry");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bomb.dxmodel");
+    std::fs::write(&path, &bomb).unwrap();
+    let staging = dir.path().join("staging");
+    assert_eq!(
+        reason(package::read_package(&path, &staging)),
+        "corrupt_entry"
+    );
+    let unpacked = std::fs::metadata(staging.join(package::MODEL_FILE)).map_or(0, |m| m.len());
+    assert!(unpacked <= 1001, "{unpacked} bytes unpacked for 1000 declared");
 }
 
 #[test]
@@ -264,6 +273,224 @@ fn huge_declared_sizes_are_refused_before_inflating() {
     declare_size(&mut big_labels, package::LABELS_FILE, 2 * 1024 * 1024);
     assert_eq!(read(&big_model), "too_large");
     assert_eq!(read(&big_labels), "entry_too_large");
+}
+
+/// One stored entry, with every header field a test may want to bend.
+#[derive(Clone)]
+struct Raw {
+    name: Vec<u8>,
+    local_name: Option<Vec<u8>>,
+    data: Vec<u8>,
+    flags: u16,
+    method: u16,
+    local_method: Option<u16>,
+    made_by: u16,
+    external_attr: u32,
+    central_extra: Vec<u8>,
+    declared_size: Option<u32>,
+    local_crc: Option<u32>,
+}
+
+impl Raw {
+    fn new(name: &str, data: &[u8]) -> Raw {
+        Raw {
+            name: name.as_bytes().to_vec(),
+            local_name: None,
+            data: data.to_vec(),
+            flags: 0,
+            method: 0,
+            local_method: None,
+            made_by: 3 << 8 | 20,
+            external_attr: 0o100_644 << 16,
+            central_extra: Vec::new(),
+            declared_size: None,
+            local_crc: None,
+        }
+    }
+}
+
+fn raw_zip(entries: &[Raw]) -> Vec<u8> {
+    let u16le = |v: u16| v.to_le_bytes();
+    let u32le = |v: u32| v.to_le_bytes();
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for entry in entries {
+        let crc = crc32(&entry.data);
+        let compressed = entry.data.len() as u32;
+        let size = entry.declared_size.unwrap_or(compressed);
+        let local_name = entry.local_name.as_ref().unwrap_or(&entry.name);
+        let offset = out.len() as u32;
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&u16le(20));
+        out.extend_from_slice(&u16le(entry.flags));
+        out.extend_from_slice(&u16le(entry.local_method.unwrap_or(entry.method)));
+        out.extend_from_slice(&[0, 0, 0x21, 0]);
+        out.extend_from_slice(&u32le(entry.local_crc.unwrap_or(crc)));
+        out.extend_from_slice(&u32le(compressed));
+        out.extend_from_slice(&u32le(size));
+        out.extend_from_slice(&u16le(local_name.len() as u16));
+        out.extend_from_slice(&u16le(0));
+        out.extend_from_slice(local_name);
+        out.extend_from_slice(&entry.data);
+
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&u16le(entry.made_by));
+        central.extend_from_slice(&u16le(20));
+        central.extend_from_slice(&u16le(entry.flags));
+        central.extend_from_slice(&u16le(entry.method));
+        central.extend_from_slice(&[0, 0, 0x21, 0]);
+        central.extend_from_slice(&u32le(crc));
+        central.extend_from_slice(&u32le(compressed));
+        central.extend_from_slice(&u32le(size));
+        central.extend_from_slice(&u16le(entry.name.len() as u16));
+        central.extend_from_slice(&u16le(entry.central_extra.len() as u16));
+        central.extend_from_slice(&[0; 6]);
+        central.extend_from_slice(&u32le(entry.external_attr));
+        central.extend_from_slice(&u32le(offset));
+        central.extend_from_slice(&entry.name);
+        central.extend_from_slice(&entry.central_extra);
+    }
+    let central_at = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    out.extend_from_slice(&u16le(entries.len() as u16));
+    out.extend_from_slice(&u16le(entries.len() as u16));
+    out.extend_from_slice(&u32le(central.len() as u32));
+    out.extend_from_slice(&u32le(central_at));
+    out.extend_from_slice(&u16le(0));
+    out
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                crc >> 1 ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn valid_raw() -> Vec<Raw> {
+    let (manifest, labels) = sidecars();
+    vec![
+        Raw::new(package::MODEL_FILE, &model()),
+        Raw::new(package::MANIFEST_FILE, &manifest),
+        Raw::new(package::LABELS_FILE, &labels),
+    ]
+}
+
+/// The valid package with `change` applied to its labels entry.
+fn labels_with(change: impl FnOnce(&mut Raw)) -> Vec<u8> {
+    let mut entries = valid_raw();
+    change(&mut entries[2]);
+    raw_zip(&entries)
+}
+
+#[test]
+fn the_raw_builder_makes_a_package_the_reader_accepts() {
+    assert_eq!(read(&raw_zip(&valid_raw())), "accepted");
+}
+
+#[test]
+fn data_before_the_zip_and_an_archive_comment_are_skipped() {
+    let mut prefixed = b"MZ self-extractor stub".to_vec();
+    prefixed.extend_from_slice(&raw_zip(&valid_raw()));
+    assert_eq!(read(&prefixed), "accepted");
+
+    let mut commented = raw_zip(&valid_raw());
+    let len = commented.len();
+    commented[len - 2..].copy_from_slice(&5u16.to_le_bytes());
+    commented.extend_from_slice(b"hello");
+    assert_eq!(read(&commented), "accepted");
+}
+
+#[test]
+fn exact_and_case_folded_duplicate_names_are_refused() {
+    let mut exact = valid_raw();
+    exact.push(exact[2].clone());
+    assert_eq!(read(&raw_zip(&exact)), "duplicate_entry");
+
+    let mut upper = valid_raw();
+    upper.push(Raw::new("LABELS.TXT", b"x\n"));
+    assert_eq!(read(&raw_zip(&upper)), "duplicate_entry");
+
+    // `str.casefold` folds ß to ss; lowercasing does not.
+    let mut folded = valid_raw();
+    for name in ["test/STRASSE.json", "test/stra\u{df}e.json"] {
+        folded.push(Raw {
+            flags: 1 << 11,
+            ..Raw::new(name, b"{}")
+        });
+    }
+    assert_eq!(read(&raw_zip(&folded)), "duplicate_entry");
+}
+
+#[test]
+fn encrypted_entries_are_refused() {
+    assert_eq!(read(&labels_with(|e| e.flags |= 1)), "encrypted_entry");
+}
+
+#[test]
+fn symlinks_are_refused_whatever_host_made_them() {
+    let link = 0o120_777 << 16;
+    let unix = labels_with(|e| e.external_attr = link);
+    let dos = labels_with(|e| {
+        e.made_by = 20;
+        e.external_attr = link;
+    });
+    let reparse_point = labels_with(|e| {
+        e.made_by = 10 << 8 | 20;
+        e.external_attr = 0x420;
+    });
+    for package in [unix, dos, reparse_point] {
+        assert_eq!(read(&package), "symlink_entry");
+    }
+    let dos_file = labels_with(|e| {
+        e.made_by = 20;
+        e.external_attr = 0x20;
+    });
+    assert_eq!(read(&dos_file), "accepted");
+}
+
+#[test]
+fn a_unicode_path_field_never_renames_an_entry() {
+    // Python 3.12 would read this entry as `evil.txt`.
+    let mut field = vec![0x75, 0x70, 13, 0, 1];
+    field.extend_from_slice(&crc32(package::LABELS_FILE.as_bytes()).to_le_bytes());
+    field.extend_from_slice(b"evil.txt");
+    let renamed = labels_with(|e| e.central_extra = field);
+    assert_eq!(read(&renamed), "invalid_entry_name");
+}
+
+#[test]
+fn a_local_header_must_agree_with_the_central_directory() {
+    let other_name = labels_with(|e| e.local_name = Some(b"labels.tx_".to_vec()));
+    let other_crc = labels_with(|e| e.local_crc = Some(0));
+    let other_method = labels_with(|e| e.local_method = Some(8));
+    for package in [other_name, other_crc, other_method] {
+        assert_eq!(read(&package), "corrupt_entry");
+    }
+}
+
+#[test]
+fn an_entry_must_yield_exactly_its_declared_size() {
+    for skew in [-1i64, 1] {
+        let package = labels_with(|e| e.declared_size = Some((e.data.len() as i64 + skew) as u32));
+        assert_eq!(read(&package), "corrupt_entry", "declared {skew:+} bytes");
+    }
+}
+
+#[test]
+fn only_stored_and_deflated_entries_are_read() {
+    for method in [12, 14, 99] {
+        assert_eq!(read(&labels_with(|e| e.method = method)), "corrupt_entry");
+    }
 }
 
 #[test]
