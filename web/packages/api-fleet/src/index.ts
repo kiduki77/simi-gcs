@@ -31,7 +31,10 @@ export interface paths {
         put?: never;
         /**
          * Uploads a model. The answer comes once the file is stored; the checks
-         *     run on, and `GET /models/imports/{id}` follows them.
+         *     run on, and `GET /models/imports/{id}` follows them. Refused before any
+         *     byte is read: a busy registry (429), a declared size over the limit
+         *     (413), a models volume that would fall below its reserve, or a full
+         *     draft list (507).
          */
         post: operations["upload"];
         delete?: never;

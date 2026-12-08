@@ -571,7 +571,7 @@
             "session": []
           }
         ],
-        "summary": "Uploads a model. The answer comes once the file is stored; the checks\nrun on, and `GET /models/imports/{id}` follows them."
+        "summary": "Uploads a model. The answer comes once the file is stored; the checks\nrun on, and `GET /models/imports/{id}` follows them. Refused before any\nbyte is read: a busy registry (429), a declared size over the limit\n(413), a models volume that would fall below its reserve, or a full\ndraft list (507)."
       }
     },
     "/api/fleet/v1/models/imports/{id}": {
