@@ -15,7 +15,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
-| `models/registration_checks.json` | `backend.model_registry.model_registry_service.ModelRegistryService._prepare_package`, `_start_import`, `_prepare_import`, `backend.model_registry.registration_checks.fail_rejected` | `.dxmodel` 등록 21건, `.onnx` 초안 12건, `.onnx` 확인 7건 | G5-21 |
+| `models/registration_checks.json` | `backend.model_registry.model_registry_service.ModelRegistryService._prepare_package`, `_start_import`, `_prepare_import`, `backend.model_registry.registration_checks.fail_rejected` | `.dxmodel` 등록 93건, `.onnx` 초안 12건, `.onnx` 확인 7건 | G5-21 |
 
 ## 돌리기
 
@@ -160,6 +160,10 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - `rejected`는 영구 거절의 `stage`, `reason`이고 받았으면 `null`이다. `inspection`과 `manifest_check`는 검사기까지 갔을 때만 있다. `release_digest`는 `dxmodel`, `onnx_confirm`에서 받았을 때만 있다. `onnx_draft`는 `suggested_adapter`, `manifest_draft`, `labels`도 싣는다.
 - ONNX 모델은 덤프가 `onnx.helper`로 만든다. 출력이 상수인 작은 그래프이고 외부 데이터 사례 말고는 모두 `onnx.checker`를 통과한다. 빈 파일 사례(`draft_empty`)만 체커가 거절한다(`onnx_invalid`, ir_version 없음).
 - 서명 키는 seed `0c`×32(신뢰 키)와 `0d`×32(모르는 키)에서 만든다. zip 항목 시각은 1980-01-01로 고정한다.
+- `.dxmodel` 사례는 옛 GCS가 내는 거절 이유마다 하나 이상 있다. `package`, `manifest`, `labels`, `onnx`, `signature` 단계의 이유다. 시험 추론을 바꿔 두었으므로 `test`, `inference` 단계 이유는 없다. `bundle_too_large`도 없다. `release_too_large` 검사를 지난 묶음은 32 MiB를 넘지 않는다.
+- 머리가 틀린 zip은 `zipfile`로 쓴 뒤 `patch_zip`이 항목의 central directory나 local header 칸을 고쳐 만든다. 실제 데이터 없이 선언 크기만 키운 사례(`too_large`, `entry_too_large`, `release_too_large`)도 이렇게 만든다.
+- 옛 GCS는 받았지만 Rust가 일부러 거절하는 zip이 다섯 건 있다. bzip2 항목, LZMA 항목, Unicode Path 칸(0x7075)으로 이름을 바꾸는 항목, local header의 CRC가 다른 항목, DOS reparse point 항목이다. `crates/fleet-models/tests/registration_checks.rs`의 `STRICTER`가 이 다섯 건과 Rust의 거절 이유를 적고, 이 사례는 거절만 비교한다.
+- 옛 서비스가 `PackageRejected` 말고 다른 예외로 멈추면 그 사례에 `python_error`(예외 이름)를 싣는다. 지금 사례 중에는 없다.
 
 ## 새 묶음 더하기
 

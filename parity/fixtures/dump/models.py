@@ -20,10 +20,13 @@ import io
 import json
 import os
 import random
+import struct
 import sys
 import tempfile
 import types
+import warnings
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +156,63 @@ def zip_bytes(files: dict[str, bytes], compression: int = zipfile.ZIP_STORED) ->
             info.external_attr = 0o100644 << 16
             archive.writestr(info, data)
     return buffer.getvalue()
+
+
+def zip_custom(entries: list[tuple[str, bytes, dict[str, Any]]], *, comment: bytes = b"") -> bytes:
+    """Like zip_bytes, with ZipInfo attributes (`compress_type`, `create_system`, `external_attr`, `extra`) set
+    per entry. A repeated name is written twice."""
+    buffer = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.comment = comment
+            for name, data, attributes in entries:
+                info = zipfile.ZipInfo(name, date_time=ZIP_TIME)
+                info.create_system = 3
+                info.external_attr = 0o100644 << 16
+                for key, value in attributes.items():
+                    setattr(info, key, value)
+                archive.writestr(info, data)
+    return buffer.getvalue()
+
+
+_CENTRAL_FIELDS = {"flags": (8, "<H"), "method": (10, "<H"), "crc": (16, "<I"), "size": (24, "<I")}
+_LOCAL_FIELDS = {"flags": (6, "<H"), "method": (8, "<H"), "crc": (14, "<I"), "size": (22, "<I"), "name": (30, None)}
+
+
+def _records(data: bytes, name: str) -> tuple[int, int]:
+    """Where the central record and the local header of the first entry called `name` start."""
+    end = data.rfind(b"PK\x05\x06")
+    count, _size, at = struct.unpack("<HII", data[end + 10 : end + 20])
+    for _ in range(count):
+        name_len, extra_len, comment_len = struct.unpack("<HHH", data[at + 28 : at + 34])
+        (local,) = struct.unpack("<I", data[at + 42 : at + 46])
+        if data[at + 46 : at + 46 + name_len] == name.encode("utf-8"):
+            return at, local
+        at += 46 + name_len + extra_len + comment_len
+    raise KeyError(name)
+
+
+def patch_zip(data: bytes, name: str, *, central: dict[str, Any] | None = None, local: dict[str, Any] | None = None) -> bytes:
+    """Rewrites header fields of one entry in place: what a hand-made or hostile archive would carry."""
+    out = bytearray(data)
+    central_at, local_at = _records(data, name)
+    for base, fields, changes in ((central_at, _CENTRAL_FIELDS, central or {}), (local_at, _LOCAL_FIELDS, local or {})):
+        for field, value in changes.items():
+            offset, fmt = fields[field]
+            packed = value if fmt is None else struct.pack(fmt, value)
+            out[base + offset : base + offset + len(packed)] = packed
+    return bytes(out)
+
+
+def both(**fields: Any) -> dict[str, dict[str, Any]]:
+    return {"central": fields, "local": fields}
+
+
+def unicode_path_extra(raw_name: str, real_name: str) -> bytes:
+    """An Info-ZIP Unicode Path field (0x7075) that Python 3.12 reads as the entry's name."""
+    body = struct.pack("<BI", 1, zlib.crc32(raw_name.encode("utf-8"))) + real_name.encode("utf-8")
+    return struct.pack("<HH", 0x7075, len(body)) + body
 
 
 def package_files(
@@ -302,6 +362,126 @@ def main() -> None:
             {},
         ),
     ]
+    # One case at least for every reason the old GCS refuses a .dxmodel with, then zip shapes the new reader
+    # must treat as the old one does. The test inference is stubbed, so its "test" and "inference" stages are
+    # left out.
+    valid_zip = zip_bytes(valid_files)
+    stored = [(name, data, {}) for name, data in valid_files.items()]
+    with_test = package_files(manifest_value=manifest(test={"input": "test/input.png", "expected": "test/expected.json"}))
+
+    def with_manifest(**overrides: Any) -> bytes:
+        return zip_bytes(package_files(manifest_value=manifest(**overrides)))
+
+    def without_key(key: str) -> bytes:
+        value = manifest()
+        del value[key]
+        return zip_bytes(package_files(manifest_value=value))
+
+    def with_input(**overrides: Any) -> bytes:
+        return with_manifest(input={**manifest()["input"], **overrides})
+
+    def with_manifest_bytes(data: bytes) -> bytes:
+        return zip_bytes({**valid_files, "manifest.json": data})
+
+    def with_signature(document: bytes) -> bytes:
+        return zip_bytes({**valid_files, "signature.json": document})
+
+    def sig(**fields: Any) -> bytes:
+        return json.dumps({"key_id": UNKNOWN_KEY_ID, "alg": "ed25519", "sig": base64.b64encode(b"x" * 64).decode("ascii"), **fields}).encode("utf-8")
+
+    dxmodel_cases += [
+        # package
+        ("dxmodel_name_too_long", zip_bytes({**valid_files, "test/" + "a" * 260 + ".png": b"x"}), {}),
+        ("dxmodel_bad_test_name", zip_bytes({**valid_files, "test/bad name.png": b"x"}), {}),
+        ("dxmodel_unexpected_entry", zip_bytes({**valid_files, "readme.txt": b"x"}), {}),
+        ("dxmodel_too_many_entries", zip_bytes({**valid_files, **{f"test/{i}.png": b"x" for i in range(62)}}), {}),
+        ("dxmodel_case_folded_duplicate", zip_bytes({**valid_files, "LABELS.TXT": b"x\n"}), {}),
+        ("dxmodel_exact_duplicate", zip_custom([*stored, ("labels.txt", b"truck\n", {})]), {}),
+        ("dxmodel_encrypted", patch_zip(valid_zip, "labels.txt", **both(flags=0x1)), {}),
+        ("dxmodel_unix_symlink", zip_custom([*stored, ("test/link.png", b"../../etc/passwd", {"external_attr": 0o120777 << 16})]), {}),
+        (
+            "dxmodel_dos_host_symlink",
+            zip_custom([*stored, ("test/link.png", b"../../etc/passwd", {"create_system": 0, "external_attr": 0o120777 << 16})]),
+            {},
+        ),
+        ("dxmodel_sidecar_too_large", patch_zip(valid_zip, "labels.txt", central={"size": 2 * 1024**2}), {}),
+        ("dxmodel_too_large", patch_zip(valid_zip, "model.onnx", central={"size": 0xF000_0000}), {}),
+        (
+            "dxmodel_release_too_large",
+            patch_zip(zip_bytes({**valid_files, "test/input.png": b"x"}), "test/input.png", central={"size": 32 * 1024**2}),
+            {},
+        ),
+        ("dxmodel_test_asset_missing", zip_bytes(with_test), {}),
+        ("dxmodel_invalid_expected", zip_bytes({**with_test, **test_assets, "test/expected.json": b"{nope"}), {}),
+        ("dxmodel_bad_crc", patch_zip(valid_zip, "labels.txt", **both(crc=0)), {}),
+        ("dxmodel_unknown_method", patch_zip(valid_zip, "labels.txt", **both(method=99)), {}),
+        ("dxmodel_local_name_differs", patch_zip(valid_zip, "labels.txt", local={"name": b"labelz.txt"}), {}),
+        ("dxmodel_truncated_end_record", valid_zip[:-10], {}),
+        # zip shapes both readers take
+        ("dxmodel_prepended_data", b"#!/bin/sh stub\n" + valid_zip, {}),
+        ("dxmodel_archive_comment", zip_custom(stored, comment=b"built by hand"), {}),
+        # zip shapes the new reader refuses on purpose (registration_checks.rs STRICTER)
+        ("dxmodel_bzip2", zip_bytes(valid_files, zipfile.ZIP_BZIP2), {}),
+        ("dxmodel_lzma", zip_bytes(valid_files, zipfile.ZIP_LZMA), {}),
+        (
+            "dxmodel_unicode_path_rename",
+            zip_custom([*stored[:2], ("evil.txt", valid_files["labels.txt"], {"extra": unicode_path_extra("evil.txt", "labels.txt")})]),
+            {},
+        ),
+        ("dxmodel_local_crc_differs", patch_zip(valid_zip, "labels.txt", local={"crc": 0}), {}),
+        ("dxmodel_reparse_point", zip_custom([*stored, ("test/link.png", b"x", {"create_system": 0, "external_attr": 0x420})]), {}),
+        # manifest
+        ("manifest_not_utf8", with_manifest_bytes(b"\xff{}"), {}),
+        ("manifest_duplicate_key", with_manifest_bytes(b'{"schema_version": "1.0", "schema_version": "1.0"}'), {}),
+        ("manifest_not_object", with_manifest_bytes(b"[]"), {}),
+        ("manifest_nan", with_manifest_bytes(json.dumps({**manifest(), "notes": float("nan")}).encode("utf-8")), {}),
+        ("manifest_no_schema_version", without_key("schema_version"), {}),
+        ("manifest_schema_version_2", with_manifest(schema_version="2.0"), {}),
+        ("manifest_bad_model_id", with_manifest(model_id="Bad Model"), {}),
+        ("manifest_no_version", without_key("version"), {}),
+        ("manifest_blank_version", with_manifest(version="  "), {}),
+        ("manifest_display_name_list", with_manifest(display_name=["x"]), {}),
+        ("manifest_family_number", with_manifest(family=5), {}),
+        ("manifest_no_input", without_key("input"), {}),
+        ("manifest_bad_modality", with_input(modality="thermal_camera"), {}),
+        ("manifest_blank_tensor", with_input(tensor=""), {}),
+        ("manifest_bad_layout", with_input(layout="CHW"), {}),
+        ("manifest_three_dims", with_input(shape=[3, SIZE, SIZE]), {}),
+        ("manifest_batch_two", with_input(shape=[2, 3, SIZE, SIZE]), {}),
+        ("manifest_bad_dtype", with_input(dtype="float64"), {}),
+        ("manifest_bad_color", with_input(color="YUV"), {}),
+        ("manifest_bad_resize", with_input(resize="crop"), {}),
+        ("manifest_pad_value_300", with_input(pad_value=300), {}),
+        ("manifest_zero_scale", with_input(normalization={"scale": 0}), {}),
+        ("manifest_zero_std", with_input(normalization={"std": [1, 0, 1]}), {}),
+        ("manifest_short_mean", with_input(normalization={"mean": [0.5, 0.5]}), {}),
+        ("manifest_normalization_list", with_input(normalization=[1]), {}),
+        ("manifest_bad_runtime_contract", with_manifest(runtime_contract="dx-detection-v2"), {}),
+        ("manifest_bad_output_adapter", with_manifest(output_adapter="ssd-v1"), {}),
+        ("manifest_duplicate_backend", with_manifest(supported_backends=["onnxruntime", "onnxruntime"]), {}),
+        ("manifest_bad_precision_hint", with_manifest(precision_hint="fp64"), {}),
+        ("manifest_requirements_list", with_manifest(requirements=[]), {}),
+        ("manifest_negative_memory", with_manifest(requirements={"min_memory_mb": -1}), {}),
+        ("manifest_test_not_object", with_manifest(test="test/input.png"), {}),
+        ("manifest_test_path_escape", with_manifest(test={"input": "../input.png", "expected": "test/expected.json"}), {}),
+        ("manifest_test_expected_not_json", with_manifest(test={"input": "test/input.png", "expected": "test/expected.txt"}), {}),
+        ("manifest_license_number", with_manifest(license=5), {}),
+        # labels
+        ("labels_too_long", zip_bytes({**valid_files, "labels.txt": labels_txt(["person", "c" * 129])}), {}),
+        ("labels_not_utf8", zip_bytes({**valid_files, "labels.txt": b"person\n\xff\n"}), {}),
+        # onnx
+        ("onnx_empty_model", zip_bytes({**valid_files, "model.onnx": b""}), {}),
+        ("onnx_shape_mismatch", zip_bytes(package_files(model=rfdetr(input_shape=(1, 3, 2 * SIZE, 2 * SIZE)))), {}),
+        ("onnx_dtype_mismatch", zip_bytes(package_files(model=rfdetr(input_dtype="uint8"))), {}),
+        ("onnx_rfdetr_rows_differ", zip_bytes(package_files(model=onnx_model({"dets": (1, 10, 4), "labels": (1, 12, 2)}))), {}),
+        ("onnx_yolo_no_classes", zip_bytes(package_files(model=onnx_model({"output0": (1, 4, 100)}), manifest_value=manifest("yolo-v8"))), {}),
+        # signature
+        ("signature_not_json", with_signature(b"{"), {}),
+        ("signature_not_object", with_signature(b"[]"), {}),
+        ("signature_wrong_alg", with_signature(sig(alg="rsa")), {}),
+        ("signature_blank_key_id", with_signature(sig(key_id="")), {}),
+        ("signature_bad_base64", with_signature(sig(sig="not base64!")), trusted),
+    ]
     truncated = valid_model[: len(valid_model) // 2]
     draft_cases: list[tuple[str, bytes]] = [
         ("draft_rfdetr", valid_model),
@@ -356,16 +536,20 @@ def main() -> None:
             work.mkdir()
             svc = service(keys)
             board = checks.new_board("dxmodel")
-            rejected = digest = None
+            rejected = digest = error = None
             try:
                 prepared = svc._prepare_package(_upload(ReceivedUpload, work / "upload.dxmodel", data), work / "staging", board, None)
                 digest = prepared.release.release_digest
             except PackageRejected as exc:
                 checks.fail_rejected(board, "dxmodel", exc)
                 rejected = exc
+            except Exception as exc:
+                # The old service let this escape as a server error: the upload was not registered.
+                error = type(exc).__name__
             report = svc.inspector.last
             cases.append(
                 {
+                    **({} if error is None else {"python_error": error}),
                     "id": case_id,
                     "flow": "dxmodel",
                     "input_b64": base64.b64encode(data).decode("ascii"),

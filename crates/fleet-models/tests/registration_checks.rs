@@ -1,7 +1,8 @@
 //! `registration_checks_match_python`: the boards, refusals, inspections,
-//! and release digests the old GCS recorded for 40 uploads
-//! (`parity/fixtures/models/registration_checks.json`). The old GCS also ran
-//! a test inference this GCS does not, so that cell is left out of both.
+//! and release digests the old GCS recorded for 112 uploads
+//! (`parity/fixtures/models/registration_checks.json`), except the zips
+//! listed in [`STRICTER`]. The old GCS also ran a test inference this GCS
+//! does not, so that cell is left out of both.
 
 use base64::Engine as _;
 use fleet_models::checks::{
@@ -124,16 +125,45 @@ fn run(case: &Value, dir: &std::path::Path) -> (Board, Seen) {
     }
 }
 
+/// Zips this GCS refuses although the old GCS registered them, and the
+/// package reason it gives. Only the refusal is compared.
+const STRICTER: &[(&str, &str)] = &[
+    // Python reads bzip2 and LZMA entries; this reader only stored and deflate.
+    ("dxmodel_bzip2", "corrupt_entry"),
+    ("dxmodel_lzma", "corrupt_entry"),
+    // Python takes the name in a Unicode Path field (0x7075) over the
+    // central directory's, so a package can smuggle in `labels.txt`.
+    ("dxmodel_unicode_path_rename", "invalid_entry_name"),
+    // Python compares only the local header's name with the directory.
+    ("dxmodel_local_crc_differs", "corrupt_entry"),
+    // Python checks only the Unix link mode, not the DOS reparse point.
+    ("dxmodel_reparse_point", "symlink_entry"),
+];
+
 #[test]
 fn registration_checks_match_python() {
     let fixture = fixture();
     let cases = fixture["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 40);
+    assert_eq!(cases.len(), 112);
     let mut failures = Vec::new();
     for case in cases {
         let id = case["id"].as_str().expect("id");
         let dir = tempfile::tempdir().expect("tempdir");
         let (board, seen) = run(case, dir.path());
+        if let Some(&(_, reason)) = STRICTER.iter().find(|(stricter, _)| *stricter == id) {
+            let ours = seen.rejected.as_ref().map(|r| r.reason.as_str());
+            if ours != Some(reason) || !case["rejected"].is_null() {
+                failures.push(format!(
+                    "{id}: expected our refusal {reason} where python registered, got {ours:?}, python {}",
+                    case["rejected"]
+                ));
+            }
+            continue;
+        }
+        if let Some(error) = case.get("python_error") {
+            failures.push(format!("{id}: python raised {error}; list the case in STRICTER"));
+            continue;
+        }
         let mut check = |what: &str, ours: Value, theirs: &Value| {
             if &ours != theirs {
                 failures.push(format!("{id} {what}:\n  ours   {ours}\n  python {theirs}"));
