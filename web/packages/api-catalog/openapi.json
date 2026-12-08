@@ -1,0 +1,634 @@
+{
+  "components": {
+    "schemas": {
+      "CameraSpec": {
+        "description": "A camera body with its lens fixed, at 1x optical zoom. SI units.",
+        "properties": {
+          "digital_zoom_max_ratio": {
+            "description": "Optical and digital zoom together.",
+            "format": "double",
+            "type": "number"
+          },
+          "f_number": {
+            "format": "double",
+            "type": "number"
+          },
+          "focal_length_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "hfov_rad": {
+            "description": "The datasheet's horizontal field of view. Absent when the source\ngives none or the lens is a fisheye.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "image_height_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "image_width_px": {
+            "description": "Still photo size.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_capture_interval_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "optical_zoom_max_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "sensor_height_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "sensor_width_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "shutter": {
+            "$ref": "#/components/schemas/Shutter"
+          },
+          "video_frame_rate_hz": {
+            "format": "double",
+            "type": "number"
+          },
+          "video_height_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "video_width_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sensor_width_m",
+          "sensor_height_m",
+          "focal_length_m",
+          "image_width_px",
+          "image_height_px",
+          "shutter",
+          "min_capture_interval_s",
+          "optical_zoom_max_ratio",
+          "digital_zoom_max_ratio",
+          "video_width_px",
+          "video_height_px",
+          "video_frame_rate_hz",
+          "f_number"
+        ],
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "description": "The body of every error response.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "status": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "status",
+          "params"
+        ],
+        "type": "object"
+      },
+      "GimbalAxis": {
+        "description": "An axis that turns without limit is written as -pi to pi.",
+        "properties": {
+          "max_rad": {
+            "format": "double",
+            "type": "number"
+          },
+          "max_rate_rad_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "min_rad": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "min_rad",
+          "max_rad",
+          "max_rate_rad_s"
+        ],
+        "type": "object"
+      },
+      "GimbalProtocol": {
+        "description": "The protocol family, not the product.",
+        "enum": [
+          "mavlink_gimbal_v2",
+          "siyi_sdk",
+          "viewpro_sdk"
+        ],
+        "type": "string"
+      },
+      "GimbalSpec": {
+        "description": "A gimbal's axes and control. An axis the gimbal does not have, such as\nroll on a two-axis gimbal, is absent.",
+        "properties": {
+          "control_protocol": {
+            "$ref": "#/components/schemas/GimbalProtocol"
+          },
+          "max_payload_mass_kg": {
+            "format": "double",
+            "type": "number"
+          },
+          "pitch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GimbalAxis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "power_idle_w": {
+            "format": "double",
+            "type": "number"
+          },
+          "roll": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GimbalAxis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stabilization_accuracy_rad": {
+            "format": "double",
+            "type": "number"
+          },
+          "yaw": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GimbalAxis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "control_protocol",
+          "stabilization_accuracy_rad",
+          "max_payload_mass_kg",
+          "power_idle_w"
+        ],
+        "type": "object"
+      },
+      "PartDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PartSummary"
+          },
+          {
+            "properties": {
+              "items": {
+                "description": "Every value by name, each `{ value, basis, evidence? }` as the\ncatalog file has it, including those `spec` carries.",
+                "type": "object"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source_urls": {
+                "description": "Where the values can be checked, the maker's page first.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "source_urls",
+              "items"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "One revision in full."
+      },
+      "PartId": {
+        "description": "1 to 100 characters of `a-z`, `0-9`, `-`, and `_`, starting with a\nletter or digit. A part shipped in the binary has its catalog key with\n`/` written as `__` (`sony/ilx-lr1` is `sony__ilx-lr1`), the same name\nits photo file has, so the id fits in one URL path segment.",
+        "example": "sony__ilx-lr1-sel35f28z",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,99}$",
+        "type": "string"
+      },
+      "PartRef": {
+        "description": "One revision of one part. Revisions count from 1.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/PartId"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "PartSpec": {
+        "description": "The kind of a part, with the specs only that kind has. A camera always\nhas a [`CameraSpec`] and a motor never does.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "motor"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "propeller"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "frame"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "battery"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "esc"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "misc_payload"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "camera": {
+                "$ref": "#/components/schemas/CameraSpec"
+              },
+              "kind": {
+                "enum": [
+                  "camera"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "camera",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "gimbal": {
+                "$ref": "#/components/schemas/GimbalSpec"
+              },
+              "kind": {
+                "enum": [
+                  "gimbal"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "gimbal",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "camera": {
+                "$ref": "#/components/schemas/CameraSpec"
+              },
+              "gimbal": {
+                "$ref": "#/components/schemas/GimbalSpec"
+              },
+              "kind": {
+                "enum": [
+                  "gimbal_camera"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "camera",
+              "gimbal",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PartSummary": {
+        "description": "What a part list shows: the latest revision's name and specs.",
+        "properties": {
+          "has_photo": {
+            "description": "Whether `GET /parts/{id}/photo` has a photo.",
+            "type": "boolean"
+          },
+          "model_name": {
+            "type": "string"
+          },
+          "part": {
+            "$ref": "#/components/schemas/PartRef"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/PartSpec"
+          },
+          "vendor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "part",
+          "vendor",
+          "model_name",
+          "spec",
+          "has_photo"
+        ],
+        "type": "object"
+      },
+      "Shutter": {
+        "enum": [
+          "global",
+          "mechanical",
+          "rolling"
+        ],
+        "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "service_token": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "session": {
+        "in": "cookie",
+        "name": "simi_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Simi GCS",
+    "version": "0.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/catalog/v1/parts": {
+      "get": {
+        "operationId": "list_parts",
+        "parameters": [
+          {
+            "description": "Only parts of this kind.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "motor",
+                "propeller",
+                "frame",
+                "battery",
+                "esc",
+                "misc_payload",
+                "camera",
+                "gimbal",
+                "gimbal_camera"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PartSummary"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The latest revision of every part, ordered by vendor and model name."
+      }
+    },
+    "/api/catalog/v1/parts/{id}": {
+      "get": {
+        "operationId": "get_part",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PartId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartDetail"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The latest revision of one part, with every value."
+      }
+    },
+    "/api/catalog/v1/parts/{id}/photo": {
+      "get": {
+        "operationId": "part_photo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PartId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {}
+            },
+            "description": "The photo: webp, png, or jpeg"
+          },
+          "304": {
+            "description": "The cached photo is current"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The part's product photo. Answers 304 when `If-None-Match` names the\nphoto's current ETag."
+      }
+    }
+  }
+}

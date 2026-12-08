@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use accounts::Accounts;
+use catalog::Catalog;
 use simi_store::Store;
 
 use crate::assembly::AllowedHosts;
@@ -69,8 +70,14 @@ async fn serve(root: &Path) -> Result<(), Error> {
 
     let store = Store::open(&var.join("gcs.db"))?;
     store
-        .migrate(&[simi_http::MIGRATIONS, accounts::MIGRATIONS])
+        .migrate(&[
+            simi_http::MIGRATIONS,
+            accounts::MIGRATIONS,
+            catalog::MIGRATIONS,
+        ])
         .await?;
+    let catalog = Catalog::new(store.clone());
+    catalog.seed_shipped().await?;
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -87,6 +94,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let (router, _) = assembly::assemble(
         store,
         &accounts,
+        &catalog,
         &web_dir,
         AllowedHosts::new(&config.hostnames),
     );
@@ -122,8 +130,14 @@ async fn print_openapi() -> Result<(), Error> {
             resync_every: accounts::RESYNC_EVERY,
         },
     );
-    let (router, openapi) =
-        assembly::assemble(store.clone(), &accounts, dir.path(), AllowedHosts::new(&[]));
+    let catalog = Catalog::new(store.clone());
+    let (router, openapi) = assembly::assemble(
+        store.clone(),
+        &accounts,
+        &catalog,
+        dir.path(),
+        AllowedHosts::new(&[]),
+    );
     drop(router);
     store.close().await?;
     println!("{}", openapi.to_pretty_json()?);

@@ -1,0 +1,1147 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "siyi/a8-mini",
+   "kind": "gimbal_camera",
+   "vendor": "SIYI",
+   "model_name": "A8 mini",
+   "source_urls": [
+    "https://res.siyi.biz/oss/other/2026/06/15/A8_mini_User_Manual_v1_10_563cde30.pdf",
+    "https://siyi.biz/en/product/tri-axis-single-camera-gimbal/a8-mini/spec/",
+    "https://www.manualslib.com/manual/3251738/Siyi-A8-Mini.html?page=18",
+    "https://siyi.biz/en/product/tri-axis-single-camera-gimbal/a8-mini/",
+    "https://github.com/ArduPilot/ardupilot/blob/master/libraries/AP_Mount/AP_Mount_Siyi.cpp",
+    "https://siyi.biz/en/product/tri-axis-single-camera-gimbal/a8-mini/faq/",
+    "https://github.com/Surya-0609/Aerothon/blob/main/code/a8mini_calib.json"
+   ],
+   "note": "설명서 v1.10(2026-06-15): 사진·영상 4K 3840x2160(규격 페이지는 영상 4096x2160 25 fps), 피치 -90~25도, 요 ±135도, 롤 ±30도(규격 페이지는 -135~45, ±160). 센서 7.6 mm는 1/1.7인치 표준, 높이=가로x2160/3840, 초점거리=가로/(2 tan(81도/2)). 최대 속도는 미공개라 ArduPilot 드라이버 가정 90도/s. 평균 5 W, 최대 12 W.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0076,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.004275,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.004449,
+     "basis": "estimated"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 1.413717,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 5,
+      "document": "A8 mini FAQ Q6",
+      "conditions": "DFOV 93°, HFOV 81°, VFOV 65°(VFOV는 1080p 16:9와 직접 비교할 수 없다)",
+      "conflicts": [
+       {
+        "value": 1.450135,
+        "source": 6,
+        "document": "a8mini_calib.json",
+        "document_version": "커밋 d4df976b (2026-12-03)",
+        "method": "measured_independent",
+        "note": "제3자 1920x1080 캘리브레이션 fx 1083.4317 px에서 환산한 83.1°(계산). 개체 1대. 펌웨어·줌·스트림 모드·체커보드 규격 미기재. 0.40 px는 그 보정의 피팅 잔차(이미지 36장)이지 시뮬과 실물의 차이가 아니다"
+       }
+      ]
+     }
+    },
+    "image_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -1.570796,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)",
+      "conflicts": [
+       {
+        "value": -2.356194,
+        "method": "product_spec",
+        "source": 1,
+        "document": "A8 mini 제품 규격 페이지",
+        "note": "규격 페이지 -135~+45°"
+       }
+      ]
+     }
+    },
+    "pitch_max_rad": {
+     "value": 0.436332,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)",
+      "conflicts": [
+       {
+        "value": 0.785398,
+        "method": "product_spec",
+        "source": 1,
+        "document": "A8 mini 제품 규격 페이지",
+        "note": "규격 페이지 -135~+45°"
+       }
+      ]
+     }
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 4,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다",
+      "firmware": "0.1.7 이상 (ArduPilot 문서)"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -2.356194,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)",
+      "conflicts": [
+       {
+        "value": -2.792527,
+        "method": "product_spec",
+        "source": 1,
+        "document": "A8 mini 제품 규격 페이지",
+        "note": "규격 페이지 ±160°"
+       }
+      ]
+     }
+    },
+    "yaw_max_rad": {
+     "value": 2.356194,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)",
+      "conflicts": [
+       {
+        "value": 2.792527,
+        "method": "product_spec",
+        "source": 1,
+        "document": "A8 mini 제품 규격 페이지",
+        "note": "규격 페이지 ±160°"
+       }
+      ]
+     }
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 4,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다",
+      "firmware": "0.1.7 이상 (ArduPilot 문서)"
+     }
+    },
+    "roll_min_rad": {
+     "value": -0.523599,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)"
+     }
+    },
+    "roll_max_rad": {
+     "value": 0.523599,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)"
+     }
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 4,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다",
+      "firmware": "0.1.7 이상 (ArduPilot 문서)"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.00017453,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.095,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 1.5,
+     "basis": "estimated"
+    },
+    "mass_kg": {
+     "value": 0.095,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.055,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.055,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.07,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 5,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)",
+      "conditions": "평균 소비 전력, 입력 11~25.2 V"
+     }
+    },
+    "digital_zoom_max_ratio": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)",
+      "conflicts": [
+       {
+        "value": 4096,
+        "method": "product_spec",
+        "source": 1,
+        "document": "A8 mini 제품 규격 페이지",
+        "note": "규격 페이지 영상 4096x2160 25 fps"
+       }
+      ]
+     }
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 25,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 12,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "A8 mini 사용자 설명서",
+      "document_version": "v1.10 (2026-06-15)",
+      "conditions": "최대 소비 전력, 입력 11~25.2 V"
+     }
+    },
+    "control_protocol": {
+     "value": "siyi_sdk",
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/siyi__a8-mini.webp"
+  },
+  {
+   "catalog_key": "siyi/zr10",
+   "kind": "gimbal_camera",
+   "vendor": "SIYI",
+   "model_name": "ZR10",
+   "source_urls": [
+    "https://siyi.biz/en/product/tri-axis-single-camera-gimbal/zr10/",
+    "https://res.siyi.biz/oss/other/2026/06/15/ZR10_User_Manual_v1_7_08dd0f1b.pdf",
+    "https://github.com/ArduPilot/ardupilot/blob/master/libraries/AP_Mount/AP_Mount_Siyi.cpp"
+   ],
+   "note": "센서 1/2.7인치 4MP, 광학 10배(5.2~47.4 mm), 하이브리드 30배, 조리개 F1.8~2.5(광각 끝 1.8). 센서 가로는 표준 5.37 mm와 15% 어긋나 초점거리·수평화각에서 2 f tan(hfov/2)로 구하고, 세로는 가로x1440/2560. 정지 전력은 평균 4 W의 0.3배, 회전 속도는 RC 예시 90 deg/s. 전력은 평균 4 W, 최대 12 W.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0061873,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.0034804,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.0052,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 10,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 1.073377,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 2560,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 1440,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -1.570796,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 0.436332,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다",
+      "firmware": "0.2.1 이상 (ArduPilot 문서)"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -2.792527,
+     "basis": "datasheet"
+    },
+    "yaw_max_rad": {
+     "value": 2.792527,
+     "basis": "datasheet"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다",
+      "firmware": "0.2.1 이상 (ArduPilot 문서)"
+     }
+    },
+    "roll_min_rad": {
+     "value": -0.523599,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.523599,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다",
+      "firmware": "0.2.1 이상 (ArduPilot 문서)"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.00017453,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.381,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 1.2,
+     "basis": "estimated"
+    },
+    "mass_kg": {
+     "value": 0.381,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.121,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.101,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.078,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 4,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZR10 사용자 설명서",
+      "document_version": "v1.7",
+      "conditions": "평균 소비 전력"
+     }
+    },
+    "digital_zoom_max_ratio": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "video_width_px": {
+     "value": 2560,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 1440,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 1.8,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 12,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZR10 사용자 설명서",
+      "document_version": "v1.7",
+      "conditions": "최대 소비 전력"
+     }
+    },
+    "control_protocol": {
+     "value": "siyi_sdk",
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/siyi__zr10.webp"
+  },
+  {
+   "catalog_key": "siyi/zr30",
+   "kind": "gimbal_camera",
+   "vendor": "SIYI",
+   "model_name": "ZR30",
+   "source_urls": [
+    "https://siyi.biz/en/product/tri-axis-single-camera-gimbal/zr30/",
+    "https://res.siyi.biz/oss/other/2026/06/15/ZR30_User_Manual_v1_4_EN_0fefec4e.pdf",
+    "https://github.com/ArduPilot/ardupilot/blob/master/libraries/AP_Mount/AP_Mount_Siyi.cpp"
+   ],
+   "note": "센서 1/2.7인치 8MP, 광학 30배(4.5~148.4 mm), 하이브리드 180배, 조리개 F1.3~2.8(광각 끝 1.3). 센서 가로는 표준 5.37 mm와 7% 어긋나 2 f tan(hfov/2)로 구하고, 세로는 가로x2160/3840. 요 +-270도는 항목 한도로 +-pi. 무게·크기는 퀵릴리즈 보드 포함. 전력은 평균 5 W, 최대 12 W.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0049991,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.002812,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.0045,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 1.014036,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -1.570796,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 0.436332,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "roll_min_rad": {
+     "value": -0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.00017453,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.668,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 1.5,
+     "basis": "estimated"
+    },
+    "mass_kg": {
+     "value": 0.668,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.132,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.1,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.18,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 5,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZR30 사용자 설명서",
+      "document_version": "v1.4 EN",
+      "conditions": "평균 소비 전력"
+     }
+    },
+    "digital_zoom_max_ratio": {
+     "value": 180,
+     "basis": "datasheet"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 25,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 1.3,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 12,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZR30 사용자 설명서",
+      "document_version": "v1.4 EN",
+      "conditions": "최대 소비 전력"
+     }
+    },
+    "control_protocol": {
+     "value": "siyi_sdk",
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/siyi__zr30.webp"
+  },
+  {
+   "catalog_key": "siyi/zt6",
+   "kind": "gimbal_camera",
+   "vendor": "SIYI",
+   "model_name": "ZT6",
+   "source_urls": [
+    "https://siyi.biz/en/product/tri-axis-multi-sensor-gimbal-pod/zt6/",
+    "https://res.siyi.biz/oss/other/2026/06/15/ZT6_User_Manual_v1_3_971b2b49.pdf",
+    "https://github.com/ArduPilot/ardupilot/blob/master/libraries/AP_Mount/AP_Mount_Siyi.cpp"
+   ],
+   "note": "가시광 카메라만 등록(640x512 열화상 센서가 따로 있음). 센서 1/2.7인치 8MP, 고정 렌즈(환산 20 mm), 6배 디지털 줌. 센서 가로 5.37 mm(표준), 세로는 가로x2160/3840, 초점거리는 가로/(2 tan(수평화각/2)). 요는 +-pi로 줄임. 무게는 방진판 제외. 전력은 평균 6.5 W, 최대 15 W.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.00537,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.0030206,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.002956,
+     "basis": "estimated"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 1.474803,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -1.570796,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 0.436332,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "roll_min_rad": {
+     "value": -0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.00017453,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.177,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 1.95,
+     "basis": "estimated"
+    },
+    "mass_kg": {
+     "value": 0.177,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.0735,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.075,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.1315,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 6.5,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZT6 사용자 설명서",
+      "document_version": "v1.3",
+      "conditions": "평균 소비 전력"
+     }
+    },
+    "digital_zoom_max_ratio": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 15,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZT6 사용자 설명서",
+      "document_version": "v1.3",
+      "conditions": "최대 소비 전력"
+     }
+    },
+    "control_protocol": {
+     "value": "siyi_sdk",
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/siyi__zt6.webp"
+  },
+  {
+   "catalog_key": "siyi/zt30",
+   "kind": "gimbal_camera",
+   "vendor": "SIYI",
+   "model_name": "ZT30",
+   "source_urls": [
+    "https://siyi.biz/en/product/tri-axis-multi-sensor-gimbal-pod/zt30/",
+    "https://res.siyi.biz/oss/other/2026/06/15/ZT30_User_Manual_v1_3_EN_e1600cda.pdf",
+    "https://github.com/ArduPilot/ardupilot/blob/master/libraries/AP_Mount/AP_Mount_Siyi.cpp"
+   ],
+   "note": "가시광 줌 카메라만 등록(열화상 640x512, 광각, 레이저 거리계가 따로 있음). 센서 1/2.7인치 8MP, 광학 30배(4.8~149 mm), 하이브리드 180배, 조리개 F1.3~4.8(광각 끝 1.3). 센서 가로 5.37 mm(표준), 세로는 가로x2160/4096(사진 4096x2160). 요는 무한 회전이라 +-pi. 전력은 평균 9 W, 최대 20 W.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.00537,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.0028318,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.0048,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 1.014036,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 4096,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -1.570796,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 0.436332,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -3.141593,
+     "basis": "datasheet"
+    },
+    "yaw_max_rad": {
+     "value": 3.141593,
+     "basis": "datasheet"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "roll_min_rad": {
+     "value": -0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 2,
+      "document": "ArduPilot AP_Mount_Siyi.cpp",
+      "conditions": "AP_MOUNT_SIYI_RATE_MAX_RADS radians(90). SDK 속도 명령 ±100 전체 범위 기준",
+      "applies_to": "ArduPilot 짐벌 속도 명령 환산 상한. 하드웨어 최대 속도가 아니다"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.00017453,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.854,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 2.7,
+     "basis": "estimated"
+    },
+    "mass_kg": {
+     "value": 0.854,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.1345,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.14,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.201,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 9,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZT30 사용자 설명서",
+      "document_version": "v1.3 EN",
+      "conditions": "평균 소비 전력"
+     }
+    },
+    "digital_zoom_max_ratio": {
+     "value": 180,
+     "basis": "datasheet"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 1.3,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 20,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 1,
+      "document": "ZT30 사용자 설명서",
+      "document_version": "v1.3 EN",
+      "conditions": "최대 소비 전력"
+     }
+    },
+    "control_protocol": {
+     "value": "siyi_sdk",
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/siyi__zt30.webp"
+  },
+  {
+   "catalog_key": "siyi/a2-mini",
+   "kind": "gimbal_camera",
+   "vendor": "SIYI",
+   "model_name": "A2 mini",
+   "source_urls": [
+    "https://siyi.biz/en/product/single-axis-agri-camera/a2-mini/spec",
+    "https://www.manualslib.com/manual/3130009/Siyi-A2mini.html",
+    "https://siyi.biz/en/product/single-axis-agri-camera/a2-mini/"
+   ],
+   "note": "피치 1축(요·롤 없음), 초광각 고정 렌즈, 센서 1/2.7인치 2MP, 1080P. 센서 가로 5.37 mm(표준), 세로는 가로x1080/1920, 초점거리는 등거리 투영 가로/수평화각. 프레임레이트·조리개·디지털 줌은 출처에 없어 30 fps, F2.0, 1배로 둠(근거 없는 가정). 전력은 평균 2 W, 최대 12 W. 화각 160도는 어안 값이라 직선 렌즈 검사용 hfov_rad는 비웠다.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.00537,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.0030206,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.001923,
+     "basis": "estimated"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 1920,
+     "basis": "estimated"
+    },
+    "image_height_px": {
+     "value": 1080,
+     "basis": "estimated"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -1.570796,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 0.436332,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated"
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.00017453,
+     "basis": "estimated"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.085,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 0.6,
+     "basis": "estimated"
+    },
+    "mass_kg": {
+     "value": 0.085,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.065,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.043,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.05,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 2,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 1920,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 1080,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30.0,
+     "basis": "estimated"
+    },
+    "f_number": {
+     "value": 2.0,
+     "basis": "estimated"
+    },
+    "power_max_w": {
+     "value": 12,
+     "basis": "datasheet"
+    },
+    "control_protocol": {
+     "value": "siyi_sdk",
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/siyi__a2-mini.webp"
+  }
+ ]
+}
