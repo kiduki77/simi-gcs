@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -93,24 +94,51 @@ impl CatalogRead for FakeCatalog {
 struct Vehicles(watch::Sender<FleetSnapshot>);
 
 impl Vehicles {
+    /// Live, and seen as `armed` just now.
     fn set(&self, id: u8, armed: Armed) {
+        self.observe(id, armed, Duration::ZERO, true);
+    }
+
+    /// Live, but last seen disarmed longer ago than the guard trusts.
+    fn stale(&self, id: u8) {
+        self.observe(id, Armed::Disarmed, Duration::from_secs(10), true);
+    }
+
+    /// Last seen disarmed when its link went down: powered off, or out of range.
+    fn lost(&self, id: u8) {
+        self.observe(id, Armed::Disarmed, Duration::from_secs(10), false);
+    }
+
+    fn observe(&self, id: u8, armed: Armed, ago: Duration, alive: bool) {
         let now = Stamp::now();
+        let seen = Stamp {
+            wall: now.wall - ago,
+            mono: now.mono - ago,
+        };
         let route = RouteSummary {
             link: LinkId::new(1),
             autopilot_component: 1,
             priority: ops_api::Priority(10),
             signed: false,
         };
+        let link = if alive {
+            LinkState::Alive {
+                route,
+                last_heartbeat: now,
+            }
+        } else {
+            LinkState::Lost {
+                since: seen,
+                last_route: route,
+            }
+        };
         let sysid = Sysid::new(id).unwrap();
         let vehicle = VehicleSnapshot {
-            armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
+            armed: Fresh::observed((armed, ArmedBasis::Telemetry), seen),
             ..VehicleSnapshot::unobserved(
                 sysid,
                 VehicleOrigin::Real,
-                LinkState::Alive {
-                    route,
-                    last_heartbeat: now,
-                },
+                link,
                 IdentityState::Ok,
                 ops_api::Availabilities::from_fn(|_| ops_api::Availability::Allowed),
                 now,
@@ -296,6 +324,30 @@ impl Server {
         mounted["mount"]["id"].as_str().unwrap().to_owned()
     }
 
+    /// Expects 409 `maintenance_blocked` naming sysid 3 for `reason`.
+    async fn blocked(&self, path: &str, reason: &str) {
+        let (status, error) = self.admin("DELETE", path, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {error}");
+        assert_eq!(error["code"], "maintenance_blocked", "{path}: {error}");
+        assert_eq!(
+            error["params"]["blockers"],
+            json!([{ "sysid": 3, "reason": reason }]),
+            "{path}"
+        );
+    }
+
+    /// Expects 409 `confirm_required` asking for `name` because of `reason`.
+    async fn asks(&self, path: &str, name: &str, reason: &str) {
+        let (status, error) = self.admin("DELETE", path, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {error}");
+        assert_eq!(error["code"], "confirm_required", "{path}: {error}");
+        assert_eq!(
+            error["params"],
+            json!({ "vehicle_name": name, "reason": reason }),
+            "{path}"
+        );
+    }
+
     fn paired_sysid(&self) -> Option<u8> {
         self.registry
             .devices()
@@ -364,36 +416,37 @@ async fn b_site_unpair() {
         .admin("PATCH", "/vehicles/3", Some(json!({ "name": "Alpha" })))
         .await;
     let path = format!("/devices/{DEVICE}/pairing");
+    let confirmed = format!("{path}?confirm=Alpha");
 
-    for (armed, reason) in [(Some(Armed::Armed), "armed"), (None, "armed_unknown")] {
-        match armed {
-            Some(armed) => server.vehicles.set(3, armed),
-            None => server.vehicles.forget(3),
-        }
-        let (status, error) = server.admin("DELETE", &path, None).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{error}");
-        assert_eq!(error["code"], "maintenance_blocked");
-        assert_eq!(
-            error["params"]["blockers"],
-            json!([{ "sysid": 3, "reason": reason }])
-        );
-        assert_eq!(server.paired_sysid(), Some(3), "{reason}: still paired");
-    }
+    server.vehicles.set(3, Armed::Armed);
+    server.blocked(&path, "armed").await;
+    server.blocked(&confirmed, "armed").await;
+    server.vehicles.stale(3);
+    server.blocked(&confirmed, "stale").await;
+
+    server.vehicles.lost(3);
+    server.asks(&path, "Alpha", "link_lost").await;
+    server
+        .asks(&format!("{path}?confirm=alpha"), "Alpha", "link_lost")
+        .await;
+    server.vehicles.set(3, Armed::Armed);
+    server.blocked(&confirmed, "armed").await;
+    assert_eq!(server.paired_sysid(), Some(3), "still paired");
     assert!(server.audited("fleet.device.unpair").await.is_empty());
     assert!(
         server.told().is_empty(),
         "a refused unpair reaches no drone"
     );
 
-    server.vehicles.set(3, Armed::Disarmed);
-    let (status, _) = server.call("DELETE", &path, OPERATOR, None).await;
+    server.vehicles.lost(3);
+    let (status, _) = server.call("DELETE", &confirmed, OPERATOR, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     *server.agents.answer.lock().unwrap() = AgentNotice::Unreachable;
-    let (status, unpaired) = server.admin("DELETE", &path, None).await;
+    let (status, unpaired) = server.admin("DELETE", &confirmed, None).await;
     assert_eq!(status, StatusCode::OK, "{unpaired}");
     assert_eq!(
         unpaired["agent"], "unreachable",
-        "unpaired here, and says so"
+        "unpaired here, and says the powered-off drone was not told"
     );
     assert_eq!(unpaired["released_now"], true);
     assert!(unpaired["device"]["released_at"].is_i64());
@@ -403,17 +456,42 @@ async fn b_site_unpair() {
         1,
         "the vehicle stays registered"
     );
-    assert_eq!(
-        server.audited("fleet.device.unpair").await,
-        [json!({ "device_id": DEVICE, "sysid": 3, "released_now": true })]
-    );
 
+    server.vehicles.forget(3);
+    server.asks(&path, "Alpha", "armed_unknown").await;
     *server.agents.answer.lock().unwrap() = AgentNotice::Forgotten;
-    let (status, again) = server.admin("DELETE", &path, None).await;
+    let (status, again) = server.admin("DELETE", &confirmed, None).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["released_now"], false);
     assert_eq!(again["agent"], "forgotten", "sent again, the drone is told");
-    assert_eq!(server.told(), [DEVICE, DEVICE]);
+
+    server.vehicles.set(3, Armed::Disarmed);
+    let (status, clear) = server.admin("DELETE", &path, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a disarmed vehicle needs no name: {clear}"
+    );
+    assert_eq!(server.told(), [DEVICE, DEVICE, DEVICE]);
+    let row = |reason: &str| {
+        json!({
+            "device_id": DEVICE,
+            "sysid": 3,
+            "released_now": reason == "link_lost",
+            "confirmed": true,
+            "guard_site": "unpair",
+            "vehicle_name": "Alpha",
+            "reason": reason,
+        })
+    };
+    assert_eq!(
+        server.audited("fleet.device.unpair").await,
+        [
+            row("link_lost"),
+            row("armed_unknown"),
+            json!({ "device_id": DEVICE, "sysid": 3, "released_now": false, "confirmed": false }),
+        ]
+    );
 
     let (status, error) = server
         .admin("DELETE", "/devices/dx-NOBODY000000000000/pairing", None)
@@ -430,16 +508,15 @@ async fn b_site_registry_delete() {
     let mount = server.equipped().await;
 
     server.vehicles.set(3, Armed::Armed);
-    let (status, error) = server.admin("DELETE", "/vehicles/3", None).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
-    assert_eq!(
-        error["params"]["blockers"],
-        json!([{ "sysid": 3, "reason": "armed" }])
-    );
+    server.blocked("/vehicles/3", "armed").await;
+    server.blocked("/vehicles/3?confirm=Alpha", "armed").await;
+    server.vehicles.stale(3);
+    server.blocked("/vehicles/3?confirm=Alpha", "stale").await;
     server.vehicles.forget(3);
-    let (status, error) = server.admin("DELETE", "/vehicles/3", None).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
-    assert_eq!(error["params"]["blockers"][0]["reason"], "armed_unknown");
+    server.asks("/vehicles/3", "Alpha", "armed_unknown").await;
+    server
+        .asks("/vehicles/3?confirm=Bravo", "Alpha", "armed_unknown")
+        .await;
     server.assert_untouched(&mount).await;
 
     server.vehicles.set(3, Armed::Disarmed);
@@ -460,6 +537,7 @@ async fn b_site_registry_delete() {
             "device_id": DEVICE,
             "mounts": [mount],
             "site_profile": "pier",
+            "confirmed": false,
         })]
     );
     let deleted_at: String = server
@@ -526,11 +604,48 @@ async fn b_site_registry_delete() {
     server
         .admin("PATCH", "/vehicles/3", Some(json!({ "name": "Bravo" })))
         .await;
-    let (status, deleted) = server.admin("DELETE", "/vehicles/3", None).await;
+    server.vehicles.lost(3);
+    server.asks("/vehicles/3", "Bravo", "link_lost").await;
+    server.vehicles.set(3, Armed::Armed);
+    server.blocked("/vehicles/3?confirm=Bravo", "armed").await;
+    assert_eq!(
+        server.registry.vehicles().len(),
+        1,
+        "armed in between, kept"
+    );
+    server.vehicles.lost(3);
+    let (status, deleted) = server
+        .admin("DELETE", "/vehicles/3?confirm=Bravo", None)
+        .await;
     assert_eq!(status, StatusCode::OK, "{deleted}");
     assert_eq!(deleted["agent"], Value::Null, "no device, no drone to tell");
     assert_eq!(deleted["closed_mounts"], json!([]));
+
+    server
+        .admin("PATCH", "/vehicles/3", Some(json!({ "name": "Charlie" })))
+        .await;
+    server.vehicles.forget(3);
+    server.asks("/vehicles/3", "Charlie", "armed_unknown").await;
+    let (status, deleted) = server
+        .admin("DELETE", "/vehicles/3?confirm=Charlie", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "never seen, named: {deleted}");
+    assert!(server.registry.vehicles().is_empty());
     assert_eq!(server.told(), [DEVICE]);
+    let confirmed: Vec<Value> = server
+        .audited("fleet.registry.delete")
+        .await
+        .into_iter()
+        .skip(1)
+        .map(|row| json!([row["guard_site"], row["vehicle_name"], row["reason"]]))
+        .collect();
+    assert_eq!(
+        confirmed,
+        [
+            json!(["registry_delete", "Bravo", "link_lost"]),
+            json!(["registry_delete", "Charlie", "armed_unknown"]),
+        ]
+    );
 }
 
 #[tokio::test]

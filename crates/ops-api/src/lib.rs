@@ -17,7 +17,8 @@ pub use command::{
 pub use fence::{Breach, ClearReason, FenceBlock, FenceKind, PositionBasis};
 pub use guard::{
     AI_PROFILE_LIVE_PREFIXES, ArmedGuard, BlockReason, Blocker, CONFIG_LIVE_PREFIXES, ConfigPath,
-    GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite, SysidSet,
+    Confirmation, GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite,
+    SysidSet,
 };
 pub use link::{
     Baud, BoardId, Host, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin,
