@@ -2,12 +2,19 @@
 //! says how fresh each value is (spec OPS-03).
 
 mod actor;
+pub mod command;
 pub mod decode;
 mod fleet;
 pub mod fresh;
 pub mod status;
 
 pub use actor::{Delivery, VehicleEvent, VehicleEventKind, VehicleEvents};
+pub use command::availability::availability;
+pub use command::types::{
+    AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,
+    Mps, OutOfRange, TestSecs, ThrottlePct, TurnDeg, YawTarget,
+};
+pub use command::validate::{FenceCheck, FencesNotLoaded, MoveCheck, Validated, validate};
 pub use decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 pub use fleet::{CompanionQueueFull, Fleet, LinkView, LinkViews, telemetry_counts};
 pub use status::derive_status;

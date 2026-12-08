@@ -2,11 +2,15 @@
 //! snapshots, link control, and `ArmedGuard`, the one place that decides whether a maintenance or
 //! write operation may touch a vehicle (spec appendix B).
 
+pub mod command;
 pub mod guard;
 pub mod link;
 pub mod time;
 pub mod vehicle;
 
+pub use command::{
+    Availabilities, Availability, FenceName, FieldGroup, ParamFault, RejectReason, Verb,
+};
 pub use guard::{
     AI_PROFILE_LIVE_PREFIXES, ArmedGuard, BlockReason, Blocker, CONFIG_LIVE_PREFIXES, ConfigPath,
     GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite, SysidSet,

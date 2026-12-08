@@ -6,14 +6,17 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use ops_api::{
-    Altitude, Armed, ArmedBasis, Battery, FleetSnapshot, Fresh, GpsFix, Heading, Home,
-    IdentityState, LinkState, MavlinkFrame, Position, Source, SourceSwitch, Stamp, SwitchReason,
-    Sysid, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
+    Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, FleetSnapshot, Fresh,
+    GpsFix, Heading, Home, IdentityState, LinkState, MavlinkFrame, Position, Source, SourceSwitch,
+    Stamp, SwitchReason, Sysid, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus,
+    Velocity,
 };
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::sleep_until;
 
+use crate::command::availability::availability;
+use crate::command::validate::FencesNotLoaded;
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 use crate::fleet::{LinkView, LinkViews};
 use crate::fresh::{COMPANION_SILENCE, OFFLINE_AFTER, STALE_AFTER, companion_silent, crossing};
@@ -239,7 +242,7 @@ impl Vehicle {
         }
     }
 
-    /// The next instant at which time alone changes the source or the status.
+    /// The next instant at which time alone changes the source, the status or a command verdict.
     fn next_wake(&self, now: Instant) -> Option<Instant> {
         let companion = (self.source.current == Source::Companion)
             .then(|| crossing(self.companion_heard, COMPANION_SILENCE, now))
@@ -250,6 +253,8 @@ impl Vehicle {
             crossing(self.armed.at(), STALE_AFTER, now),
             crossing(self.mode.at(), STALE_AFTER, now),
             crossing(self.altitude.at(), STALE_AFTER, now),
+            crossing(self.position.at(), STALE_AFTER, now),
+            crossing(self.heading.at(), STALE_AFTER, now),
         ]
         .into_iter()
         .flatten()
@@ -257,7 +262,7 @@ impl Vehicle {
     }
 
     fn snapshot(&self, updated: Stamp) -> VehicleSnapshot {
-        VehicleSnapshot {
+        let mut snapshot = VehicleSnapshot {
             sysid: self.sysid,
             origin: VehicleOrigin::Real,
             profile: self.profile,
@@ -274,8 +279,11 @@ impl Vehicle {
             gps: self.gps,
             home: self.home,
             status: self.status,
+            availability: Availabilities::from_fn(|_| Availability::Allowed),
             updated,
-        }
+        };
+        snapshot.availability = availability(&snapshot, &FencesNotLoaded);
+        snapshot
     }
 }
 
