@@ -1,0 +1,315 @@
+mod support;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use fleet_agent::diagnostics::{
+    CAPABILITIES_PATH, DeclarationsReading, Diagnostics, HEALTH_PATH, HealthReading, HealthStatus,
+    ReadFailure,
+};
+use fleet_agent::probe::{AgentIdentity, ProbeError};
+use fleet_agent::{FleetAgent, PairedAgent, PairedAgents, ProbeReport, ProbeResult};
+use ops_api::Sysid;
+use serde_json::{Value, json};
+use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, ErrorEnvelope, Role};
+use simi_store::Store;
+use support::{Keys, Reply, closed_port, serve};
+use tempfile::TempDir;
+use tower::ServiceExt as _;
+
+const DRONE: u8 = 1;
+const OTHER: u8 = 2;
+
+/// `x-test-actor: admin` or `operator` is a logged-in user with that role.
+struct FakeAuth;
+
+impl Authenticator for FakeAuth {
+    fn identify<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let role = match headers.get("x-test-actor").map(|v| v.to_str().unwrap()) {
+            Some("admin") => Some(Role::Admin),
+            Some("operator") => Some(Role::Operator),
+            _ => None,
+        };
+        let actor = role.map(|role| Actor::User {
+            id: 1,
+            username: "user".to_owned(),
+            role,
+        });
+        Box::pin(async move { Ok(actor) })
+    }
+
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+struct Registry(HashMap<u8, PairedAgent>);
+
+impl PairedAgents for Registry {
+    fn paired_agent(&self, sysid: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
+        let found = self.0.get(&sysid.get()).cloned();
+        Box::pin(async move { found })
+    }
+}
+
+struct Server {
+    router: Router,
+    _dir: TempDir,
+}
+
+async fn server(paired: HashMap<u8, PairedAgent>) -> Server {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let agent = FleetAgent::open(
+        &dir.path().join("gcs-identity.key"),
+        Arc::new(Registry(paired)),
+    )
+    .unwrap();
+    let (router, _) = Api::new(ApiContext::new(store, Arc::new(FakeAuth)))
+        .nest("/api/fleet/v1", agent.fleet_routes())
+        .nest("/api/ops/v1", agent.ops_routes())
+        .into_parts();
+    Server { router, _dir: dir }
+}
+
+async fn call(
+    router: &Router,
+    request: axum::http::request::Builder,
+    body: Body,
+) -> (StatusCode, Value) {
+    let response = router
+        .clone()
+        .oneshot(
+            request
+                .header(header::HOST, "localhost")
+                .body(body)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn post_probe(router: &Router, role: &str, address: &str) -> (StatusCode, Value) {
+    call(
+        router,
+        Request::post("/api/fleet/v1/probe")
+            .header("x-test-actor", role)
+            .header(header::CONTENT_TYPE, "application/json"),
+        Body::from(json!({ "address": address }).to_string()),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn admins_probe_an_address() {
+    let keys = Keys::new(DRONE);
+    let document = keys.identity_document();
+    let agent = serve(keys.tls(), move |_| Reply::json(200, &document)).await;
+    let server = server(HashMap::new()).await;
+
+    let (status, body) = post_probe(&server.router, "admin", &agent.address.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let report: ProbeReport = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(
+        report,
+        ProbeReport {
+            address: agent.address.to_string(),
+            result: ProbeResult::Agent(AgentIdentity {
+                device_id: keys.device().device_id().to_owned(),
+                public_key: keys.device().public_key(),
+                paired: false,
+                pairing_open: true,
+                agent_version: Some("0.9.0".to_owned()),
+            }),
+        }
+    );
+    assert_eq!(body["result"]["status"], "agent");
+
+    let closed = closed_port().await;
+    let (status, body) = post_probe(&server.router, "admin", &closed.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["result"],
+        json!({"status": "failed", "error": {"kind": "unreachable"}})
+    );
+    let report: ProbeReport = serde_json::from_value(body).unwrap();
+    assert_eq!(
+        report.result,
+        ProbeResult::Failed {
+            error: ProbeError::Unreachable
+        }
+    );
+
+    let (status, body) = post_probe(&server.router, "admin", "not an address").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        serde_json::from_value::<ErrorEnvelope>(body).unwrap().code,
+        "invalid_address"
+    );
+
+    let (status, _) = post_probe(&server.router, "operator", &agent.address.to_string()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        agent.received().len(),
+        1,
+        "only the admin's probe reached the agent"
+    );
+}
+
+fn health() -> Value {
+    json!({
+        "status": "degraded",
+        "agent_version": "0.9.0",
+        "disk": {
+            "sortie_root": "/var/lib/dx-sky-drone/sorties",
+            "free_bytes": 1_000_000_000_u64,
+            "total_bytes": 2_000_000_000_u64,
+            "floor_bytes": 268_435_456,
+            "accepting_sorties": true,
+            "sorties": 2,
+            "unreleased_bytes": 1024,
+        },
+        "services": [{"unit": "dxsky-agent.service", "active": "active"}],
+        "subsystems": [{
+            "name": "rtk",
+            "status": "degraded",
+            "reason": "no corrections for 12 s",
+            "blocked_by": null,
+            "age_s": 1.5,
+            "facts": {"fix": "float"},
+        }],
+    })
+}
+
+fn capabilities() -> Value {
+    json!({
+        "agent_version": "0.9.0",
+        "capabilities": ["ntrip"],
+        "profile_refs": {},
+        "services": [],
+        "contracts": {"config_schema": 6, "digest_rule": 1},
+        "build_sha": "6a8b4d1",
+        "software_version": "2026.12.1",
+    })
+}
+
+async fn get_diagnostics(router: &Router, sysid: u8) -> (StatusCode, Value) {
+    call(
+        router,
+        Request::get(format!("/api/ops/v1/vehicles/{sysid}/diagnostics"))
+            .header("x-test-actor", "operator"),
+        Body::empty(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn diagnostics_separate_observed_from_declared() {
+    let (keys, other) = (Keys::new(DRONE), Keys::new(OTHER));
+    let (good, forger) = (keys.signing.clone(), other.signing.clone());
+    let device_id = keys.device().device_id().to_owned();
+    let agent = serve(keys.tls(), move |request| match request.target.as_str() {
+        HEALTH_PATH => Reply::json(200, &health()).signed(&good, &device_id, request),
+        CAPABILITIES_PATH => Reply::json(200, &capabilities()).signed(&forger, &device_id, request),
+        _ => Reply::json(404, &json!({})).signed(&good, &device_id, request),
+    })
+    .await;
+    let server = server(HashMap::from([(7, agent.paired(&keys))])).await;
+
+    let (status, body) = get_diagnostics(&server.router, 7).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let diagnostics: Diagnostics = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(diagnostics.device_id, keys.device().device_id());
+    let HealthReading::Observed { report } = diagnostics.health else {
+        panic!("health not observed: {body}");
+    };
+    assert_eq!(report.status, HealthStatus::Degraded);
+    assert_eq!(report.subsystems[0].reason, "no corrections for 12 s");
+    assert_eq!(
+        diagnostics.declarations,
+        DeclarationsReading::Unavailable {
+            reason: ReadFailure::ResponseSignatureInvalid
+        },
+        "a declaration the paired key did not sign is not shown"
+    );
+    assert_eq!(
+        body["declarations"],
+        json!({"status": "unavailable", "reason": {"code": "response_signature_invalid"}})
+    );
+}
+
+#[tokio::test]
+async fn diagnostics_read_both_documents_when_signed() {
+    let keys = Keys::new(DRONE);
+    let key = keys.signing.clone();
+    let device_id = keys.device().device_id().to_owned();
+    let agent = serve(keys.tls(), move |request| {
+        let body = if request.target == HEALTH_PATH {
+            health()
+        } else {
+            capabilities()
+        };
+        Reply::json(200, &body).signed(&key, &device_id, request)
+    })
+    .await;
+    let server = server(HashMap::from([(7, agent.paired(&keys))])).await;
+
+    let (status, body) = get_diagnostics(&server.router, 7).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let diagnostics: Diagnostics = serde_json::from_value(body).unwrap();
+    assert!(matches!(diagnostics.health, HealthReading::Observed { .. }));
+    let DeclarationsReading::Declared { declarations } = diagnostics.declarations else {
+        panic!("declarations not read");
+    };
+    assert_eq!(declarations.software_version.as_deref(), Some("2026.12.1"));
+    assert_eq!(declarations.contracts.unwrap()["config_schema"], 6);
+    assert_eq!(declarations.document, capabilities());
+    let mut targets: Vec<String> = agent.received().into_iter().map(|r| r.target).collect();
+    targets.sort();
+    assert_eq!(targets, [CAPABILITIES_PATH, HEALTH_PATH]);
+}
+
+#[tokio::test]
+async fn diagnostics_of_an_impostor_name_the_pin() {
+    let (keys, other) = (Keys::new(DRONE), Keys::new(OTHER));
+    let key = other.signing.clone();
+    let device_id = other.device().device_id().to_owned();
+    let impostor = serve(other.tls(), move |request| {
+        Reply::json(200, &health()).signed(&key, &device_id, request)
+    })
+    .await;
+    let server = server(HashMap::from([(7, impostor.paired(&keys))])).await;
+
+    let (_, body) = get_diagnostics(&server.router, 7).await;
+    let pin = json!({"status": "unavailable", "reason": {"code": "tls_pin_mismatch"}});
+    assert_eq!(body["health"], pin);
+    assert_eq!(body["declarations"], pin);
+    assert!(impostor.received().is_empty());
+}
+
+#[tokio::test]
+async fn diagnostics_need_a_paired_device() {
+    let server = server(HashMap::new()).await;
+    for sysid in [7, 0, 251] {
+        let (status, body) = get_diagnostics(&server.router, sysid).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let envelope: ErrorEnvelope = serde_json::from_value(body).unwrap();
+        assert_eq!(envelope.code, "device_not_paired");
+        assert_eq!(envelope.params["sysid"], sysid);
+    }
+}

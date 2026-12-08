@@ -196,6 +196,7 @@ mod tests {
     use axum::extract::ConnectInfo;
     use axum::http::{Request, StatusCode, header};
     use catalog::Catalog;
+    use fleet_agent::FleetAgent;
     use futures_util::StreamExt;
     use ops_api::{
         Altitude, Armed, ArmedBasis, Battery, Clock, FixType, Fresh, GpsFix, Heading,
@@ -209,7 +210,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::assembly::{AllowedHosts, Domains, assemble};
+    use crate::assembly::{AllowedHosts, Domains, NoRegistry, assemble};
 
     /// The std clock as tokio's (paused) clock moves it.
     struct TokioClock;
@@ -519,6 +520,11 @@ mod tests {
                 catalog: &Catalog::new(store),
                 models: &models,
                 registry: &registry,
+                agent: &FleetAgent::open(
+                    &dir.path().join("gcs-identity.key"),
+                    Arc::new(NoRegistry),
+                )
+                .unwrap(),
                 ops: &ops,
             },
             dir.path(),

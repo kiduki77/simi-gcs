@@ -6,22 +6,25 @@ mod logging;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use accounts::Accounts;
 use catalog::Catalog;
+use fleet_agent::FleetAgent;
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
 use simi_store::Store;
 
 use crate::assembly::ops::Ops;
-use crate::assembly::{AllowedHosts, Domains};
+use crate::assembly::{AllowedHosts, Domains, NoRegistry};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
        simi-gcs openapi
 
 serve    Serves the GCS. <dir> (default: the current directory) holds
-         var/gcs-config.json, var/gcs.db, var/install-token, and logs/.
+         var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
+         var/install-token, and logs/.
 openapi  Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
@@ -97,6 +100,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         },
     )
     .await?;
+    let agent = FleetAgent::open(&var.join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -117,6 +121,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             catalog: &catalog,
             models: &models,
             registry: &registry,
+            agent: &agent,
             ops: &ops,
         },
         &web_dir,
@@ -185,6 +190,7 @@ async fn print_openapi() -> Result<(), Error> {
         namer(&registry),
     )
     .await?;
+    let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -192,6 +198,7 @@ async fn print_openapi() -> Result<(), Error> {
             catalog: &catalog,
             models: &models,
             registry: &registry,
+            agent: &agent,
             ops: &ops,
         },
         dir.path(),
