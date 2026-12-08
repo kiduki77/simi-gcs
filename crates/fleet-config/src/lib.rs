@@ -1,16 +1,28 @@
-//! Fleet configuration the GCS owns. For now, site and RTK profiles (spec FLT-17, FLT-18) and
-//! the site each vehicle works at.
+//! Fleet configuration the GCS owns: site and RTK profiles (spec FLT-17, FLT-18), the site each
+//! vehicle works at, and each vehicle's companion config with its approval and push (FLT-21,
+//! FLT-22).
 
+mod approval;
+pub mod desired;
 mod error;
+mod job;
 mod profiles;
+mod push;
 mod routes;
 
-pub use error::ProfileError;
+pub use approval::ApprovalView;
+pub use error::{ConfigPushError, ProfileError};
+pub use job::{ConfigJob, ConfigJobs, JobState, NotApplied, UnknownReason};
 pub use profiles::{
     DEFAULT_NTRIP_PORT, NAMING_PLACEHOLDER, Profiles, RtkDeleted, RtkPasswordChange, RtkProfile,
     RtkProfileDraft, RtkProfileId, SiteDeleted, SiteProfile, SiteProfileDraft, SiteProfileId,
     VehicleSite, VehiclesGo,
 };
+pub use push::{
+    AgentAnswer, ApproveRequest, Companion, Companions, ConfigPreview, ConfigState, ConfigStatus,
+    DocumentView, GuardReason, GuardView, OutgoingJob, PushRequest, SecretSync, SendFailure,
+    Timing, Unreachable, VehicleConfigs, config_push_guard,
+};
 
 pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("fleet_config", ["0001_profiles"]);
+    simi_store::migrations!("fleet_config", ["0001_profiles", "0002_vehicle_config"]);

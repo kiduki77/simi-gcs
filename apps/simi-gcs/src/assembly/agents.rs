@@ -1,18 +1,22 @@
 //! The registry and the drone agent joined: which device flies as which sysid for the agent's
-//! routes, and the agent's pairing for enrollment.
+//! routes, the agent's pairing for enrollment, and the paired companion a config push reaches.
 
 use std::net::SocketAddr;
 
 use fleet_agent::identity_alert::Acknowledgement;
 use fleet_agent::pairing::{ClaimRefusal, PairError};
 use fleet_agent::{
-    FleetAgent, KeyChange, PairedAgent, PairedAgents, PairedDevice, RegistryUnavailable,
+    AgentError, FleetAgent, KeyChange, PairedAgent, PairedAgents, PairedDevice, RegistryUnavailable,
 };
+use fleet_config::{AgentAnswer, Companion, Companions, OutgoingJob, SendFailure, Unreachable};
 use fleet_registry::{ClaimedDevice, Device, DevicePairing, Registry, RegistryError};
 use ops_api::Sysid;
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use simi_http::BoxFuture;
+use simi_identity::envelope::{self, EncryptionKey, EnvelopeContext};
 use simi_identity::pairing::PairingCode;
+use zeroize::Zeroizing;
 
 /// The registry as `fleet-agent` asks it.
 pub struct RegistryAgents(pub Registry);
@@ -51,6 +55,117 @@ fn paired(device: Device) -> Option<PairedDevice> {
             .map(|(by, at)| Acknowledgement { by, at }),
     });
     Some(PairedDevice { agent, key_change })
+}
+
+/// The paired companion of each sysid, as a config push reaches it: over the agent's signed,
+/// pinned client, with secrets sealed to the device's encryption key.
+pub struct ConfigCompanions {
+    pub registry: Registry,
+    pub agent: FleetAgent,
+    pub gcs_id: String,
+}
+
+impl ConfigCompanions {
+    fn client(&self, sysid: Sysid) -> Option<(Device, fleet_agent::AgentClient)> {
+        let device = self.registry.paired_device(sysid)?;
+        let agent = PairedAgent::parse(&device.address, &device.public_key)?;
+        Some((device, self.agent.client(agent)))
+    }
+
+    /// The push body. Secrets go only into the envelope, sealed for this request and document.
+    fn body(&self, device: &Device, job: &OutgoingJob) -> Option<Vec<u8>> {
+        let sealed = if job.secrets.is_empty() {
+            None
+        } else {
+            let mut secrets = envelope::Secrets::new();
+            for (reference, value, version) in &job.secrets {
+                let value = Zeroizing::new(value.expose().to_owned());
+                if let Err(refusal) = secrets.insert(reference.clone(), value, *version) {
+                    tracing::error!(code = refusal.code(), reference, "secret not deliverable");
+                    return None;
+                }
+            }
+            let recipient = EncryptionKey::parse(&device.encryption_key).ok()?;
+            let digest = job.digest.to_string();
+            let context = EnvelopeContext {
+                device_id: &device.device_id,
+                gcs_id: &self.gcs_id,
+                request_id: &job.request_id,
+                document_digest: &digest,
+            };
+            Some(envelope::seal(&context, &recipient, &secrets).ok()?)
+        };
+        Some(
+            json!({
+                "request_id": job.request_id,
+                "document": job.document,
+                "envelope": sealed,
+                "dry_run": job.dry_run,
+                "restart": job.restart,
+            })
+            .to_string()
+            .into_bytes(),
+        )
+    }
+}
+
+impl Companions for ConfigCompanions {
+    fn companion(&self, sysid: Sysid) -> BoxFuture<'_, Option<Companion>> {
+        let found = self.registry.paired_device(sysid).map(|device| Companion {
+            keys: format!(
+                "{}/{}/{}",
+                device.public_key, device.encryption_key, device.encryption_key_epoch
+            ),
+            device_id: device.device_id,
+            name: self.registry.name_of(sysid),
+        });
+        Box::pin(async move { found })
+    }
+
+    fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
+        Box::pin(async move {
+            let (_, client) = self.client(sysid).ok_or(Unreachable)?;
+            let answer = client.get(&path).await.map_err(|error| {
+                tracing::debug!(%error, sysid = sysid.get(), path, "agent did not answer");
+                Unreachable
+            })?;
+            Ok(AgentAnswer {
+                status: answer.status(),
+                body: answer.into_bytes(),
+            })
+        })
+    }
+
+    fn create_job(
+        &self,
+        sysid: Sysid,
+        job: OutgoingJob,
+    ) -> BoxFuture<'_, Result<AgentAnswer, SendFailure>> {
+        Box::pin(async move {
+            let (device, client) = self.client(sysid).ok_or(SendFailure::NotSent)?;
+            let body = self.body(&device, &job).ok_or(SendFailure::NotSent)?;
+            match client.post_json("/api/v1/config/jobs", body).await {
+                Ok(answer) => Ok(AgentAnswer {
+                    status: answer.status(),
+                    body: answer.into_bytes(),
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, sysid = sysid.get(), "config push answer lost");
+                    // A TLS failure may come after the request went out; only these two cannot.
+                    Err(match error {
+                        AgentError::TlsPinMismatch(_) | AgentError::Unsignable(_) => {
+                            SendFailure::NotSent
+                        }
+                        _ => SendFailure::Lost,
+                    })
+                }
+            }
+        })
+    }
+
+    fn secret_digest(&self, reference: &str, value: &simi_secrets::Secret) -> String {
+        envelope::secret_digest(reference, value.expose())
+    }
 }
 
 /// The drone agent as enrollment reaches it.

@@ -1,0 +1,998 @@
+//! Vehicle config preview, approval, and push over HTTP, against a fake agent that applies and
+//! hashes documents as the drone does (spec FLT-21, FLT-22, appendix B `ConfigPush`).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use fleet_config::{
+    AgentAnswer, Companion, Companions, OutgoingJob, Profiles, SendFailure, Timing, Unreachable,
+    VehicleConfigs, config_push_guard,
+};
+use ops_api::{
+    Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
+    GuardDecision, IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid,
+    SystemClock, VehicleOrigin, VehicleSnapshot, VehicleStates,
+};
+use serde_json::{Value, json};
+use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
+use simi_secrets::{Secret, Secrets};
+use simi_store::Store;
+use simi_wire::config_digest::{ConfigDigest, DesiredConfig};
+use tempfile::TempDir;
+use tokio::sync::watch;
+use tower::ServiceExt;
+
+const PREFIX: &str = "/api/fleet/v1";
+const ADMIN: &str = "admin";
+const OPERATOR: &str = "operator";
+const PASSWORD: &str = "Caster-Pa55-7f3a9c";
+
+/// The document `dxsky_setup.sitl_config --sysid 1 --autopilot px4` writes, as the agent reports it.
+fn sitl_document() -> Value {
+    json!({
+        "schema_version": 1,
+        "revision": 1,
+        "digest": "edb839e32bbea3691237e00aad8eed36c0061ea48207836a19664bdb6fea6692",
+        "vehicle": { "sysid": 1, "name": "SIM-1", "autopilot": "px4" },
+        "fc": { "device": null, "baud": 921600 },
+        "network": { "kind": "lan", "interface": null },
+        "gcs": { "mode": "manual", "host": "127.0.0.1", "link_port": 14550, "discovery_port": 14549 },
+        "video": { "enabled": false, "camera": "none", "camera_host": null, "rtsp_ingest_base": null },
+        "rtk": { "enabled": false, "ntrip": null, "profile_name": null },
+        "agent": { "port": 8765, "bind": "127.0.0.1" },
+        "setup": {
+            "mode": "simple",
+            "completed_steps": ["fc", "vehicle", "network", "gcs", "video", "rtk", "policy", "preview", "apply"],
+            "completed_at": null
+        }
+    })
+}
+
+fn digest_of(document: &Value) -> String {
+    ConfigDigest::of(&DesiredConfig::from_json(document).unwrap())
+        .unwrap()
+        .to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behavior {
+    /// Applies the push and answers `succeeded`.
+    Apply,
+    /// Answers 409 with this code and keeps no job.
+    Refuse(&'static str),
+    /// Applies the push and the answer is lost.
+    ApplyThenLose,
+    /// Never receives the push.
+    LoseBeforeReceiving,
+    /// Takes the push and stays `running`.
+    RunForever,
+    /// Says `succeeded` and keeps its old document.
+    SucceedWithoutApplying,
+    /// Takes the push and stops answering.
+    TakeThenVanish,
+}
+
+struct AgentState {
+    document: Value,
+    /// What the agent says its document hashes to.
+    digest: String,
+    push_enabled: bool,
+    runtime: Option<Value>,
+    installed: BTreeMap<String, (u64, String)>,
+    jobs: BTreeMap<String, Value>,
+    behavior: Behavior,
+    online: bool,
+    received: Vec<Received>,
+}
+
+#[derive(Debug, Clone)]
+struct Received {
+    document: Value,
+    secrets: Vec<(String, String, u64)>,
+    restart: bool,
+    dry_run: bool,
+}
+
+struct FakeAgent {
+    name: Mutex<String>,
+    paired: Mutex<bool>,
+    state: Mutex<AgentState>,
+}
+
+impl FakeAgent {
+    fn new() -> Arc<FakeAgent> {
+        let document = sitl_document();
+        Arc::new(FakeAgent {
+            name: Mutex::new("SIM-1".to_owned()),
+            paired: Mutex::new(true),
+            state: Mutex::new(AgentState {
+                digest: digest_of(&document),
+                document,
+                push_enabled: true,
+                runtime: None,
+                installed: BTreeMap::new(),
+                jobs: BTreeMap::new(),
+                behavior: Behavior::Apply,
+                online: true,
+                received: Vec::new(),
+            }),
+        })
+    }
+
+    fn rename(&self, name: &str) {
+        *self.name.lock().unwrap() = name.to_owned();
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut AgentState) -> T) -> T {
+        f(&mut self.state.lock().unwrap())
+    }
+
+    fn apply(state: &mut AgentState, job: &OutgoingJob) {
+        if job.dry_run {
+            return;
+        }
+        state.document = job.document.clone();
+        state.digest = job.digest.to_string();
+        for (reference, value, version) in &job.secrets {
+            state.installed.insert(
+                reference.clone(),
+                (*version, drone_digest(reference, value)),
+            );
+        }
+    }
+}
+
+fn drone_digest(reference: &str, value: &Secret) -> String {
+    format!("sha:{reference}:{}", value.expose().len())
+}
+
+fn answer(status: u16, body: &Value) -> AgentAnswer {
+    AgentAnswer {
+        status,
+        body: body.to_string().into_bytes(),
+    }
+}
+
+fn job_status(status: &str, error: Option<&str>) -> Value {
+    json!({
+        "job_id": "agent-job",
+        "status": status,
+        "result": null,
+        "error": error.map(|code| json!({ "code": code, "message": "" })),
+        "started_at": "2026-12-09T00:00:00+00:00",
+        "finished_at": null,
+    })
+}
+
+impl Companions for FakeAgent {
+    fn companion(&self, sysid: Sysid) -> BoxFuture<'_, Option<Companion>> {
+        let found = (sysid.get() == 1 && *self.paired.lock().unwrap()).then(|| Companion {
+            device_id: "dev-1".to_owned(),
+            keys: "pk-1/ek-1/1".to_owned(),
+            name: self.name.lock().unwrap().clone(),
+        });
+        Box::pin(async move { found })
+    }
+
+    fn get(&self, _: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
+        let answered = self.with(|state| {
+            if !state.online {
+                return Err(Unreachable);
+            }
+            if path == "/api/v1/config" {
+                let secrets: BTreeMap<_, _> = state
+                    .installed
+                    .iter()
+                    .map(|(reference, (version, digest))| {
+                        (reference.clone(), json!({ "version": version, "installed_digest": digest, "installed_at": "" }))
+                    })
+                    .collect();
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "schema_version": 1,
+                        "revision": 1,
+                        "digest": state.digest,
+                        "applied": null,
+                        "document": state.document,
+                        "document_error": null,
+                        "secrets_meta": secrets,
+                        "local_drift": { "ok": true, "reasons": [] },
+                        "push_enabled": state.push_enabled,
+                        "runtime": state.runtime,
+                    }),
+                ));
+            }
+            let request = path.strip_prefix("/api/v1/config/requests/").unwrap();
+            Ok(match state.jobs.get(request) {
+                Some(status) => answer(200, status),
+                None => answer(404, &json!({ "detail": { "code": "job_not_found" } })),
+            })
+        });
+        Box::pin(async move { answered })
+    }
+
+    fn create_job(
+        &self,
+        _: Sysid,
+        job: OutgoingJob,
+    ) -> BoxFuture<'_, Result<AgentAnswer, SendFailure>> {
+        let answered = self.with(|state| {
+            state.received.push(Received {
+                document: job.document.clone(),
+                secrets: job
+                    .secrets
+                    .iter()
+                    .map(|(reference, value, version)| {
+                        (reference.clone(), value.expose().to_owned(), *version)
+                    })
+                    .collect(),
+                restart: job.restart,
+                dry_run: job.dry_run,
+            });
+            let succeeded = job_status("succeeded", None);
+            match state.behavior {
+                Behavior::Apply => {
+                    FakeAgent::apply(state, &job);
+                    state.jobs.insert(job.request_id.clone(), succeeded.clone());
+                    Ok(answer(202, &succeeded))
+                }
+                Behavior::Refuse(code) => Ok(answer(409, &json!({ "detail": { "code": code } }))),
+                Behavior::ApplyThenLose => {
+                    FakeAgent::apply(state, &job);
+                    state.jobs.insert(job.request_id.clone(), succeeded);
+                    Err(SendFailure::Lost)
+                }
+                Behavior::LoseBeforeReceiving => {
+                    state.received.pop();
+                    Err(SendFailure::Lost)
+                }
+                Behavior::RunForever => {
+                    let running = job_status("running", None);
+                    state.jobs.insert(job.request_id.clone(), running.clone());
+                    Ok(answer(202, &running))
+                }
+                Behavior::SucceedWithoutApplying => {
+                    state.jobs.insert(job.request_id.clone(), succeeded.clone());
+                    Ok(answer(202, &succeeded))
+                }
+                Behavior::TakeThenVanish => {
+                    let restarting = job_status("restarting", None);
+                    state
+                        .jobs
+                        .insert(job.request_id.clone(), restarting.clone());
+                    state.online = false;
+                    Ok(answer(202, &restarting))
+                }
+            }
+        });
+        Box::pin(async move { answered })
+    }
+
+    fn secret_digest(&self, reference: &str, value: &Secret) -> String {
+        drone_digest(reference, value)
+    }
+}
+
+/// The fleet as appendix B reads it.
+struct Vehicles(watch::Sender<FleetSnapshot>);
+
+impl Vehicles {
+    fn new() -> Arc<Vehicles> {
+        Arc::new(Vehicles(watch::channel(FleetSnapshot::default()).0))
+    }
+
+    fn set(&self, id: u8, armed: Armed) {
+        let now = Stamp::now();
+        let sysid = Sysid::new(id).unwrap();
+        let vehicle = VehicleSnapshot {
+            armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
+            ..VehicleSnapshot::unobserved(
+                sysid,
+                VehicleOrigin::Real,
+                LinkState::Alive {
+                    route: RouteSummary {
+                        link: LinkId::new(1),
+                        autopilot_component: 1,
+                        priority: Priority(10),
+                        signed: false,
+                    },
+                    last_heartbeat: now,
+                },
+                IdentityState::Ok,
+                Availabilities::from_fn(|_| Availability::Allowed),
+                now,
+            )
+        };
+        self.0.send_modify(|fleet| {
+            let mut next: BTreeMap<_, _> = (**fleet).clone();
+            next.insert(sysid, Arc::new(vehicle));
+            *fleet = Arc::new(next);
+        });
+    }
+
+    fn remove(&self, id: u8) {
+        self.0.send_modify(|fleet| {
+            let mut next: BTreeMap<_, _> = (**fleet).clone();
+            next.remove(&Sysid::new(id).unwrap());
+            *fleet = Arc::new(next);
+        });
+    }
+}
+
+impl VehicleStates for Vehicles {
+    fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+        self.0.borrow().get(&sysid).cloned()
+    }
+
+    fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+        self.0.subscribe()
+    }
+}
+
+/// `x-test-actor: admin` or `operator` is a logged-in user of that role.
+struct FakeAuth;
+
+impl Authenticator for FakeAuth {
+    fn identify<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let actor = headers
+            .get("x-test-actor")
+            .and_then(|value| value.to_str().ok())
+            .map(|name| Actor::User {
+                id: 1,
+                username: name.to_owned(),
+                role: if name == ADMIN {
+                    Role::Admin
+                } else {
+                    Role::Operator
+                },
+            });
+        Box::pin(async move { Ok(actor) })
+    }
+
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+const FAST: Timing = Timing {
+    follow_for: Duration::from_millis(600),
+    poll_every: Duration::from_millis(20),
+    received_within: Duration::from_millis(100),
+};
+
+struct Gcs {
+    router: Router,
+    store: Store,
+    configs: VehicleConfigs,
+    agent: Arc<FakeAgent>,
+    vehicles: Arc<Vehicles>,
+    _dir: TempDir,
+}
+
+impl Gcs {
+    async fn call(
+        &self,
+        actor: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("{PREFIX}{path}"))
+            .header(header::HOST, "localhost")
+            .header("x-test-actor", actor);
+        let request = match body {
+            Some(body) => request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn preview(&self, actor: &str) -> Value {
+        let (status, preview) = self
+            .call(actor, "POST", "/vehicles/1/config/preview", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        preview
+    }
+
+    async fn push(&self, actor: &str, token: &Value) -> (StatusCode, Value) {
+        self.call(
+            actor,
+            "POST",
+            "/vehicles/1/config/push",
+            Some(json!({ "token": token })),
+        )
+        .await
+    }
+
+    /// The vehicle's job once it stops moving.
+    async fn settled_job(&self) -> Value {
+        let mut jobs = self.configs.subscribe_jobs();
+        let job = jobs
+            .wait_for(|jobs| {
+                jobs.get(&1).is_some_and(|job| {
+                    !matches!(
+                        job.state,
+                        fleet_config::JobState::Sending | fleet_config::JobState::Applying
+                    )
+                })
+            })
+            .await
+            .unwrap()
+            .get(&1)
+            .cloned()
+            .unwrap();
+        serde_json::to_value(job).unwrap()
+    }
+
+    /// Every stored row of the config and audit tables as text.
+    async fn stored_text(&self) -> String {
+        self.store
+            .read(|conn| {
+                let mut text = String::new();
+                for table in ["config_jobs", "config_approvals", "audit_events"] {
+                    let mut statement = conn.prepare(&format!("SELECT * FROM {table}"))?;
+                    let columns = statement.column_count();
+                    let mut rows = statement.query([])?;
+                    while let Some(row) = rows.next()? {
+                        for column in 0..columns {
+                            let value: simi_store::rusqlite::types::Value = row.get(column)?;
+                            text.push_str(&format!("{value:?}|"));
+                        }
+                        text.push('\n');
+                    }
+                }
+                Ok::<_, simi_store::StoreError>(text)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+async fn open_with(
+    dir: TempDir,
+    agent: Arc<FakeAgent>,
+    vehicles: Arc<Vehicles>,
+    timing: Timing,
+) -> Gcs {
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store
+        .migrate(&[simi_http::MIGRATIONS, fleet_config::MIGRATIONS])
+        .await
+        .unwrap();
+    let secrets = Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+    let profiles = Profiles::open(store.clone(), secrets).await.unwrap();
+    let guard = ArmedGuard::new(vehicles.clone(), Arc::new(SystemClock));
+    let configs = VehicleConfigs::open(
+        store.clone(),
+        profiles.clone(),
+        agent.clone(),
+        guard,
+        timing,
+    )
+    .await
+    .unwrap();
+    let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
+        .nest(PREFIX, profiles.routes())
+        .nest(PREFIX, configs.routes())
+        .into_parts();
+    Gcs {
+        router,
+        store,
+        configs,
+        agent,
+        vehicles,
+        _dir: dir,
+    }
+}
+
+/// A GCS whose vehicle 1 is paired, disarmed, and fresh.
+async fn gcs() -> Gcs {
+    let vehicles = Vehicles::new();
+    vehicles.set(1, Armed::Disarmed);
+    open_with(TempDir::new().unwrap(), FakeAgent::new(), vehicles, FAST).await
+}
+
+#[tokio::test]
+async fn the_gcs_hashes_the_agents_document_to_the_agents_digest() {
+    let gcs = gcs().await;
+    let preview = gcs.preview(ADMIN).await;
+    assert_eq!(preview["state"], "in_sync", "{preview}");
+    assert_eq!(
+        preview["actual"]["digest"],
+        "edb839e32bbea3691237e00aad8eed36c0061ea48207836a19664bdb6fea6692",
+        "the GCS computes the digest the drone wrote into config.json"
+    );
+    assert_eq!(preview["desired"]["digest"], preview["actual"]["digest"]);
+    assert_eq!(preview["changes"], json!([]));
+
+    let (status, refused) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::CONFLICT, Some("config_in_sync"))
+    );
+
+    gcs.agent.with(|state| state.digest = "0".repeat(64));
+    let preview = gcs.preview(ADMIN).await;
+    assert_eq!(preview["state"], "digest_mismatch", "{preview}");
+    assert_eq!(preview["computed"], preview["actual"]["digest"]);
+    assert!(
+        preview["token"].is_null(),
+        "nothing is pushed over a broken contract"
+    );
+}
+
+#[tokio::test]
+async fn a_push_is_applied_only_once_the_agent_reports_its_digest() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    let preview = gcs.preview(ADMIN).await;
+    assert_eq!(preview["state"], "never_pushed", "{preview}");
+    assert_eq!(
+        preview["changes"],
+        json!([{ "path": "vehicle.name", "actual": "SIM-1", "desired": "Survey-7" }])
+    );
+    assert_eq!(preview["live_only"], false);
+    assert_eq!(preview["restart_units"][0], "dxsky-link");
+    assert_eq!(preview["guard"], json!({ "allowed": true, "reason": null }));
+    assert_eq!(
+        preview["approval"]["required"], false,
+        "admins push without approval"
+    );
+
+    let (status, job) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(job["digest"], preview["desired"]["digest"]);
+    assert_eq!(job["changed"], json!(["vehicle.name"]));
+
+    let job = gcs.settled_job().await;
+    assert_eq!(job["state"], "applied", "{job}");
+    let received = gcs.agent.with(|state| state.received.clone());
+    assert_eq!(received.len(), 1);
+    assert!(received[0].restart && !received[0].dry_run);
+    assert_eq!(received[0].document["vehicle"]["name"], "Survey-7");
+    assert_eq!(
+        gcs.agent.with(|state| state.digest.clone()),
+        preview["desired"]["digest"].as_str().unwrap()
+    );
+
+    let after = gcs.preview(ADMIN).await;
+    assert_eq!(after["state"], "in_sync", "{after}");
+    assert_eq!(after["last_job"]["state"], "applied");
+    let (status, status_view) = gcs.call(OPERATOR, "GET", "/vehicles/1/config", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status_view["last_job"]["job_id"], job["job_id"]);
+}
+
+#[tokio::test]
+async fn b_site_config_push() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    for (armed, reason) in [(Some(Armed::Armed), "armed"), (None, "armed_unknown")] {
+        match armed {
+            Some(armed) => gcs.vehicles.set(1, armed),
+            None => gcs.vehicles.remove(1),
+        }
+        let preview = gcs.preview(ADMIN).await;
+        assert_eq!(
+            preview["guard"],
+            json!({ "allowed": false, "reason": reason })
+        );
+        let (status, refused) = gcs.push(ADMIN, &preview["token"]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["code"], "vehicle_armed");
+        assert_eq!(refused["params"]["reason"], reason);
+    }
+    assert!(
+        gcs.agent.with(|state| state.received.is_empty()),
+        "nothing reached the vehicle"
+    );
+
+    gcs.vehicles.set(1, Armed::Disarmed);
+    let preview = gcs.preview(ADMIN).await;
+    let (status, _) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+}
+
+#[tokio::test]
+async fn b_airborne_keys_exception() {
+    let vehicles = Vehicles::new();
+    vehicles.set(1, Armed::Armed);
+    let guard = ArmedGuard::new(vehicles.clone(), Arc::new(SystemClock));
+    let one = Sysid::new(1).unwrap();
+    let paths = |list: &[&str]| list.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    for live in [
+        &["ai.task_profile.revision"][..],
+        &["payload.camera.hfov_deg", "ai.task_profile.body.top_k"],
+    ] {
+        assert_eq!(
+            config_push_guard(&guard, one, &paths(live)),
+            GuardDecision::Clear,
+            "{live:?}"
+        );
+    }
+    for blocked in [
+        &[][..],
+        &["vehicle.name"],
+        &["ai.task_profile.revision", "vehicle.name"],
+        &["payload.calibration"],
+        &["rtk.ntrip.credential_ref"],
+        &["ai"],
+    ] {
+        assert!(
+            matches!(
+                config_push_guard(&guard, one, &paths(blocked)),
+                GuardDecision::Blocked(_)
+            ),
+            "{blocked:?}"
+        );
+    }
+    vehicles.remove(1);
+    assert_eq!(
+        config_push_guard(&guard, one, &paths(&["ai.task_profile.revision"])),
+        GuardDecision::Clear,
+        "a live-only push passes even for a vehicle nobody hears"
+    );
+
+    let mut actual = DesiredConfig::from_json(&sitl_document()).unwrap();
+    let mut with_ai = actual.clone();
+    with_ai.ai = serde_json::from_value(json!({ "task_profile": {
+        "profile_id": "0192f5a4-1111-7abc-8def-0123456789ab", "revision": 7,
+        "body": { "classes": ["person"], "score_threshold": 0.35, "top_k": 100, "nms_iou": 0.45,
+                  "max_hz": 5.0, "roi": null, "outputs": { "overlay": true, "record": true, "tracking": false } }
+    }}))
+    .unwrap();
+    let added: Vec<String> = fleet_config::desired::changes(&actual, &with_ai)
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    assert!(!added.is_empty());
+    assert!(
+        fleet_config::desired::live_only(&added),
+        "adding an AI section is live: {added:?}"
+    );
+    assert_eq!(config_push_guard(&guard, one, &added), GuardDecision::Clear);
+    actual.vehicle.name = "Other".to_owned();
+    let mixed: Vec<String> = fleet_config::desired::changes(&actual, &with_ai)
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    assert!(!fleet_config::desired::live_only(&mixed));
+}
+
+#[tokio::test]
+async fn an_operators_push_needs_an_admins_approval_of_this_document() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    let preview = gcs.preview(OPERATOR).await;
+    assert_eq!(
+        preview["approval"],
+        json!({ "required": true, "approved": false, "approved_by": null, "approved_at": null })
+    );
+    let (status, refused) = gcs.push(OPERATOR, &preview["token"]).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("config_approval_required"))
+    );
+
+    let (status, _) = gcs
+        .call(
+            OPERATOR,
+            "POST",
+            "/vehicles/1/config/approve",
+            Some(json!({ "token": preview["token"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only admins approve");
+    let (status, approved) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/approve",
+            Some(json!({ "token": preview["token"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["approved_by"], ADMIN);
+
+    gcs.agent.rename("Survey-8");
+    let changed = gcs.preview(OPERATOR).await;
+    assert_ne!(changed["token"], preview["token"]);
+    assert_eq!(
+        changed["approval"]["approved"], false,
+        "an approval is for one document"
+    );
+    let (status, stale) = gcs.push(OPERATOR, &preview["token"]).await;
+    assert_eq!(
+        (status, stale["code"].as_str()),
+        (StatusCode::CONFLICT, Some("preview_stale"))
+    );
+    let (status, stale) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/approve",
+            Some(json!({ "token": preview["token"] })),
+        )
+        .await;
+    assert_eq!(
+        (status, stale["code"].as_str()),
+        (StatusCode::CONFLICT, Some("approval_stale"))
+    );
+
+    gcs.agent.rename("Survey-7");
+    let again = gcs.preview(OPERATOR).await;
+    assert_eq!(again["approval"]["approved"], true);
+    let (status, job) = gcs.push(OPERATOR, &again["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(job["by"], OPERATOR);
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+
+    let audit = gcs.stored_text().await;
+    assert!(audit.contains("fleet.config.approve"), "{audit}");
+    assert!(audit.contains("fleet.config.push"), "{audit}");
+    assert!(
+        audit.contains(preview["desired"]["digest"].as_str().unwrap()),
+        "the approval names its digest"
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_push_ends_applied_not_applied_or_unknown() {
+    let cases = [
+        (Behavior::ApplyThenLose, json!({ "state": "applied" })),
+        (
+            Behavior::LoseBeforeReceiving,
+            json!({ "state": "not_applied", "reason": { "kind": "not_received" } }),
+        ),
+        (
+            Behavior::Refuse("push_disabled"),
+            json!({ "state": "not_applied", "reason": { "kind": "refused", "code": "push_disabled" } }),
+        ),
+        (
+            Behavior::SucceedWithoutApplying,
+            json!({ "state": "unknown", "reason": "digest_disagrees" }),
+        ),
+        (
+            Behavior::RunForever,
+            json!({ "state": "unknown", "reason": "timeout" }),
+        ),
+        (
+            Behavior::TakeThenVanish,
+            json!({ "state": "unknown", "reason": "agent_unreachable" }),
+        ),
+    ];
+    for (behavior, expected) in cases {
+        let gcs = gcs().await;
+        gcs.agent.rename("Survey-7");
+        gcs.agent.with(|state| state.behavior = behavior);
+        let preview = gcs.preview(ADMIN).await;
+        let (status, _) = gcs.push(ADMIN, &preview["token"]).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{behavior:?}");
+        let job = gcs.settled_job().await;
+        let mut ended = json!({ "state": job["state"] });
+        if let Some(reason) = job.get("reason") {
+            ended["reason"] = reason.clone();
+        }
+        assert_eq!(ended, expected, "{behavior:?}: {job}");
+    }
+}
+
+#[tokio::test]
+async fn one_push_at_a_time_per_vehicle() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    gcs.agent
+        .with(|state| state.behavior = Behavior::RunForever);
+    let preview = gcs.preview(ADMIN).await;
+    let (status, _) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (status, busy) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(
+        (status, busy["code"].as_str()),
+        (StatusCode::CONFLICT, Some("push_in_flight"))
+    );
+    assert_eq!(gcs.preview(ADMIN).await["state"], "pending");
+    gcs.settled_job().await;
+}
+
+#[tokio::test]
+async fn a_restarted_gcs_asks_the_agent_how_its_unfinished_jobs_ended() {
+    let dir = TempDir::new().unwrap();
+    let agent = FakeAgent::new();
+    let vehicles = Vehicles::new();
+    vehicles.set(1, Armed::Disarmed);
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store
+        .migrate(&[simi_http::MIGRATIONS, fleet_config::MIGRATIONS])
+        .await
+        .unwrap();
+    let mut pushed = sitl_document();
+    pushed["vehicle"]["name"] = json!("Survey-7");
+    let digest = digest_of(&pushed);
+    let applying = json!({ "state": "applying" }).to_string();
+    store
+        .write(simi_store::Durability::Normal, move |tx| {
+            tx.execute(
+                "INSERT INTO config_jobs VALUES ('job-1', 1, 'simi-req-1', ?1, 0, 1, '[\"vehicle.name\"]', 'admin', 1, 1, ?2)",
+                simi_store::rusqlite::params![digest, applying],
+            )?;
+            Ok::<_, simi_store::StoreError>(())
+        })
+        .await
+        .unwrap();
+    drop(store);
+    agent.with(|state| {
+        state.digest = digest_of(&pushed);
+        state.document = pushed.clone();
+        state
+            .jobs
+            .insert("simi-req-1".to_owned(), job_status("succeeded", None));
+    });
+
+    let gcs = open_with(dir, agent, vehicles, FAST).await;
+    let job = gcs.settled_job().await;
+    assert_eq!(job["job_id"], "job-1");
+    assert_eq!(job["state"], "applied", "{job}");
+}
+
+#[tokio::test]
+async fn no_secret_reaches_a_response_the_database_or_the_audit() {
+    let gcs = gcs().await;
+    let (status, rtk) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/rtk-profiles",
+            Some(json!({ "name": "Base", "caster": "rtk.example.net", "mountpoint": "RTCM32",
+                         "username": "surveyor", "password": { "action": "set", "value": PASSWORD } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{rtk}");
+    let (status, site) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/site-profiles",
+            Some(json!({ "name": "Pier", "rtk_required": true, "rtk_profile": rtk["id"], "video_enabled": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{site}");
+    let (status, _) = gcs
+        .call(
+            ADMIN,
+            "PUT",
+            "/vehicles/1/site-profile",
+            Some(json!({ "site_profile": site["id"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let preview = gcs.preview(ADMIN).await;
+    let reference = format!("secret://rtk/{}", rtk["id"].as_str().unwrap());
+    assert_eq!(preview["state"], "never_pushed", "{preview}");
+    assert_eq!(
+        preview["desired"]["document"]["rtk"]["ntrip"]["credential_ref"],
+        reference
+    );
+    assert_eq!(preview["desired"]["document"]["rtk"]["enabled"], true);
+    assert_eq!(
+        preview["secrets"],
+        json!([{ "reference": reference, "desired_version": 1, "installed_version": null, "in_sync": false }])
+    );
+    let (status, job) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let settled = gcs.settled_job().await;
+    assert_eq!(settled["state"], "applied", "{settled}");
+    assert!(
+        settled["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("rtk.ntrip.credential_ref"))
+    );
+
+    let received = gcs.agent.with(|state| state.received.clone());
+    assert_eq!(
+        received[0].secrets,
+        vec![(reference.clone(), PASSWORD.to_owned(), 1)],
+        "the password goes beside the document"
+    );
+    let after = gcs.preview(ADMIN).await;
+    assert_eq!(after["state"], "in_sync", "{after}");
+    assert_eq!(after["secrets"][0]["in_sync"], true);
+
+    let shown = [
+        preview.to_string(),
+        job.to_string(),
+        settled.to_string(),
+        after.to_string(),
+        received[0].document.to_string(),
+    ];
+    for text in shown.iter().chain([&gcs.stored_text().await]) {
+        assert!(!text.contains(PASSWORD), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_container_takes_only_its_mutable_paths() {
+    let gcs = gcs().await;
+    gcs.agent.with(|state| {
+        state.runtime = Some(json!({ "kind": "container", "mutable_paths": ["vehicle.name"] }));
+    });
+    gcs.agent.rename("Survey-7");
+    let preview = gcs.preview(ADMIN).await;
+    assert_eq!(preview["state"], "never_pushed", "{preview}");
+    assert_eq!(
+        preview["restart_units"],
+        json!(["dxsky-agent", "dxsky-record"])
+    );
+
+    let (_, site) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/site-profiles",
+            Some(json!({ "name": "Pier", "rtk_required": false, "video_enabled": false })),
+        )
+        .await;
+    gcs.agent.with(|state| {
+        state.document["rtk"] = json!({ "enabled": true, "profile_name": null, "ntrip": {
+            "host": "caster.local", "port": 2101, "mount": "RTCM3", "user": "", "credential_ref": null } });
+    });
+    gcs.agent
+        .with(|state| state.digest = digest_of(&state.document));
+    gcs.call(
+        ADMIN,
+        "PUT",
+        "/vehicles/1/site-profile",
+        Some(json!({ "site_profile": site["id"] })),
+    )
+    .await;
+    let preview = gcs.preview(ADMIN).await;
+    assert_eq!(preview["state"], "no_desired", "{preview}");
+    assert_eq!(preview["reason"], "container_unsupported");
+    assert_eq!(preview["paths"], json!(["rtk.enabled"]));
+}
+
+#[tokio::test]
+async fn an_unpaired_or_silent_vehicle_has_no_preview() {
+    let gcs = gcs().await;
+    gcs.agent.with(|state| state.online = false);
+    let (status, error) = gcs
+        .call(ADMIN, "POST", "/vehicles/1/config/preview", None)
+        .await;
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (StatusCode::BAD_GATEWAY, Some("agent_unreachable"))
+    );
+    *gcs.agent.paired.lock().unwrap() = false;
+    let (status, error) = gcs
+        .call(ADMIN, "POST", "/vehicles/1/config/preview", None)
+        .await;
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("device_not_paired"))
+    );
+}

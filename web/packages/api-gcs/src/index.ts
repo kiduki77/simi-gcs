@@ -79,6 +79,28 @@ export interface components {
             /** @description Another paired device holds the sysid this one beacons (spec A-15). */
             sysid_taken_by?: string | null;
         };
+        /** @description One push to one vehicle. */
+        ConfigJob: components["schemas"]["JobState"] & {
+            by: string;
+            /** @description The paths the push changes. */
+            changed: string[];
+            /** @description The digest of the pushed document. */
+            digest: string;
+            dry_run: boolean;
+            job_id: string;
+            /** @description The idempotency key the agent knows the push by. */
+            request_id: string;
+            restart: boolean;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -144,6 +166,11 @@ export interface components {
             data: components["schemas"]["CandidateList"];
             /** @enum {string} */
             type: "candidates";
+        } | {
+            /** @description One vehicle's latest config push job, after it moved. */
+            data: components["schemas"]["ConfigJob"];
+            /** @enum {string} */
+            type: "config_job";
         };
         /** @description One vehicle's state and what the registry calls it. */
         FrameVehicle: components["schemas"]["Vehicle"] & {
@@ -184,11 +211,34 @@ export interface components {
             /** Format: int32 */
             satellites?: number | null;
         };
+        /** @enum {string} */
+        GuardReason: "armed" | "armed_unknown" | "stale" | "link_lost";
         /** @description The altitude is above mean sea level. */
         Home: {
             /** Format: double */
             amsl_m: number;
             position: components["schemas"]["Position"];
+        };
+        JobState: {
+            /** @enum {string} */
+            state: "sending";
+        } | {
+            /** @enum {string} */
+            state: "applying";
+        } | {
+            /** @enum {string} */
+            state: "applied";
+        } | {
+            /** @enum {string} */
+            state: "rehearsed";
+        } | {
+            reason: components["schemas"]["NotApplied"];
+            /** @enum {string} */
+            state: "not_applied";
+        } | {
+            reason: components["schemas"]["UnknownReason"];
+            /** @enum {string} */
+            state: "unknown";
         };
         LinkRoute: {
             /** Format: int32 */
@@ -217,6 +267,25 @@ export interface components {
              * @description Unix time in milliseconds.
              */
             wall_ms: number;
+        };
+        NotApplied: {
+            guard: components["schemas"]["GuardReason"];
+            /** @enum {string} */
+            kind: "vehicle_armed";
+        } | {
+            /** @enum {string} */
+            kind: "not_sent";
+        } | {
+            /** @enum {string} */
+            kind: "not_received";
+        } | {
+            code: string;
+            /** @enum {string} */
+            kind: "refused";
+        } | {
+            code: string;
+            /** @enum {string} */
+            kind: "failed";
         };
         /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
         Observed_Altitude: {
@@ -454,6 +523,8 @@ export interface components {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
+        /** @enum {string} */
+        UnknownReason: "agent_unreachable" | "timeout" | "digest_disagrees" | "dry_run_mismatch";
         /** @description One vehicle as the server read it at one moment. */
         Vehicle: {
             altitude: components["schemas"]["Observed_Altitude"];

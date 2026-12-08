@@ -6,8 +6,10 @@
 //!
 //! The fence registry goes out whole as `fence_changed`, and the enrollment candidates (spec
 //! FLT-01) whole as `fleet`: each once after the first snapshot and again whenever it changes. A
-//! client that missed a change still gets the newest one.
+//! client that missed a change still gets the newest one. Each vehicle's latest config push job
+//! (spec FLT-21) goes out as `fleet` `config_job` once on connect and again whenever it moves.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -15,9 +17,10 @@ use axum::extract::State;
 use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
 use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL};
+use fleet_config::{ConfigJob, ConfigJobs};
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
-use futures_util::Stream;
 use futures_util::stream::{self, PollNext};
+use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_vehicle::Fences;
 use ops_vehicle::fence::http::FenceRegistryView;
@@ -45,6 +48,8 @@ pub enum GcsStreamMessage {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum FleetMessage {
     Candidates(CandidateList),
+    /// One vehicle's latest config push job, after it moved.
+    ConfigJob(ConfigJob),
 }
 
 /// Devices whose signed beacons were heard, for an admin to enroll.
@@ -97,6 +102,7 @@ struct Frames {
     snapshot: watch::Receiver<Utf8Bytes>,
     fences: watch::Receiver<Fences>,
     candidates: watch::Receiver<Utf8Bytes>,
+    config_jobs: watch::Receiver<ConfigJobs>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -109,6 +115,7 @@ pub fn routes(
     discovery: &Arc<Discovery>,
     reader: Reader,
     fences: watch::Receiver<Fences>,
+    config_jobs: watch::Receiver<ConfigJobs>,
 ) -> Routes {
     spawn_sweeps(Arc::downgrade(discovery));
     let frames = Frames {
@@ -119,6 +126,7 @@ pub fn routes(
             registry.subscribe_devices(),
             registry.subscribe_hidden_candidates(),
         ),
+        config_jobs,
     };
     Routes::new()
         .route(
@@ -281,6 +289,31 @@ fn frame_text(
         .into()
 }
 
+fn config_job_text(job: &ConfigJob) -> Utf8Bytes {
+    serde_json::to_string(&GcsStreamMessage::Fleet(FleetMessage::ConfigJob(
+        job.clone(),
+    )))
+    .expect("a config job serializes")
+    .into()
+}
+
+/// Each job that differs from the one this connection last sent for its vehicle.
+fn config_job_messages(jobs: watch::Receiver<ConfigJobs>) -> impl Stream<Item = Message> + Unpin {
+    let sent: BTreeMap<u8, ConfigJob> = BTreeMap::new();
+    let batches = stream::unfold((jobs, sent), |(mut jobs, mut sent)| async move {
+        jobs.changed().await.ok()?;
+        let mut batch = Vec::new();
+        for job in jobs.borrow_and_update().values() {
+            if sent.get(&job.sysid) != Some(job) {
+                sent.insert(job.sysid, job.clone());
+                batch.push(Message::Text(config_job_text(job)));
+            }
+        }
+        Some((stream::iter(batch), (jobs, sent)))
+    });
+    Box::pin(batches.flatten())
+}
+
 fn fence_text(fences: &Fences) -> Utf8Bytes {
     serde_json::to_string(&GcsStreamMessage::FenceChanged(FenceRegistryView::from(
         fences,
@@ -297,10 +330,12 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut snapshot,
         mut fences,
         mut candidates,
+        mut config_jobs,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
     candidates.mark_changed();
+    config_jobs.mark_changed();
     let snapshots = stream::unfold(snapshot, |mut snapshot| async move {
         snapshot.changed().await.ok()?;
         let text = snapshot.borrow_and_update().clone();
@@ -318,7 +353,10 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
     });
     Box::pin(stream::select_with_strategy(
         snapshots,
-        stream::select(fences, candidates),
+        stream::select(
+            fences,
+            stream::select(candidates, config_job_messages(config_jobs)),
+        ),
         |_: &mut ()| PollNext::Left,
     ))
 }
@@ -452,10 +490,13 @@ mod tests {
             &HiddenCandidates::default(),
         ));
         std::mem::forget(candidates_tx);
+        let (jobs_tx, config_jobs) = watch::channel(ConfigJobs::new());
+        std::mem::forget(jobs_tx);
         Frames {
             snapshot,
             fences,
             candidates,
+            config_jobs,
         }
     }
 
@@ -759,6 +800,24 @@ mod tests {
             Arc::new(accounts.clone()),
             None,
         );
+        let agent = FleetAgent::open(
+            &dir.path().join("gcs-identity.key"),
+            Arc::new(RegistryAgents(registry.clone())),
+        )
+        .unwrap();
+        let configs = fleet_config::VehicleConfigs::open(
+            store.clone(),
+            profiles.clone(),
+            Arc::new(crate::assembly::agents::ConfigCompanions {
+                registry: registry.clone(),
+                agent: agent.clone(),
+                gcs_id: identity.gcs_id().to_owned(),
+            }),
+            ops_api::ArmedGuard::new(Arc::clone(&ops.vehicles), Arc::new(ops_api::SystemClock)),
+            fleet_config::Timing::default(),
+        )
+        .await
+        .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -766,12 +825,9 @@ mod tests {
                 catalog: &Catalog::new(store.clone()),
                 models: &models,
                 profiles: &profiles,
+                configs: &configs,
                 registry: &registry,
-                agent: &FleetAgent::open(
-                    &dir.path().join("gcs-identity.key"),
-                    Arc::new(RegistryAgents(registry.clone())),
-                )
-                .unwrap(),
+                agent: &agent,
                 discovery: &Arc::new(Discovery::default()),
                 ops: &ops,
                 studio_link: &super::super::studio_link::StudioLink::new(

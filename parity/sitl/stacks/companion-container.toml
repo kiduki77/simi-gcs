@@ -1,0 +1,23 @@
+description = "dx-sky_drone simulator companion: dxsky_container supervising the provisioner and the agent with config push enabled, its TLS port on 127.0.0.1:18766"
+
+# What a GCS-hosted simulator vehicle runs (dxsky_container): the root provisioner applies pushed
+# documents and the supervisor restarts the agent after an apply, so a push lands for real. The
+# agent reports `runtime: container`, which takes only `vehicle.name`. There is no flight
+# controller: the scenario sends the recorder heartbeats on udp 127.0.0.1:18767, which is the
+# evidence the provisioner's own flight guard reads. Services that read other MAVLink endpoints
+# restart in a loop, which the agent and the provisioner do not need.
+# The stack names no `agent`, so the general agent scenarios leave it alone; config_push waits for it.
+[services.agent]
+image = "drone"
+command = ["python", "-m", "dxsky_container"]
+ports = ["127.0.0.1:18766:8765", "127.0.0.1:18767:14600/udp"]
+tmpfs = ["/tmp:size=64m,mode=1777"]
+
+[services.agent.environment]
+DXSKY_CONTAINER_STATE_ROOT = "/var/lib/dx-sky-drone"
+DXSKY_SYSID = "1"
+DXSKY_AUTOPILOT = "px4"
+DXSKY_DISK_FLOOR_MB = "256"
+DXSKY_COLLECT_LINK = "dedicated"
+DXSKY_RECORD_MAVLINK_ENDPOINT = "udpin:0.0.0.0:14600"
+DXSKY_COLLECT_ENDPOINT = "udpin:0.0.0.0:14601"
