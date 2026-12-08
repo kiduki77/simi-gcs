@@ -16,9 +16,7 @@ pub mod signing;
 pub mod transport;
 
 pub use ack::ACK_TIMEOUT;
-pub use beacon::{
-    AGREEING_BEACONS, BEACON_PORT, Beacon, BeaconConfig, REPLACE_AFTER_SILENCE, listen_beacons,
-};
+pub use beacon::{AGREEING_BEACONS, BEACON_PORT, Beacon, REPLACE_AFTER_SILENCE, listen_beacons};
 pub use link_task::{
     FIRST_HEARTBEAT_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, LINK_TASK_COMMANDS,
     LINK_TASK_COMPONENT_ID, LinkConfig, LinkEvent, LinkHandle, QueueError, STREAM_REQUEST_INTERVAL,

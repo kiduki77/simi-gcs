@@ -11,7 +11,6 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::num::NonZeroU16;
 use std::time::Duration;
 
 use ops_api::{LinkId, Sysid};
@@ -26,13 +25,6 @@ pub const BEACON_PORT: u16 = 14549;
 pub const REPLACE_AFTER_SILENCE: Duration = Duration::from_secs(15);
 /// Consecutive beacons the new address must send before it replaces the old link.
 pub const AGREEING_BEACONS: u8 = 3;
-
-/// Where to listen and which port a discovered vehicle takes link traffic on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BeaconConfig {
-    pub bind: SocketAddr,
-    pub link_port: NonZeroU16,
-}
 
 /// An autopilot HEARTBEAT that arrived on the beacon port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
