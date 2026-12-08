@@ -89,6 +89,11 @@ impl AgentClient {
         self.send("POST", path_and_query, JSON, body).await
     }
 
+    /// A signed `DELETE` without a body.
+    pub async fn delete(&self, path_and_query: &str) -> Result<VerifiedBody, AgentError> {
+        self.send("DELETE", path_and_query, "", Vec::new()).await
+    }
+
     /// A WebSocket whose upgrade request is signed. The agent does not sign its `101`, so the stream
     /// is trusted by the pin alone.
     pub async fn websocket(&self, path_and_query: &str) -> Result<AgentWebSocket, AgentError> {

@@ -7,7 +7,9 @@ mod support;
 use std::sync::Arc;
 
 use fleet_agent::pairing::{CLAIM_PATH, ClaimRefusal, PairError};
-use fleet_agent::{FleetAgent, PairedAgents, PairedDevice, RegistryUnavailable};
+use fleet_agent::{
+    AgentError, FleetAgent, PairedAgents, PairedDevice, RegistryUnavailable, UNPAIR_PATH,
+};
 use ops_api::Sysid;
 use serde_json::json;
 use simi_http::BoxFuture;
@@ -171,4 +173,61 @@ async fn a_claim_answer_must_prove_the_device() {
         gcs.pair(too_old.address, &device_id, CODE).await,
         Err(PairError::AgentTooOld)
     );
+}
+
+#[tokio::test]
+async fn unpair_counts_only_a_signed_confirmation() {
+    let (gcs, _dir) = gcs();
+    let (keys, other) = (Keys::new(DRONE), Keys::new(OTHER));
+    let device_id = keys.device().device_id().to_owned();
+    let answer = |signer: &Keys, status: u16, body: serde_json::Value| {
+        let (key, device_id) = (signer.signing.clone(), device_id.clone());
+        serve(keys.tls(), move |request| {
+            Reply::json(status, &body).signed(&key, &device_id, request)
+        })
+    };
+
+    let confirmed = json!({ "schema_version": 1, "unpaired": true, "was_paired": true });
+    let drone = answer(&keys, 200, confirmed.clone()).await;
+    assert!(gcs.unpair(drone.paired(&keys)).await.unwrap());
+    let received = drone.received();
+    assert_eq!(received.len(), 1);
+    assert_eq!(
+        (received[0].method.as_str(), received[0].target.as_str()),
+        ("DELETE", UNPAIR_PATH)
+    );
+    assert!(
+        received[0].header("x-dxsky-signature").is_some(),
+        "the request is signed"
+    );
+
+    let again = answer(
+        &keys,
+        200,
+        json!({ "schema_version": 1, "unpaired": true, "was_paired": false }),
+    )
+    .await;
+    assert!(
+        !gcs.unpair(again.paired(&keys)).await.unwrap(),
+        "an agent that already forgot answers the same"
+    );
+
+    let forged = answer(&other, 200, confirmed).await;
+    assert!(matches!(
+        gcs.unpair(forged.paired(&keys)).await,
+        Err(AgentError::ResponseSignatureInvalid(_))
+    ));
+    let refused = answer(&keys, 401, json!({ "detail": { "code": "unknown_gcs" } })).await;
+    assert!(matches!(
+        gcs.unpair(refused.paired(&keys)).await,
+        Err(AgentError::Protocol(_))
+    ));
+    let gone = fleet_agent::PairedAgent {
+        address: closed_port().await,
+        device: keys.device(),
+    };
+    assert!(matches!(
+        gcs.unpair(gone).await,
+        Err(AgentError::Unreachable(_))
+    ));
 }

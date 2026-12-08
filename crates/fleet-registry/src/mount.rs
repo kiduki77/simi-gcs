@@ -236,27 +236,45 @@ fn mount_by_id(tx: &Transaction<'_>, id: &str) -> Result<Option<Mount>, StoreErr
         .optional()?)
 }
 
-/// Writes the audit row and answers its time and actor, which the mount row takes.
-fn audit(
+/// An audit row just written: its id, time and actor.
+pub(crate) struct AuditRow {
+    pub(crate) id: i64,
+    pub(crate) at: AuditTime,
+    pub(crate) by: String,
+}
+
+/// Writes the audit row and answers it, so a mount row can take its time and actor.
+pub(crate) fn audit(
     tx: &Transaction<'_>,
     actor: &Actor,
     kind: EventKind,
     target: &str,
     params: &serde_json::Value,
-) -> Result<(AuditTime, String), StoreError> {
+) -> Result<AuditRow, StoreError> {
     record_audit(tx, actor, kind, target, params)?;
-    let (at, by): (String, String) = tx.query_row(
-        "SELECT at, actor FROM audit_events WHERE id = last_insert_rowid()",
+    let (id, at, by): (i64, String, String) = tx.query_row(
+        "SELECT id, at, actor FROM audit_events WHERE id = last_insert_rowid()",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let at = AuditTime::from_audit(&at)
-        .ok_or_else(|| StoreError::from(bad_column(0, format!("audit time {at}"))))?;
-    Ok((at, by))
+        .ok_or_else(|| StoreError::from(bad_column(1, format!("audit time {at}"))))?;
+    Ok(AuditRow { id, at, by })
+}
+
+/// The mounts open on `sysid`, by station.
+pub(crate) fn open_mounts(tx: &Transaction<'_>, sysid: Sysid) -> Result<Vec<Mount>, StoreError> {
+    let mut statement = tx.prepare(&format!(
+        "SELECT {MOUNT_COLUMNS} FROM mounts WHERE sysid = ?1 AND unmounted_at IS NULL          ORDER BY station"
+    ))?;
+    let rows = statement
+        .query_map([sysid.get()], mount_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 /// Closes an open mount at `at`, or at its mount time when the clock stepped back since.
-fn close(
+pub(crate) fn close(
     tx: &Transaction<'_>,
     id: &MountId,
     at: &AuditTime,
@@ -371,7 +389,7 @@ impl Payloads {
                     "component": component.get(),
                     "replaced": on_station.as_ref().map(|old| old.id.as_str()),
                 });
-                let (at, by) = audit(tx, &actor, MOUNT, &target, &audited)?;
+                let AuditRow { at, by, .. } = audit(tx, &actor, MOUNT, &target, &audited)?;
                 let replaced = on_station
                     .map(|old| close(tx, &old.id, &at, &by))
                     .transpose()?;
@@ -419,7 +437,7 @@ impl Payloads {
                     "unit": mount.unit.as_str(),
                     "mount": id.as_str(),
                 });
-                let (at, by) = audit(tx, &actor, UNMOUNT, &target, &audited)?;
+                let AuditRow { at, by, .. } = audit(tx, &actor, UNMOUNT, &target, &audited)?;
                 Ok::<_, StoreError>(Written::Done(close(tx, &id, &at, &by)?))
             })
             .await?
@@ -481,13 +499,17 @@ impl Payloads {
         Ok(mounts)
     }
 
+    /// A sysid no longer registered offers no stations, and its past mounts still read.
     pub async fn vehicle_mounts(
         &self,
         sysid: Sysid,
         at: Option<String>,
     ) -> Result<VehicleMounts, RegistryError> {
         let at = self.audit_time(at).await?;
-        let stations = self.stations(sysid).await?;
+        let stations = match self.stations(sysid).await {
+            Err(RegistryError::VehicleNotRegistered) => Vec::new(),
+            stations => stations?,
+        };
         let mounts = self.mounts_at(sysid, &at).await?;
         Ok(VehicleMounts {
             at,

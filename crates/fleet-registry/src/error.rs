@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use catalog_api::PartKind;
 use design_api::{DESIGN_VERSION, DesignError, DesignId, MAX_DESIGN_BYTES};
+use ops_api::{BlockReason, Blocker};
 use simi_http::{ApiError, DomainError, Params};
 use simi_store::StoreError;
 
@@ -115,6 +116,10 @@ pub enum RegistryError {
     MountNotFound,
     /// Not an RFC 3339 time.
     InvalidTime,
+    /// This GCS never paired a device with this id.
+    DeviceNotFound,
+    /// Appendix B refuses the vehicle: armed, or not known to be disarmed. Nothing changed.
+    MaintenanceBlocked(Vec<Blocker>),
     /// A sim vehicle may not take a sysid that has a registry row.
     SimSysidRegistered {
         sysid: u8,
@@ -194,6 +199,8 @@ impl DomainError for RegistryError {
             RegistryError::InvalidComponent => "invalid_component",
             RegistryError::MountNotFound => "mount_not_found",
             RegistryError::InvalidTime => "invalid_time",
+            RegistryError::DeviceNotFound => "device_not_found",
+            RegistryError::MaintenanceBlocked(_) => "maintenance_blocked",
             RegistryError::SimSysidRegistered { .. } => "sim_sysid_registered",
             RegistryError::SimDeviceKnown { .. } => "sim_device_known",
             RegistryError::Storage => "internal_error",
@@ -228,7 +235,8 @@ impl DomainError for RegistryError {
             RegistryError::VehicleNotRegistered
             | RegistryError::DesignNotFound
             | RegistryError::PayloadUnitNotFound
-            | RegistryError::MountNotFound => StatusCode::NOT_FOUND,
+            | RegistryError::MountNotFound
+            | RegistryError::DeviceNotFound => StatusCode::NOT_FOUND,
             RegistryError::CatalogUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             RegistryError::DesignTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             RegistryError::NameTaken
@@ -243,6 +251,7 @@ impl DomainError for RegistryError {
             | RegistryError::EnrollmentConflict { .. }
             | RegistryError::SerialTaken
             | RegistryError::PayloadUnitMounted { .. }
+            | RegistryError::MaintenanceBlocked(_)
             | RegistryError::SimSysidRegistered { .. }
             | RegistryError::SimDeviceKnown { .. } => StatusCode::CONFLICT,
             RegistryError::PairingLocked { .. } => StatusCode::TOO_MANY_REQUESTS,
@@ -314,6 +323,21 @@ impl DomainError for RegistryError {
                 put("sysid", (*sysid).into());
                 put("station", station.as_str().into());
             }
+            RegistryError::MaintenanceBlocked(blockers) => put(
+                "blockers",
+                blockers
+                    .iter()
+                    .map(|blocker| {
+                        let reason = match blocker.reason {
+                            BlockReason::Armed => "armed",
+                            BlockReason::ArmedUnknown => "armed_unknown",
+                            BlockReason::Stale => "stale",
+                            BlockReason::LinkLost => "link_lost",
+                        };
+                        serde_json::json!({ "sysid": blocker.sysid.get(), "reason": reason })
+                    })
+                    .collect(),
+            ),
             _ => {}
         }
         params

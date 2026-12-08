@@ -120,6 +120,16 @@ pub fn assemble(
             FLEET_API,
             registry.enrollment_routes(Arc::new(agents::AgentPairing(agent.clone()))),
         )
+        .nest(
+            FLEET_API,
+            registry.removal_routes(fleet_registry::Removal {
+                guard: ops.guard.clone(),
+                agents: Arc::new(agents::AgentPairing(agent.clone())),
+                release_site: Arc::new(|tx, sysid| {
+                    Ok(fleet_config::release_vehicle(tx, sysid)?.map(String::from))
+                }),
+            }),
+        )
         .nest(FLEET_API, profiles.routes())
         .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, agent.fleet_routes())
