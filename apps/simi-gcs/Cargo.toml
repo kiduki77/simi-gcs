@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 accounts = { path = "../../crates/accounts" }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio", "ws"] }
 catalog = { path = "../../crates/catalog" }
 fleet-agent = { path = "../../crates/fleet-agent" }
 fleet-config = { path = "../../crates/fleet-config" }
@@ -20,7 +20,7 @@ getrandom = "0.4.4"
 hex = "0.4.3"
 hmac = "0.13"
 http-body-util = "0.1.5"
-hyper = { version = "1.13.1", default-features = false }
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "native-tokio", "http1", "tls12"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
 if-addrs = "0.15.0"
