@@ -29,7 +29,7 @@ use ops_api::{
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavMessage, PARAM_SET_DATA, RADIO_STATUS_DATA,
 };
-use simi_mavlink::{CommandLong, FirmwareVersion, ParamConvention, ParamType, Profile, Target};
+use simi_mavlink::{FirmwareVersion, MavCommand, ParamConvention, ParamType, Profile, Target};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::sleep_until;
 
@@ -217,7 +217,7 @@ enum Request {
     Command {
         sysid: Sysid,
         component: TargetComponent,
-        command: CommandLong,
+        command: MavCommand,
         reply: Reply<Result<(), SendError>>,
     },
     ReadParam {
@@ -424,11 +424,11 @@ impl LinkControl for LinkManager {
         })
     }
 
-    fn send_command_long(
+    fn send_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
-        command: CommandLong,
+        command: MavCommand,
     ) -> BoxFuture<'_, Result<(), SendError>> {
         Box::pin(async move {
             self.ask(|reply| Request::Command {
@@ -1011,7 +1011,7 @@ where
         &mut self,
         sysid: Sysid,
         component: TargetComponent,
-        command: CommandLong,
+        command: MavCommand,
         now: Instant,
     ) -> Result<SentCommand, SendError> {
         let sent = Sent::of(&command);
@@ -1434,7 +1434,8 @@ where
     }
 
     /// Ends the parameter and mission exchanges pinned to a link the identity gate no longer
-    /// allows for their vehicle (A-15).
+    /// allows for their vehicle, and makes an ACK from such a link ambiguous for a command still
+    /// waiting (A-15).
     fn close_refused_exchanges(&mut self, gates: &BTreeMap<Sysid, Gate>) {
         let refusal = |gate: &Gate| match gate {
             Gate::Open => None,
@@ -1446,6 +1447,7 @@ where
                 let refused = |link| !gate.allows(link);
                 self.params
                     .fail(*sysid, refused, &ParamError::LinkUnavailable(reason));
+                self.commands.distrust(*sysid, refused);
             }
         }
         self.missions.retain(|open| {

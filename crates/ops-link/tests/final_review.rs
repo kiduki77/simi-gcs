@@ -26,7 +26,7 @@ const NEW: [u8; 32] = [9; 32];
 fn send(m: &LinkManager, v: u8, c: CommandLong) -> JoinHandle<Result<(), SendError>> {
     let m = m.clone();
     tokio::spawn(async move {
-        m.send_command_long(sysid(v), TargetComponent::Autopilot, c)
+        m.send_command(sysid(v), TargetComponent::Autopilot, c.into())
             .await
     })
 }

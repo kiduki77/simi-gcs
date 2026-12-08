@@ -157,6 +157,75 @@
           }
         ]
       },
+      "GimbalPointing": {
+        "oneOf": [
+          {
+            "description": "None since the server started. One made before a restart may still hold.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Position"
+              },
+              "since": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "active"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "since",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "cleared"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "overridden"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Home": {
         "description": "The altitude is above mean sea level.",
         "properties": {
@@ -1095,8 +1164,19 @@
           "armed": {
             "$ref": "#/components/schemas/Observed_ArmedState"
           },
+          "availability": {
+            "description": "For every verb, whether issuing it now would pass validation and why not. The same\nfunction decides at issue time (spec OPS-07). Link-stage refusals are not shown here.",
+            "items": {
+              "$ref": "#/components/schemas/VerbAvailability"
+            },
+            "type": "array"
+          },
           "battery": {
             "$ref": "#/components/schemas/Observed_Battery"
+          },
+          "gimbal_pointing": {
+            "$ref": "#/components/schemas/GimbalPointing",
+            "description": "This server's last map pointing request (spec OPS-10)."
           },
           "gps": {
             "$ref": "#/components/schemas/Observed_GpsFix"
@@ -1167,6 +1247,8 @@
           "battery",
           "gps",
           "status",
+          "availability",
+          "gimbal_pointing",
           "updated"
         ],
         "type": "object"
@@ -1438,6 +1520,61 @@
           "ready",
           "flying",
           "returning"
+        ],
+        "type": "string"
+      },
+      "VerbAvailability": {
+        "description": "One verb's verdict. `reason` and `params` are the error code and params issuing it would get.",
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "params": {
+            "type": "object"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verb": {
+            "$ref": "#/components/schemas/VerbName"
+          }
+        },
+        "required": [
+          "verb",
+          "allowed",
+          "params"
+        ],
+        "type": "object"
+      },
+      "VerbName": {
+        "description": "Every verb, as the command body's `verb` names it.",
+        "enum": [
+          "arm",
+          "disarm",
+          "takeoff",
+          "land",
+          "rtl",
+          "set_mode",
+          "change_speed",
+          "pause",
+          "continue",
+          "mission_start",
+          "set_current",
+          "goto",
+          "land_here",
+          "change_altitude",
+          "set_yaw",
+          "hold_yaw",
+          "capture",
+          "gimbal",
+          "point_gimbal_at",
+          "point_gimbal_clear",
+          "stop_tracking",
+          "motor_test",
+          "motor_stop"
         ],
         "type": "string"
       }

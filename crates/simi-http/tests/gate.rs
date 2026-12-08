@@ -82,9 +82,9 @@ async fn set_thing(
 }
 
 #[utoipa::path(post, path = "/vehicles/{sysid}/command", params(("sysid" = u8, Path)))]
-async fn command(State(probe): State<Probe>, actor: Actor) -> String {
+async fn command(State(probe): State<Probe>, actor: Actor, body: String) -> String {
     probe.runs.fetch_add(1, Ordering::SeqCst);
-    format!("{actor:?}")
+    format!("{actor:?} {body}")
 }
 
 #[utoipa::path(post, path = "/sim/attach")]
@@ -465,6 +465,43 @@ async fn flight_command_is_audited_with_its_actor() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+}
+
+/// The row says what was asked, and the handler still gets the whole body.
+#[tokio::test(flavor = "multi_thread")]
+async fn flight_command_row_carries_its_body() {
+    let (api, _) = api().await;
+    for body in [r#"{"verb":"takeoff","alt_m":10}"#, r#"["arm"]"#, "not json"] {
+        let command = request("POST", "/api/test/v1/vehicles/3/command")
+            .header("x-test-actor", "operator")
+            .body(Body::from(body))
+            .unwrap();
+        let (status, answer) = send(&api.router, command).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            String::from_utf8(answer).unwrap().ends_with(body),
+            "the handler reads the body the gate read"
+        );
+    }
+    // A flight command's row is written after the answer.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let rows = loop {
+        let rows = audit_rows(&api.store).await;
+        if rows.len() == 3 || tokio::time::Instant::now() > deadline {
+            break rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    let params: Vec<String> = rows.into_iter().map(|row| row.3).collect();
+    assert_eq!(
+        params,
+        [
+            r#"{"body":{"alt_m":10,"verb":"takeoff"},"sysid":"3"}"#.to_owned(),
+            r#"{"sysid":"3"}"#.to_owned(),
+            r#"{"sysid":"3"}"#.to_owned(),
+        ],
+        "only a JSON object goes into the row"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
