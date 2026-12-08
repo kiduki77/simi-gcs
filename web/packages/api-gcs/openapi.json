@@ -1,6 +1,14 @@
 {
   "components": {
     "schemas": {
+      "ArmedBasis": {
+        "description": "An arm or disarm ACK shows at once; the next telemetry wins.",
+        "enum": [
+          "telemetry",
+          "command_ack"
+        ],
+        "type": "string"
+      },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
         "properties": {
@@ -22,6 +30,1357 @@
           "params"
         ],
         "type": "object"
+      },
+      "Firmware": {
+        "enum": [
+          "px4",
+          "ardupilot"
+        ],
+        "type": "string"
+      },
+      "FixType": {
+        "description": "MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list.",
+        "oneOf": [
+          {
+            "enum": [
+              "no_gps"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "no_fix"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "fix2d"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "fix3d"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "dgps"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "rtk_float"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "rtk_fixed"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "static"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "ppp"
+            ],
+            "type": "string"
+          },
+          {
+            "properties": {
+              "other": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "other"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GcsStreamMessage": {
+        "description": "Every message the app stream sends, one JSON text frame each.",
+        "oneOf": [
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/OpsFrame"
+              },
+              "type": {
+                "enum": [
+                  "snapshot"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Home": {
+        "description": "The altitude is above mean sea level.",
+        "properties": {
+          "amsl_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "position": {
+            "$ref": "#/components/schemas/Position"
+          }
+        },
+        "required": [
+          "position",
+          "amsl_m"
+        ],
+        "type": "object"
+      },
+      "LinkRoute": {
+        "properties": {
+          "autopilot_component": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "link": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "priority": {
+            "description": "Lower wins.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "signed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "link",
+          "autopilot_component",
+          "priority",
+          "signed"
+        ],
+        "type": "object"
+      },
+      "ModeCategory": {
+        "enum": [
+          "manual",
+          "altitude_hold",
+          "position_hold",
+          "guided",
+          "auto_mission",
+          "takeoff",
+          "return",
+          "landing",
+          "other"
+        ],
+        "type": "string"
+      },
+      "Moment": {
+        "description": "One instant on both server clocks.",
+        "properties": {
+          "mono_ms": {
+            "description": "Milliseconds on the server's monotonic clock. Only differences mean anything, and only\nwithin one server run.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "wall_ms": {
+            "description": "Unix time in milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wall_ms",
+          "mono_ms"
+        ],
+        "type": "object"
+      },
+      "Observed_Altitude": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "above_home_m": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "above_home_m"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "above_home_m": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "above_home_m"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_ArmedState": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "armed": {
+                    "type": "boolean"
+                  },
+                  "basis": {
+                    "$ref": "#/components/schemas/ArmedBasis"
+                  }
+                },
+                "required": [
+                  "armed",
+                  "basis"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "armed": {
+                    "type": "boolean"
+                  },
+                  "basis": {
+                    "$ref": "#/components/schemas/ArmedBasis"
+                  }
+                },
+                "required": [
+                  "armed",
+                  "basis"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_Battery": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "A part the vehicle did not report is `null`, not zero.",
+                "properties": {
+                  "current_a": {
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "remaining_pct": {
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "voltage_v": {
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "A part the vehicle did not report is `null`, not zero.",
+                "properties": {
+                  "current_a": {
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "remaining_pct": {
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "voltage_v": {
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_FlightMode": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "The mode a HEARTBEAT reported. `name` and `category` are `null` for a mode Simi does not\nknow; `custom_mode` is `null` when the HEARTBEAT set no custom mode.",
+                "properties": {
+                  "category": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/ModeCategory"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "custom_mode": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "The mode a HEARTBEAT reported. `name` and `category` are `null` for a mode Simi does not\nknow; `custom_mode` is `null` when the HEARTBEAT set no custom mode.",
+                "properties": {
+                  "category": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/ModeCategory"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "custom_mode": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_GpsFix": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "fix": {
+                    "$ref": "#/components/schemas/FixType"
+                  },
+                  "satellites": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "fix"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "fix": {
+                    "$ref": "#/components/schemas/FixType"
+                  },
+                  "satellites": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "fix"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_Heading": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "Degrees clockwise from true north.",
+                "properties": {
+                  "deg": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "deg"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "Degrees clockwise from true north.",
+                "properties": {
+                  "deg": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "deg"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_Position": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "WGS84 degrees.",
+                "properties": {
+                  "lat_deg": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "lon_deg": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "lat_deg",
+                  "lon_deg"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "WGS84 degrees.",
+                "properties": {
+                  "lat_deg": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "lon_deg": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "lat_deg",
+                  "lon_deg"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_Velocity": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "Climb is positive upward.",
+                "properties": {
+                  "climb_mps": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "ground_mps": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "ground_mps",
+                  "climb_mps"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "Climb is positive upward.",
+                "properties": {
+                  "climb_mps": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "ground_mps": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "ground_mps",
+                  "climb_mps"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "OpsFrame": {
+        "description": "What the operations screens show, read at `server_time`.",
+        "properties": {
+          "server_time": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/Vehicle"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "server_time",
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "Position": {
+        "description": "WGS84 degrees.",
+        "properties": {
+          "lat_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon_deg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat_deg",
+          "lon_deg"
+        ],
+        "type": "object"
+      },
+      "SourceKind": {
+        "enum": [
+          "companion",
+          "mavlink"
+        ],
+        "type": "string"
+      },
+      "SourceSwitch": {
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SwitchReason"
+          }
+        },
+        "required": [
+          "reason",
+          "at"
+        ],
+        "type": "object"
+      },
+      "SwitchReason": {
+        "enum": [
+          "companion_heard",
+          "companion_silent"
+        ],
+        "type": "string"
+      },
+      "TelemetrySource": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/SourceKind"
+          },
+          "switched": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SourceSwitch",
+                "description": "The last change. `null` until the first."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "current"
+        ],
+        "type": "object"
+      },
+      "Vehicle": {
+        "description": "One vehicle as the server read it at one moment.",
+        "properties": {
+          "altitude": {
+            "$ref": "#/components/schemas/Observed_Altitude"
+          },
+          "armed": {
+            "$ref": "#/components/schemas/Observed_ArmedState"
+          },
+          "battery": {
+            "$ref": "#/components/schemas/Observed_Battery"
+          },
+          "gps": {
+            "$ref": "#/components/schemas/Observed_GpsFix"
+          },
+          "heading": {
+            "$ref": "#/components/schemas/Observed_Heading"
+          },
+          "home": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Home"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity": {
+            "$ref": "#/components/schemas/VehicleIdentity"
+          },
+          "link": {
+            "$ref": "#/components/schemas/VehicleLink"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Observed_FlightMode"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/VehicleOrigin"
+          },
+          "position": {
+            "$ref": "#/components/schemas/Observed_Position"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/VehicleProfile"
+          },
+          "source": {
+            "$ref": "#/components/schemas/TelemetrySource"
+          },
+          "status": {
+            "$ref": "#/components/schemas/VehicleStatus"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated": {
+            "$ref": "#/components/schemas/Moment",
+            "description": "When the vehicle actor last published this vehicle."
+          },
+          "velocity": {
+            "$ref": "#/components/schemas/Observed_Velocity"
+          }
+        },
+        "required": [
+          "sysid",
+          "origin",
+          "profile",
+          "link",
+          "identity",
+          "source",
+          "armed",
+          "mode",
+          "position",
+          "altitude",
+          "heading",
+          "velocity",
+          "battery",
+          "gps",
+          "status",
+          "updated"
+        ],
+        "type": "object"
+      },
+      "VehicleClass": {
+        "enum": [
+          "multicopter",
+          "fixed_wing",
+          "vtol"
+        ],
+        "type": "string"
+      },
+      "VehicleIdentity": {
+        "description": "Spec A-15.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Two boards answer as this sysid. Its telemetry is ignored until resolved.",
+            "properties": {
+              "links": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "conflict"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "links",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "One board is kept. Commands go only on `routable`.",
+            "properties": {
+              "kept": {
+                "description": "The kept board's UID in lowercase hex.",
+                "type": "string"
+              },
+              "routable": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "restricted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kept",
+              "routable",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "VehicleLink": {
+        "description": "Whether the vehicle has a live route. Losing it keeps every observation.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "never_seen"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "last_heartbeat": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "route": {
+                "$ref": "#/components/schemas/LinkRoute"
+              },
+              "state": {
+                "enum": [
+                  "alive"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "route",
+              "last_heartbeat",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "last_route": {
+                "$ref": "#/components/schemas/LinkRoute"
+              },
+              "since": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "lost"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "since",
+              "last_route",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "VehicleOrigin": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "real"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "sim"
+                ],
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "studio": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "studio",
+              "run_id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "VehicleProfile": {
+        "oneOf": [
+          {
+            "description": "Simi cannot fly what the HEARTBEAT reports, or no HEARTBEAT arrived yet.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "unresolved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "class": {
+                "$ref": "#/components/schemas/VehicleClass"
+              },
+              "firmware": {
+                "$ref": "#/components/schemas/Firmware"
+              },
+              "state": {
+                "enum": [
+                  "resolved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "firmware",
+              "class",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "VehicleStatus": {
+        "enum": [
+          "unknown",
+          "offline",
+          "landed",
+          "ready",
+          "flying",
+          "returning"
+        ],
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -78,6 +1437,49 @@
           }
         },
         "summary": "The OpenAPI document of every route this server serves."
+      }
+    },
+    "/api/gcs/v1/stream": {
+      "get": {
+        "operationId": "stream_route",
+        "responses": {
+          "101": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GcsStreamMessage"
+                }
+              }
+            },
+            "description": "WebSocket of GcsStreamMessage text frames"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Opens the app stream. Each text frame is one `GcsStreamMessage`. Closes with 4401 when the\nsession ends."
       }
     }
   }

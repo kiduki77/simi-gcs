@@ -78,6 +78,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             catalog::MIGRATIONS,
             fleet_models::MIGRATIONS,
             ops_link::MIGRATIONS,
+            ops_records::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
@@ -128,6 +129,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         let _ = tokio::signal::ctrl_c().await;
     })
     .await?;
+    ops.recorder.flush().await;
     tracing::info!("stopped");
     Ok(())
 }
@@ -154,7 +156,9 @@ async fn print_openapi() -> Result<(), Error> {
         },
     )
     .await?;
-    store.migrate(&[ops_link::MIGRATIONS]).await?;
+    store
+        .migrate(&[ops_link::MIGRATIONS, ops_records::MIGRATIONS])
+        .await?;
     let ops = Ops::start(store.clone(), GcsConfig::default().mavlink_ports).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),

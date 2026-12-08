@@ -8,6 +8,7 @@ members = [
     "crates/fleet-models",
     "crates/ops-api",
     "crates/ops-link",
+    "crates/ops-records",
     "crates/ops-vehicle",
     "crates/simi-http",
     "crates/simi-identity",

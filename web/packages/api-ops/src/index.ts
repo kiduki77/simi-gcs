@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/ops/v1/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recorded GCS events, newest first. */
+        get: operations["list_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/links": {
         parameters: {
             query?: never;
@@ -97,6 +114,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every vehicle the server knows, by sysid, including one that sent no telemetry yet. */
+        get: operations["list_vehicles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One vehicle. */
+        get: operations["get_vehicle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
         parameters: {
             query?: never;
@@ -117,16 +168,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A vehicle's STATUSTEXT lines, newest first. */
+        get: operations["list_messages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description An arm or disarm ACK shows at once; the next telemetry wins.
+         * @enum {string}
+         */
+        ArmedBasis: "telemetry" | "command_ack";
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
             params: Record<string, unknown>;
             /** Format: int32 */
             status: number;
+        };
+        /**
+         * @description The `kind` column and the `kind` filter.
+         * @enum {string}
+         */
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "events_dropped" | "messages_dropped";
+        EventPage: {
+            /** @description Newest first. */
+            events: components["schemas"]["RecordedEvent"][];
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next older page. `None` when this page is the last.
+             */
+            next_before?: number | null;
+        };
+        /** @enum {string} */
+        Firmware: "px4" | "ardupilot";
+        /** @description MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list. */
+        FixType: "no_gps" | "no_fix" | "fix2d" | "fix3d" | "dgps" | "rtk_float" | "rtk_fixed" | "static" | "ppp" | {
+            /** Format: int32 */
+            other: number;
+        };
+        /** @description The altitude is above mean sea level. */
+        Home: {
+            /** Format: double */
+            amsl_m: number;
+            position: components["schemas"]["Position"];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -191,6 +291,18 @@ export interface components {
         };
         /** @enum {string} */
         LinkRoleName: "primary" | "secondary" | "recovery";
+        LinkRoute: {
+            /** Format: int32 */
+            autopilot_component: number;
+            /** Format: int32 */
+            link: number;
+            /**
+             * Format: int32
+             * @description Lower wins.
+             */
+            priority: number;
+            signed: boolean;
+        };
         /** @description The signing keys a signed link uses, by version. */
         LinkSigningView: {
             /**
@@ -237,9 +349,266 @@ export interface components {
             links: components["schemas"]["LinkView"][];
             vehicles: components["schemas"]["LinkedVehicleView"][];
         };
+        MessagePage: {
+            /** @description Newest first. */
+            messages: components["schemas"]["VehicleMessage"][];
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next older page. `None` when this page is the last.
+             */
+            next_before?: number | null;
+        };
+        /** @enum {string} */
+        ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
+        /** @description One instant on both server clocks. */
+        Moment: {
+            /**
+             * Format: int64
+             * @description Milliseconds on the server's monotonic clock. Only differences mean anything, and only
+             *     within one server run.
+             */
+            mono_ms: number;
+            /**
+             * Format: int64
+             * @description Unix time in milliseconds.
+             */
+            wall_ms: number;
+        };
         NewLink: {
             endpoint: components["schemas"]["LinkEndpointBody"];
             role?: components["schemas"]["LinkRoleName"] | null;
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_Altitude: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            value: {
+                /** Format: double */
+                above_home_m: number;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            value: {
+                /** Format: double */
+                above_home_m: number;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_ArmedState: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            value: {
+                armed: boolean;
+                basis: components["schemas"]["ArmedBasis"];
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            value: {
+                armed: boolean;
+                basis: components["schemas"]["ArmedBasis"];
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_Battery: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            /** @description A part the vehicle did not report is `null`, not zero. */
+            value: {
+                /** Format: double */
+                current_a?: number | null;
+                /** Format: double */
+                remaining_pct?: number | null;
+                /** Format: double */
+                voltage_v?: number | null;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            /** @description A part the vehicle did not report is `null`, not zero. */
+            value: {
+                /** Format: double */
+                current_a?: number | null;
+                /** Format: double */
+                remaining_pct?: number | null;
+                /** Format: double */
+                voltage_v?: number | null;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_FlightMode: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            /**
+             * @description The mode a HEARTBEAT reported. `name` and `category` are `null` for a mode Simi does not
+             *     know; `custom_mode` is `null` when the HEARTBEAT set no custom mode.
+             */
+            value: {
+                category?: components["schemas"]["ModeCategory"] | null;
+                /** Format: int32 */
+                custom_mode?: number | null;
+                name?: string | null;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            /**
+             * @description The mode a HEARTBEAT reported. `name` and `category` are `null` for a mode Simi does not
+             *     know; `custom_mode` is `null` when the HEARTBEAT set no custom mode.
+             */
+            value: {
+                category?: components["schemas"]["ModeCategory"] | null;
+                /** Format: int32 */
+                custom_mode?: number | null;
+                name?: string | null;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_GpsFix: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            value: {
+                fix: components["schemas"]["FixType"];
+                /** Format: int32 */
+                satellites?: number | null;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            value: {
+                fix: components["schemas"]["FixType"];
+                /** Format: int32 */
+                satellites?: number | null;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_Heading: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            /** @description Degrees clockwise from true north. */
+            value: {
+                /** Format: double */
+                deg: number;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            /** @description Degrees clockwise from true north. */
+            value: {
+                /** Format: double */
+                deg: number;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_Position: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            /** @description WGS84 degrees. */
+            value: {
+                /** Format: double */
+                lat_deg: number;
+                /** Format: double */
+                lon_deg: number;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            /** @description WGS84 degrees. */
+            value: {
+                /** Format: double */
+                lat_deg: number;
+                /** Format: double */
+                lon_deg: number;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_Velocity: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            /** @description Climb is positive upward. */
+            value: {
+                /** Format: double */
+                climb_mps: number;
+                /** Format: double */
+                ground_mps: number;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            /** @description Climb is positive upward. */
+            value: {
+                /** Format: double */
+                climb_mps: number;
+                /** Format: double */
+                ground_mps: number;
+            };
+        };
+        /** @description WGS84 degrees. */
+        Position: {
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
+        };
+        RecordedEvent: {
+            /**
+             * Format: int64
+             * @description Microseconds on the recorder's monotonic clock.
+             */
+            at_mono: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at_wall: number;
+            /** Format: int64 */
+            id: number;
+            kind: components["schemas"]["EventKindName"];
+            /** @description Depends on `kind`. */
+            params: Record<string, unknown>;
+            /** Format: int32 */
+            sysid?: number | null;
         };
         SerialPortView: {
             description?: string | null;
@@ -249,6 +618,17 @@ export interface components {
             pid?: number | null;
             /** Format: int32 */
             vid?: number | null;
+        };
+        /**
+         * @description MAV_SEVERITY.
+         * @enum {string}
+         */
+        Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
+        /** @enum {string} */
+        SourceKind: "companion" | "mavlink";
+        SourceSwitch: {
+            at: components["schemas"]["Moment"];
+            reason: components["schemas"]["SwitchReason"];
         };
         /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
         StreamRatesBody: {
@@ -263,6 +643,51 @@ export interface components {
              */
             radio_hz: number;
         };
+        /** @enum {string} */
+        SwitchReason: "companion_heard" | "companion_silent";
+        TelemetrySource: {
+            current: components["schemas"]["SourceKind"];
+            switched?: components["schemas"]["SourceSwitch"] | null;
+        };
+        /** @description One vehicle as the server read it at one moment. */
+        Vehicle: {
+            altitude: components["schemas"]["Observed_Altitude"];
+            armed: components["schemas"]["Observed_ArmedState"];
+            battery: components["schemas"]["Observed_Battery"];
+            gps: components["schemas"]["Observed_GpsFix"];
+            heading: components["schemas"]["Observed_Heading"];
+            home?: components["schemas"]["Home"] | null;
+            identity: components["schemas"]["VehicleIdentity"];
+            link: components["schemas"]["VehicleLink"];
+            mode: components["schemas"]["Observed_FlightMode"];
+            origin: components["schemas"]["VehicleOrigin"];
+            position: components["schemas"]["Observed_Position"];
+            profile: components["schemas"]["VehicleProfile"];
+            source: components["schemas"]["TelemetrySource"];
+            status: components["schemas"]["VehicleStatus"];
+            /** Format: int32 */
+            sysid: number;
+            /** @description When the vehicle actor last published this vehicle. */
+            updated: components["schemas"]["Moment"];
+            velocity: components["schemas"]["Observed_Velocity"];
+        };
+        /** @enum {string} */
+        VehicleClass: "multicopter" | "fixed_wing" | "vtol";
+        /** @description Spec A-15. */
+        VehicleIdentity: {
+            /** @enum {string} */
+            state: "ok";
+        } | {
+            links: number[];
+            /** @enum {string} */
+            state: "conflict";
+        } | {
+            /** @description The kept board's UID in lowercase hex. */
+            kept: string;
+            routable: number[];
+            /** @enum {string} */
+            state: "restricted";
+        };
         /** @description Spec A-15. A board is `uid:<16 hex>` or `uid2:<36 hex>`. */
         VehicleIdentityView: {
             /** @enum {string} */
@@ -276,6 +701,67 @@ export interface components {
             routable: number[];
             /** @enum {string} */
             state: "restricted";
+        };
+        /** @description Whether the vehicle has a live route. Losing it keeps every observation. */
+        VehicleLink: {
+            /** @enum {string} */
+            state: "never_seen";
+        } | {
+            last_heartbeat: components["schemas"]["Moment"];
+            route: components["schemas"]["LinkRoute"];
+            /** @enum {string} */
+            state: "alive";
+        } | {
+            last_route: components["schemas"]["LinkRoute"];
+            since: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "lost";
+        };
+        VehicleList: {
+            server_time: components["schemas"]["Moment"];
+            vehicles: components["schemas"]["Vehicle"][];
+        };
+        VehicleMessage: {
+            /**
+             * Format: int64
+             * @description Microseconds on the recorder's monotonic clock.
+             */
+            at_mono: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds when the last chunk arrived.
+             */
+            at_wall: number;
+            /** Format: int32 */
+            component: number;
+            /** Format: int64 */
+            id: number;
+            severity: components["schemas"]["Severity"];
+            /** Format: int32 */
+            sysid: number;
+            text: string;
+        };
+        VehicleOrigin: {
+            /** @enum {string} */
+            kind: "real";
+        } | {
+            /** @enum {string} */
+            kind: "sim";
+            run_id: string;
+            studio: string;
+        };
+        VehicleProfile: {
+            /** @enum {string} */
+            state: "unresolved";
+        } | {
+            class: components["schemas"]["VehicleClass"];
+            firmware: components["schemas"]["Firmware"];
+            /** @enum {string} */
+            state: "resolved";
+        };
+        VehicleReading: {
+            server_time: components["schemas"]["Moment"];
+            vehicle: components["schemas"]["Vehicle"];
         };
         /** @description How a vehicle is reached. `link` is the route its commands take. */
         VehicleRouteView: {
@@ -297,6 +783,8 @@ export interface components {
             /** @enum {string} */
             state: "lost";
         };
+        /** @enum {string} */
+        VehicleStatus: "unknown" | "offline" | "landed" | "ready" | "flying" | "returning";
     };
     responses: never;
     parameters: never;
@@ -306,6 +794,54 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_events: {
+        parameters: {
+            query?: {
+                /** @description Unix milliseconds, inclusive. */
+                from?: number;
+                /** @description Unix milliseconds, exclusive. */
+                to?: number;
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "events_dropped" | "messages_dropped";
+                sysid?: number;
+                /** @description Only events older than this id. */
+                before?: number;
+                /** @description 1 to 500. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_links: {
         parameters: {
             query?: never;
@@ -580,6 +1116,82 @@ export interface operations {
             };
         };
     };
+    list_vehicles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_vehicle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleReading"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     trust_board: {
         parameters: {
             query?: never;
@@ -597,6 +1209,50 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_messages: {
+        parameters: {
+            query?: {
+                /** @description Only lines older than this id. */
+                before?: number;
+                /** @description 1 to 500. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagePage"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

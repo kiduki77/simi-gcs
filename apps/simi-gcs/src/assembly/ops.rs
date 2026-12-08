@@ -1,11 +1,12 @@
-//! Starts the realtime core: the link manager over the saved links, and the vehicle fleet that
-//! turns their frames into vehicle state.
+//! Starts the realtime core: the link manager over the saved links, the vehicle fleet that turns
+//! their frames into vehicle state, and the recorder that keeps the fleet's events.
 
 use std::sync::Arc;
 
-use ops_api::{ArmedGuard, SystemClock};
+use ops_api::{ArmedGuard, SystemClock, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks};
-use ops_vehicle::{Fleet, LinkView, LinkViews};
+use ops_records::{EventKind, GcsEvent, Recorder};
+use ops_vehicle::{Delivery, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind};
 use simi_store::Store;
 
 use crate::config::PortRange;
@@ -13,14 +14,21 @@ use crate::config::PortRange;
 #[derive(Clone)]
 pub struct Ops {
     pub manager: LinkManager,
+    /// The fleet, the one source of vehicle state: the vehicle routes, the stream and the guard
+    /// read it.
+    pub vehicles: Arc<dyn VehicleStates>,
+    /// Flush it before the store closes.
+    pub recorder: Recorder,
     pub book: Arc<LinkBook>,
     /// UDP ports a listening link may bind: the ones the installer opens in the firewall.
     pub udp_ports: PortRange,
 }
 
 impl Ops {
-    /// `store` must have `ops_link::MIGRATIONS` applied. Every saved link starts.
+    /// `store` must have `ops_link::MIGRATIONS` and `ops_records::MIGRATIONS` applied. Every saved
+    /// link starts.
     pub async fn start(store: Store, udp_ports: PortRange) -> Result<Ops, ops_link::BookError> {
+        let recorder = Recorder::spawn(store.clone());
         let links = LinkStore::new(store);
         let manager = LinkManager::spawn(ManagerConfig {
             stream_rates: links.stream_rates().await?,
@@ -33,11 +41,14 @@ impl Ops {
             manager.vehicle_links(),
             link_views,
         );
-        // The guard holds the only fleet handle, which keeps the fleet running.
-        let guard = ArmedGuard::new(Arc::new(fleet), Arc::new(SystemClock));
+        tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
+        let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet);
+        let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
         let book = LinkBook::open(manager.clone(), links, guard).await?;
         Ok(Ops {
             manager,
+            vehicles,
+            recorder,
             book: Arc::new(book),
             udp_ports,
         })
@@ -55,4 +66,31 @@ fn link_views(links: &VehicleLinks) -> LinkViews {
             (*sysid, view)
         })
         .collect()
+}
+
+async fn forward_events(fleet: Fleet, recorder: Recorder) {
+    let mut events = fleet.events();
+    drop(fleet);
+    while let Some(delivery) = events.recv().await {
+        let VehicleEvent { sysid, at, kind } = match delivery {
+            Delivery::Event(event) => event,
+            Delivery::Missed(count) => {
+                recorder.missed(count);
+                continue;
+            }
+        };
+        let kind = match kind {
+            VehicleEventKind::ArmedChanged(armed) => EventKind::ArmedChanged(armed),
+            VehicleEventKind::ModeChanged(mode) => EventKind::ModeChanged(mode),
+            VehicleEventKind::SourceSwitched { to, reason } => {
+                EventKind::SourceSwitched { to, reason }
+            }
+            VehicleEventKind::StatusChanged { from, to } => EventKind::StatusChanged { from, to },
+        };
+        recorder.record(GcsEvent {
+            at,
+            sysid: Some(sysid),
+            kind,
+        });
+    }
 }
