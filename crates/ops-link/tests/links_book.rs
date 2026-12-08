@@ -14,6 +14,7 @@ use ops_api::{
 };
 use ops_link::{
     BookError, LinkBook, LinkManager, LinkStore, ManagerConfig, StreamRate, StreamRates,
+    VehicleNamer,
 };
 use simi_store::Store;
 use support::fleet::{FakeNet, endpoint, sysid};
@@ -45,6 +46,7 @@ impl Vehicles {
                     last_heartbeat: now,
                 },
                 IdentityState::Ok,
+                ops_api::Availabilities::from_fn(|_| ops_api::Availability::Allowed),
                 now,
             )
         };
@@ -91,7 +93,10 @@ async fn start(dir: &std::path::Path, net: &FakeNet, vehicles: Arc<Vehicles>) ->
         move |endpoint: &LinkEndpoint| connect.link(endpoint),
     );
     let guard = ArmedGuard::new(vehicles, Arc::new(SystemClock));
-    let book = LinkBook::open(manager.clone(), links, guard).await.unwrap();
+    let names: VehicleNamer = Arc::new(|sysid: Sysid| format!("drone {}", sysid.get()));
+    let book = LinkBook::open(manager.clone(), links, guard, names)
+        .await
+        .unwrap();
     Gcs {
         book,
         manager,
@@ -297,9 +302,16 @@ async fn b_site_link_remove_sole_route() {
             Ok(())
         }
     };
-    for confirm in [None, Some("12"), Some("11, 12")] {
+    for confirm in [
+        None,
+        Some("drone 12"),
+        Some("drone 11, drone 12"),
+        Some("11"),
+    ] {
         match gcs.book.remove(a, confirm, record()).await {
-            Err(BookError::ConfirmRequired { vehicle_name }) => assert_eq!(vehicle_name, "11"),
+            Err(BookError::ConfirmRequired { vehicle_name }) => {
+                assert_eq!(vehicle_name, "drone 11");
+            }
             other => panic!("{confirm:?}: expected confirm_required, got {other:?}"),
         }
     }
@@ -310,10 +322,13 @@ async fn b_site_link_remove_sole_route() {
             .any(|status| status.id == a),
         "an unconfirmed removal leaves the link"
     );
-    gcs.book.remove(a, Some("11"), record()).await.unwrap();
+    gcs.book
+        .remove(a, Some("drone 11"), record())
+        .await
+        .unwrap();
     assert_eq!(
         *recorded.lock().unwrap(),
-        ["11"],
+        ["drone 11"],
         "the confirmed override is recorded"
     );
     assert!(
@@ -332,7 +347,7 @@ async fn b_site_link_remove_sole_route() {
     gcs.book.remove(b, None, record()).await.unwrap();
     assert_eq!(
         *recorded.lock().unwrap(),
-        ["11"],
+        ["drone 11"],
         "a vehicle the guard clears needs no confirmation and leaves no override record"
     );
 
@@ -362,11 +377,14 @@ async fn b_site_link_remove_sole_route() {
     .await;
     assert_eq!(heard(&gcs.manager, c), [], "a silent link hears nobody");
     match gcs.book.remove(c, None, record()).await {
-        Err(BookError::ConfirmRequired { vehicle_name }) => assert_eq!(vehicle_name, "13"),
+        Err(BookError::ConfirmRequired { vehicle_name }) => assert_eq!(vehicle_name, "drone 13"),
         other => panic!("a lost vehicle's last route needs confirmation, got {other:?}"),
     }
-    gcs.book.remove(c, Some("13"), record()).await.unwrap();
-    assert_eq!(*recorded.lock().unwrap(), ["11", "13"]);
+    gcs.book
+        .remove(c, Some("drone 13"), record())
+        .await
+        .unwrap();
+    assert_eq!(*recorded.lock().unwrap(), ["drone 11", "drone 13"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -3,6 +3,7 @@
 
 mod links;
 pub mod ops;
+pub mod platform;
 mod stream;
 
 use std::collections::HashSet;
@@ -38,33 +39,55 @@ pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
 pub const FLEET_API: &str = "/api/fleet/v1";
 pub const OPS_API: &str = "/api/ops/v1";
+pub const PLATFORM_API: &str = "/api/platform/v1";
 pub const APP: &str = "/gcs";
+
+/// Every domain whose routes the server serves.
+#[derive(Clone, Copy)]
+pub struct Domains<'a> {
+    pub accounts: &'a Accounts,
+    pub catalog: &'a Catalog,
+    pub models: &'a fleet_models::FleetModels,
+    pub registry: &'a fleet_registry::Registry,
+    pub ops: &'a Ops,
+}
 
 /// The router to serve and the OpenAPI document it serves at
 /// `/api/gcs/v1/openapi.json`. `web_dir` holds the built GCS app.
 pub fn assemble(
     store: Store,
-    accounts: &Accounts,
-    catalog: &Catalog,
-    models: &fleet_models::FleetModels,
-    ops: &Ops,
+    domains: &Domains<'_>,
     web_dir: &Path,
     hosts: AllowedHosts,
 ) -> (Router, OpenApi) {
+    let Domains {
+        accounts,
+        catalog,
+        models,
+        registry,
+        ops,
+    } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let settings = platform::settings::Settings::new(store.clone());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
         .nest(
             GCS_API,
-            stream::routes(vehicles.as_ref(), reader.clone(), ops.fences.subscribe()),
+            stream::routes(
+                vehicles.as_ref(),
+                registry.subscribe(),
+                reader.clone(),
+                ops.fences.subscribe(),
+            ),
         )
         .nest(FLEET_API, models.routes())
+        .nest(FLEET_API, registry.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
             OPS_API,
@@ -76,6 +99,7 @@ pub fn assemble(
         )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(OPS_API, records)
+        .nest(PLATFORM_API, platform::settings::routes(settings))
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));

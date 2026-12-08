@@ -1,12 +1,14 @@
 import { ApiError, checkSession, createFirstAdmin, firstAdminNeeded, login, logout, useSession } from '@simi/auth'
 import { useTranslate } from '@simi/i18n'
-import { Button, InlineNotice, Input, Label } from '@simi/ui'
+import { Button, InlineNotice, Input } from '@simi/ui'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useState } from 'react'
 import { Navigate, useSearchParams } from 'react-router'
 import { ApiErrorNotice } from '../app/api_error'
 import { CenterCard } from '../app/CenterCard'
 import { FIRST_SCREEN } from '../app/nav'
+import { Field, Form } from './form_parts'
+import { SignupForm } from './SignupForm'
 
 const FIRST_ADMIN_KEY = ['auth', 'first-admin'] as const
 
@@ -16,7 +18,7 @@ function nextPath(raw: string | null): string {
   return raw
 }
 
-/** `/gcs/login`: one card whose state is login, first admin, or a required password change (docs/ia.md 3절). */
+/** `/gcs/login`: one card whose state is login, signup, first admin, or a required password change (docs/ia.md 3절). */
 export function LoginScreen() {
   const t = useTranslate()
   const session = useSession()
@@ -45,6 +47,7 @@ export function LoginScreen() {
 
 function SignedOut({ expired }: { expired: boolean }) {
   const t = useTranslate()
+  const [signingUp, setSigningUp] = useState(false)
   const firstAdmin = useQuery({ queryKey: FIRST_ADMIN_KEY, queryFn: firstAdminNeeded, retry: false })
   if (firstAdmin.isPending) {
     return (
@@ -61,10 +64,11 @@ function SignedOut({ expired }: { expired: boolean }) {
     )
   }
   if (firstAdmin.data) return <FirstAdminForm onAdminExists={() => void firstAdmin.refetch()} />
-  return <LoginForm expired={expired} />
+  if (signingUp) return <SignupForm onBack={() => setSigningUp(false)} />
+  return <LoginForm expired={expired} onSignUp={() => setSigningUp(true)} />
 }
 
-function LoginForm({ expired }: { expired: boolean }) {
+function LoginForm({ expired, onSignUp }: { expired: boolean; onSignUp: () => void }) {
   const t = useTranslate()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -93,6 +97,9 @@ function LoginForm({ expired }: { expired: boolean }) {
         {submit.isError && <ApiErrorNotice error={submit.error} onRetry={() => submit.mutate()} />}
         <Button type="submit" size="lg" disabled={submit.isPending}>
           {submit.isPending ? t('login.submitting') : t('login.submit')}
+        </Button>
+        <Button type="button" variant="ghost" onClick={onSignUp}>
+          {t('signup.open')}
         </Button>
       </Form>
     </CenterCard>
@@ -166,28 +173,5 @@ function PasswordChangeRequired() {
         </Button>
       </div>
     </CenterCard>
-  )
-}
-
-function Form({ onSubmit, children }: { onSubmit: () => void; children: ReactNode }) {
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    onSubmit()
-  }
-  return (
-    <form className="flex flex-col gap-4" onSubmit={submit}>
-      {children}
-    </form>
-  )
-}
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: (id: string) => ReactNode }) {
-  const id = useId()
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children(id)}
-      {hint !== undefined && <p className="text-caption text-muted-foreground">{hint}</p>}
-    </div>
   )
 }
