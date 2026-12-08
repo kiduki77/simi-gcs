@@ -22,17 +22,22 @@ use crate::assembly::{AllowedHosts, Domains};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
+       simi-gcs reset-password <username> [--root <dir>]
        simi-gcs openapi
 
-serve    Serves the GCS. <dir> (default: the current directory) holds
-         var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
-         var/install-token, and logs/.
-openapi  Prints the OpenAPI document of every route and exits.";
+serve           Serves the GCS. <dir> (default: the current directory) holds
+                var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
+                var/install-token, and logs/.
+reset-password  Gives <username> a temporary password, printed once, to be
+                changed at next login. Ends their sessions, within 30 s when
+                the server is running. Run it at the server's console.
+openapi         Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
 
 enum Command {
     Serve { root: PathBuf },
+    ResetPassword { username: String, root: PathBuf },
     OpenApi,
 }
 
@@ -44,6 +49,16 @@ fn parse(args: &[String]) -> Option<Command> {
         [command, flag, root] if command == "serve" && flag == "--root" => Some(Command::Serve {
             root: PathBuf::from(root),
         }),
+        [command, username] if command == "reset-password" => Some(Command::ResetPassword {
+            username: username.clone(),
+            root: PathBuf::from("."),
+        }),
+        [command, username, flag, root] if command == "reset-password" && flag == "--root" => {
+            Some(Command::ResetPassword {
+                username: username.clone(),
+                root: PathBuf::from(root),
+            })
+        }
         [command] if command == "openapi" => Some(Command::OpenApi),
         _ => None,
     }
@@ -54,6 +69,7 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&args) {
         Some(Command::Serve { root }) => serve(&root).await,
+        Some(Command::ResetPassword { username, root }) => reset_password(&root, &username),
         Some(Command::OpenApi) => print_openapi().await,
         None => {
             eprintln!("{USAGE}");
@@ -151,6 +167,17 @@ async fn serve(root: &Path) -> Result<(), Error> {
     .await?;
     ops.recorder.flush().await;
     tracing::info!("stopped");
+    Ok(())
+}
+
+fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .init();
+    let temporary = accounts::reset_password_locally(&root.join("var/gcs.db"), username)?;
+    println!("temporary password for {username}: {temporary}");
+    println!("It must be changed at next login. The account's sessions end within 30 s.");
     Ok(())
 }
 

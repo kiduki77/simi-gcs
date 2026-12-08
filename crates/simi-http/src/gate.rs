@@ -5,6 +5,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{FromRequestParts, RawPathParams, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
@@ -18,6 +19,9 @@ use crate::error::{ApiError, HttpError, envelope_stray_error};
 use crate::origin::{is_websocket_upgrade, origin_allowed};
 use crate::route::{Audit, EventKind, OnAuditFailure, RouteSpec};
 use crate::ws::{self, SessionWatch};
+
+/// Far above any flight command. A bigger body is refused before it is audited.
+const AUDITED_BODY_LIMIT: usize = 64 * 1024;
 
 pub(crate) struct Gate {
     /// The method the route's `#[utoipa::path]` declares.
@@ -95,11 +99,23 @@ async fn audited(
     next: Next,
 ) -> Response {
     let (mut parts, body) = request.into_parts();
+    let mut params = path_params(&mut parts).await;
+    let body = if kind.audits_body() {
+        let Ok(bytes) = axum::body::to_bytes(body, AUDITED_BODY_LIMIT).await else {
+            return status(StatusCode::PAYLOAD_TOO_LARGE);
+        };
+        if let Ok(object @ serde_json::Value::Object(_)) = serde_json::from_slice(&bytes) {
+            params.insert("body".to_owned(), object);
+        }
+        Body::from(bytes)
+    } else {
+        body
+    };
     let row = AuditRow {
         actor: Actor::audit_name(actor),
         kind: kind.name(),
         target: parts.uri.path().to_owned(),
-        params_json: path_params_json(&mut parts).await,
+        params_json: serde_json::Value::Object(params).to_string(),
     };
     let request = Request::from_parts(parts, body);
     let store = &gate.ctx.store;
@@ -140,13 +156,14 @@ async fn audited(
     }
 }
 
-async fn path_params_json(parts: &mut axum::http::request::Parts) -> String {
-    let params = match RawPathParams::from_request_parts(parts, &()).await {
+async fn path_params(
+    parts: &mut axum::http::request::Parts,
+) -> serde_json::Map<String, serde_json::Value> {
+    match RawPathParams::from_request_parts(parts, &()).await {
         Ok(params) => params
             .iter()
             .map(|(name, value)| (name.to_owned(), serde_json::Value::from(value)))
             .collect(),
         Err(_) => serde_json::Map::new(),
-    };
-    serde_json::Value::Object(params).to_string()
+    }
 }

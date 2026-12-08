@@ -137,7 +137,7 @@ impl Accounts {
     /// Ends sessions whose rows the caller's transaction just revoked. A
     /// read that started before the commit cannot bring one back, since
     /// each key is left as a tombstone.
-    fn end_sessions(&self, keys: &[SessionKey]) {
+    pub(crate) fn end_sessions(&self, keys: &[SessionKey]) {
         let now = Instant::now();
         for key in keys {
             self.inner.sessions.end(key, now);

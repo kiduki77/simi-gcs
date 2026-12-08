@@ -77,10 +77,10 @@ async fn main() {
     }
     for sysid in vehicles.keys() {
         let result = manager
-            .send_command_long(
+            .send_command(
                 *sysid,
                 TargetComponent::Autopilot,
-                CommandLong::request_message(AUTOPILOT_VERSION_ID),
+                CommandLong::request_message(AUTOPILOT_VERSION_ID).into(),
             )
             .await;
         println!("REQUEST_MESSAGE sys {} -> {result:?}", sysid.get());

@@ -55,15 +55,35 @@ pub fn record_audit(
     target: &str,
     params: &serde_json::Value,
 ) -> rusqlite::Result<()> {
+    insert_accepted(tx, &Actor::audit_name(Some(actor)), kind, target, params)
+}
+
+/// The `actor` of a row written at the server's own console, where access
+/// to the machine is the credential.
+pub const LOCAL_ACTOR: &str = "local";
+
+/// [`record_audit`] for a change made at the console, such as the account
+/// CLI resetting a password, with [`LOCAL_ACTOR`] as the actor.
+pub fn record_local_audit(
+    tx: &Transaction<'_>,
+    kind: EventKind,
+    target: &str,
+    params: &serde_json::Value,
+) -> rusqlite::Result<()> {
+    insert_accepted(tx, LOCAL_ACTOR, kind, target, params)
+}
+
+fn insert_accepted(
+    tx: &Transaction<'_>,
+    actor: &str,
+    kind: EventKind,
+    target: &str,
+    params: &serde_json::Value,
+) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO audit_events (actor, kind, target, params_json, result)
          VALUES (?1, ?2, ?3, ?4, 'accepted')",
-        (
-            Actor::audit_name(Some(actor)),
-            kind.name(),
-            target,
-            params.to_string(),
-        ),
+        (actor, kind.name(), target, params.to_string()),
     )?;
     Ok(())
 }

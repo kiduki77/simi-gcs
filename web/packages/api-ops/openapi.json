@@ -31,6 +31,25 @@
         ],
         "type": "object"
       },
+      "Adjustment": {
+        "properties": {
+          "applied": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "fence": {
+            "type": "string"
+          },
+          "requested": {
+            "$ref": "#/components/schemas/Position"
+          }
+        },
+        "required": [
+          "requested",
+          "applied",
+          "fence"
+        ],
+        "type": "object"
+      },
       "AgentHealth": {
         "description": "`dxsky_agent.models.HealthReport`.",
         "properties": {
@@ -77,6 +96,514 @@
         "enum": [
           "telemetry",
           "command_ack"
+        ],
+        "type": "string"
+      },
+      "CommandAccepted": {
+        "description": "The vehicle accepted the command.",
+        "properties": {
+          "adjusted": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment",
+                "description": "Set when a fence pulled the target in; the vehicle was sent `applied`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confirmed_by": {
+            "$ref": "#/components/schemas/ConfirmedBy"
+          },
+          "log_download_paused": {
+            "description": "An ArduPilot arm paused the companion's flight log download first.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirmed_by",
+          "log_download_paused"
+        ],
+        "type": "object"
+      },
+      "CommandBody": {
+        "description": "One operator command. Ranges are checked on arrival.",
+        "oneOf": [
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "arm"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Refused in the air (spec A-1).",
+            "properties": {
+              "verb": {
+                "enum": [
+                  "disarm"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alt_m": {
+                "description": "Metres above home.",
+                "exclusiveMinimum": 0,
+                "format": "double",
+                "maximum": 10000,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "takeoff"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt_m",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "land"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "rtl"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "mode": {
+                "type": "string"
+              },
+              "verb": {
+                "enum": [
+                  "set_mode"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "mps": {
+                "description": "Ground speed in metres per second.",
+                "exclusiveMinimum": 0,
+                "format": "double",
+                "maximum": 100,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "change_speed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "mps",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "pause"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "continue"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "first_item": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "verb": {
+                "enum": [
+                  "mission_start"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "item": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "verb": {
+                "enum": [
+                  "set_current"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alt_m": {
+                "description": "Metres above home.",
+                "exclusiveMinimum": 0,
+                "format": "double",
+                "maximum": 10000,
+                "type": "number"
+              },
+              "lat": {
+                "format": "double",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "lon": {
+                "format": "double",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "goto"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "lat",
+              "lon",
+              "alt_m",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "lat": {
+                "format": "double",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "lon": {
+                "format": "double",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "land_here"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "lat",
+              "lon",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alt_m": {
+                "description": "Metres above home.",
+                "exclusiveMinimum": 0,
+                "format": "double",
+                "maximum": 10000,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "change_altitude"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt_m",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "heading_deg": {
+                "description": "A heading 0 to 360, or with `relative` a turn -360 to 360, positive clockwise.",
+                "format": "double",
+                "maximum": 360,
+                "minimum": -360,
+                "type": "number"
+              },
+              "relative": {
+                "type": "boolean"
+              },
+              "verb": {
+                "enum": [
+                  "set_yaw"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "heading_deg",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "hold_yaw"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "capture"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "pitch_deg": {
+                "description": "Positive up.",
+                "format": "double",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "gimbal"
+                ],
+                "type": "string"
+              },
+              "yaw_deg": {
+                "description": "From the nose, positive right.",
+                "format": "double",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              }
+            },
+            "required": [
+              "pitch_deg",
+              "yaw_deg",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "lat": {
+                "format": "double",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "lon": {
+                "format": "double",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "point_gimbal_at"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "lat",
+              "lon",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "point_gimbal_clear"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "stop_tracking"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "duration_s": {
+                "exclusiveMinimum": 0,
+                "format": "double",
+                "maximum": 3,
+                "type": "number"
+              },
+              "motor": {
+                "format": "int32",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "throttle_pct": {
+                "exclusiveMinimum": 0,
+                "format": "double",
+                "maximum": 30,
+                "type": "number"
+              },
+              "verb": {
+                "enum": [
+                  "motor_test"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "motor",
+              "throttle_pct",
+              "duration_s",
+              "verb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "motor": {
+                "description": "Required on PX4, ignored on ArduPilot.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "verb": {
+                "enum": [
+                  "motor_stop"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verb"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ConfirmedBy": {
+        "enum": [
+          "ack",
+          "mode_observed"
         ],
         "type": "string"
       },
@@ -366,6 +893,75 @@
             },
             "required": [
               "other"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GimbalPointing": {
+        "oneOf": [
+          {
+            "description": "None since the server started. One made before a restart may still hold.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Position"
+              },
+              "since": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "active"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "since",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "cleared"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "overridden"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
             ],
             "type": "object"
           }
@@ -2102,8 +2698,19 @@
           "armed": {
             "$ref": "#/components/schemas/Observed_ArmedState"
           },
+          "availability": {
+            "description": "For every verb, whether issuing it now would pass validation and why not. The same\nfunction decides at issue time (spec OPS-07). Link-stage refusals are not shown here.",
+            "items": {
+              "$ref": "#/components/schemas/VerbAvailability"
+            },
+            "type": "array"
+          },
           "battery": {
             "$ref": "#/components/schemas/Observed_Battery"
+          },
+          "gimbal_pointing": {
+            "$ref": "#/components/schemas/GimbalPointing",
+            "description": "This server's last map pointing request (spec OPS-10)."
           },
           "gps": {
             "$ref": "#/components/schemas/Observed_GpsFix"
@@ -2174,6 +2781,8 @@
           "battery",
           "gps",
           "status",
+          "availability",
+          "gimbal_pointing",
           "updated"
         ],
         "type": "object"
@@ -2633,6 +3242,61 @@
           "ready",
           "flying",
           "returning"
+        ],
+        "type": "string"
+      },
+      "VerbAvailability": {
+        "description": "One verb's verdict. `reason` and `params` are the error code and params issuing it would get.",
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "params": {
+            "type": "object"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verb": {
+            "$ref": "#/components/schemas/VerbName"
+          }
+        },
+        "required": [
+          "verb",
+          "allowed",
+          "params"
+        ],
+        "type": "object"
+      },
+      "VerbName": {
+        "description": "Every verb, as the command body's `verb` names it.",
+        "enum": [
+          "arm",
+          "disarm",
+          "takeoff",
+          "land",
+          "rtl",
+          "set_mode",
+          "change_speed",
+          "pause",
+          "continue",
+          "mission_start",
+          "set_current",
+          "goto",
+          "land_here",
+          "change_altitude",
+          "set_yaw",
+          "hold_yaw",
+          "capture",
+          "gimbal",
+          "point_gimbal_at",
+          "point_gimbal_clear",
+          "stop_tracking",
+          "motor_test",
+          "motor_stop"
         ],
         "type": "string"
       }
@@ -3201,6 +3865,71 @@
           }
         ],
         "summary": "One vehicle."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/commands": {
+      "post": {
+        "operationId": "issue_command",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandAccepted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency\ncommand its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,\nwhere the vehicle may or may not have acted."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/diagnostics": {

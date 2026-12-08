@@ -111,8 +111,11 @@ pub enum RejectReason {
     GeofenceUnknown,
     /// A-22.
     PadOrderHeld,
-    /// A-13. Tracking goes only to the tracking component the vehicle reported.
+    /// A-13. Tracking goes only to the tracking component the vehicle reported, on its own sysid,
+    /// and none was reported.
     NoTrackingComponent,
+    /// A-13. The vehicle reported that it cannot point its gimbal at a location now.
+    PointingUnavailable,
     InvalidParam(ParamFault),
 }
 
