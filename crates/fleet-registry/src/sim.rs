@@ -1,7 +1,8 @@
 //! Sim vehicles a Studio attaches (spec FLT-07). A sim companion enrolls like a drone's, as a
 //! sysid and device new to this GCS, and its vehicle is registered hidden until the attachment
-//! shows it. A sim row lives only while the attachment does: detaching forgets the row and its
-//! device, and so does a GCS that starts, since no Studio is attached then.
+//! shows it. Both are marked sim. A sim row lives only while the attachment does: detaching
+//! forgets the row and its device, and so does a GCS that starts, since no Studio is attached
+//! then. Only rows and devices marked sim are ever forgotten this way.
 
 use std::sync::Arc;
 
@@ -67,74 +68,62 @@ impl Registry {
         Ok(imported)
     }
 
-    /// Forgets the sim vehicle at `sysid` and the device paired to it. A real vehicle is never
-    /// forgotten. False when there was no sim vehicle there.
-    pub async fn forget_sim(&self, sysid: Sysid) -> Result<bool, RegistryError> {
+    /// Forgets the sim companion `device_id`, released or not, and the sim vehicle row at its
+    /// sysid. Only a device marked sim is forgotten, and only a row marked sim goes with it, so a
+    /// real device or vehicle is never touched. False when there was no such device.
+    pub async fn forget_sim(&self, device_id: &str) -> Result<bool, RegistryError> {
         let _write = self.inner.writes.lock().await;
-        let is_sim = self
-            .vehicles()
-            .get(&sysid)
-            .is_some_and(|vehicle| matches!(vehicle.origin, RegistryOrigin::Sim { .. }));
-        if !is_sim {
+        let Some(device) = self.devices().get(device_id).filter(|d| d.sim).cloned() else {
             return Ok(false);
-        }
+        };
+        let id = device.device_id.clone();
+        let sysid = device.sysid;
         self.inner
             .store
             .write(Durability::Normal, move |tx| {
-                delete_sim(tx, Some(sysid.get()))?;
+                tx.execute(
+                    "DELETE FROM devices WHERE device_id = ?1 AND sim = 1",
+                    params![id],
+                )?;
+                tx.execute(
+                    "DELETE FROM registry_vehicles WHERE sysid = ?1 AND sim_studio IS NOT NULL",
+                    params![sysid.get()],
+                )?;
                 Ok::<_, StoreError>(())
             })
             .await?;
-        self.drop_copies(|vehicle_sysid| vehicle_sysid == sysid);
+        self.inner.devices.send_modify(|devices| {
+            Arc::make_mut(devices).remove(&device.device_id);
+        });
+        self.inner.vehicles.send_modify(|vehicles| {
+            Arc::make_mut(vehicles)
+                .retain(|at, vehicle| *at != sysid || vehicle.origin == RegistryOrigin::Real);
+        });
         Ok(true)
     }
 
-    /// Forgets every sim vehicle and its device, for a GCS that starts with no Studio attached.
-    /// Returns how many there were.
+    /// Forgets every sim vehicle row and every sim device, released ones too, for a GCS that
+    /// starts with no Studio attached. Returns how many sim vehicles there were.
     pub async fn forget_sim_vehicles(&self) -> Result<usize, RegistryError> {
         let _write = self.inner.writes.lock().await;
         let count = self
             .inner
             .store
             .write(Durability::Normal, |tx| {
-                Ok::<_, StoreError>(delete_sim(tx, None)?)
+                tx.execute("DELETE FROM devices WHERE sim = 1", [])?;
+                let rows = tx.execute(
+                    "DELETE FROM registry_vehicles WHERE sim_studio IS NOT NULL",
+                    [],
+                )?;
+                Ok::<_, StoreError>(rows)
             })
             .await?;
-        let sims: Vec<Sysid> = self
-            .vehicles()
-            .values()
-            .filter(|vehicle| matches!(vehicle.origin, RegistryOrigin::Sim { .. }))
-            .map(|vehicle| vehicle.sysid)
-            .collect();
-        self.drop_copies(|sysid| sims.contains(&sysid));
-        Ok(count)
-    }
-
-    /// Drops the in-memory copies of the vehicles `gone` names and of the devices paired to them.
-    fn drop_copies(&self, gone: impl Fn(Sysid) -> bool) {
         self.inner.devices.send_modify(|devices| {
-            Arc::make_mut(devices)
-                .retain(|_, device| device.released_at.is_some() || !gone(device.sysid));
+            Arc::make_mut(devices).retain(|_, device| !device.sim);
         });
         self.inner.vehicles.send_modify(|vehicles| {
-            Arc::make_mut(vehicles).retain(|sysid, _| !gone(*sysid));
+            Arc::make_mut(vehicles).retain(|_, vehicle| vehicle.origin == RegistryOrigin::Real);
         });
+        Ok(count)
     }
-}
-
-/// Deletes the sim vehicle at `sysid`, or every sim vehicle, with the devices paired to them.
-fn delete_sim(
-    tx: &simi_store::rusqlite::Transaction<'_>,
-    sysid: Option<u8>,
-) -> simi_store::rusqlite::Result<usize> {
-    tx.execute(
-        "DELETE FROM devices WHERE released_at IS NULL AND sysid IN \
-         (SELECT sysid FROM registry_vehicles WHERE sim_studio IS NOT NULL \
-         AND (?1 IS NULL OR sysid = ?1))",
-        params![sysid],
-    )?;
-    tx.execute(
-        "DELETE FROM registry_vehicles WHERE sim_studio IS NOT NULL AND (?1 IS NULL OR sysid = ?1)",
-        params![sysid],
-    )
 }

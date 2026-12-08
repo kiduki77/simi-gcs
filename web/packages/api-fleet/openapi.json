@@ -322,6 +322,10 @@
               "null"
             ]
           },
+          "sim": {
+            "description": "A sim companion a Studio attached. It leaves only with its attachment.",
+            "type": "boolean"
+          },
           "sysid": {
             "format": "int32",
             "maximum": 250,
@@ -336,7 +340,8 @@
           "sysid",
           "encryption_key",
           "encryption_key_epoch",
-          "paired_at"
+          "paired_at",
+          "sim"
         ],
         "type": "object"
       },

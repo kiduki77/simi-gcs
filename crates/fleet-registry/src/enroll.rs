@@ -51,6 +51,8 @@ pub struct Device {
     pub released_at: Option<i64>,
     /// The last time a re-pairing replaced the encryption key.
     pub key_change: Option<KeyChange>,
+    /// A sim companion a Studio attached. It leaves only with its attachment.
+    pub sim: bool,
 }
 
 /// A re-pairing replaced a device's encryption key with one of a later epoch.
@@ -151,7 +153,7 @@ pub(crate) fn is_device_id(text: &str) -> bool {
 
 const DEVICE_COLUMNS: &str = "device_id, public_key, address, sysid, encryption_key, \
     encryption_key_epoch, paired_at, released_at, key_changed_epoch, key_changed_at, \
-    key_change_acknowledged_by, key_change_acknowledged_at";
+    key_change_acknowledged_by, key_change_acknowledged_at, sim";
 
 fn device_row(row: &Row<'_>) -> rusqlite::Result<Device> {
     let sysid: u8 = row.get(3)?;
@@ -179,6 +181,7 @@ fn device_row(row: &Row<'_>) -> rusqlite::Result<Device> {
         paired_at: row.get(6)?,
         released_at: row.get(7)?,
         key_change,
+        sim: row.get(12)?,
     })
 }
 
@@ -195,7 +198,7 @@ fn write_device(tx: &Transaction<'_>, device: &Device) -> rusqlite::Result<()> {
     tx.execute(
         &format!(
             "INSERT INTO devices ({DEVICE_COLUMNS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
              ON CONFLICT (device_id) DO UPDATE SET public_key = excluded.public_key, \
              address = excluded.address, sysid = excluded.sysid, \
              encryption_key = excluded.encryption_key, \
@@ -219,6 +222,7 @@ fn write_device(tx: &Transaction<'_>, device: &Device) -> rusqlite::Result<()> {
             change.map(|change| change.at),
             change.and_then(|change| change.acknowledged_by.clone()),
             change.and_then(|change| change.acknowledged_at),
+            device.sim,
         ],
     )?;
     Ok(())
@@ -298,8 +302,9 @@ impl Registry {
             hardware: request.hardware.clone(),
             ..RegistryPatch::default()
         };
-        if origin != RegistryOrigin::Real {
-            self.refuse_sim(requested, &request.device_id)?;
+        match origin {
+            RegistryOrigin::Real => self.refuse_real(requested, &request.device_id)?,
+            RegistryOrigin::Sim { .. } => self.refuse_sim(requested, &request.device_id)?,
         }
         if let Some(sysid) = requested {
             if let Some(other) = holder(&self.devices(), sysid, &request.device_id) {
@@ -420,7 +425,8 @@ impl Registry {
         actor: Actor,
     ) -> Result<Enrollment, RegistryError> {
         let _write = self.inner.writes.lock().await;
-        if origin != RegistryOrigin::Real {
+        let sim = origin != RegistryOrigin::Real;
+        if sim {
             self.refuse_sim(requested, device_id)?;
         }
         let devices = self.devices();
@@ -438,6 +444,9 @@ impl Registry {
             (Some(sysid), _) | (None, Some(sysid)) => sysid,
             (None, None) => return Err(RegistryError::SysidRequired),
         };
+        if !sim {
+            self.refuse_real(Some(sysid), device_id)?;
+        }
         if let Some(other) = holder(&devices, sysid, device_id) {
             return Err(RegistryError::SysidTaken {
                 sysid: sysid.get(),
@@ -494,9 +503,10 @@ impl Registry {
             },
             released_at: None,
             key_change,
+            sim,
         };
         let (mut vehicle, _) = patched(&self.vehicles(), sysid, &patch, now)?;
-        if origin != RegistryOrigin::Real {
+        if sim {
             vehicle.visible = false;
             vehicle.origin = origin;
         }
@@ -540,6 +550,26 @@ impl Registry {
             declared_sysid: declared.map(Sysid::get),
             encryption_key_changed: key_changed,
         })
+    }
+
+    /// A real enrollment never takes a sim vehicle's sysid or its companion's device id: that
+    /// vehicle leaves only when its Studio detaches it.
+    fn refuse_real(&self, sysid: Option<Sysid>, device_id: &str) -> Result<(), RegistryError> {
+        let sim_row = sysid.and_then(|sysid| {
+            self.vehicles()
+                .get(&sysid)
+                .filter(|vehicle| vehicle.origin != RegistryOrigin::Real)
+                .map(|vehicle| vehicle.sysid)
+        });
+        let sim_device = self
+            .devices()
+            .get(device_id)
+            .filter(|device| device.sim)
+            .map(|device| device.sysid);
+        match sim_row.or(sim_device) {
+            Some(sysid) => Err(RegistryError::SimVehicle { sysid: sysid.get() }),
+            None => Ok(()),
+        }
     }
 
     /// A sim enrollment names its sysid, and neither the sysid nor the device is known here.

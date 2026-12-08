@@ -20,7 +20,7 @@ use crate::command::availability::availability;
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 use crate::fence::Fences;
 use crate::fence::breach::{BreachEvent, BreachWatch};
-use crate::fleet::{LinkView, LinkViews};
+use crate::fleet::{LinkView, LinkViews, SimRun, SimRuns};
 use crate::fresh::{COMPANION_SILENCE, OFFLINE_AFTER, STALE_AFTER, companion_silent, crossing};
 use crate::status::derive_status;
 
@@ -85,7 +85,6 @@ pub(crate) enum Input {
     },
     Pointing(GimbalPointing),
     TargetIntel(Option<TargetIntel>),
-    Origin(VehicleOrigin),
     /// A land_here wait started (`Some`) or ended.
     LandHere(Option<LandHereWait>),
     /// The vehicle's place in a pad order changed, or it left the order (`None`).
@@ -137,7 +136,7 @@ struct Vehicle {
     home: Option<Home>,
     mission: Fresh<MissionCurrent>,
     target_intel: Option<TargetIntel>,
-    origin: VehicleOrigin,
+    run: Option<SimRun>,
     pointing: GimbalPointing,
     status: VehicleStatus,
     pending: Pending,
@@ -170,7 +169,7 @@ impl Vehicle {
             home: None,
             mission: Fresh::unknown(),
             target_intel: None,
-            origin: VehicleOrigin::Real,
+            run: None,
             pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,
             pending: Pending::default(),
@@ -366,7 +365,7 @@ impl Vehicle {
     fn snapshot(&self, updated: Stamp) -> VehicleSnapshot {
         let mut snapshot = VehicleSnapshot {
             sysid: self.sysid,
-            origin: self.origin.clone(),
+            origin: self.origin(),
             profile: self.profile,
             link: self.link.link,
             identity: self.link.identity.clone(),
@@ -394,6 +393,25 @@ impl Vehicle {
     }
 }
 
+impl Vehicle {
+    /// Sim exactly while only sim links ever heard the vehicle, whatever run was named for it.
+    fn origin(&self) -> VehicleOrigin {
+        if !self.link.sim {
+            return VehicleOrigin::Real;
+        }
+        // The sim host names the run before the link opens, so a missing one is never seen; a sim
+        // link's vehicle still shows as sim without it.
+        let run = self.run.clone().unwrap_or(SimRun {
+            studio: String::new(),
+            run_id: String::new(),
+        });
+        VehicleOrigin::Sim {
+            studio: run.studio,
+            run_id: run.run_id,
+        }
+    }
+}
+
 fn view_of(views: &LinkViews, sysid: Sysid) -> Option<LinkView> {
     views.get(&sysid).cloned()
 }
@@ -402,6 +420,7 @@ fn view_of(views: &LinkViews, sysid: Sysid) -> Option<LinkView> {
 const NEVER_SEEN: LinkView = LinkView {
     link: LinkState::NeverSeen,
     identity: IdentityState::Ok,
+    sim: false,
 };
 
 impl From<BreachEvent> for VehicleEventKind {
@@ -422,12 +441,15 @@ pub(crate) async fn run(
     sysid: Sysid,
     mut inputs: mpsc::Receiver<Input>,
     mut views: watch::Receiver<Arc<LinkViews>>,
+    mut runs: watch::Receiver<SimRuns>,
     mut fences: watch::Receiver<Fences>,
     outputs: Outputs,
 ) {
     let initial = view_of(&views.borrow_and_update(), sysid).unwrap_or(NEVER_SEEN);
     let mut vehicle = Vehicle::new(sysid, initial, fences.borrow_and_update().clone());
+    vehicle.run = runs.borrow_and_update().get(&sysid).cloned();
     let mut views_open = true;
+    let mut runs_open = true;
     let mut fences_open = true;
     let mut events = Vec::new();
     loop {
@@ -466,7 +488,6 @@ pub(crate) async fn run(
                 Some(Input::ArmAck { armed, at }) => vehicle.arm_ack(armed, at, &mut events),
                 Some(Input::Pointing(pointing)) => vehicle.point(pointing, &mut events),
                 Some(Input::TargetIntel(intel)) => vehicle.target_intel = intel,
-                Some(Input::Origin(origin)) => vehicle.origin = origin,
                 Some(Input::LandHere(wait)) => vehicle.pending.land_here = wait,
                 Some(Input::PadOrder(wait)) => vehicle.pending.pad_order = wait,
             },
@@ -477,6 +498,10 @@ pub(crate) async fn run(
                     }
                 }
                 Err(_) => views_open = false,
+            },
+            changed = runs.changed(), if runs_open => match changed {
+                Ok(()) => vehicle.run = runs.borrow_and_update().get(&sysid).cloned(),
+                Err(_) => runs_open = false,
             },
             changed = fences.changed(), if fences_open => match changed {
                 Ok(()) => {

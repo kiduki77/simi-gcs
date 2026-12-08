@@ -498,6 +498,7 @@ mod tests {
             paired_at: 0,
             released_at: released.then_some(1),
             key_change: None,
+            sim: false,
         }
     }
 
@@ -724,7 +725,6 @@ mod tests {
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
             Arc::new(|sysid: Sysid| sysid.get().to_string()),
-            Arc::new(|_| ops_records::RecordOrigin::Real),
         )
         .await
         .unwrap();

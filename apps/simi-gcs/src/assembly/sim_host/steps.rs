@@ -4,7 +4,8 @@
 use std::future::Future;
 
 use ops_api::{LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkSpec};
-use sim_api::{AttachRequest, AttachStep, SlotPorts};
+use ops_vehicle::SimRun;
+use sim_api::{AttachRequest, AttachStep, AttachmentId, SlotPorts};
 use simi_http::{Actor, ApiError};
 
 use super::{Inner, SimHostError};
@@ -13,8 +14,9 @@ use super::{Inner, SimHostError};
 pub(super) trait Steps: Send {
     fn run(&mut self, step: AttachStep) -> impl Future<Output = Result<(), ApiError>> + Send;
 
-    /// Undoes what `run` did of `step`, if anything. Never fails: what it cannot undo it logs, and
-    /// a GCS that starts forgets every sim vehicle anyway.
+    /// Undoes what `run` did of `step`, if anything. What it cannot undo it logs and keeps in its
+    /// progress, for a later detach to try again; a GCS that starts forgets every sim vehicle
+    /// anyway.
     fn undo(&mut self, step: AttachStep) -> impl Future<Output = ()> + Send;
 }
 
@@ -48,9 +50,17 @@ pub(super) struct Progress {
     pub shown: Option<bool>,
 }
 
+impl Progress {
+    /// Something the steps made is still there.
+    pub fn residue(&self) -> bool {
+        self.link.is_some() || self.paired || self.camera || self.video || self.relay
+    }
+}
+
 /// The steps against this GCS's registry, links, fleet and media ports.
 pub(super) struct GcsSteps<'a> {
     pub host: &'a Inner,
+    pub id: &'a AttachmentId,
     pub request: &'a AttachRequest,
     pub studio: &'a str,
     pub actor: Actor,
@@ -66,26 +76,29 @@ impl GcsSteps<'_> {
         self.progress.sysid.expect("assigned by the first step")
     }
 
-    fn origin(&self) -> ops_api::VehicleOrigin {
-        ops_api::VehicleOrigin::Sim {
-            studio: self.studio.to_owned(),
-            run_id: self.request.run_id.clone(),
-        }
-    }
-
     async fn open_link(&mut self) -> Result<(), ApiError> {
         let sysid = self.sysid();
-        let bind = self
-            .host
-            .link_bind(self.request.sim_pc_addr, self.ports().mavlink)?;
+        let sim_pc = self.request.sim_pc_addr;
+        let bind = self.host.link_bind(sim_pc, self.ports().mavlink)?;
         let spec = LinkSpec {
             endpoint: LinkEndpoint::UdpListen { bind },
             role: LinkRole::Primary,
-            origin: LinkOrigin::Sim { sysid },
+            origin: LinkOrigin::Sim {
+                sysid,
+                // A listener on every interface takes the sim PC's datagrams alone.
+                peer: (!sim_pc.to_canonical().is_loopback()).then_some(sim_pc),
+            },
             signing: None,
         };
+        // Before any frame arrives, so the vehicle shows with its run from the first one.
+        let run = SimRun {
+            studio: self.studio.to_owned(),
+            run_id: self.request.run_id.clone(),
+        };
+        self.host.fleet.name_sim_run(sysid, Some(run));
         let link = self.host.manager.add_link(spec).await.map_err(|error| {
             tracing::warn!(?error, "sim link refused");
+            self.host.fleet.name_sim_run(sysid, None);
             match error {
                 LinkAdminError::EndpointInUse { .. } => {
                     SimHostError::PortInUse { port: bind.port() }
@@ -94,8 +107,6 @@ impl GcsSteps<'_> {
             }
         })?;
         self.progress.link = Some(link);
-        // Before any frame arrives, so the vehicle never shows unmarked.
-        self.host.fleet.set_origin(sysid, self.origin()).await;
         Ok(())
     }
 
@@ -132,7 +143,7 @@ impl Steps for GcsSteps<'_> {
     async fn run(&mut self, step: AttachStep) -> Result<(), ApiError> {
         match step {
             AttachStep::AssignSysid => {
-                self.progress.sysid = Some(self.host.free_sysid()?);
+                self.progress.sysid = Some(self.host.assign_sysid(self.id)?);
             }
             AttachStep::OpenLink => self.open_link().await?,
             AttachStep::PairCompanion => self.pair_companion().await?,
@@ -167,6 +178,10 @@ impl Steps for GcsSteps<'_> {
                 self.progress.shown = Some(linked);
             }
         }
+        let sysid = self.sysid();
+        if self.host.taken(sysid) {
+            return Err(SimHostError::SysidTaken { sysid: sysid.get() }.into());
+        }
         Ok(())
     }
 
@@ -176,17 +191,25 @@ impl Steps for GcsSteps<'_> {
         };
         let media = &self.host.media;
         match step {
-            AttachStep::AssignSysid => self.progress.sysid = None,
+            AttachStep::AssignSysid => {
+                if !self.progress.residue() {
+                    self.progress.sysid = None;
+                }
+            }
             AttachStep::OpenLink => {
                 if let Some(link) = self.progress.link.take() {
                     self.host.close_link(link, sysid).await;
                 }
             }
             AttachStep::PairCompanion => {
-                if std::mem::take(&mut self.progress.paired)
-                    && let Err(error) = self.host.registry.forget_sim(sysid).await
-                {
-                    tracing::error!(%error, sysid = sysid.get(), "sim vehicle row not forgotten");
+                if self.progress.paired {
+                    let device_id = &self.request.companion.device_id;
+                    match self.host.registry.forget_sim(device_id).await {
+                        Ok(_) => self.progress.paired = false,
+                        Err(error) => {
+                            tracing::error!(%error, sysid = sysid.get(), "sim vehicle row not forgotten");
+                        }
+                    }
                 }
             }
             AttachStep::RegisterCamera => {

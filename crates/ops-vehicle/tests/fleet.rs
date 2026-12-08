@@ -261,3 +261,41 @@ async fn companion_leads_until_silent_then_mavlink_takes_over() {
         ]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_vehicle_is_sim_exactly_while_only_sim_links_heard_it() {
+    let rig = Rig::new();
+    let run = ops_vehicle::SimRun {
+        studio: "lab".to_owned(),
+        run_id: "run-1".to_owned(),
+    };
+    rig.fleet.name_sim_run(sysid(1), Some(run));
+    rig.view(1, IdentityState::Ok, true);
+    settle().await;
+    assert_eq!(
+        rig.vehicle(1).origin,
+        ops_api::VehicleOrigin::Sim {
+            studio: "lab".to_owned(),
+            run_id: "run-1".to_owned(),
+        }
+    );
+
+    rig.view(1, IdentityState::Ok, false);
+    settle().await;
+    assert_eq!(
+        rig.vehicle(1).origin,
+        ops_api::VehicleOrigin::Real,
+        "a real link heard it; the named run does not matter"
+    );
+
+    rig.view(2, IdentityState::Ok, false);
+    rig.fleet.name_sim_run(
+        sysid(2),
+        Some(ops_vehicle::SimRun {
+            studio: "lab".to_owned(),
+            run_id: "run-2".to_owned(),
+        }),
+    );
+    settle().await;
+    assert_eq!(rig.vehicle(2).origin, ops_api::VehicleOrigin::Real);
+}

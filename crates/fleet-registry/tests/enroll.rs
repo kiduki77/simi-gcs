@@ -715,8 +715,8 @@ async fn a_sim_companion_enrolls_hidden_and_is_forgotten_without_trace() {
     assert!(!server.registry.show_sim(sysid, &design).await.unwrap());
     assert!(server.registry.vehicles()[&sysid].visible);
 
-    assert!(server.registry.forget_sim(sysid).await.unwrap());
-    assert!(!server.registry.forget_sim(sysid).await.unwrap());
+    assert!(server.registry.forget_sim(ALPHA).await.unwrap());
+    assert!(!server.registry.forget_sim(ALPHA).await.unwrap());
     let server = server.reopened().await;
     assert!(server.registry.vehicles().is_empty());
     assert!(server.registry.devices().is_empty());
@@ -751,15 +751,7 @@ async fn a_sim_never_takes_a_real_vehicles_row_or_device() {
     );
     assert_eq!(server.drones.claims(), 1, "refused before any sim claim");
 
-    let seven = Sysid::new(7).unwrap();
-    assert!(!server.registry.forget_sim(seven).await.unwrap());
-    assert!(
-        !server
-            .registry
-            .forget_sim(Sysid::new(8).unwrap())
-            .await
-            .unwrap()
-    );
+    assert!(!server.registry.forget_sim(BRAVO).await.unwrap());
     assert_eq!(server.registry.vehicles().len(), 2);
     assert_eq!(server.sysid_of(BRAVO), Some(8));
 }
@@ -779,4 +771,83 @@ async fn a_starting_gcs_forgets_every_sim_vehicle() {
     assert_eq!(left, [8]);
     assert_eq!(server.sysid_of(ALPHA), None);
     assert_eq!(server.sysid_of(BRAVO), Some(8));
+}
+
+#[tokio::test]
+async fn a_real_enroll_never_takes_a_sim_row() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, None));
+    enroll_sim(&server, ALPHA, 250).await.unwrap();
+    server.drones.set(BRAVO, claimed("b", 1, Some(250)));
+
+    let (status, error) = server.enroll(request(BRAVO, Some(250), None)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["code"], "sim_vehicle", "{error}");
+    let (status, error) = server.enroll(request(BRAVO, None, None)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["code"], "sim_vehicle", "declared 250: {error}");
+    let (status, error) = server.enroll(request(ALPHA, None, None)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(
+        error["code"], "sim_vehicle",
+        "the sim's own device: {error}"
+    );
+
+    let sim = Sysid::new(250).unwrap();
+    assert!(matches!(
+        server.registry.vehicles()[&sim].origin,
+        fleet_registry::RegistryOrigin::Sim { .. }
+    ));
+    assert_eq!(
+        server.sysid_of(BRAVO),
+        None,
+        "nothing of the real device stored"
+    );
+}
+
+#[tokio::test]
+async fn forgetting_a_sim_takes_only_its_own_device() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, None));
+    server.drones.set(BRAVO, claimed("b", 1, Some(8)));
+    let (status, _) = server.enroll(request(BRAVO, Some(8), Some("브라보"))).await;
+    assert_eq!(status, StatusCode::OK);
+    enroll_sim(&server, ALPHA, 250).await.unwrap();
+
+    assert!(
+        !server.registry.forget_sim(BRAVO).await.unwrap(),
+        "a real device"
+    );
+    assert_eq!(server.sysid_of(BRAVO), Some(8));
+    assert!(server.registry.forget_sim(ALPHA).await.unwrap());
+    assert!(!server.registry.forget_sim(ALPHA).await.unwrap());
+    let left: Vec<u8> = server.registry.vehicles().keys().map(|s| s.get()).collect();
+    assert_eq!(left, [8]);
+    assert!(!server.registry.devices().contains_key(ALPHA));
+}
+
+#[tokio::test]
+async fn a_starting_gcs_forgets_released_sim_devices_and_no_real_one() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, None));
+    server.drones.set(BRAVO, claimed("b", 1, Some(8)));
+    enroll_sim(&server, ALPHA, 250).await.unwrap();
+    let (status, _) = server.enroll(request(BRAVO, Some(8), Some("브라보"))).await;
+    assert_eq!(status, StatusCode::OK);
+    server.release(ALPHA).await;
+    server.release(BRAVO).await;
+
+    let server = server.reopened().await;
+    server.registry.forget_sim_vehicles().await.unwrap();
+    let server = server.reopened().await;
+    assert!(
+        !server.registry.devices().contains_key(ALPHA),
+        "released sim device gone"
+    );
+    assert!(
+        server.registry.devices().contains_key(BRAVO),
+        "released real device kept"
+    );
+    let left: Vec<u8> = server.registry.vehicles().keys().map(|s| s.get()).collect();
+    assert_eq!(left, [8]);
 }

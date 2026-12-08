@@ -538,6 +538,8 @@ export interface components {
              * @description Unix milliseconds. A released device is paired to no sysid.
              */
             released_at?: number | null;
+            /** @description A sim companion a Studio attached. It leaves only with its attachment. */
+            sim: boolean;
             /** Format: int32 */
             sysid: number;
         };

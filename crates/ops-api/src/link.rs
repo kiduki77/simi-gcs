@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::num::{NonZeroU8, NonZeroU16};
 use std::pin::Pin;
 
@@ -125,9 +125,11 @@ pub enum LinkOrigin {
     Discovered,
     Registry,
     /// A Studio attached a sim vehicle on this link. The link speaks for `sysid` alone, and only
-    /// while no other link hears it, so a sim vehicle never stands in for a real one.
+    /// until another link hears it, so a sim vehicle never stands in for a real one. When `peer`
+    /// is set, the link takes datagrams from that address alone.
     Sim {
         sysid: Sysid,
+        peer: Option<IpAddr>,
     },
 }
 

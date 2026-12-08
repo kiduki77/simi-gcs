@@ -129,6 +129,15 @@ pub enum RegistryError {
     SimDeviceKnown {
         device_id: String,
     },
+    /// A sim vehicle holds the sysid or the device id. A real drone enrolls only once the Studio
+    /// detaches it.
+    SimVehicle {
+        sysid: u8,
+    },
+    /// Unpairing or deleting a sim vehicle is the Studio's detach, never a registry write.
+    SimVehicleUseDetach {
+        sysid: u8,
+    },
     /// The vehicle has no live link or was never seen, so the GCS cannot tell whether it flies.
     /// Send again with the vehicle's name. Nothing changed.
     ConfirmRequired(Confirmation),
@@ -207,6 +216,8 @@ impl DomainError for RegistryError {
             RegistryError::MaintenanceBlocked(_) => "maintenance_blocked",
             RegistryError::SimSysidRegistered { .. } => "sim_sysid_registered",
             RegistryError::SimDeviceKnown { .. } => "sim_device_known",
+            RegistryError::SimVehicle { .. } => "sim_vehicle",
+            RegistryError::SimVehicleUseDetach { .. } => "sim_vehicle_use_detach",
             RegistryError::ConfirmRequired(_) => "confirm_required",
             RegistryError::Storage => "internal_error",
         }
@@ -259,6 +270,8 @@ impl DomainError for RegistryError {
             | RegistryError::MaintenanceBlocked(_)
             | RegistryError::SimSysidRegistered { .. }
             | RegistryError::SimDeviceKnown { .. }
+            | RegistryError::SimVehicle { .. }
+            | RegistryError::SimVehicleUseDetach { .. }
             | RegistryError::ConfirmRequired(_) => StatusCode::CONFLICT,
             RegistryError::PairingLocked { .. } => StatusCode::TOO_MANY_REQUESTS,
             RegistryError::AgentUnreachable
@@ -297,7 +310,9 @@ impl DomainError for RegistryError {
                 put("sysid", (*sysid).into());
                 put("device_id", device_id.as_str().into());
             }
-            RegistryError::SimSysidRegistered { sysid } => put("sysid", (*sysid).into()),
+            RegistryError::SimSysidRegistered { sysid }
+            | RegistryError::SimVehicle { sysid }
+            | RegistryError::SimVehicleUseDetach { sysid } => put("sysid", (*sysid).into()),
             RegistryError::SimDeviceKnown { device_id } => {
                 put("device_id", device_id.as_str().into());
             }

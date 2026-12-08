@@ -22,13 +22,15 @@ use simi_store::{Store, StoreError};
 use tokio::sync::Notify;
 
 use super::*;
-use crate::assembly::ops::{self, Ops};
+use crate::assembly::ops::Ops;
 use crate::assembly::studio_link::tests::{Gcs, Studio, accounts_on, paired, serve_gcs};
 
-/// Drones that accept any claim, or refuse all of them.
+/// Drones that accept any claim, or refuse all of them. A held device answers its claim only
+/// once released.
 #[derive(Default)]
 struct Companions {
     refuse: Mutex<bool>,
+    hold: Mutex<Option<(String, Arc<Notify>)>>,
 }
 
 impl DevicePairing for Companions {
@@ -57,7 +59,19 @@ impl DevicePairing for Companions {
                 declared_sysid: None,
             })
         };
-        Box::pin(async move { answer })
+        let hold = self
+            .hold
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|(held, _)| held == device_id)
+            .map(|(_, hold)| hold);
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            answer
+        })
     }
 
     fn paired_with_us<'a>(&'a self, _: SocketAddr, _: &'a Device) -> BoxFuture<'a, bool> {
@@ -197,7 +211,6 @@ async fn harness() -> Harness {
         store.clone(),
         crate::config::GcsConfig::default().mavlink_ports,
         Arc::new(move |sysid| names.name_of(sysid)),
-        ops::origins(&registry),
     )
     .await
     .unwrap();
@@ -681,4 +694,186 @@ async fn detach_idempotent() {
     let again = h.client.attach(request(8)).await.unwrap();
     assert_ne!(again.id, attached.id, "a detached attachment is gone");
     assert_eq!(again.sysid, attached.sysid, "its sysid is free again");
+}
+
+/// A link the operator added on loopback, as a real vehicle's.
+async fn real_link(h: &Harness) -> u16 {
+    let port = StdUdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    h.ops
+        .manager
+        .add_link(LinkSpec {
+            endpoint: LinkEndpoint::UdpListen {
+                bind: SocketAddr::from(([127, 0, 0, 1], port)),
+            },
+            role: LinkRole::Recovery,
+            origin: LinkOrigin::Manual,
+            signing: None,
+        })
+        .await
+        .unwrap();
+    port
+}
+
+fn origin_of(h: &Harness, sysid: u8) -> Option<ops_api::VehicleOrigin> {
+    h.ops
+        .vehicles
+        .snapshot(Sysid::new(sysid).unwrap())
+        .map(|vehicle| vehicle.origin.clone())
+}
+
+#[tokio::test]
+async fn a_real_link_that_takes_the_sysid_ends_the_sim_attachment() {
+    let h = harness().await;
+    let attached = h.client.attach(request(1)).await.unwrap();
+    let (sysid, port) = (attached.sysid, attached.ports.mavlink);
+    until(
+        || {
+            matches!(
+                origin_of(&h, sysid),
+                Some(ops_api::VehicleOrigin::Sim { .. })
+            )
+        },
+        Some((sysid, port)),
+        "the sim vehicle shows as sim",
+    )
+    .await;
+    let before = h.event_origins().await.len();
+
+    let real = real_link(&h).await;
+    until(
+        || origin_of(&h, sysid) == Some(ops_api::VehicleOrigin::Real),
+        Some((sysid, real)),
+        "the vehicle a real link hears shows as real",
+    )
+    .await;
+    let attachment = || async { h.client.attachment(&attached.id).await.unwrap() };
+    for _ in 0..50 {
+        if attachment().await.unwrap().state == sim_api::AttachmentState::Displaced {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        attachment().await.unwrap().state,
+        sim_api::AttachmentState::Displaced
+    );
+    assert!(h.sim_links().is_empty(), "the sim link is closed");
+    assert!(h.registry.vehicles().is_empty(), "the sim row is gone");
+    assert!(h.registry.devices().is_empty(), "the sim device is gone");
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    socket
+        .send_to(&heartbeat(sysid), ("127.0.0.1", real))
+        .await
+        .unwrap();
+    let origins = h.event_origins().await;
+    assert!(
+        origins[before..].iter().all(|(_, origin)| origin == "real"),
+        "events after the takeover are real: {origins:?}"
+    );
+
+    h.client.detach(&attached.id).await.unwrap();
+    assert_eq!(h.client.attachment(&attached.id).await, Ok(None));
+    assert_eq!(origin_of(&h, sysid), Some(ops_api::VehicleOrigin::Real));
+    assert!(
+        h.ops
+            .manager
+            .vehicle_links()
+            .borrow()
+            .contains_key(&Sysid::new(sysid).unwrap()),
+        "the real vehicle stays listed"
+    );
+}
+
+#[tokio::test]
+async fn an_attach_whose_sysid_is_taken_midway_fails_and_rolls_back() {
+    let h = harness().await;
+    let hold = Arc::new(Notify::new());
+    *h.media.hold_video.lock().unwrap() = Some(Arc::clone(&hold));
+    let client = SimClient::new(
+        Tls {
+            studio: Arc::clone(&h.studio),
+            addr: h.gcs.link_addr,
+        },
+        &paired(&h.gcs, &h.studio).await,
+    );
+    let call = tokio::spawn(async move { client.attach(request(2)).await });
+    let media = Arc::clone(&h.media);
+    until(
+        || media.log().contains(&"video held".to_owned()),
+        None,
+        "the attach reaches the video step",
+    )
+    .await;
+    let real = real_link(&h).await;
+    until(
+        || origin_of(&h, 250) == Some(ops_api::VehicleOrigin::Real),
+        Some((250, real)),
+        "a real vehicle flies as 250",
+    )
+    .await;
+    hold.notify_one();
+    let refused = refusal(call.await.unwrap().unwrap_err());
+    assert_eq!(
+        (refused.status, refused.code.as_str()),
+        (409, "sysid_taken")
+    );
+    assert!(h.sim_links().is_empty());
+    assert!(h.registry.vehicles().is_empty());
+    assert!(h.registry.devices().is_empty());
+    assert_eq!(origin_of(&h, 250), Some(ops_api::VehicleOrigin::Real));
+}
+
+#[tokio::test]
+async fn a_sim_pc_is_the_studio_itself_or_this_pc() {
+    let h = harness().await;
+    let elsewhere = AttachRequest {
+        sim_pc_addr: "192.0.2.10".parse().unwrap(),
+        ..request(3)
+    };
+    let refused = refusal(h.client.attach(elsewhere).await.unwrap_err());
+    assert_eq!(
+        (refused.code.as_str(), refused.step),
+        ("sim_pc_not_studio", None)
+    );
+    assert!(h.sim_links().is_empty());
+    assert!(h.registry.devices().is_empty(), "no claim reached anything");
+}
+
+#[tokio::test]
+async fn a_slow_pairing_holds_up_no_other_slot() {
+    let h = harness().await;
+    let hold = Arc::new(Notify::new());
+    let slow = request(4);
+    *h.companions.hold.lock().unwrap() =
+        Some((slow.companion.device_id.clone(), Arc::clone(&hold)));
+    let token = paired(&h.gcs, &h.studio).await;
+    let client = || {
+        SimClient::new(
+            Tls {
+                studio: Arc::clone(&h.studio),
+                addr: h.gcs.link_addr,
+            },
+            &token,
+        )
+    };
+    let slow_client = client();
+    let held = tokio::spawn(async move { slow_client.attach(slow).await });
+    until(
+        || h.sim_links().len() == 1,
+        None,
+        "the slow attach opened its link",
+    )
+    .await;
+
+    let quick = tokio::time::timeout(Duration::from_secs(5), client().attach(request(5)))
+        .await
+        .expect("another slot attaches while one pairing waits")
+        .unwrap();
+    hold.notify_one();
+    let slow = held.await.unwrap().unwrap();
+    assert_ne!(slow.sysid, quick.sysid);
 }

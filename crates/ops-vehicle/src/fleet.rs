@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use ops_api::{
     FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid, TargetIntel,
-    VehicleOrigin, VehicleSnapshot, VehicleStates,
+    VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -28,9 +28,20 @@ const EVENT_BUFFER: usize = 1_024;
 pub struct LinkView {
     pub link: LinkState,
     pub identity: IdentityState,
+    /// Only sim links ever heard it. The vehicle shows as a sim vehicle exactly while this holds.
+    pub sim: bool,
 }
 
 pub type LinkViews = BTreeMap<Sysid, LinkView>;
+
+/// The Studio run a sim vehicle is shown with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimRun {
+    pub studio: String,
+    pub run_id: String,
+}
+
+pub type SimRuns = BTreeMap<Sysid, SimRun>;
 
 /// Spec A-15. While the identity is open every link counts. In a conflict none does, because
 /// either board may be speaking. When one board is kept, only the links whose last
@@ -58,6 +69,7 @@ pub struct Fleet {
     inputs: mpsc::Sender<RouterInput>,
     snapshots: watch::Receiver<FleetSnapshot>,
     events: broadcast::Sender<VehicleEvent>,
+    runs: Arc<watch::Sender<SimRuns>>,
 }
 
 impl Fleet {
@@ -78,9 +90,11 @@ impl Fleet {
         let (snapshots_tx, snapshots) = watch::channel(FleetSnapshot::default());
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (views, _) = watch::channel(Arc::new(LinkViews::new()));
+        let runs = Arc::new(watch::Sender::new(SimRuns::new()));
         let router = Router {
             actors: BTreeMap::new(),
             views,
+            runs: runs.subscribe(),
             fleet: Arc::new(snapshots_tx),
             events: events.clone(),
             fences,
@@ -90,6 +104,7 @@ impl Fleet {
             inputs,
             snapshots,
             events,
+            runs,
         }
     }
 
@@ -116,9 +131,14 @@ impl Fleet {
         self.input(sysid, Input::TargetIntel(intel)).await;
     }
 
-    /// Marks the vehicle a sim one a Studio attached, or real again.
-    pub async fn set_origin(&self, sysid: Sysid, origin: VehicleOrigin) {
-        self.input(sysid, Input::Origin(origin)).await;
+    /// Names the Studio run a sim vehicle at `sysid` is shown with, or none. The vehicle shows as
+    /// sim only while its links say so ([`LinkView::sim`]); naming a run never makes a vehicle
+    /// another link hears a sim one. Name it before the sim link opens.
+    pub fn name_sim_run(&self, sysid: Sysid, run: Option<SimRun>) {
+        self.runs.send_if_modified(|runs| match run {
+            Some(run) => runs.insert(sysid, run.clone()).as_ref() != Some(&run),
+            None => runs.remove(&sysid).is_some(),
+        });
     }
 
     /// Drops the vehicle from the fleet. Only for a vehicle the link manager no longer lists, such
@@ -166,6 +186,7 @@ impl VehicleStates for Fleet {
 struct Router {
     actors: BTreeMap<Sysid, mpsc::Sender<Input>>,
     views: watch::Sender<Arc<LinkViews>>,
+    runs: watch::Receiver<SimRuns>,
     fleet: Arc<watch::Sender<FleetSnapshot>>,
     events: broadcast::Sender<VehicleEvent>,
     fences: watch::Receiver<Fences>,
@@ -260,6 +281,7 @@ impl Router {
                 sysid,
                 rx,
                 self.views.subscribe(),
+                self.runs.clone(),
                 self.fences.clone(),
                 outputs,
             ));

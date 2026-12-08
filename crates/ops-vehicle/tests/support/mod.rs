@@ -59,12 +59,18 @@ impl Rig {
     }
 
     pub fn identity(&self, id: u8, identity: IdentityState) {
+        self.view(id, identity, false);
+    }
+
+    /// The manager lists the vehicle alive; `sim` when only sim links ever heard it.
+    pub fn view(&self, id: u8, identity: IdentityState, sim: bool) {
         self.links.send_modify(|views| {
             views.insert(
                 sysid(id),
                 LinkView {
                     link: alive(),
                     identity,
+                    sim,
                 },
             );
         });

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ops_api::{ArmedGuard, Sysid, SystemClock, VehicleStates};
+use ops_api::{ArmedGuard, SystemClock, VehicleOrigin, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
@@ -13,20 +13,6 @@ use ops_vehicle::{
 use simi_store::Store;
 
 use crate::config::PortRange;
-
-/// Whether the registry has `sysid` as a sim vehicle, for the records.
-pub type OriginOf = Arc<dyn Fn(Sysid) -> RecordOrigin + Send + Sync>;
-
-/// Recorded events mark the vehicles the registry has as sim vehicles.
-pub fn origins(registry: &fleet_registry::Registry) -> OriginOf {
-    let registry = registry.clone();
-    Arc::new(move |sysid| match registry.vehicles().get(&sysid) {
-        Some(vehicle) if matches!(vehicle.origin, fleet_registry::RegistryOrigin::Sim { .. }) => {
-            RecordOrigin::Sim
-        }
-        _ => RecordOrigin::Real,
-    })
-}
 
 #[derive(Clone)]
 pub struct Ops {
@@ -54,12 +40,11 @@ pub struct Ops {
 impl Ops {
     /// `store` must have `ops_link::MIGRATIONS`, `ops_records::MIGRATIONS` and
     /// `ops_vehicle::fence::MIGRATIONS` applied. Every saved link starts. `names` names vehicles in
-    /// link and onboard fence confirmations; `origins` marks the recorded events of sim vehicles.
+    /// link and onboard fence confirmations.
     pub async fn start(
         store: Store,
         udp_ports: PortRange,
         names: VehicleNamer,
-        origins: OriginOf,
     ) -> Result<Ops, ops_link::BookError> {
         let recorder = Recorder::spawn(store.clone());
         let fences = FenceRegistry::open(store.clone());
@@ -76,7 +61,7 @@ impl Ops {
             link_views,
             fences.subscribe(),
         );
-        tokio::spawn(forward_events(fleet.clone(), recorder.clone(), origins));
+        tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
         // The companion log download hook arrives with the fleet agent.
         let commander = Commander::new(
             fleet.clone(),
@@ -119,14 +104,17 @@ fn link_views(links: &VehicleLinks) -> LinkViews {
             let view = LinkView {
                 link: vehicle.link,
                 identity: vehicle.identity.clone(),
+                sim: vehicle.sim,
             };
             (*sysid, view)
         })
         .collect()
 }
 
-async fn forward_events(fleet: Fleet, recorder: Recorder, origins: OriginOf) {
+/// Records the fleet's events, each marked with the origin its vehicle showed when it happened.
+async fn forward_events(fleet: Fleet, recorder: Recorder) {
     let mut events = fleet.events();
+    let snapshots = fleet.subscribe();
     drop(fleet);
     while let Some(delivery) = events.recv().await {
         let VehicleEvent { sysid, at, kind } = match delivery {
@@ -154,7 +142,14 @@ async fn forward_events(fleet: Fleet, recorder: Recorder, origins: OriginOf) {
         recorder.record(GcsEvent {
             at,
             sysid: Some(sysid),
-            origin: origins(sysid),
+            origin: match snapshots
+                .borrow()
+                .get(&sysid)
+                .map(|vehicle| &vehicle.origin)
+            {
+                Some(VehicleOrigin::Sim { .. }) => RecordOrigin::Sim,
+                Some(VehicleOrigin::Real) | None => RecordOrigin::Real,
+            },
             kind,
         });
     }

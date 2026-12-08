@@ -140,13 +140,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         tracing::info!(forgotten, "sim vehicles of the last run forgotten");
     }
     let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
-    let ops = Ops::start(
-        store.clone(),
-        config.mavlink_ports,
-        namer(&registry),
-        assembly::ops::origins(&registry),
-    )
-    .await?;
+    let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     let models = FleetModels::open(
         store.clone(),
@@ -427,7 +421,6 @@ async fn print_openapi() -> Result<(), Error> {
         store.clone(),
         GcsConfig::default().mavlink_ports,
         namer(&registry),
-        assembly::ops::origins(&registry),
     )
     .await?;
     let agent = FleetAgent::open(

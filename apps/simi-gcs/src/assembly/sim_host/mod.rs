@@ -6,11 +6,15 @@
 //! device has, a link on UDP 47100+4n that speaks for that sysid alone, the sim companion enrolled
 //! at 47101+4n, the camera mount, the video start, the relay path, and the vehicle shown. A failed
 //! step undoes itself and every step before it. The steps run in a task of their own, so a Studio
-//! that hangs up mid-attach still gets a whole attachment or none.
+//! that hangs up mid-attach still gets a whole attachment or none. An attach holds only its own
+//! slot and sysid while it runs, so a slow companion never holds up another slot.
 //!
-//! The registry row is written as a sim vehicle at enrollment and the fleet marks the vehicle
-//! as soon as its link opens, so a sim vehicle never shows unmarked, even mid-attach. Attachments
-//! live in memory: a GCS that starts forgets every sim row, and Studio attaches again.
+//! The fleet shows a vehicle as sim exactly while only sim links have heard its sysid, so a sim
+//! vehicle never shows unmarked and a real one never shows as sim. When any other link hears an
+//! attached sysid, a real vehicle flies as it: the attachment is displaced, and every sim step is
+//! undone without touching the real vehicle. An attach whose sysid is heard that way mid-way fails
+//! and rolls back. Attachments live in memory: a GCS that starts forgets every sim row and sim
+//! device, and Studio attaches again.
 //!
 //! Mounts (G5-08), the video pipeline (G6-13) and relay paths (G6-14) come later. Until then the
 //! media steps go through [`SimMedia`] ports that do nothing.
@@ -21,24 +25,25 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex as SyncMutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex as SyncMutex, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use design_api::VehicleDesignRef;
-use fleet_registry::{DevicePairing, Registry, VehicleName};
-use ops_api::{LinkControl, LinkEndpoint, LinkId, Sysid, VehicleOrigin, VehicleStates};
-use ops_link::LinkManager;
+use fleet_registry::{ClaimedDevice, Device, DevicePairing, Registry, RegistryError, VehicleName};
+use ops_api::{LinkControl, LinkEndpoint, LinkId, Sysid, VehicleStates};
+use ops_link::{LinkManager, VehicleLinks};
 use ops_vehicle::Fleet;
-use sim_api::{AttachRequest, AttachStep, Attachment, AttachmentId, SlotPorts};
+use sim_api::{AttachRequest, AttachStep, Attachment, AttachmentId, AttachmentState, SlotPorts};
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, BoxFuture, DomainError, EventKind, HttpError,
     Params, RouteSpec, Routes, Scope,
 };
 
+use super::studio_link::StudioPeer;
 use crate::config::PortRange;
 use steps::{GcsSteps, Progress};
 
@@ -46,6 +51,8 @@ const ATTACH: EventKind = EventKind::setting("sim.attachment.attach");
 const DETACH: EventKind = EventKind::setting("sim.attachment.detach");
 /// What a Studio instance id and a run id may hold.
 const MAX_ID_CHARS: usize = 64;
+/// How long the sim companion may take to answer a pairing claim.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Registers the sim camera as a mount of the vehicle (G5-08).
 pub trait SimCameraPort: Send + Sync {
@@ -152,18 +159,41 @@ pub(super) struct Inner {
     pairing: Arc<dyn DevicePairing>,
     media: SimMedia,
     reserved_udp: Vec<PortRange>,
-    attachments: SyncMutex<BTreeMap<AttachmentId, Attached>>,
-    /// One attach or detach at a time, so two never pick the same sysid or slot.
-    changes: tokio::sync::Mutex<()>,
+    /// Every attachment, also while it attaches or undoes: an entry holds its slot and sysid.
+    attachments: SyncMutex<BTreeMap<AttachmentId, Entry>>,
 }
 
-struct Attached {
-    attachment: Attachment,
+struct Entry {
+    asked: Asked,
+    sysid: Option<Sysid>,
+    phase: Phase,
+}
+
+/// The attach as it came: the request, and the Studio's name and token.
+#[derive(Clone)]
+struct Asked {
     request: AttachRequest,
-    progress: Progress,
+    studio: String,
+    actor: Actor,
+}
+
+enum Phase {
+    /// The attach steps run.
+    Attaching,
+    /// Attached or displaced; `progress` is what is left to undo.
+    Ready {
+        attachment: Attachment,
+        progress: Progress,
+    },
+    /// A detach or a displacement undoes the steps. `then_remove` once a detach asked.
+    Undoing {
+        attachment: Attachment,
+        then_remove: bool,
+    },
 }
 
 impl SimHost {
+    /// Starts watching for real links that take an attached sysid, on the current tokio runtime.
     pub fn new(parts: SimHostParts) -> SimHost {
         let SimHostParts {
             registry,
@@ -174,19 +204,21 @@ impl SimHost {
             media,
             reserved_udp,
         } = parts;
-        SimHost {
+        let links = manager.vehicle_links();
+        let host = SimHost {
             inner: Arc::new(Inner {
                 registry,
                 manager,
                 fleet,
                 vehicles,
-                pairing,
+                pairing: Arc::new(TimedPairing(pairing)),
                 media,
                 reserved_udp,
                 attachments: SyncMutex::new(BTreeMap::new()),
-                changes: tokio::sync::Mutex::new(()),
             }),
-        }
+        };
+        tokio::spawn(watch_displaced(Arc::downgrade(&host.inner), links));
+        host
     }
 
     /// The routes, nested at [`sim_api::SIM_API`] on the studio-link listener.
@@ -211,31 +243,38 @@ impl SimHost {
     }
 
     /// Attaches, or answers the attachment the same request made. `true` when it is new.
+    /// `studio_ip` is where the Studio called from.
     async fn attach(
         &self,
         request: AttachRequest,
         actor: Actor,
+        studio_ip: IpAddr,
     ) -> Result<(Attachment, bool), ApiError> {
         let studio = studio_name(&actor);
-        check(&request)?;
+        check(&request, studio_ip)?;
         let inner = &self.inner;
-        let _change = inner.changes.lock().await;
-        if let Some(found) = inner.same_key(&request) {
-            return found.map(|attachment| (attachment, false));
-        }
+        let id = match inner.reserve(&request, &studio, &actor)? {
+            Reserved::New(id) => id,
+            Reserved::Same(attachment) => return Ok((*attachment, false)),
+        };
         let mut steps = GcsSteps {
             host: inner,
+            id: &id,
             request: &request,
             studio: &studio,
             actor,
             progress: Progress::default(),
         };
-        steps::attach(&mut steps)
-            .await
-            .map_err(|(step, error)| SimHostError::StepFailed { step, error })?;
+        if let Err((step, error)) = steps::attach(&mut steps).await {
+            if steps.progress.residue() {
+                tracing::error!(%id, ?steps.progress, "a failed sim attach left parts behind");
+            }
+            inner.lock().remove(&id);
+            return Err(SimHostError::StepFailed { step, error }.into());
+        }
         let progress = steps.progress;
         let attachment = Attachment {
-            id: new_id(),
+            id: id.clone(),
             studio,
             studio_instance_id: request.studio_instance_id.clone(),
             run_id: request.run_id.clone(),
@@ -248,76 +287,231 @@ impl SimHost {
             design_ref: request.design_ref.clone(),
             design_linked: progress.shown.unwrap_or(false),
             attached_at: now_ms(),
+            state: AttachmentState::Attached,
         };
         tracing::info!(id = %attachment.id, sysid = attachment.sysid, slot = attachment.slot, "sim vehicle attached");
-        inner.lock().insert(
-            attachment.id.clone(),
-            Attached {
+        if let Some(entry) = inner.lock().get_mut(&id) {
+            entry.phase = Phase::Ready {
                 attachment: attachment.clone(),
-                request,
                 progress,
-            },
-        );
+            };
+        }
+        // A real link may have heard the sysid after the last step looked.
+        inner.displace_taken().await;
         Ok((attachment, true))
     }
 
-    /// Undoes every step of the attachment. Nothing to do is success.
-    async fn detach(&self, id: AttachmentId, actor: Actor) {
+    /// Undoes every step of the attachment. Nothing to do is success. What could not be undone
+    /// stays with the attachment for the next detach.
+    async fn detach(&self, id: AttachmentId) -> Result<(), SimHostError> {
         let inner = &self.inner;
-        let _change = inner.changes.lock().await;
-        let Some(attached) = inner.lock().remove(&id) else {
-            return;
+        let (progress, asked) = {
+            let mut attachments = inner.lock();
+            let Some(entry) = attachments.get_mut(&id) else {
+                return Ok(());
+            };
+            match &mut entry.phase {
+                Phase::Attaching => return Ok(()),
+                Phase::Undoing { then_remove, .. } => {
+                    *then_remove = true;
+                    return Ok(());
+                }
+                Phase::Ready {
+                    attachment,
+                    progress,
+                } => {
+                    let progress = std::mem::take(progress);
+                    entry.phase = Phase::Undoing {
+                        attachment: attachment.clone(),
+                        then_remove: true,
+                    };
+                    (progress, entry.asked.clone())
+                }
+            }
         };
-        let studio = studio_name(&actor);
-        let mut steps = GcsSteps {
-            host: inner,
-            request: &attached.request,
-            studio: &studio,
-            actor,
-            progress: attached.progress,
-        };
-        steps::unwind(&mut steps, &AttachStep::ALL).await;
-        tracing::info!(%id, sysid = attached.attachment.sysid, "sim vehicle detached");
+        let left = inner.undo(&id, &asked, progress).await;
+        tracing::info!(%id, "sim vehicle detached");
+        if inner.finish_undo(&id, left) {
+            Ok(())
+        } else {
+            Err(SimHostError::DetachIncomplete)
+        }
     }
 
     fn attachment(&self, id: &AttachmentId) -> Option<Attachment> {
         self.inner
             .lock()
             .get(id)
-            .map(|attached| attached.attachment.clone())
+            .and_then(|entry| match &entry.phase {
+                Phase::Attaching => None,
+                Phase::Ready { attachment, .. } | Phase::Undoing { attachment, .. } => {
+                    Some(attachment.clone())
+                }
+            })
     }
 }
 
+enum Reserved {
+    New(AttachmentId),
+    Same(Box<Attachment>),
+}
+
 impl Inner {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<AttachmentId, Attached>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<AttachmentId, Entry>> {
         self.attachments.lock().expect("attachments lock")
     }
 
-    /// The attachment a request with the same key made: `Ok` when it asked for the same,
-    /// `Err` when it differs. Refuses a slot another attachment holds.
-    fn same_key(&self, request: &AttachRequest) -> Option<Result<Attachment, ApiError>> {
-        let attachments = self.lock();
+    /// Takes the request's slot for a new attachment, or answers the attachment a request with
+    /// the same key made. Refuses a slot another attachment holds, and the same key asking for
+    /// something else or still attaching.
+    fn reserve(
+        &self,
+        request: &AttachRequest,
+        studio: &str,
+        actor: &Actor,
+    ) -> Result<Reserved, SimHostError> {
+        let mut attachments = self.lock();
         let key = |r: &AttachRequest| (r.studio_instance_id.clone(), r.run_id.clone(), r.slot);
         if let Some(found) = attachments
             .values()
-            .find(|a| key(&a.request) == key(request))
+            .find(|e| key(&e.asked.request) == key(request))
         {
-            return Some(if same_ask(&found.request, request) {
-                Ok(found.attachment.clone())
-            } else {
-                Err(SimHostError::AttachmentConflict.into())
-            });
+            if !same_ask(&found.asked.request, request) {
+                return Err(SimHostError::AttachmentConflict);
+            }
+            return match &found.phase {
+                Phase::Ready { attachment, .. } => Ok(Reserved::Same(Box::new(attachment.clone()))),
+                Phase::Attaching | Phase::Undoing { .. } => Err(SimHostError::AttachmentBusy),
+            };
         }
-        attachments
+        if attachments
             .values()
-            .any(|a| a.request.slot == request.slot)
-            .then(|| Err(SimHostError::SlotInUse { slot: request.slot }.into()))
+            .any(|e| e.asked.request.slot == request.slot)
+        {
+            return Err(SimHostError::SlotInUse { slot: request.slot });
+        }
+        let id = new_id();
+        attachments.insert(
+            id.clone(),
+            Entry {
+                asked: Asked {
+                    request: request.clone(),
+                    studio: studio.to_owned(),
+                    actor: actor.clone(),
+                },
+                sysid: None,
+                phase: Phase::Attaching,
+            },
+        );
+        Ok(Reserved::New(id))
+    }
+
+    /// Gives attachment `id` the highest free sysid, held from now on.
+    fn assign_sysid(&self, id: &AttachmentId) -> Result<Sysid, SimHostError> {
+        let mut attachments = self.lock();
+        let sysid = self.free_sysid(&attachments)?;
+        if let Some(entry) = attachments.get_mut(id) {
+            entry.sysid = Some(sysid);
+        }
+        Ok(sysid)
+    }
+
+    /// Whether a link other than a sim link heard `sysid`: a real vehicle flies as it.
+    fn taken(&self, sysid: Sysid) -> bool {
+        self.manager
+            .vehicle_links()
+            .borrow()
+            .get(&sysid)
+            .is_some_and(|vehicle| !vehicle.sim)
+    }
+
+    /// Displaces every attached sysid a real link heard: undoes its steps, marks it displaced,
+    /// and leaves the real vehicle as it is.
+    async fn displace_taken(&self) {
+        let taken: Vec<(AttachmentId, Progress, Asked)> = {
+            let mut attachments = self.lock();
+            attachments
+                .iter_mut()
+                .filter_map(|(id, entry)| {
+                    let Phase::Ready {
+                        attachment,
+                        progress,
+                    } = &mut entry.phase
+                    else {
+                        return None;
+                    };
+                    let sysid = entry.sysid?;
+                    if attachment.state != AttachmentState::Attached || !self.taken(sysid) {
+                        return None;
+                    }
+                    attachment.state = AttachmentState::Displaced;
+                    let progress = std::mem::take(progress);
+                    tracing::error!(
+                        %id,
+                        sysid = sysid.get(),
+                        "a real link took a sim sysid; the attachment is displaced"
+                    );
+                    entry.phase = Phase::Undoing {
+                        attachment: attachment.clone(),
+                        then_remove: false,
+                    };
+                    Some((id.clone(), progress, entry.asked.clone()))
+                })
+                .collect()
+        };
+        for (id, progress, asked) in taken {
+            let left = self.undo(&id, &asked, progress).await;
+            self.finish_undo(&id, left);
+        }
+    }
+
+    /// Undoes `progress`, every step last first. Returns what could not be undone.
+    async fn undo(&self, id: &AttachmentId, asked: &Asked, progress: Progress) -> Progress {
+        let mut steps = GcsSteps {
+            host: self,
+            id,
+            request: &asked.request,
+            studio: &asked.studio,
+            actor: asked.actor.clone(),
+            progress,
+        };
+        steps::unwind(&mut steps, &AttachStep::ALL).await;
+        steps.progress
+    }
+
+    /// Ends an undo: the entry goes when a detach asked and nothing is left, else it keeps what
+    /// is left. True when nothing is left.
+    fn finish_undo(&self, id: &AttachmentId, left: Progress) -> bool {
+        let mut attachments = self.lock();
+        let Some(entry) = attachments.get_mut(id) else {
+            return !left.residue();
+        };
+        let Phase::Undoing {
+            attachment,
+            then_remove,
+        } = &entry.phase
+        else {
+            return !left.residue();
+        };
+        let whole = !left.residue();
+        if whole && *then_remove {
+            attachments.remove(id);
+        } else {
+            entry.phase = Phase::Ready {
+                attachment: attachment.clone(),
+                progress: left,
+            };
+        }
+        whole
     }
 
     /// The highest sysid nothing here knows: no link hears or heard it, no vehicle is registered
     /// as it, no device was ever paired as it, and no attachment holds it. Real vehicles mostly
     /// fly as low numbers, so sims take the high ones.
-    fn free_sysid(&self) -> Result<Sysid, SimHostError> {
+    fn free_sysid(
+        &self,
+        attachments: &BTreeMap<AttachmentId, Entry>,
+    ) -> Result<Sysid, SimHostError> {
         let mut taken: BTreeSet<Sysid> = self
             .manager
             .vehicle_links()
@@ -331,11 +525,7 @@ impl Inner {
         taken.extend(self.vehicles.subscribe().borrow().keys().copied());
         taken.extend(self.registry.vehicles().keys().copied());
         taken.extend(self.registry.devices().values().map(|device| device.sysid));
-        taken.extend(
-            self.lock()
-                .values()
-                .map(|attached| attached.progress.sysid.expect("assigned")),
-        );
+        taken.extend(attachments.values().filter_map(|entry| entry.sysid));
         (1..=250)
             .rev()
             .filter_map(Sysid::new)
@@ -363,16 +553,18 @@ impl Inner {
         Ok(bind)
     }
 
-    /// Closes the slot's link and forgets its vehicle, unless a real link hears the sysid now.
+    /// Closes the slot's link and forgets its vehicle, unless a real link ever heard the sysid:
+    /// that vehicle stays as it is.
     async fn close_link(&self, link: LinkId, sysid: Sysid) {
         if let Err(error) = self.manager.remove_link(link).await {
             tracing::warn!(?error, "sim link already gone");
         }
         match self.manager.forget_vehicle(sysid).await {
             Ok(true) => self.fleet.forget(sysid).await,
-            Ok(false) => self.fleet.set_origin(sysid, VehicleOrigin::Real).await,
+            Ok(false) => {}
             Err(error) => tracing::warn!(?error, "sim vehicle not forgotten"),
         }
+        self.fleet.name_sim_run(sysid, None);
     }
 }
 
@@ -384,8 +576,9 @@ fn same_ask(a: &AttachRequest, b: &AttachRequest) -> bool {
         && a.companion.device_id == b.companion.device_id
 }
 
-/// What can be refused before any step.
-fn check(request: &AttachRequest) -> Result<(), SimHostError> {
+/// What can be refused before any step. The sim PC is the Studio's own address or this PC, so a
+/// token never aims a pairing claim at another host.
+fn check(request: &AttachRequest, studio_ip: IpAddr) -> Result<(), SimHostError> {
     let id = |text: &str| {
         (1..=MAX_ID_CHARS).contains(&text.len())
             && text
@@ -404,6 +597,9 @@ fn check(request: &AttachRequest) -> Result<(), SimHostError> {
     let addr = request.sim_pc_addr.to_canonical();
     if addr.is_unspecified() || addr.is_multicast() || addr == IpAddr::V4(Ipv4Addr::BROADCAST) {
         return Err(SimHostError::InvalidField("sim_pc_addr"));
+    }
+    if !addr.is_loopback() && addr != studio_ip.to_canonical() {
+        return Err(SimHostError::SimPcNotStudio);
     }
     if VehicleName::parse(&request.vehicle_name).is_err() {
         return Err(SimHostError::InvalidField("vehicle_name"));
@@ -440,6 +636,16 @@ enum SimHostError {
     InvalidField(&'static str),
     /// The same Studio, run and slot attached something else.
     AttachmentConflict,
+    /// The same attach is still running or being undone. Ask again shortly.
+    AttachmentBusy,
+    /// The sim PC is neither the Studio's own address nor this PC.
+    SimPcNotStudio,
+    /// A real link heard the sysid during the attach.
+    SysidTaken {
+        sysid: u8,
+    },
+    /// A part of the attachment could not be undone. Detach again.
+    DetachIncomplete,
     /// Another attachment holds the slot.
     SlotInUse {
         slot: u8,
@@ -464,6 +670,10 @@ impl DomainError for SimHostError {
         match self {
             SimHostError::InvalidField(_) => "invalid_attach_request",
             SimHostError::AttachmentConflict => "attachment_conflict",
+            SimHostError::AttachmentBusy => "attachment_busy",
+            SimHostError::SimPcNotStudio => "sim_pc_not_studio",
+            SimHostError::SysidTaken { .. } => "sysid_taken",
+            SimHostError::DetachIncomplete => "detach_incomplete",
             SimHostError::SlotInUse { .. } => "slot_in_use",
             SimHostError::SysidExhausted => "sysid_exhausted",
             SimHostError::PortInUse { .. } => "port_in_use",
@@ -475,12 +685,18 @@ impl DomainError for SimHostError {
 
     fn status(&self) -> StatusCode {
         match self {
-            SimHostError::InvalidField(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            SimHostError::InvalidField(_) | SimHostError::SimPcNotStudio => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             SimHostError::AttachmentConflict
+            | SimHostError::AttachmentBusy
+            | SimHostError::SysidTaken { .. }
             | SimHostError::SlotInUse { .. }
             | SimHostError::SysidExhausted
             | SimHostError::PortInUse { .. } => StatusCode::CONFLICT,
-            SimHostError::LinkUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            SimHostError::LinkUnavailable | SimHostError::DetachIncomplete => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             SimHostError::AttachmentNotFound => StatusCode::NOT_FOUND,
             SimHostError::StepFailed { error, .. } => error.status(),
         }
@@ -497,6 +713,9 @@ impl DomainError for SimHostError {
             }
             SimHostError::PortInUse { port } => {
                 params.insert("port".to_owned(), (*port).into());
+            }
+            SimHostError::SysidTaken { sysid } => {
+                params.insert("sysid".to_owned(), (*sysid).into());
             }
             SimHostError::StepFailed { step, error } => {
                 params.clone_from(error.params());
@@ -533,11 +752,13 @@ async fn finished<T: Send + 'static>(
     responses((status = 201, body = Attachment), (status = 200, body = Attachment)))]
 async fn attach(
     State(host): State<SimHost>,
+    ConnectInfo(peer): ConnectInfo<StudioPeer>,
     actor: Actor,
     Json(request): Json<AttachRequest>,
 ) -> Result<(StatusCode, Json<Attachment>), ApiError> {
+    let studio_ip = peer.addr.ip();
     let (attachment, created) =
-        finished(async move { host.attach(request, actor).await }).await??;
+        finished(async move { host.attach(request, actor, studio_ip).await }).await??;
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -547,17 +768,61 @@ async fn attach(
 }
 
 /// Detaches: closes the link, forgets the vehicle and its companion, and stops its media. 204
-/// also when nothing is attached by that id.
+/// also when nothing is attached by that id. 503 `detach_incomplete` when a part could not be
+/// undone; detaching again retries it.
 #[utoipa::path(delete, path = "/attachments/{id}", params(("id" = String, Path)),
     responses((status = 204)))]
 async fn detach(
     State(host): State<SimHost>,
-    actor: Actor,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let id = AttachmentId::new(id);
-    finished(async move { host.detach(id, actor).await }).await?;
+    finished(async move { host.detach(id).await }).await??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Displaces attachments whose sysid a real link takes, as the link manager reports it.
+async fn watch_displaced(host: Weak<Inner>, mut links: tokio::sync::watch::Receiver<VehicleLinks>) {
+    while links.changed().await.is_ok() {
+        let Some(host) = host.upgrade() else {
+            return;
+        };
+        host.displace_taken().await;
+    }
+}
+
+/// The sim companion's pairing port with every wait for the companion bounded.
+struct TimedPairing(Arc<dyn DevicePairing>);
+
+impl DevicePairing for TimedPairing {
+    fn code_digest(&self, code: &str) -> Option<[u8; 32]> {
+        self.0.code_digest(code)
+    }
+
+    fn pair<'a>(
+        &'a self,
+        address: SocketAddr,
+        device_id: &'a str,
+        code: &'a str,
+    ) -> BoxFuture<'a, Result<ClaimedDevice, RegistryError>> {
+        Box::pin(async move {
+            tokio::time::timeout(PAIR_TIMEOUT, self.0.pair(address, device_id, code))
+                .await
+                .unwrap_or(Err(RegistryError::AgentUnreachable))
+        })
+    }
+
+    fn paired_with_us<'a>(
+        &'a self,
+        address: SocketAddr,
+        device: &'a Device,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            tokio::time::timeout(PAIR_TIMEOUT, self.0.paired_with_us(address, device))
+                .await
+                .unwrap_or(false)
+        })
+    }
 }
 
 #[utoipa::path(get, path = "/attachments/{id}", params(("id" = String, Path)),

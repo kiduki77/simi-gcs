@@ -150,6 +150,17 @@ pub struct Attachment {
     pub design_linked: bool,
     /// Unix milliseconds.
     pub attached_at: i64,
+    pub state: AttachmentState,
+}
+
+/// Whether the sim vehicle still flies on this GCS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentState {
+    Attached,
+    /// Another link heard the sysid, so a real vehicle flies as it. The GCS undid every sim
+    /// step and left the real vehicle alone. Detach, then attach again for a new sysid.
+    Displaced,
 }
 
 /// The attach steps, in the order the GCS takes them. A failed step undoes every step before it.

@@ -24,6 +24,8 @@ pub use command::types::{
 pub use command::validate::{FenceCheck, MoveCheck, MoveRefusal, Validated, validate};
 pub use decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 pub use fence::{FenceRefusal, FenceRegistry, Fences};
-pub use fleet::{CompanionQueueFull, Fleet, LinkView, LinkViews, telemetry_counts};
+pub use fleet::{
+    CompanionQueueFull, Fleet, LinkView, LinkViews, SimRun, SimRuns, telemetry_counts,
+};
 pub use sequencer::pad_order::Layer;
 pub use status::derive_status;
