@@ -157,8 +157,8 @@ impl fmt::Debug for PairingKey {
     }
 }
 
-/// The body of `POST /api/v1/pairing/claim`, less its `schema_version`.
-#[derive(Debug, Clone)]
+/// The body of `POST /api/v1/pairing/claim`, less its `schema_version`. `Debug` prints neither proof.
+#[derive(Clone)]
 pub struct Claim {
     pub device_id: String,
     pub gcs_id: String,
@@ -213,8 +213,10 @@ impl Claim {
         if device.device_id() != ack.device_id || ack.device_id != self.device_id {
             return Err(AckRejected::DeviceIdMismatch);
         }
-        let encryption_key =
-            EncryptionKey::parse(ack.encryption_key).map_err(|_| AckRejected::EncryptionKey)?;
+        let encryption_key = EncryptionKey::parse(ack.encryption_key)
+            .ok()
+            .filter(|key| !key.is_low_order())
+            .ok_or(AckRejected::EncryptionKey)?;
 
         let message = ack_v2_message(
             &self.gcs_id,
@@ -242,6 +244,18 @@ impl Claim {
             encryption_key,
             encryption_key_epoch: ack.encryption_key_epoch,
         })
+    }
+}
+
+impl fmt::Debug for Claim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Claim")
+            .field("device_id", &self.device_id)
+            .field("gcs_id", &self.gcs_id)
+            .field("gcs_public_key", &self.gcs_public_key)
+            .field("nonce", &self.nonce)
+            .field("timestamp", &self.timestamp)
+            .finish_non_exhaustive()
     }
 }
 
@@ -282,7 +296,9 @@ impl fmt::Display for AckRejected {
         f.write_str(match self {
             Self::DeviceKey => "the device public key is not an Ed25519 key",
             Self::DeviceIdMismatch => "the device id does not match the device public key",
-            Self::EncryptionKey => "the device encryption key is not an X25519 key",
+            Self::EncryptionKey => {
+                "the device encryption key is not an X25519 key or is a low-order point"
+            }
             Self::AckMac => "the pairing code proof from the device did not match",
             Self::Signature => "the device signature did not verify",
             Self::EncryptionKeySignature => "the device encryption key signature did not verify",
@@ -386,7 +402,9 @@ fn encryption_key_message(device_id: &str, epoch: u64, encryption_key: &str) -> 
 mod tests {
     use std::path::Path;
 
+    use ed25519_dalek::{Signer as _, SigningKey};
     use serde_json::Value;
+    use simi_wire::signing::device_id_for;
 
     use super::*;
 
@@ -463,6 +481,86 @@ mod tests {
                 encryption_key_signature: text(v, "/pairing/encryption_key_signature"),
             }
         }
+    }
+
+    /// A drone this test holds the key of, answering a claim made to it.
+    struct Drone {
+        key: SigningKey,
+        public_key: String,
+        device_id: String,
+    }
+
+    impl Drone {
+        fn new(seed: u8) -> Self {
+            let key = SigningKey::from_bytes(&[seed; KEY_BYTES]);
+            let raw = key.verifying_key().to_bytes();
+            Self {
+                public_key: b64url_encode(&raw),
+                device_id: device_id_for(&raw),
+                key,
+            }
+        }
+    }
+
+    /// The MAC and both signatures of an honest answer, held so a `ClaimAck` can borrow them.
+    struct Answer {
+        device_id: String,
+        device_public_key: String,
+        encryption_key: String,
+        epoch: u64,
+        mac: String,
+        signature: String,
+        encryption_key_signature: String,
+    }
+
+    impl Answer {
+        fn new(claim: &Claim, key: &PairingKey, drone: &Drone, encryption_key: &str) -> Self {
+            let epoch = 1_757_600_123;
+            let message = ack_v2_message(
+                &claim.gcs_id,
+                &claim.gcs_public_key,
+                claim.nonce.as_str(),
+                &drone.device_id,
+                &drone.public_key,
+                encryption_key,
+                epoch,
+            );
+            let announcement = encryption_key_message(&drone.device_id, epoch, encryption_key);
+            let sign = |text: &str| b64url_encode(&drone.key.sign(text.as_bytes()).to_bytes());
+            Self {
+                device_id: drone.device_id.clone(),
+                device_public_key: drone.public_key.clone(),
+                encryption_key: encryption_key.to_owned(),
+                epoch,
+                mac: key.mac_hex(message.as_bytes()),
+                signature: sign(&message),
+                encryption_key_signature: sign(&announcement),
+            }
+        }
+
+        fn ack(&self) -> ClaimAck<'_> {
+            ClaimAck {
+                device_id: &self.device_id,
+                device_public_key: &self.device_public_key,
+                ack_mac: &self.mac,
+                signature: &self.signature,
+                encryption_key: &self.encryption_key,
+                encryption_key_epoch: self.epoch,
+                encryption_key_signature: &self.encryption_key_signature,
+            }
+        }
+    }
+
+    const ENCRYPTION_KEY: &str = "9bLW5g-Ud-MQwpgtqqbJE2wQihd3xZR-RI-jfWgXRVc";
+
+    fn claim_to(fixture: &Fixture, device_id: &str) -> Claim {
+        Claim::new(
+            &fixture.identity,
+            &fixture.key,
+            device_id,
+            Nonce::generate(),
+            1_757_600_100,
+        )
     }
 
     fn ack_v1_message(fixture: &Fixture) -> String {
@@ -681,6 +779,95 @@ mod tests {
     }
 
     #[test]
+    fn an_honest_answer_from_another_drone_is_rejected() {
+        let fixture = Fixture::new();
+        let target = Drone::new(3);
+        let other = Drone::new(7);
+        let claim = claim_to(&fixture, &target.device_id);
+        let honest = Answer::new(&claim, &fixture.key, &target, ENCRYPTION_KEY);
+        claim
+            .verify_ack(&fixture.key, &honest.ack())
+            .expect("baseline");
+        let answer = Answer::new(&claim, &fixture.key, &other, ENCRYPTION_KEY);
+        assert_eq!(
+            claim.verify_ack(&fixture.key, &answer.ack()),
+            Err(AckRejected::DeviceIdMismatch)
+        );
+    }
+
+    #[test]
+    fn an_answer_to_another_claim_is_rejected() {
+        let fixture = Fixture::new();
+        let drone = Drone::new(3);
+        let first = claim_to(&fixture, &drone.device_id);
+        let second = claim_to(&fixture, &drone.device_id);
+        let answer = Answer::new(&first, &fixture.key, &drone, ENCRYPTION_KEY);
+        first
+            .verify_ack(&fixture.key, &answer.ack())
+            .expect("baseline");
+        assert_eq!(
+            second.verify_ack(&fixture.key, &answer.ack()),
+            Err(AckRejected::AckMac)
+        );
+    }
+
+    #[test]
+    fn a_low_order_encryption_key_is_rejected() {
+        let fixture = Fixture::new();
+        let drone = Drone::new(3);
+        let claim = claim_to(&fixture, &drone.device_id);
+        let mut order_four = [0; KEY_BYTES];
+        order_four[0] = 1;
+        for point in [[0; KEY_BYTES], order_four] {
+            let answer = Answer::new(&claim, &fixture.key, &drone, &b64url_encode(&point));
+            assert_eq!(
+                claim.verify_ack(&fixture.key, &answer.ack()),
+                Err(AckRejected::EncryptionKey),
+                "{point:?}"
+            );
+        }
+    }
+
+    /// The identity point as the device key with R the identity and s zero verifies any message
+    /// under cofactorless `verify`; only `verify_strict` refuses the weak key.
+    #[test]
+    fn a_signature_under_a_weak_device_key_is_rejected() {
+        let fixture = Fixture::new();
+        let mut identity_point = [0; KEY_BYTES];
+        identity_point[0] = 1;
+        let device_id = device_id_for(&identity_point);
+        let claim = claim_to(&fixture, &device_id);
+        let mut anything = [0; SIGNATURE_BYTES];
+        anything[0] = 1;
+        let anything = b64url_encode(&anything);
+        let device_public_key = b64url_encode(&identity_point);
+        let epoch = 1;
+        let message = ack_v2_message(
+            &claim.gcs_id,
+            &claim.gcs_public_key,
+            claim.nonce.as_str(),
+            &device_id,
+            &device_public_key,
+            ENCRYPTION_KEY,
+            epoch,
+        );
+        let mac = fixture.key.mac_hex(message.as_bytes());
+        let ack = ClaimAck {
+            device_id: &device_id,
+            device_public_key: &device_public_key,
+            ack_mac: &mac,
+            signature: &anything,
+            encryption_key: ENCRYPTION_KEY,
+            encryption_key_epoch: epoch,
+            encryption_key_signature: &anything,
+        };
+        assert_eq!(
+            claim.verify_ack(&fixture.key, &ack),
+            Err(AckRejected::Signature)
+        );
+    }
+
+    #[test]
     fn python_whitespace_is_the_separator_set() {
         let python: Vec<u32> = vec![
             0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000,
@@ -699,8 +886,13 @@ mod tests {
     fn debug_never_prints_codes_or_keys() {
         let fixture = Fixture::new();
         let code = PairingCode::parse("ABCDE-FGHJK").expect("code");
-        let printed = format!("{code:?} {:?} {:?}", fixture.key, fixture.identity);
+        let printed = format!(
+            "{code:?} {:?} {:?} {:?}",
+            fixture.key, fixture.identity, fixture.claim
+        );
         assert!(!printed.contains("ABCDE"), "{printed}");
+        assert!(!printed.contains(&fixture.claim.proof), "{printed}");
+        assert!(!printed.contains(&fixture.claim.gcs_pop), "{printed}");
         assert!(!printed.contains("0b341aa0"), "{printed}");
         assert!(!printed.contains("BAQEBAQE"), "{printed}");
     }

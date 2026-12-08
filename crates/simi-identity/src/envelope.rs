@@ -51,6 +51,13 @@ impl EncryptionKey {
     pub fn to_b64url(&self) -> String {
         b64url_encode(&self.0)
     }
+
+    /// A low-order point makes every shared secret all zeros, whatever the other side's key.
+    pub(crate) fn is_low_order(&self) -> bool {
+        !StaticSecret::from([1; KEY_BYTES])
+            .diffie_hellman(&PublicKey::from(self.0))
+            .was_contributory()
+    }
 }
 
 /// The drone side's X25519 private key. The GCS never holds one for a real drone; this opens envelopes
@@ -254,23 +261,17 @@ pub struct SealedEnvelope {
     pub ciphertext: String,
 }
 
-/// Seals `secrets` to `recipient` with a fresh ephemeral key and nonce from the operating system.
+/// Seals `secrets` to `recipient` with a fresh ephemeral key and nonce from the operating system. The
+/// ephemeral key is drawn inside the secret type that zeroizes it; it panics if the random source
+/// that just gave the nonce fails.
 pub fn seal(
     context: &EnvelopeContext<'_>,
     recipient: &EncryptionKey,
     secrets: &Secrets,
 ) -> Result<SealedEnvelope, SealError> {
-    let mut ephemeral = Zeroizing::new([0u8; KEY_BYTES]);
     let mut nonce = [0u8; NONCE_BYTES];
-    getrandom::fill(ephemeral.as_mut()).map_err(|_| SealError::NoRandomness)?;
     getrandom::fill(&mut nonce).map_err(|_| SealError::NoRandomness)?;
-    seal_with(
-        context,
-        recipient,
-        secrets,
-        &StaticSecret::from(*ephemeral),
-        nonce,
-    )
+    seal_with(context, recipient, secrets, &StaticSecret::random(), nonce)
 }
 
 fn seal_with(
@@ -650,7 +651,6 @@ mod tests {
         let device = vector.device();
         let context = vector.context();
         let sealed = seal(&context, &device.encryption_key(), &vector.secrets()).expect("seals");
-        assert_ne!(sealed.nonce, vector.sealed().nonce, "fresh nonce per seal");
         assert_eq!(open(&sealed, &device, &context).expect("opens").len(), 1);
 
         let replayed = EnvelopeContext {
@@ -690,6 +690,52 @@ mod tests {
         };
         assert_eq!(
             open(&tampered, &device, &context).unwrap_err(),
+            EnvelopeInvalid
+        );
+    }
+
+    #[test]
+    fn every_seal_draws_a_fresh_nonce_and_ephemeral_key() {
+        let vector = Vector::new();
+        let recipient = vector.device().encryption_key();
+        let secrets = vector.secrets();
+        let first = seal(&vector.context(), &recipient, &secrets).expect("seals");
+        let second = seal(&vector.context(), &recipient, &secrets).expect("seals");
+        assert_ne!(first.nonce, second.nonce, "nonce reused");
+        assert_ne!(
+            first.ephemeral_public_key, second.ephemeral_public_key,
+            "ephemeral key reused"
+        );
+    }
+
+    /// Whoever picks a low-order ephemeral key knows the all-zero shared secret and could seal
+    /// anything to any drone.
+    #[test]
+    fn a_low_order_ephemeral_key_does_not_open() {
+        let vector = Vector::new();
+        let device = vector.device();
+        let context = vector.context();
+        let ephemeral_public_key = b64url_encode(&[0; KEY_BYTES]);
+        let cipher = cipher(
+            &[0; KEY_BYTES],
+            &context.info(&ephemeral_public_key, &device.encryption_key().to_b64url()),
+        );
+        let mut buffer = br#"{"secrets":{"secret://x":{"value":"forged","version":1}}}"#.to_vec();
+        cipher
+            .encrypt_in_place(
+                &Nonce::from([0; NONCE_BYTES]),
+                context.aad().as_bytes(),
+                &mut buffer,
+            )
+            .expect("seals");
+        let forged = SealedEnvelope {
+            alg: ENVELOPE_ALG.to_owned(),
+            ephemeral_public_key,
+            nonce: b64url_encode(&[0; NONCE_BYTES]),
+            ciphertext: b64url_encode(&buffer),
+        };
+        assert_eq!(
+            open(&forged, &device, &context).unwrap_err(),
             EnvelopeInvalid
         );
     }
