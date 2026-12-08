@@ -15,7 +15,6 @@ use fleet_agent::discovery::Discovery;
 use fleet_config::Profiles;
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
-use ops_api::{ArmedGuard, SystemClock};
 use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
@@ -23,6 +22,9 @@ use tokio::sync::watch;
 use crate::assembly::agents::{AgentPairing, RegistryAgents};
 use crate::assembly::ops::Ops;
 use crate::assembly::platform::Host;
+use crate::assembly::platform::first_run::{
+    FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
+};
 use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
@@ -37,7 +39,8 @@ const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
 
 serve           Serves the GCS. <dir> (default: the current directory) holds
                 var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
-                var/gcs-secrets.json, var/install-token, and logs/.
+                var/gcs-secrets.json, var/install-token, and logs/. Exits
+                with 75 when an admin asks it to restart.
 reset-password  Gives <username> a temporary password, printed once, to be
                 changed at next login. Ends their sessions, within 30 s when
                 the server is running. Run it at the server's console.
@@ -79,15 +82,18 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&args) {
         Some(Command::Serve { root }) => serve(&root).await,
-        Some(Command::ResetPassword { username, root }) => reset_password(&root, &username),
-        Some(Command::OpenApi) => print_openapi().await,
+        Some(Command::ResetPassword { username, root }) => {
+            reset_password(&root, &username).map(|()| Stopped::Done)
+        }
+        Some(Command::OpenApi) => print_openapi().await.map(|()| Stopped::Done),
         None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Stopped::Done) => ExitCode::SUCCESS,
+        Ok(Stopped::ForRestart) => ExitCode::from(RESTART_EXIT_CODE),
         Err(error) => {
             tracing::error!(%error, "simi-gcs stopped");
             eprintln!("error: {error}");
@@ -96,7 +102,13 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn serve(root: &Path) -> Result<(), Error> {
+enum Stopped {
+    Done,
+    /// An admin asked for a restart; the service manager starts the process again.
+    ForRestart,
+}
+
+async fn serve(root: &Path) -> Result<Stopped, Error> {
     let var = root.join("var");
     std::fs::create_dir_all(&var)?;
     let _log_writer = logging::init(&root.join("logs"))?;
@@ -116,6 +128,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             ops_records::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::settings::MIGRATIONS,
+            assembly::platform::first_run::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
@@ -176,6 +189,15 @@ async fn serve(root: &Path) -> Result<(), Error> {
         scrape_token,
     );
     let host = Host::new(store.clone(), &var, watched_ports(&config), secrets);
+    let (restart, restart_requested) = RestartRequest::new();
+    let first_run = FirstRun::new(
+        accounts.clone(),
+        &host,
+        &ops,
+        &var,
+        NetworkBinding::of(&config),
+        restart,
+    );
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -194,11 +216,16 @@ async fn serve(root: &Path) -> Result<(), Error> {
             studio_link: &link,
             health: &health,
             host: &host,
+            first_run: &first_run,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
     );
-    if assembly::first_admin_needed(&router).await? && install_token::ensure(&install_token)? {
+    let first_admin_needed = accounts
+        .first_admin_needed()
+        .await
+        .map_err(|error| format!("could not read whether an admin exists: {error:?}"))?;
+    if first_admin_needed && install_token::ensure(&install_token)? {
         tracing::info!(path = %install_token.display(), "install token written");
     }
 
@@ -224,10 +251,15 @@ async fn serve(root: &Path) -> Result<(), Error> {
     )
     .await;
     let http = listener::serve(listener, router, until_stopped(stopped));
-    let guard = ArmedGuard::new(Arc::clone(&ops.vehicles), Arc::new(SystemClock));
+    let guard = ops.guard.clone();
+    let restart_seen = restart_requested.clone();
     let supervisor = async move {
-        let signal = async {
-            let _ = tokio::signal::ctrl_c().await;
+        let mut restart_requested = restart_requested;
+        let signal = async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = restart_requested.wait_for(|requested| *requested) => {}
+            }
         };
         let reason = listener::supervise(
             signal,
@@ -246,9 +278,15 @@ async fn serve(root: &Path) -> Result<(), Error> {
         let _ = task.await;
     }
     ops.recorder.flush().await;
-    tracing::info!("stopped");
     match reason {
-        Stop::Signal => Ok(()),
+        Stop::Signal if *restart_seen.borrow() => {
+            tracing::info!("stopped to restart");
+            Ok(Stopped::ForRestart)
+        }
+        Stop::Signal => {
+            tracing::info!("stopped");
+            Ok(Stopped::Done)
+        }
         // A failure exit, so the service starts the GCS again.
         Stop::ListenerLost => Err("main API listener lost".into()),
     }
@@ -379,6 +417,7 @@ async fn print_openapi() -> Result<(), Error> {
             ops_link::MIGRATIONS,
             ops_records::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
+            assembly::platform::first_run::MIGRATIONS,
         ])
         .await?;
     let registry = Registry::open(store.clone()).await?;
@@ -403,6 +442,14 @@ async fn print_openapi() -> Result<(), Error> {
         watched_ports(&GcsConfig::default()),
         secrets,
     );
+    let first_run = FirstRun::new(
+        accounts.clone(),
+        &host,
+        &ops,
+        dir.path(),
+        NetworkBinding::of(&GcsConfig::default()),
+        RestartRequest::new().0,
+    );
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -423,6 +470,7 @@ async fn print_openapi() -> Result<(), Error> {
                 None,
             ),
             host: &host,
+            first_run: &first_run,
         },
         dir.path(),
         AllowedHosts::new(&[]),

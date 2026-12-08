@@ -278,6 +278,7 @@ impl Registry {
                     params![hash, row.updated_at, row.sysid.get()],
                 )?;
                 let audited = json!({
+                    "sysid": row.sysid.get(),
                     "content_hash": hash,
                     "design_id": reference.as_ref().map(|r| r.id.as_str()),
                     "revision": reference.as_ref().map(|r| r.revision),

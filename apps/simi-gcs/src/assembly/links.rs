@@ -11,8 +11,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use ops_api::{
-    Baud, BoardId, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint,
-    LinkId, LinkOrigin, LinkPhase, LinkRole, LinkState, LinkStatus, SerialDevice, Stamp, Sysid,
+    Baud, Blocker, BoardId, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl,
+    LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole, LinkState, LinkStatus, SerialDevice,
+    Stamp, Sysid,
 };
 use ops_link::{BookError, LinkBook, LinkManager, StreamRate, StreamRates};
 use serde::{Deserialize, Serialize};
@@ -109,7 +110,7 @@ impl From<LinkRole> for LinkRoleName {
 /// Where a link connects. A serial port is a telemetry radio; the others are IP links.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
-enum LinkEndpointBody {
+pub(crate) enum LinkEndpointBody {
     Serial {
         device: String,
         baud: u32,
@@ -131,7 +132,7 @@ enum LinkEndpointBody {
 }
 
 impl LinkEndpointBody {
-    fn parse(&self, udp_ports: PortRange) -> Result<LinkEndpoint, LinksError> {
+    pub(crate) fn parse(&self, udp_ports: PortRange) -> Result<LinkEndpoint, LinksError> {
         let invalid = |field| LinksError::InvalidEndpoint { field };
         let port = |port: u16| NonZeroU16::new(port).ok_or(invalid("port"));
         Ok(match self {
@@ -612,7 +613,7 @@ async fn trust_board(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn actor_name(actor: &Actor) -> String {
+pub(crate) fn actor_name(actor: &Actor) -> String {
     match actor {
         Actor::User { username, .. } => format!("user:{username}"),
         Actor::Service { name, .. } => format!("service:{name}"),
@@ -620,7 +621,7 @@ fn actor_name(actor: &Actor) -> String {
 }
 
 #[derive(Debug)]
-enum LinksError {
+pub(crate) enum LinksError {
     /// `field` is the part of the endpoint that is not valid.
     InvalidEndpoint {
         field: &'static str,
@@ -637,6 +638,8 @@ enum LinksError {
     ConfirmRequired {
         vehicle_name: String,
     },
+    /// Removing a fixed link strands these vehicles while they may be armed. Nothing changed.
+    Blocked(Vec<Blocker>),
     InvalidStreamRate,
     InvalidSysid,
     InvalidBoard,
@@ -668,6 +671,7 @@ impl From<BookError> for LinksError {
             BookError::ConfirmRequired { vehicle_name } => {
                 LinksError::ConfirmRequired { vehicle_name }
             }
+            BookError::Blocked(blockers) => LinksError::Blocked(blockers),
             BookError::Store(error) => {
                 tracing::error!(%error, "link store failed");
                 LinksError::StoreUnavailable
@@ -684,6 +688,7 @@ impl DomainError for LinksError {
             LinksError::UnknownLink => "unknown_link",
             LinksError::UnmanagedLink { .. } => "unmanaged_link",
             LinksError::ConfirmRequired { .. } => "confirm_required",
+            LinksError::Blocked(_) => "maintenance_blocked",
             LinksError::InvalidStreamRate => "invalid_stream_rate",
             LinksError::InvalidSysid => "invalid_sysid",
             LinksError::InvalidBoard => "invalid_board",
@@ -703,6 +708,7 @@ impl DomainError for LinksError {
             | LinksError::InvalidBoard => StatusCode::UNPROCESSABLE_ENTITY,
             LinksError::DuplicateLink { .. }
             | LinksError::ConfirmRequired { .. }
+            | LinksError::Blocked(_)
             | LinksError::UnknownBoard
             | LinksError::DiscoveredLink => StatusCode::CONFLICT,
             LinksError::UnknownLink => StatusCode::NOT_FOUND,
@@ -727,6 +733,12 @@ impl DomainError for LinksError {
             }
             LinksError::ConfirmRequired { vehicle_name } => {
                 params.insert("vehicle_name".into(), vehicle_name.clone().into());
+            }
+            LinksError::Blocked(blockers) => {
+                params.insert(
+                    "blockers".into(),
+                    crate::assembly::platform::first_run::blockers_param(blockers),
+                );
             }
             _ => {}
         }
