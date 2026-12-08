@@ -59,6 +59,7 @@ pub struct Domains<'a> {
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
     pub health: &'a platform::health::Health,
+    pub host: &'a platform::Host,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -79,6 +80,7 @@ pub fn assemble(
         ops,
         studio_link,
         health,
+        host,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -122,6 +124,7 @@ pub fn assemble(
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
         .nest(PLATFORM_API, platform::settings::routes(settings))
+        .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())
         .nest(PLATFORM_API, studio_link.admin_routes())
         .nest(PLATFORM_API, platform::health::routes(health.clone()))

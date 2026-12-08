@@ -91,6 +91,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/install-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the install token is and who can read it. Never its value. */
+        get: operations["get_install_token"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/metrics": {
         parameters: {
             query?: never;
@@ -104,6 +121,23 @@ export interface paths {
          *     `var/metrics-token` as `Authorization: Bearer`. The server writes a new token at every start.
          */
         get: operations["metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/network-adapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** This PC's network adapters and their addresses. */
+        get: operations["get_network_adapters"];
         put?: never;
         post?: never;
         delete?: never;
@@ -201,10 +235,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/system-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every check of the GCS host, one row each. Only reads. */
+        get: operations["get_system_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/vworld-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether a VWorld key is stored. Never the key. */
+        get: operations["get_vworld_key"];
+        /** Stores the VWorld key in the secrets file. Answers only that it is set. */
+        put: operations["put_vworld_key"];
+        post?: never;
+        /** Removes the VWorld key. */
+        delete: operations["delete_vworld_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/vworld-key/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks VWorld for one tile with the stored key and says how it went. */
+        post: operations["test_vworld_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AdapterAddress: {
+            ip: string;
+            /** Format: int32 */
+            prefix_len: number;
+        };
         AuditEvent: {
             actor: string;
             /** @description UTC, `2026-12-08T00:00:00.000Z`. */
@@ -225,6 +317,22 @@ export interface components {
         };
         /** @enum {string} */
         AuditResult: "accepted" | "rejected" | "result_unknown";
+        /**
+         * @description What a check found. Each code has one sentence in each screen catalog.
+         * @enum {string}
+         */
+        CheckCode: "database_ok" | "database_corrupt" | "database_unreadable" | "disk_space_ok" | "disk_space_low" | "disk_space_unknown" | "wal_size_ok" | "wal_size_large" | "port_held_by_gcs" | "port_free" | "port_taken" | "port_range_free" | "port_range_partly_taken" | "ports_unknown" | "firewall_off" | "firewall_allows" | "firewall_no_rule" | "firewall_blocks" | "firewall_unknown" | "clock_synced" | "clock_unsynced" | "clock_unknown";
+        /** @description One thing checked. */
+        CheckResult: {
+            code: components["schemas"]["CheckCode"];
+            params: Record<string, unknown>;
+            status: components["schemas"]["CheckStatus"];
+        };
+        /**
+         * @description How a row reads at a glance. Fixed by its code.
+         * @enum {string}
+         */
+        CheckStatus: "ok" | "warning" | "failed";
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -261,6 +369,18 @@ export interface components {
         };
         /** @enum {string} */
         HoldReason: "armed" | "armed_unknown" | "stale" | "link_lost";
+        InstallTokenReport: {
+            /**
+             * @description Who else can read it: SDDL trustees on Windows (`BU`, `AU`, `WD`, ...), `group` and
+             *     `others` on Linux. Empty unless `state` is `exposed`.
+             */
+            exposed_to: string[];
+            /** @description Absolute. */
+            path: string;
+            state: components["schemas"]["InstallTokenState"];
+        };
+        /** @enum {string} */
+        InstallTokenState: "absent" | "private" | "exposed" | "unreadable";
         /** @description The `params` of a 422 `invalid_settings` envelope. */
         InvalidSettings: {
             errors: components["schemas"]["SettingsFieldError"][];
@@ -281,6 +401,22 @@ export interface components {
         /** @description The process answers. */
         Liveness: {
             version: string;
+        };
+        NetworkAdapter: {
+            addresses: components["schemas"]["AdapterAddress"][];
+            /**
+             * Format: int32
+             * @description The OS interface index, where it has one.
+             */
+            index?: number | null;
+            loopback: boolean;
+            /** @description The name the OS shows (`Ethernet 2`, `eth0`). */
+            name: string;
+            /** @description The adapter is operationally up. */
+            up: boolean;
+        };
+        NetworkAdapters: {
+            adapters: components["schemas"]["NetworkAdapter"][];
         };
         /** @description The document of a section whose owner has not added fields yet: `{}`. */
         NoSettingsYet: Record<string, unknown>;
@@ -319,6 +455,22 @@ export interface components {
              * @description Vehicles the fleet holds an actor for.
              */
             vehicle_actors: number;
+        };
+        /**
+         * @description What a response may say about a stored secret: that it exists, which change it is, and when
+         *     it was set.
+         */
+        SecretInfo: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at: number;
+            /**
+             * Format: int32
+             * @description 1 for the first value, one more for each change.
+             */
+            version: number;
         };
         /** @description One section's document, tagged with its section. */
         SectionSettings: {
@@ -430,11 +582,34 @@ export interface components {
             /** @description Its `section` must be the one in the path. */
             settings: components["schemas"]["SectionSettings"];
         };
+        SystemCheckReport: {
+            checks: components["schemas"]["CheckResult"][];
+        };
         /**
          * @description What a token may call. Only `sim_attach` exists.
          * @enum {string}
          */
         TokenScope: "sim_attach";
+        VworldKeyView: {
+            stored?: components["schemas"]["SecretInfo"] | null;
+        };
+        VworldKeyWrite: {
+            /**
+             * @description 16 to 64 letters, digits, and hyphens, starting with a letter or digit. Surrounding
+             *     spaces are dropped.
+             */
+            key: string;
+        };
+        VworldTest: {
+            /**
+             * Format: int32
+             * @description VWorld's HTTP status, when it answered.
+             */
+            http_status?: number | null;
+            outcome: components["schemas"]["VworldTestOutcome"];
+        };
+        /** @enum {string} */
+        VworldTestOutcome: "ok" | "no_key" | "key_rejected" | "unreachable" | "unexpected_response";
     };
     responses: never;
     parameters: never;
@@ -651,6 +826,43 @@ export interface operations {
             };
         };
     };
+    get_install_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallTokenReport"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     metrics: {
         parameters: {
             query?: never;
@@ -667,6 +879,50 @@ export interface operations {
                 content: {
                     "text/plain": string;
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_network_adapters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkAdapters"];
+                };
+            };
+            /** @description `adapters_unavailable`: the OS did not list them */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -927,6 +1183,216 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairingCodeView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_system_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemCheckReport"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_vworld_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VworldKeyView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_vworld_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VworldKeyWrite"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VworldKeyView"];
+                };
+            };
+            /** @description `vworld_key_malformed`; `params.reason` is `empty` or `malformed` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `secrets_unavailable`: the secrets file could not be written */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_vworld_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VworldKeyView"];
+                };
+            };
+            /** @description `secrets_unavailable`: the secrets file could not be written */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_vworld_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VworldTest"];
                 };
             };
             /** @description ErrorEnvelope */

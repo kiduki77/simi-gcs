@@ -23,6 +23,11 @@ dev = []
 allow = []
 dev = []
 
+# var/gcs-secrets.json의 하나뿐인 주인. 비밀을 두는 영역 crate와 조립 코드가 이것에 기댄다(G3-05).
+[simi-secrets]
+allow = []
+dev = []
+
 [simi-http]
 allow = ["simi-store"]
 dev = []
@@ -92,7 +97,7 @@ allow = ["ops-api", "catalog-api", "design-api", "simi-store", "simi-http"]
 dev = []
 
 [fleet-config]
-allow = ["ops-api", "simi-wire", "simi-mavlink", "simi-store", "simi-http"]
+allow = ["ops-api", "simi-wire", "simi-mavlink", "simi-store", "simi-http", "simi-secrets"]
 dev = []
 
 [fleet-setup]
@@ -117,5 +122,5 @@ dev = []
 
 # 바이너리. 조립 코드(src/assembly/)가 붙이는 crate만 적는다. 영역 crate를 붙이는 PR이 여기에 더한다.
 [simi-gcs]
-allow = ["simi-store", "simi-http", "simi-identity", "accounts", "catalog", "fleet-agent", "fleet-config", "fleet-models", "fleet-registry", "fleet-setup", "ops-api", "ops-link", "ops-records", "ops-vehicle"]
+allow = ["simi-store", "simi-http", "simi-identity", "simi-secrets", "accounts", "catalog", "fleet-agent", "fleet-config", "fleet-models", "fleet-registry", "fleet-setup", "ops-api", "ops-link", "ops-records", "ops-vehicle"]
 dev = ["simi-mavlink"]

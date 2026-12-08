@@ -1,6 +1,23 @@
 {
   "components": {
     "schemas": {
+      "AdapterAddress": {
+        "properties": {
+          "ip": {
+            "type": "string"
+          },
+          "prefix_len": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ip",
+          "prefix_len"
+        ],
+        "type": "object"
+      },
       "AuditEvent": {
         "properties": {
           "actor": {
@@ -66,6 +83,63 @@
           "accepted",
           "rejected",
           "result_unknown"
+        ],
+        "type": "string"
+      },
+      "CheckCode": {
+        "description": "What a check found. Each code has one sentence in each screen catalog.",
+        "enum": [
+          "database_ok",
+          "database_corrupt",
+          "database_unreadable",
+          "disk_space_ok",
+          "disk_space_low",
+          "disk_space_unknown",
+          "wal_size_ok",
+          "wal_size_large",
+          "port_held_by_gcs",
+          "port_free",
+          "port_taken",
+          "port_range_free",
+          "port_range_partly_taken",
+          "ports_unknown",
+          "firewall_off",
+          "firewall_allows",
+          "firewall_no_rule",
+          "firewall_blocks",
+          "firewall_unknown",
+          "clock_synced",
+          "clock_unsynced",
+          "clock_unknown"
+        ],
+        "type": "string"
+      },
+      "CheckResult": {
+        "description": "One thing checked.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/CheckCode"
+          },
+          "params": {
+            "type": "object"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CheckStatus"
+          }
+        },
+        "required": [
+          "code",
+          "status",
+          "params"
+        ],
+        "type": "object"
+      },
+      "CheckStatus": {
+        "description": "How a row reads at a glance. Fixed by its code.",
+        "enum": [
+          "ok",
+          "warning",
+          "failed"
         ],
         "type": "string"
       },
@@ -185,6 +259,39 @@
         ],
         "type": "string"
       },
+      "InstallTokenReport": {
+        "properties": {
+          "exposed_to": {
+            "description": "Who else can read it: SDDL trustees on Windows (`BU`, `AU`, `WD`, ...), `group` and\n`others` on Linux. Empty unless `state` is `exposed`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "description": "Absolute.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InstallTokenState"
+          }
+        },
+        "required": [
+          "path",
+          "state",
+          "exposed_to"
+        ],
+        "type": "object"
+      },
+      "InstallTokenState": {
+        "enum": [
+          "absent",
+          "private",
+          "exposed",
+          "unreadable"
+        ],
+        "type": "string"
+      },
       "InvalidSettings": {
         "description": "The `params` of a 422 `invalid_settings` envelope.",
         "properties": {
@@ -246,6 +353,57 @@
         },
         "required": [
           "version"
+        ],
+        "type": "object"
+      },
+      "NetworkAdapter": {
+        "properties": {
+          "addresses": {
+            "items": {
+              "$ref": "#/components/schemas/AdapterAddress"
+            },
+            "type": "array"
+          },
+          "index": {
+            "description": "The OS interface index, where it has one.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "loopback": {
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The name the OS shows (`Ethernet 2`, `eth0`).",
+            "type": "string"
+          },
+          "up": {
+            "description": "The adapter is operationally up.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "up",
+          "loopback",
+          "addresses"
+        ],
+        "type": "object"
+      },
+      "NetworkAdapters": {
+        "properties": {
+          "adapters": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkAdapter"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "adapters"
         ],
         "type": "object"
       },
@@ -325,6 +483,27 @@
           "vehicle_actors",
           "listener",
           "hold_vehicles"
+        ],
+        "type": "object"
+      },
+      "SecretInfo": {
+        "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
+        "properties": {
+          "updated_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "description": "1 for the first value, one more for each change.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -710,10 +889,83 @@
         ],
         "type": "object"
       },
+      "SystemCheckReport": {
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks"
+        ],
+        "type": "object"
+      },
       "TokenScope": {
         "description": "What a token may call. Only `sim_attach` exists.",
         "enum": [
           "sim_attach"
+        ],
+        "type": "string"
+      },
+      "VworldKeyView": {
+        "properties": {
+          "stored": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SecretInfo",
+                "description": "`None` when no key is stored."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "VworldKeyWrite": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "16 to 64 letters, digits, and hyphens, starting with a letter or digit. Surrounding\nspaces are dropped.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "VworldTest": {
+        "properties": {
+          "http_status": {
+            "description": "VWorld's HTTP status, when it answered.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/VworldTestOutcome"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "VworldTestOutcome": {
+        "enum": [
+          "ok",
+          "no_key",
+          "key_rejected",
+          "unreachable",
+          "unexpected_response"
         ],
         "type": "string"
       }
@@ -1030,6 +1282,48 @@
         "summary": "Readiness. 503 `gcs_not_ready` carries the same fields in `params`."
       }
     },
+    "/api/platform/v1/install-token": {
+      "get": {
+        "operationId": "get_install_token",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallTokenReport"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Where the install token is and who can read it. Never its value."
+      }
+    },
     "/api/platform/v1/metrics": {
       "get": {
         "operationId": "metrics",
@@ -1065,6 +1359,51 @@
           }
         },
         "summary": "Prometheus text, every name prefixed `simi_`. Labels carry sysids, link ids, HTTP methods and\nroute templates; never a user, vehicle or link name. Send an admin session, or the token in\n`var/metrics-token` as `Authorization: Bearer`. The server writes a new token at every start."
+      }
+    },
+    "/api/platform/v1/network-adapters": {
+      "get": {
+        "operationId": "get_network_adapters",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAdapters"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`adapters_unavailable`: the OS did not list them"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "This PC's network adapters and their addresses."
       }
     },
     "/api/platform/v1/service-tokens": {
@@ -1440,6 +1779,231 @@
           }
         ],
         "summary": "Opens a 10-character pairing code for 10 minutes, replacing any open one."
+      }
+    },
+    "/api/platform/v1/system-check": {
+      "get": {
+        "operationId": "get_system_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemCheckReport"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every check of the GCS host, one row each. Only reads."
+      }
+    },
+    "/api/platform/v1/vworld-key": {
+      "delete": {
+        "operationId": "delete_vworld_key",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VworldKeyView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`secrets_unavailable`: the secrets file could not be written"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Removes the VWorld key."
+      },
+      "get": {
+        "operationId": "get_vworld_key",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VworldKeyView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Whether a VWorld key is stored. Never the key."
+      },
+      "put": {
+        "operationId": "put_vworld_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VworldKeyWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VworldKeyView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`vworld_key_malformed`; `params.reason` is `empty` or `malformed`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`secrets_unavailable`: the secrets file could not be written"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Stores the VWorld key in the secrets file. Answers only that it is set."
+      }
+    },
+    "/api/platform/v1/vworld-key/test": {
+      "post": {
+        "operationId": "test_vworld_key",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VworldTest"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Asks VWorld for one tile with the stored key and says how it went."
       }
     }
   }
