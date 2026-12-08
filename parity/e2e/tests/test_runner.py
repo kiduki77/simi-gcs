@@ -32,6 +32,16 @@ def test_runner_fails_on_skip(tmp_path):
     assert "Docker is not available" in junit.read_text(encoding="utf-8")
 
 
+def test_runner_deselects_tests_of_unselected_stacks(tmp_path):
+    junit = tmp_path / "junit.xml"
+    proc = _run(["harness_smoke", "g1_handshake"], junit, DOCKER_HOST="tcp://127.0.0.1:1",
+                SIMI_SITL_STACKS="ardupilot")
+    assert "1 deselected" in proc.stdout, proc.stdout + proc.stderr
+    assert "g1_handshake.py::test_pairs_and_verifies_signed_health[agent] (stack agent)" in proc.stdout, proc.stdout
+    assert "Not run, counted as failure:" not in proc.stdout
+    assert _totals(junit)["tests"] == 1
+
+
 def test_runner_counts_skip_and_xfail_as_failure(tmp_path):
     scenario = tmp_path / "not_run.py"
     scenario.write_text(
