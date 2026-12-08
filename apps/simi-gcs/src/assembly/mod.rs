@@ -1,6 +1,8 @@
 //! The composition root. Every domain's routes come together here, under
 //! one gate, one OpenAPI document, and one `Host` check.
 
+mod stream;
+
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::Ipv6Addr;
@@ -16,6 +18,8 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
+use ops_api::{SystemClock, VehicleStates};
+use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
     Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
@@ -30,6 +34,7 @@ pub const AUTH_API: &str = "/api/auth/v1";
 pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
 pub const FLEET_API: &str = "/api/fleet/v1";
+pub const OPS_API: &str = "/api/ops/v1";
 pub const APP: &str = "/gcs";
 
 /// The router to serve and the OpenAPI document it serves at
@@ -39,15 +44,20 @@ pub fn assemble(
     accounts: &Accounts,
     catalog: &Catalog,
     models: &fleet_models::FleetModels,
+    vehicles: Arc<dyn VehicleStates>,
     web_dir: &Path,
     hosts: AllowedHosts,
 ) -> (Router, OpenApi) {
     let document = Arc::new(OnceLock::new());
+    // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
+    let reader = Reader::new(Arc::new(SystemClock));
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
+        .nest(GCS_API, stream::routes(vehicles.as_ref(), reader.clone()))
         .nest(FLEET_API, models.routes())
+        .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));

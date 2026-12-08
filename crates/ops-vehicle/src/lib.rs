@@ -5,6 +5,7 @@ mod actor;
 pub mod decode;
 mod fleet;
 pub mod fresh;
+pub mod http;
 pub mod status;
 
 pub use actor::{Delivery, VehicleEvent, VehicleEventKind, VehicleEvents};

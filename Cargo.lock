@@ -1221,13 +1221,16 @@ dependencies = [
 name = "ops-vehicle"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "ops-api",
  "ops-link",
  "serde",
  "serde_json",
+ "simi-http",
  "simi-mavlink",
  "tokio",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -1705,14 +1708,18 @@ dependencies = [
  "axum",
  "catalog",
  "fleet-models",
+ "futures-util",
  "getrandom 0.4.4",
  "hex",
+ "ops-api",
+ "ops-vehicle",
  "serde",
  "serde_json",
  "simi-http",
  "simi-store",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "tracing",

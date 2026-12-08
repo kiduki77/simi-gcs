@@ -1,0 +1,755 @@
+//! Vehicle state over HTTP (spec OPS-02) and the JSON form every reader of a snapshot gets,
+//! the app stream included.
+//!
+//! A snapshot is read at one moment. Each observed field leaves as fresh, stale or unknown as
+//! [`ops_api::Fresh::as_of`] judges it at that moment, with the time it was observed, so JSON
+//! never carries a freshness label older than the read. Times carry the wall clock for people
+//! and the server's monotonic clock for ages: subtract `mono_ms` values, never `wall_ms` ones.
+
+use std::sync::Arc;
+use std::time::{Instant, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use ops_api::{
+    self as api, Clock, FleetSnapshot, Freshness, Stamp, VehicleSnapshot, VehicleStates,
+};
+use serde::Serialize;
+use simi_http::{
+    ApiError, AssistantClass, Audit, Auth, DomainError, Params, Role, RouteSpec, Routes,
+};
+use simi_mavlink as mav;
+use utoipa::ToSchema;
+
+/// One instant on both server clocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Moment {
+    /// Unix time in milliseconds.
+    pub wall_ms: i64,
+    /// Milliseconds on the server's monotonic clock. Only differences mean anything, and only
+    /// within one server run.
+    pub mono_ms: i64,
+}
+
+/// Reads snapshots into JSON. Clones share one monotonic zero, so every `mono_ms` one server
+/// sends is on the same scale.
+#[derive(Clone)]
+pub struct Reader {
+    clock: Arc<dyn Clock>,
+    epoch: Instant,
+}
+
+impl Reader {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        let epoch = clock.now().mono;
+        Self { clock, epoch }
+    }
+
+    pub fn now(&self) -> Stamp {
+        self.clock.now()
+    }
+
+    pub fn moment(&self, at: Stamp) -> Moment {
+        let wall_ms = match at.wall.duration_since(UNIX_EPOCH) {
+            Ok(after) => millis(after.as_millis()),
+            Err(before) => -millis(before.duration().as_millis()),
+        };
+        let mono_ms = match at.mono.checked_duration_since(self.epoch) {
+            Some(after) => millis(after.as_millis()),
+            None => -millis(self.epoch.duration_since(at.mono).as_millis()),
+        };
+        Moment { wall_ms, mono_ms }
+    }
+
+    /// Every vehicle of `fleet`, by sysid, read at `now`.
+    pub fn vehicles(&self, fleet: &FleetSnapshot, now: Instant) -> Vec<Vehicle> {
+        fleet
+            .values()
+            .map(|snapshot| self.vehicle(snapshot, now))
+            .collect()
+    }
+
+    pub fn vehicle(&self, snapshot: &VehicleSnapshot, now: Instant) -> Vehicle {
+        Vehicle {
+            sysid: snapshot.sysid.get(),
+            origin: VehicleOrigin::from(&snapshot.origin),
+            profile: VehicleProfile::from(snapshot.profile),
+            link: self.link(snapshot.link),
+            identity: VehicleIdentity::from(&snapshot.identity),
+            source: TelemetrySource {
+                current: SourceKind::from(snapshot.source.current),
+                switched: snapshot.source.switched.map(|switch| SourceSwitch {
+                    reason: SwitchReason::from(switch.reason),
+                    at: self.moment(switch.at),
+                }),
+            },
+            armed: self
+                .observed(snapshot.armed.as_of(now))
+                .map(|(armed, basis)| ArmedState {
+                    armed: armed == api::Armed::Armed,
+                    basis: ArmedBasis::from(basis),
+                }),
+            mode: self
+                .observed(snapshot.mode.as_of(now))
+                .map(FlightMode::from),
+            position: self
+                .observed(snapshot.position.as_of(now))
+                .map(Position::from),
+            altitude: self
+                .observed(snapshot.altitude.as_of(now))
+                .map(|altitude| Altitude {
+                    above_home_m: altitude.above_home_m,
+                }),
+            heading: self
+                .observed(snapshot.heading.as_of(now))
+                .map(|heading| Heading { deg: heading.deg }),
+            velocity: self
+                .observed(snapshot.velocity.as_of(now))
+                .map(|velocity| Velocity {
+                    ground_mps: velocity.ground_mps,
+                    climb_mps: velocity.climb_mps,
+                }),
+            battery: self
+                .observed(snapshot.battery.as_of(now))
+                .map(|battery| Battery {
+                    voltage_v: battery.voltage_v,
+                    remaining_pct: battery.remaining_pct,
+                    current_a: battery.current_a,
+                }),
+            gps: self.observed(snapshot.gps.as_of(now)).map(|gps| GpsFix {
+                fix: FixType::from(gps.fix),
+                satellites: gps.satellites,
+            }),
+            home: snapshot.home.map(|home| Home {
+                position: Position::from(home.position),
+                amsl_m: home.amsl_m,
+            }),
+            status: VehicleStatus::from(snapshot.status),
+            updated: self.moment(snapshot.updated),
+        }
+    }
+
+    fn observed<T: Copy>(&self, field: Freshness<&T>) -> Observed<T> {
+        match field {
+            Freshness::Unknown => Observed::Unknown,
+            Freshness::Fresh { value, at } => Observed::Fresh {
+                value: *value,
+                at: self.moment(at),
+            },
+            Freshness::Stale { value, at } => Observed::Stale {
+                value: *value,
+                at: self.moment(at),
+            },
+        }
+    }
+
+    fn link(&self, link: api::LinkState) -> VehicleLink {
+        match link {
+            api::LinkState::NeverSeen => VehicleLink::NeverSeen,
+            api::LinkState::Alive {
+                route,
+                last_heartbeat,
+            } => VehicleLink::Alive {
+                route: LinkRoute::from(route),
+                last_heartbeat: self.moment(last_heartbeat),
+            },
+            api::LinkState::Lost { since, last_route } => VehicleLink::Lost {
+                since: self.moment(since),
+                last_route: LinkRoute::from(last_route),
+            },
+        }
+    }
+}
+
+fn millis(value: u128) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// One vehicle as the server read it at one moment.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct Vehicle {
+    pub sysid: u8,
+    pub origin: VehicleOrigin,
+    pub profile: VehicleProfile,
+    pub link: VehicleLink,
+    pub identity: VehicleIdentity,
+    pub source: TelemetrySource,
+    pub armed: Observed<ArmedState>,
+    pub mode: Observed<FlightMode>,
+    pub position: Observed<Position>,
+    pub altitude: Observed<Altitude>,
+    pub heading: Observed<Heading>,
+    pub velocity: Observed<Velocity>,
+    pub battery: Observed<Battery>,
+    pub gps: Observed<GpsFix>,
+    pub home: Option<Home>,
+    pub status: VehicleStatus,
+    /// When the vehicle actor last published this vehicle.
+    pub updated: Moment,
+}
+
+/// One observed field. Stale from 3 s after `at` (spec A-2).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Observed<T> {
+    Unknown,
+    Fresh { value: T, at: Moment },
+    Stale { value: T, at: Moment },
+}
+
+impl<T> Observed<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Observed<U> {
+        match self {
+            Self::Unknown => Observed::Unknown,
+            Self::Fresh { value, at } => Observed::Fresh {
+                value: f(value),
+                at,
+            },
+            Self::Stale { value, at } => Observed::Stale {
+                value: f(value),
+                at,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VehicleOrigin {
+    Real,
+    Sim { studio: String, run_id: String },
+}
+
+impl From<&api::VehicleOrigin> for VehicleOrigin {
+    fn from(origin: &api::VehicleOrigin) -> Self {
+        match origin {
+            api::VehicleOrigin::Real => Self::Real,
+            api::VehicleOrigin::Sim { studio, run_id } => Self::Sim {
+                studio: studio.clone(),
+                run_id: run_id.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum VehicleProfile {
+    /// Simi cannot fly what the HEARTBEAT reports, or no HEARTBEAT arrived yet.
+    Unresolved,
+    Resolved {
+        firmware: Firmware,
+        class: VehicleClass,
+    },
+}
+
+impl From<mav::Profile> for VehicleProfile {
+    fn from(profile: mav::Profile) -> Self {
+        match profile {
+            mav::Profile::Unresolved => Self::Unresolved,
+            mav::Profile::Resolved { firmware, class } => Self::Resolved {
+                firmware: match firmware {
+                    mav::Firmware::Px4 => Firmware::Px4,
+                    mav::Firmware::ArduPilot => Firmware::Ardupilot,
+                },
+                class: match class {
+                    mav::VehicleClass::Multicopter => VehicleClass::Multicopter,
+                    mav::VehicleClass::FixedWing => VehicleClass::FixedWing,
+                    mav::VehicleClass::Vtol => VehicleClass::Vtol,
+                },
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Firmware {
+    Px4,
+    Ardupilot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleClass {
+    Multicopter,
+    FixedWing,
+    Vtol,
+}
+
+/// Whether the vehicle has a live route. Losing it keeps every observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum VehicleLink {
+    NeverSeen,
+    Alive {
+        route: LinkRoute,
+        last_heartbeat: Moment,
+    },
+    Lost {
+        since: Moment,
+        last_route: LinkRoute,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct LinkRoute {
+    pub link: u32,
+    pub autopilot_component: u8,
+    /// Lower wins.
+    pub priority: u8,
+    pub signed: bool,
+}
+
+impl From<api::RouteSummary> for LinkRoute {
+    fn from(route: api::RouteSummary) -> Self {
+        Self {
+            link: route.link.get(),
+            autopilot_component: route.autopilot_component,
+            priority: route.priority.0,
+            signed: route.signed,
+        }
+    }
+}
+
+/// Spec A-15.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum VehicleIdentity {
+    Ok,
+    /// Two boards answer as this sysid. Its telemetry is ignored until resolved.
+    Conflict {
+        links: Vec<u32>,
+    },
+    /// One board is kept. Commands go only on `routable`.
+    Restricted {
+        /// The kept board's UID in lowercase hex.
+        kept: String,
+        routable: Vec<u32>,
+    },
+}
+
+impl From<&api::IdentityState> for VehicleIdentity {
+    fn from(identity: &api::IdentityState) -> Self {
+        let ids = |links: &[api::LinkId]| links.iter().map(|link| link.get()).collect();
+        match identity {
+            api::IdentityState::Ok => Self::Ok,
+            api::IdentityState::Conflict { links } => Self::Conflict { links: ids(links) },
+            api::IdentityState::Restricted { kept, routable } => Self::Restricted {
+                kept: match kept {
+                    api::BoardId::Uid(uid) => format!("{uid:016x}"),
+                    api::BoardId::Uid2(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+                },
+                routable: ids(routable),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TelemetrySource {
+    pub current: SourceKind,
+    /// The last change. `null` until the first.
+    pub switched: Option<SourceSwitch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Companion,
+    Mavlink,
+}
+
+impl From<api::Source> for SourceKind {
+    fn from(source: api::Source) -> Self {
+        match source {
+            api::Source::Companion => Self::Companion,
+            api::Source::Mavlink => Self::Mavlink,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SourceSwitch {
+    pub reason: SwitchReason,
+    pub at: Moment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchReason {
+    CompanionHeard,
+    CompanionSilent,
+}
+
+impl From<api::SwitchReason> for SwitchReason {
+    fn from(reason: api::SwitchReason) -> Self {
+        match reason {
+            api::SwitchReason::CompanionHeard => Self::CompanionHeard,
+            api::SwitchReason::CompanionSilent => Self::CompanionSilent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ArmedState {
+    pub armed: bool,
+    pub basis: ArmedBasis,
+}
+
+/// An arm or disarm ACK shows at once; the next telemetry wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmedBasis {
+    Telemetry,
+    CommandAck,
+}
+
+impl From<api::ArmedBasis> for ArmedBasis {
+    fn from(basis: api::ArmedBasis) -> Self {
+        match basis {
+            api::ArmedBasis::Telemetry => Self::Telemetry,
+            api::ArmedBasis::CommandAck => Self::CommandAck,
+        }
+    }
+}
+
+/// The mode a HEARTBEAT reported. `name` and `category` are `null` for a mode Simi does not
+/// know; `custom_mode` is `null` when the HEARTBEAT set no custom mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct FlightMode {
+    pub name: Option<&'static str>,
+    pub category: Option<ModeCategory>,
+    pub custom_mode: Option<u32>,
+}
+
+impl From<mav::Mode> for FlightMode {
+    fn from(mode: mav::Mode) -> Self {
+        let custom_mode = match mode {
+            mav::Mode::Known(known) => Some(known.custom_mode()),
+            mav::Mode::Unknown { custom_mode } => custom_mode,
+        };
+        Self {
+            name: mode.name(),
+            category: mode.category().map(ModeCategory::from),
+            custom_mode,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeCategory {
+    Manual,
+    AltitudeHold,
+    PositionHold,
+    Guided,
+    AutoMission,
+    Takeoff,
+    Return,
+    Landing,
+    Other,
+}
+
+impl From<mav::ModeCategory> for ModeCategory {
+    fn from(category: mav::ModeCategory) -> Self {
+        match category {
+            mav::ModeCategory::Manual => Self::Manual,
+            mav::ModeCategory::AltitudeHold => Self::AltitudeHold,
+            mav::ModeCategory::PositionHold => Self::PositionHold,
+            mav::ModeCategory::Guided => Self::Guided,
+            mav::ModeCategory::AutoMission => Self::AutoMission,
+            mav::ModeCategory::Takeoff => Self::Takeoff,
+            mav::ModeCategory::Return => Self::Return,
+            mav::ModeCategory::Landing => Self::Landing,
+            mav::ModeCategory::Other => Self::Other,
+        }
+    }
+}
+
+/// WGS84 degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct Position {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+}
+
+impl From<api::Position> for Position {
+    fn from(position: api::Position) -> Self {
+        Self {
+            lat_deg: position.lat_deg,
+            lon_deg: position.lon_deg,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct Altitude {
+    pub above_home_m: f64,
+}
+
+/// Degrees clockwise from true north.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct Heading {
+    pub deg: f64,
+}
+
+/// Climb is positive upward.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct Velocity {
+    pub ground_mps: f64,
+    pub climb_mps: f64,
+}
+
+/// A part the vehicle did not report is `null`, not zero.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct Battery {
+    pub voltage_v: Option<f64>,
+    pub remaining_pct: Option<f64>,
+    pub current_a: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct GpsFix {
+    pub fix: FixType,
+    pub satellites: Option<u8>,
+}
+
+/// MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FixType {
+    NoGps,
+    NoFix,
+    Fix2d,
+    Fix3d,
+    Dgps,
+    RtkFloat,
+    RtkFixed,
+    Static,
+    Ppp,
+    Other(u8),
+}
+
+impl From<api::FixType> for FixType {
+    fn from(fix: api::FixType) -> Self {
+        match fix {
+            api::FixType::NoGps => Self::NoGps,
+            api::FixType::NoFix => Self::NoFix,
+            api::FixType::Fix2d => Self::Fix2d,
+            api::FixType::Fix3d => Self::Fix3d,
+            api::FixType::Dgps => Self::Dgps,
+            api::FixType::RtkFloat => Self::RtkFloat,
+            api::FixType::RtkFixed => Self::RtkFixed,
+            api::FixType::Static => Self::Static,
+            api::FixType::Ppp => Self::Ppp,
+            api::FixType::Other(value) => Self::Other(value),
+        }
+    }
+}
+
+/// The altitude is above mean sea level.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct Home {
+    pub position: Position,
+    pub amsl_m: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleStatus {
+    Unknown,
+    Offline,
+    Landed,
+    Ready,
+    Flying,
+    Returning,
+}
+
+impl From<api::VehicleStatus> for VehicleStatus {
+    fn from(status: api::VehicleStatus) -> Self {
+        match status {
+            api::VehicleStatus::Unknown => Self::Unknown,
+            api::VehicleStatus::Offline => Self::Offline,
+            api::VehicleStatus::Landed => Self::Landed,
+            api::VehicleStatus::Ready => Self::Ready,
+            api::VehicleStatus::Flying => Self::Flying,
+            api::VehicleStatus::Returning => Self::Returning,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct VehicleList {
+    pub server_time: Moment,
+    pub vehicles: Vec<Vehicle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct VehicleReading {
+    pub server_time: Moment,
+    pub vehicle: Vehicle,
+}
+
+/// The fleet has no vehicle with this sysid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownVehicle(pub u8);
+
+impl DomainError for UnknownVehicle {
+    fn code(&self) -> &'static str {
+        "unknown_vehicle"
+    }
+
+    fn status(&self) -> StatusCode {
+        StatusCode::NOT_FOUND
+    }
+
+    fn params(&self) -> Params {
+        let mut params = Params::new();
+        params.insert("sysid".to_owned(), self.0.into());
+        params
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &["vehicle_management_get_vehicle_unknown_vehicle"]
+    }
+}
+
+impl IntoResponse for UnknownVehicle {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}
+
+#[derive(Clone)]
+struct VehicleApi {
+    states: Arc<dyn VehicleStates>,
+    reader: Reader,
+}
+
+/// `GET /vehicles` and `GET /vehicles/{sysid}`, for `/api/ops/v1`.
+pub fn routes(states: Arc<dyn VehicleStates>, reader: Reader) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(list_vehicles), read)
+        .route(simi_http::handler!(get_vehicle), read)
+        .with_state(VehicleApi { states, reader })
+}
+
+/// Every vehicle the server knows, by sysid, including one that sent no telemetry yet.
+#[utoipa::path(get, path = "/vehicles", responses((status = 200, body = VehicleList)))]
+async fn list_vehicles(State(api): State<VehicleApi>) -> Json<VehicleList> {
+    let fleet = api.states.subscribe().borrow().clone();
+    let now = api.reader.now();
+    Json(VehicleList {
+        server_time: api.reader.moment(now),
+        vehicles: api.reader.vehicles(&fleet, now.mono),
+    })
+}
+
+/// One vehicle.
+#[utoipa::path(
+    get,
+    path = "/vehicles/{sysid}",
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250)),
+    responses((status = 200, body = VehicleReading))
+)]
+async fn get_vehicle(
+    State(api): State<VehicleApi>,
+    Path(sysid): Path<u8>,
+) -> Result<Json<VehicleReading>, UnknownVehicle> {
+    let snapshot = api::Sysid::new(sysid)
+        .and_then(|id| api.states.snapshot(id))
+        .ok_or(UnknownVehicle(sysid))?;
+    let now = api.reader.now();
+    Ok(Json(VehicleReading {
+        server_time: api.reader.moment(now),
+        vehicle: api.reader.vehicle(&snapshot, now.mono),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    struct FixedClock(Stamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Stamp {
+            self.0
+        }
+    }
+
+    fn vehicle_with_position(at: Stamp) -> VehicleSnapshot {
+        let sysid = api::Sysid::new(7).unwrap();
+        let mut snapshot = VehicleSnapshot::unobserved(
+            sysid,
+            api::VehicleOrigin::Real,
+            api::LinkState::NeverSeen,
+            api::IdentityState::Ok,
+            at,
+        );
+        snapshot.position = api::Fresh::observed(
+            api::Position {
+                lat_deg: 37.5,
+                lon_deg: 127.0,
+            },
+            at,
+        );
+        snapshot
+    }
+
+    fn json(vehicle: &Vehicle) -> serde_json::Value {
+        serde_json::to_value(vehicle).unwrap()
+    }
+
+    #[test]
+    fn a_field_reads_stale_from_three_seconds_after_it_was_observed() {
+        let at = Stamp::now();
+        let reader = Reader::new(Arc::new(FixedClock(at)));
+        let snapshot = vehicle_with_position(at);
+
+        let fresh = json(&reader.vehicle(&snapshot, at.mono + Duration::from_millis(2_999)));
+        assert_eq!(fresh["position"]["state"], "fresh");
+        assert_eq!(fresh["position"]["value"]["lat_deg"], 37.5);
+        assert_eq!(fresh["position"]["at"]["mono_ms"], 0);
+
+        let stale = json(&reader.vehicle(&snapshot, at.mono + Duration::from_secs(3)));
+        assert_eq!(stale["position"]["state"], "stale");
+        assert_eq!(stale["position"]["value"]["lon_deg"], 127.0);
+
+        assert_eq!(stale["armed"], serde_json::json!({ "state": "unknown" }));
+        assert_eq!(stale["status"], "unknown");
+        assert_eq!(stale["link"], serde_json::json!({ "state": "never_seen" }));
+    }
+
+    #[test]
+    fn mono_ms_counts_from_the_readers_zero_both_ways() {
+        let zero = Stamp::now();
+        let reader = Reader::new(Arc::new(FixedClock(zero)));
+        let later = Stamp {
+            wall: zero.wall + Duration::from_millis(1_500),
+            mono: zero.mono + Duration::from_millis(1_500),
+        };
+        assert_eq!(reader.moment(later).mono_ms, 1_500);
+        assert_eq!(
+            reader.moment(later).wall_ms - reader.moment(zero).wall_ms,
+            1_500
+        );
+        if let Some(earlier) = zero.mono.checked_sub(Duration::from_millis(250)) {
+            let earlier = Stamp {
+                wall: zero.wall,
+                mono: earlier,
+            };
+            assert_eq!(reader.moment(earlier).mono_ms, -250);
+        }
+    }
+}
