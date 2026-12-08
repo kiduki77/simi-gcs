@@ -134,6 +134,10 @@ impl GcsIdentity {
     pub(crate) fn sign(&self, message: &[u8]) -> Signature {
         self.key.sign(message)
     }
+
+    pub(crate) fn signing_key(&self) -> &SigningKey {
+        &self.key
+    }
 }
 
 impl fmt::Debug for GcsIdentity {
