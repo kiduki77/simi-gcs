@@ -1,0 +1,269 @@
+//! The composition root. Every domain's routes come together here, under
+//! one gate, one OpenAPI document, and one `Host` check.
+
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::net::Ipv6Addr;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use accounts::Accounts;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, http};
+use serde_json::Value;
+use simi_http::{
+    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
+};
+use simi_store::Store;
+use tower::ServiceExt;
+use tower::util::service_fn;
+use tower_http::services::{ServeDir, ServeFile};
+use utoipa::openapi::{Info, OpenApi};
+
+pub const AUTH_API: &str = "/api/auth/v1";
+pub const GCS_API: &str = "/api/gcs/v1";
+pub const APP: &str = "/gcs";
+
+/// The router to serve and the OpenAPI document it serves at
+/// `/api/gcs/v1/openapi.json`. `web_dir` holds the built GCS app.
+pub fn assemble(
+    store: Store,
+    accounts: &Accounts,
+    web_dir: &Path,
+    hosts: AllowedHosts,
+) -> (Router, OpenApi) {
+    let document = Arc::new(OnceLock::new());
+    let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
+        .nest(AUTH_API, accounts.routes())
+        .nest(GCS_API, gcs_routes(Arc::clone(&document)))
+        .static_files(APP, app_files(web_dir));
+    let (router, mut openapi) = api.into_parts();
+    openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
+    let json = serde_json::to_value(&openapi).expect("an OpenAPI document serializes");
+    document
+        .set(json)
+        .expect("the document is set once, before serving");
+    // A layer on the whole router, so the check runs before the gate, the
+    // static files, and the 404 fallback alike.
+    let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
+    (router, openapi)
+}
+
+type Document = Arc<OnceLock<Value>>;
+
+fn gcs_routes(document: Document) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(openapi_json),
+            RouteSpec {
+                auth: Auth::Public,
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(document)
+}
+
+/// The OpenAPI document of every route this server serves.
+#[utoipa::path(get, path = "/openapi.json", responses((status = 200, description = "The document", body = Object)))]
+async fn openapi_json(State(document): State<Document>) -> Json<Value> {
+    Json(
+        document
+            .get()
+            .cloned()
+            .expect("set before the server starts"),
+    )
+}
+
+/// Files under `web_dir`. A path with no file falls back to `index.html`,
+/// since the app routes on the client (`/gcs/ops`), except a missing asset
+/// (`/gcs/assets/..` or a name with a dot), which is 404. Hashed assets
+/// found are cached for good; everything else is revalidated.
+fn app_files(
+    web_dir: &Path,
+) -> impl tower::Service<Request, Response = Response, Error = Infallible, Future: Send>
++ Clone
++ Send
++ Sync
++ 'static {
+    let index = ServeFile::new(web_dir.join("index.html"));
+    let spa = service_fn(move |request: Request| {
+        let index = index.clone();
+        async move {
+            let path = request.uri().path();
+            let is_file = path.starts_with("/assets/")
+                || path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.contains('.'));
+            if is_file {
+                return Ok::<_, Infallible>(StatusCode::NOT_FOUND.into_response());
+            }
+            Ok(index.oneshot(request).await?.map(Body::new))
+        }
+    });
+    let files = ServeDir::new(web_dir).fallback(spa);
+    service_fn(move |request: Request| {
+        let files = files.clone();
+        async move {
+            let hashed = request.uri().path().starts_with("/assets/");
+            let mut response = files.oneshot(request).await?.map(Body::new);
+            let immutable = hashed && response.status().is_success();
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(if immutable {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                }),
+            );
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+            Ok(response)
+        }
+    })
+}
+
+/// Whether the login screen should offer the first admin, asked through
+/// the accounts route itself.
+pub async fn first_admin_needed(router: &Router) -> Result<bool, String> {
+    let path = format!("{AUTH_API}/first-admin");
+    let request = Request::get(&path)
+        .header(header::HOST, "localhost")
+        .body(Body::empty())
+        .expect("a valid request");
+    let response = router
+        .clone()
+        .oneshot(request)
+        .await
+        .unwrap_or_else(|never| match never {});
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .map_err(|error| format!("GET {path}: {error}"))?;
+    if status != StatusCode::OK {
+        return Err(format!(
+            "GET {path} answered {status}: {}",
+            String::from_utf8_lossy(&body)
+        ));
+    }
+    serde_json::from_slice::<accounts::FirstAdminStatus>(&body)
+        .map(|status| status.needed)
+        .map_err(|error| format!("GET {path}: {error}"))
+}
+
+/// The `Host` names the server answers: loopback plus the configured
+/// names, lowercased, IPv6 addresses in brackets.
+#[derive(Debug, Clone)]
+pub struct AllowedHosts(HashSet<String>);
+
+impl AllowedHosts {
+    pub fn new(configured: &[String]) -> AllowedHosts {
+        let names = ["localhost", "127.0.0.1", "[::1]"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(
+                configured
+                    .iter()
+                    .map(|name| match name.parse::<Ipv6Addr>() {
+                        Ok(ip) => format!("[{ip}]"),
+                        Err(_) => name.to_ascii_lowercase(),
+                    }),
+            )
+            .collect();
+        AllowedHosts(names)
+    }
+
+    fn allows(&self, authority: &str) -> bool {
+        let name = match authority.strip_prefix('[') {
+            Some(rest) => match rest.split_once(']') {
+                Some((ip, _)) => match ip.parse::<Ipv6Addr>() {
+                    Ok(ip) => format!("[{ip}]"),
+                    Err(_) => return false,
+                },
+                None => return false,
+            },
+            None => authority
+                .split(':')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        };
+        self.0.contains(&name)
+    }
+}
+
+/// A request whose `Host` this server does not answer to.
+struct HostNotAllowed;
+
+impl DomainError for HostNotAllowed {
+    fn code(&self) -> &'static str {
+        "host_not_allowed"
+    }
+
+    fn status(&self) -> StatusCode {
+        StatusCode::MISDIRECTED_REQUEST
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[]
+    }
+}
+
+/// DNS rebinding defense. A foreign page that points its own name at this
+/// PC is same-origin with itself, so the Origin check passes it; its
+/// requests still carry its own name in `Host`. The `Host` header wins over
+/// the URI authority, as in the Origin check.
+async fn check_host(
+    State(hosts): State<Arc<AllowedHosts>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let authority = match request.headers().get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        None => request.uri().authority().map(http::uri::Authority::as_str),
+    };
+    if authority.is_some_and(|authority| hosts.allows(authority)) {
+        next.run(request).await
+    } else {
+        ApiError::from(HostNotAllowed).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_names_match_without_port_or_case() {
+        let hosts = AllowedHosts::new(&["GCS-PC".to_owned(), "fe80::1".to_owned()]);
+        for allowed in [
+            "localhost",
+            "localhost:8000",
+            "127.0.0.1:8000",
+            "[::1]:8000",
+            "gcs-pc:8000",
+            "[fe80:0::1]",
+        ] {
+            assert!(hosts.allows(allowed), "{allowed}");
+        }
+        for refused in [
+            "evil.example",
+            "localhost.evil.example:8000",
+            "[::2]",
+            "[::1",
+            "",
+        ] {
+            assert!(!hosts.allows(refused), "{refused}");
+        }
+    }
+}
