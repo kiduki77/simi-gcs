@@ -444,8 +444,11 @@ mod tests {
                 catalog: &Catalog::new(store),
                 models: &models,
                 registry: &registry,
-                agent: &FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))
-                    .unwrap(),
+                agent: &FleetAgent::open(
+                    &dir.path().join("gcs-identity.key"),
+                    Arc::new(NoRegistry),
+                )
+                .unwrap(),
                 ops: &ops,
             },
             dir.path(),
