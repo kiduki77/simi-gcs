@@ -35,9 +35,7 @@ pub use manager::{
     DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, SIGNING_SAVE_EVERY,
     VehicleLink, VehicleLinks,
 };
-pub use mission_tx::{
-    Downloaded, MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT, MissionError, Onboard,
-};
+pub use mission_tx::{MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT};
 pub use params::PARAM_TIMEOUT;
 pub use saved::{LinkStore, MIGRATIONS, SavedLink, SavedLinkId};
 pub use signing::{

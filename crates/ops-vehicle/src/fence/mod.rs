@@ -1,5 +1,6 @@
-//! Geofences (spec OPS-15, OPS-16, A-6): the registry, the clamp every goto and land_here target
-//! goes through, and the breach watch each vehicle actor runs.
+//! Geofences (spec OPS-15, OPS-16, OPS-17, A-6): the registry, the clamp every goto and land_here
+//! target goes through, the breach watch each vehicle actor runs, and the fence uploaded to each
+//! flight controller.
 //!
 //! All geometry is on the UTM-K plane (`simi_geo`). A fence's legal side is inside a keep-in zone
 //! and outside a keep-out zone. Its legal depth at a point is the distance into the legal side,
@@ -8,6 +9,8 @@
 pub mod breach;
 pub mod clamp;
 pub mod http;
+pub mod onboard;
+pub mod onboard_http;
 pub mod registry;
 mod store;
 
@@ -23,6 +26,10 @@ use crate::command::validate::{FenceCheck, MoveCheck};
 
 pub use breach::BreachWatch;
 pub use clamp::{ClampResult, clamp};
+pub use onboard::{
+    BreachAction, OnboardError, OnboardFences, OnboardRecord, Readback, SetHash, Uploaded,
+    VehicleNames, Verification,
+};
 pub use registry::{FenceRegistry, FenceWrite, FenceWriteError};
 pub use store::{FenceDraft, MIGRATIONS};
 

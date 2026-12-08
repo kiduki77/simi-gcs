@@ -6,6 +6,7 @@ pub mod command;
 pub mod fence;
 pub mod guard;
 pub mod link;
+pub mod mission;
 pub mod time;
 pub mod vehicle;
 
@@ -24,6 +25,7 @@ pub use link::{
     SendError, SerialDevice, SigningKey, SigningKeys, SigningStream, SigningTimestampStore,
     SigningTimestamps, TargetComponent, VehicleResult, VersionedKey,
 };
+pub use mission::{Downloaded, MissionError, MissionTransfer, Onboard};
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Altitude, Armed, ArmedBasis, Battery, ComponentAddress, FixType, FleetSnapshot,

@@ -11,7 +11,8 @@ use simi_store::{Durability, MigrationSet, Store, StoreError};
 
 use super::{AppliesTo, Fence, FenceSet};
 
-pub const MIGRATIONS: MigrationSet = simi_store::migrations!("ops_vehicle", ["0001_fences"]);
+pub const MIGRATIONS: MigrationSet =
+    simi_store::migrations!("ops_vehicle", ["0001_fences", "0002_onboard_fence_records"]);
 
 /// A fence as a write asks for it, already valid.
 #[derive(Debug, Clone, PartialEq)]
