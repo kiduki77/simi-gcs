@@ -21,6 +21,7 @@ pub const HOME: &str = "10.0.0.7:50000";
 
 pub struct TestServer {
     pub router: Router,
+    pub accounts: Accounts,
     pub db: PathBuf,
     pub install_token: PathBuf,
     store: Store,
@@ -44,9 +45,14 @@ impl TestServer {
     /// process restart would.
     pub async fn restart(self) -> TestServer {
         let TestServer {
-            router, store, dir, ..
+            router,
+            accounts,
+            store,
+            dir,
+            ..
         } = self;
         drop(router);
+        drop(accounts);
         store.close().await.unwrap();
         open(dir, accounts::RESYNC_EVERY, Routes::new()).await
     }
@@ -78,10 +84,12 @@ async fn open(dir: TempDir, resync_every: Duration, extra: Routes) -> TestServer
     let ctx = ApiContext::new(store.clone(), Arc::new(accounts.clone()));
     let (router, _) = Api::new(ctx)
         .nest("/api/auth/v1", accounts.routes())
+        .nest("/api/platform/v1", accounts.service_token_routes())
         .nest("/api/test/v1", extra)
         .into_parts();
     TestServer {
         router,
+        accounts,
         db,
         install_token,
         store,

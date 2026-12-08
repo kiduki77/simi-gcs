@@ -17,6 +17,12 @@ pub struct GcsConfig {
     pub http_port: u16,
     /// The TLS listener for vehicle agents (G5).
     pub transfer_port: u16,
+    /// The address the studio-link TLS listener binds. Studio runs on
+    /// another PC, so it listens on every interface; it serves only
+    /// clients with a certificate, and the browser never uses it.
+    pub studio_link_listen: IpAddr,
+    /// Studio pairs and attaches sim vehicles here (G5-19, G5-20).
+    pub studio_link_port: u16,
     /// The UDP ports MAVLink links may use (G2-09).
     pub mavlink_ports: PortRange,
     /// The UDP port vehicle beacons arrive on (G2-08).
@@ -42,6 +48,8 @@ impl Default for GcsConfig {
             listen: IpAddr::V4(Ipv4Addr::LOCALHOST),
             http_port: 8000,
             transfer_port: 8010,
+            studio_link_listen: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            studio_link_port: 8443,
             mavlink_ports: PortRange {
                 first: 14600,
                 last: 14849,

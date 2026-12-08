@@ -46,6 +46,17 @@ pub enum AuthError {
     CannotResetSelf,
     UserNotFound,
     SignupRequestNotFound,
+    /// The `Authorization` header is not one `Bearer` service token, or the
+    /// token is unknown, revoked, or expired.
+    ServiceTokenInvalid,
+    ServiceTokenNotFound,
+    /// A live token already has this name.
+    ServiceTokenNameTaken,
+    /// The name is empty, longer than 64 characters, or has control
+    /// characters.
+    InvalidServiceTokenName,
+    /// The admin who opened the pairing code is gone or no longer an admin.
+    IssuerNotAdmin,
     /// The accounts tables could not be read or written.
     StorageUnavailable,
 }
@@ -69,27 +80,37 @@ impl DomainError for AuthError {
             AuthError::CannotResetSelf => "cannot_reset_self",
             AuthError::UserNotFound => "user_not_found",
             AuthError::SignupRequestNotFound => "signup_request_not_found",
+            AuthError::ServiceTokenInvalid => "service_token_invalid",
+            AuthError::ServiceTokenNotFound => "service_token_not_found",
+            AuthError::ServiceTokenNameTaken => "service_token_name_taken",
+            AuthError::InvalidServiceTokenName => "invalid_service_token_name",
+            AuthError::IssuerNotAdmin => "issuer_not_admin",
             AuthError::StorageUnavailable => "storage_unavailable",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            AuthError::InvalidCredentials | AuthError::SessionExpired => StatusCode::UNAUTHORIZED,
+            AuthError::InvalidCredentials
+            | AuthError::SessionExpired
+            | AuthError::ServiceTokenInvalid => StatusCode::UNAUTHORIZED,
+            AuthError::ServiceTokenNotFound => StatusCode::NOT_FOUND,
+            AuthError::ServiceTokenNameTaken => StatusCode::CONFLICT,
             AuthError::Locked { .. } => StatusCode::TOO_MANY_REQUESTS,
             AuthError::FirstAdminExists
             | AuthError::UsernameTaken
             | AuthError::LastAdmin
             | AuthError::CannotResetSelf => StatusCode::CONFLICT,
             AuthError::UserNotFound | AuthError::SignupRequestNotFound => StatusCode::NOT_FOUND,
-            AuthError::InstallTokenInvalid | AuthError::PasswordChangeRequired => {
-                StatusCode::FORBIDDEN
-            }
+            AuthError::InstallTokenInvalid
+            | AuthError::IssuerNotAdmin
+            | AuthError::PasswordChangeRequired => StatusCode::FORBIDDEN,
             AuthError::CurrentPasswordIncorrect => StatusCode::BAD_REQUEST,
             AuthError::WeakPassword
             | AuthError::PasswordUnchanged
             | AuthError::InvalidUsername
-            | AuthError::InvalidSignup(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            | AuthError::InvalidSignup(_)
+            | AuthError::InvalidServiceTokenName => StatusCode::UNPROCESSABLE_ENTITY,
             AuthError::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }

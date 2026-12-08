@@ -1,48 +1,44 @@
-//! `/api/fleet/v1/vehicles`, `/candidates` and `/enrollments`.
+//! `/api/fleet/v1/vehicles`, `/designs`, `/candidates` and `/enrollments`.
 
 use std::sync::Arc;
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use design_api::{ContentHash, MAX_DESIGN_BYTES};
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
 use simi_http::{Actor, AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
 use utoipa::ToSchema;
 
 use crate::{
-    DevicePairing, EnrollRequest, Enrollment, Registry, RegistryError, RegistryPatch,
-    RegistryVehicle,
+    DesignImport, DesignInfo, DevicePairing, EnrollRequest, Enrollment, Registry, RegistryError,
+    RegistryPatch, RegistryVehicle,
 };
 
-const AUDITED_IN_TRANSACTION: &str = "audited in the change's own transaction with what was set, so     the row exists exactly when the change committed";
+const AUDITED_IN_TRANSACTION: &str = "audited in the change's own transaction with what was set, so \
+     the row exists exactly when the change committed";
 
 pub fn routes(registry: Registry) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    let write = RouteSpec {
+        auth: Auth::Session(Role::Admin),
+        audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
+        assistant: AssistantClass::Forbidden,
+    };
     Routes::new()
-        .route(
-            simi_http::handler!(list_vehicles),
-            RouteSpec {
-                auth: Auth::Session(Role::Operator),
-                audit: Audit::NotAudited("read only"),
-                assistant: AssistantClass::Read,
-            },
-        )
-        .route(
-            simi_http::handler!(patch_vehicle),
-            RouteSpec {
-                auth: Auth::Session(Role::Admin),
-                audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
-                assistant: AssistantClass::Forbidden,
-            },
-        )
-        .route(
-            simi_http::handler!(hide_candidate),
-            RouteSpec {
-                auth: Auth::Session(Role::Admin),
-                audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
-                assistant: AssistantClass::Forbidden,
-            },
-        )
+        .route(simi_http::handler!(list_vehicles), read)
+        .route(simi_http::handler!(patch_vehicle), write)
+        .route(simi_http::handler!(import_design), write)
+        .route(simi_http::handler!(list_designs), read)
+        .route(simi_http::handler!(get_vehicle_design), read)
+        .route(simi_http::handler!(put_vehicle_design), write)
+        .route(simi_http::handler!(hide_candidate), write)
         .with_state(registry)
 }
 
@@ -106,6 +102,10 @@ async fn hide_candidate(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn sysid(number: u8) -> Result<Sysid, RegistryError> {
+    Sysid::new(number).ok_or(RegistryError::InvalidSysid)
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RegistryList {
     /// By sysid.
@@ -129,16 +129,103 @@ async fn list_vehicles(actor: Actor, State(registry): State<Registry>) -> Json<R
     })
 }
 
-/// Changes a vehicle's name, color, visibility or notes. A sysid that is not registered yet is
+/// Changes a vehicle's name, color, visibility, notes or hardware. A sysid that is not registered yet is
 /// registered by this call.
 #[utoipa::path(patch, path = "/vehicles/{sysid}", params(("sysid" = u8, Path)),
     request_body = RegistryPatch, responses((status = 200, body = RegistryVehicle)))]
 async fn patch_vehicle(
     actor: Actor,
     State(registry): State<Registry>,
-    Path(sysid): Path<u8>,
+    Path(number): Path<u8>,
     Json(body): Json<RegistryPatch>,
 ) -> Result<Json<RegistryVehicle>, RegistryError> {
-    let sysid = Sysid::new(sysid).ok_or(RegistryError::InvalidSysid)?;
-    Ok(Json(registry.patch(sysid, body, actor).await?))
+    Ok(Json(registry.patch(sysid(number)?, body, actor).await?))
+}
+
+/// A `.simidesign` file's bytes.
+#[derive(ToSchema)]
+#[schema(value_type = String, format = Binary)]
+#[expect(dead_code, reason = "only describes the request body")]
+struct DesignFileBody(Vec<u8>);
+
+/// Imports a `.simidesign` file, the request body as is. A file the registry already has
+/// changes nothing. A refused file stores nothing.
+#[utoipa::path(
+    post,
+    path = "/designs",
+    request_body(
+        content = inline(DesignFileBody),
+        content_type = "application/octet-stream",
+        description = "A .simidesign file"
+    ),
+    responses((status = 200, body = DesignImport))
+)]
+async fn import_design(
+    actor: Actor,
+    State(registry): State<Registry>,
+    body: Body,
+) -> Result<Json<DesignImport>, RegistryError> {
+    let bytes = axum::body::to_bytes(body, MAX_DESIGN_BYTES)
+        .await
+        .map_err(|_| RegistryError::DesignTooLarge)?;
+    Ok(Json(registry.import_design(bytes.to_vec(), actor).await?))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DesignList {
+    /// By design id and revision.
+    pub designs: Vec<DesignInfo>,
+}
+
+#[utoipa::path(get, path = "/designs", responses((status = 200, body = DesignList)))]
+async fn list_designs(State(registry): State<Registry>) -> Result<Json<DesignList>, RegistryError> {
+    Ok(Json(DesignList {
+        designs: registry.designs().await?,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VehicleDesignLink {
+    /// Null when the vehicle has no design; then it offers no stations.
+    pub design: Option<DesignInfo>,
+}
+
+/// The design linked to a vehicle, with the stations a payload can mount on.
+#[utoipa::path(get, path = "/vehicles/{sysid}/design", params(("sysid" = u8, Path)),
+    responses((status = 200, body = VehicleDesignLink)))]
+async fn get_vehicle_design(
+    State(registry): State<Registry>,
+    Path(number): Path<u8>,
+) -> Result<Json<VehicleDesignLink>, RegistryError> {
+    let linked = registry.design_of(sysid(number)?).await?;
+    Ok(Json(VehicleDesignLink {
+        design: linked.map(|(file, imported_at)| DesignInfo::of(&file, imported_at)),
+    }))
+}
+
+/// Which imported design a vehicle is built to.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesignLinkRequest {
+    /// The design's digest, or null to unlink.
+    #[schema(pattern = "^[0-9a-f]{64}$")]
+    pub content_hash: Option<String>,
+}
+
+/// Links an imported design to a registered vehicle, or unlinks it.
+#[utoipa::path(put, path = "/vehicles/{sysid}/design", params(("sysid" = u8, Path)),
+    request_body = DesignLinkRequest, responses((status = 200, body = RegistryVehicle)))]
+async fn put_vehicle_design(
+    actor: Actor,
+    State(registry): State<Registry>,
+    Path(number): Path<u8>,
+    Json(body): Json<DesignLinkRequest>,
+) -> Result<Json<RegistryVehicle>, RegistryError> {
+    let sysid = sysid(number)?;
+    let hash = body
+        .content_hash
+        .map(|text| text.parse::<ContentHash>())
+        .transpose()
+        .map_err(|_| RegistryError::InvalidContentHash)?;
+    Ok(Json(registry.link_design(sysid, hash, actor).await?))
 }
