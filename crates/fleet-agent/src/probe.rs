@@ -77,7 +77,7 @@ pub async fn probe(address: SocketAddr) -> Result<AgentIdentity, ProbeError> {
 }
 
 impl ProbeError {
-    fn of(error: &FirstContactError) -> Self {
+    pub(crate) fn of(error: &FirstContactError) -> Self {
         match error {
             FirstContactError::Io(_) => Self::Unreachable,
             FirstContactError::NotTheTlsKey => Self::TlsPinMismatch,

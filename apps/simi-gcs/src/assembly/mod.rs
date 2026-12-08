@@ -1,6 +1,7 @@
 //! The composition root. Every domain's routes come together here, under
 //! one gate, one OpenAPI document, and one `Host` check.
 
+pub mod agents;
 mod fleet;
 mod links;
 pub mod ops;
@@ -23,14 +24,14 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
-use fleet_agent::{FleetAgent, PairedAgent, PairedAgents};
+use fleet_agent::FleetAgent;
+use fleet_agent::discovery::Discovery;
 use ops::Ops;
-use ops_api::{Sysid, SystemClock};
+use ops_api::SystemClock;
 use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
-    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, BoxFuture, DomainError, RouteSpec,
-    Routes,
+    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
 };
 use simi_store::Store;
 use studio_link::StudioLink;
@@ -56,6 +57,8 @@ pub struct Domains<'a> {
     pub profiles: &'a fleet_config::Profiles,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
+    /// Enrollment candidates from identity beacons.
+    pub discovery: &'a Arc<Discovery>,
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
     pub health: &'a platform::health::Health,
@@ -77,6 +80,7 @@ pub fn assemble(
         profiles,
         registry,
         agent,
+        discovery,
         ops,
         studio_link,
         health,
@@ -99,7 +103,8 @@ pub fn assemble(
             GCS_API,
             stream::routes(
                 vehicles.as_ref(),
-                registry.subscribe(),
+                registry,
+                discovery,
                 reader.clone(),
                 ops.fences.subscribe(),
             ),
@@ -108,6 +113,10 @@ pub fn assemble(
         .nest(FLEET_API, registry.routes())
         .nest(FLEET_API, payloads.routes())
         .nest(FLEET_API, history)
+        .nest(
+            FLEET_API,
+            registry.enrollment_routes(Arc::new(agents::AgentPairing(agent.clone()))),
+        )
         .nest(FLEET_API, profiles.routes())
         .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, agent.fleet_routes())
@@ -158,16 +167,6 @@ pub fn assemble(
 /// and audit table as [`assemble`]'s; none of its routes.
 pub fn studio_link_router(store: Store, accounts: &Accounts, studio_link: &StudioLink) -> Router {
     studio_link.router(ApiContext::new(store, Arc::new(accounts.clone())))
-}
-
-/// Which device is paired for a sysid. No registry exists yet (G5-04), so
-/// none is, and diagnostics answer `device_not_paired`.
-pub struct NoRegistry;
-
-impl PairedAgents for NoRegistry {
-    fn paired_agent(&self, _: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
-        Box::pin(async { None })
-    }
 }
 
 type Document = Arc<OnceLock<Value>>;
