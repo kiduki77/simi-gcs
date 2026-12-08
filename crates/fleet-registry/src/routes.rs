@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 
 use crate::{
     DesignImport, DesignInfo, DevicePairing, EnrollRequest, Enrollment, Registry, RegistryError,
-    RegistryPatch, RegistryVehicle,
+    RegistryPatch, RegistryVehicle, Removal, Unpaired, VehicleDeleted,
 };
 
 const AUDITED_IN_TRANSACTION: &str = "audited in the change's own transaction with what was set, so \
@@ -60,6 +60,66 @@ pub fn enrollment_routes(registry: Registry, pairing: Arc<dyn DevicePairing>) ->
             },
         )
         .with_state(Enrolling { registry, pairing })
+}
+
+#[derive(Clone)]
+struct Removing {
+    registry: Registry,
+    removal: Removal,
+}
+
+pub fn removal_routes(registry: Registry, removal: Removal) -> Routes {
+    let write = RouteSpec {
+        auth: Auth::Session(Role::Admin),
+        audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
+        assistant: AssistantClass::Forbidden,
+    };
+    Routes::new()
+        .route(simi_http::handler!(unpair_device), write)
+        .route(simi_http::handler!(delete_vehicle), write)
+        .with_state(Removing { registry, removal })
+}
+
+/// Releases a companion device from its vehicle, then tells its agent to forget this GCS. The
+/// vehicle stays registered. Refused while the vehicle is armed or not known to be disarmed.
+/// A released device changes nothing, and its agent is told again.
+#[utoipa::path(delete, path = "/devices/{device_id}/pairing", params(("device_id" = String, Path)),
+    responses(
+        (status = 200, body = Unpaired),
+        (status = 404, description = "`device_not_found`"),
+        (status = 409, description = "`maintenance_blocked`; `params.blockers` lists the vehicle and why"),
+    ))]
+async fn unpair_device(
+    actor: Actor,
+    State(removing): State<Removing>,
+    Path(device_id): Path<String>,
+) -> Result<Json<Unpaired>, RegistryError> {
+    let unpaired = removing
+        .registry
+        .unpair(&device_id, &removing.removal, actor)
+        .await?;
+    Ok(Json(unpaired))
+}
+
+/// Deletes a vehicle from the registry in one transaction: its device is released, its open
+/// mounts end, it leaves its site, and the audit row is written. History stays readable.
+/// Refused while the vehicle is armed or not known to be disarmed.
+#[utoipa::path(delete, path = "/vehicles/{sysid}", params(("sysid" = u8, Path)),
+    responses(
+        (status = 200, body = VehicleDeleted),
+        (status = 404, description = "`vehicle_not_registered`"),
+        (status = 409, description = "`maintenance_blocked`; `params.blockers` lists the vehicle and why"),
+    ))]
+async fn delete_vehicle(
+    actor: Actor,
+    State(removing): State<Removing>,
+    Path(number): Path<u8>,
+) -> Result<Json<VehicleDeleted>, RegistryError> {
+    let deleted = removing
+        .registry
+        .delete_vehicle(sysid(number)?, &removing.removal, actor)
+        .await?;
+    Ok(Json(deleted))
 }
 
 /// Pairs the device at `address` with the code its operator reads off the drone, and registers its

@@ -5,6 +5,9 @@
 //! each committed write, so the app stream and the link confirmations read names without a
 //! query.
 //!
+//! Unpairing and deleting, and what a delete does with each thing kept about a vehicle, are in
+//! `remove.rs`.
+//!
 //! Every audit row about one vehicle names it as `sysid` in its params, and a row about several
 //! names them in `sysids`. That is how a vehicle's history finds its rows, whichever domain
 //! wrote them.
@@ -15,6 +18,7 @@ mod error;
 mod mount;
 mod payload;
 mod payload_routes;
+mod remove;
 mod routes;
 mod vehicle;
 
@@ -41,6 +45,9 @@ pub use mount::{
 };
 pub use payload::{
     MAX_SERIAL_CHARS, MountId, PayloadUnit, PayloadUnitId, PayloadUnitInput, Payloads,
+};
+pub use remove::{
+    AgentNotice, DeviceUnpairing, ReleaseSite, Removal, Unpaired, VEHICLE_DELETE, VehicleDeleted,
 };
 pub use vehicle::{
     AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
@@ -264,6 +271,11 @@ impl Registry {
     /// `POST /enrollments`, for `/api/fleet/v1`. `pairing` reaches the drones.
     pub fn enrollment_routes(&self, pairing: Arc<dyn DevicePairing>) -> simi_http::Routes {
         routes::enrollment_routes(self.clone(), pairing)
+    }
+
+    /// `DELETE /devices/{id}/pairing` and `DELETE /vehicles/{sysid}`, for `/api/fleet/v1`.
+    pub fn removal_routes(&self, removal: Removal) -> simi_http::Routes {
+        routes::removal_routes(self.clone(), removal)
     }
 
     /// The registered vehicles now, then after every committed change.

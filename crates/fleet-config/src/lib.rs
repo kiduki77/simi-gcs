@@ -9,7 +9,7 @@ pub use error::ProfileError;
 pub use profiles::{
     DEFAULT_NTRIP_PORT, NAMING_PLACEHOLDER, Profiles, RtkDeleted, RtkPasswordChange, RtkProfile,
     RtkProfileDraft, RtkProfileId, SiteDeleted, SiteProfile, SiteProfileDraft, SiteProfileId,
-    VehicleSite, VehiclesGo,
+    VehicleSite, VehiclesGo, release_vehicle,
 };
 
 pub const MIGRATIONS: simi_store::MigrationSet =
