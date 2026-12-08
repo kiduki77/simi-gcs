@@ -279,6 +279,7 @@ proptest! {
                 ClampResult::Unchanged => (case.target, None),
                 ClampResult::Clamped { applied, fence } => (local(applied), Some(fence)),
                 ClampResult::Blocked(_) => return Ok(()),
+                ClampResult::NoFreshPosition => unreachable!("every case has a position"),
             };
         for fence in &fences {
             let oracle = Oracle::of(fence);

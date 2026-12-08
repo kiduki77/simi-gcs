@@ -18,7 +18,7 @@ use simi_http::{
 };
 use utoipa::ToSchema;
 
-use crate::command::issue::{CommandOutcome, Commander, Confirmation, IssueError};
+use crate::command::issue::{CommandOutcome, CommandSource, Commander, Confirmation, IssueError};
 use crate::command::types::{
     AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
     TestSecs, ThrottlePct, TurnDeg, YawTarget,
@@ -278,6 +278,11 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
         RejectReason::InvalidParam(ParamFault::MotorRequired) => {
             params.insert("field".to_owned(), "motor".into());
         }
+        RejectReason::PadOrderHeld {
+            waiting_for: Some(peer),
+        } => {
+            params.insert("waiting_for".to_owned(), peer.get().into());
+        }
         _ => {}
     }
     (reject_code(reason), params)
@@ -300,7 +305,7 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::ModeNotGuided => "mode_not_guided",
         RejectReason::GeofenceBlocked { .. } => "geofence_blocked",
         RejectReason::GeofenceUnknown => "geofence_unknown",
-        RejectReason::PadOrderHeld => "pad_order_held",
+        RejectReason::PadOrderHeld { .. } => "pad_order_held",
         RejectReason::NoTrackingComponent => "no_tracking_component",
         RejectReason::PointingUnavailable => "pointing_unavailable",
         RejectReason::InvalidParam(ParamFault::UnknownMode) => "unknown_mode",
@@ -326,7 +331,7 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::UnknownVehicle) => "unknown_vehicle",
             Self::Issue(IssueError::Rejected(reason)) => reject_code(reason),
             Self::Issue(IssueError::ArmCancelled) => "arm_cancelled",
-            Self::Issue(IssueError::NotWired(_)) => "not_implemented",
+            Self::Issue(IssueError::SequencerReleased) => "sequencer_released",
             Self::Issue(IssueError::Send(error)) => match error {
                 SendError::LinkUnavailable(LinkUnavailable::NoRoute) => "link_down",
                 SendError::LinkUnavailable(LinkUnavailable::IdentityConflict) => {
@@ -355,8 +360,9 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Rejected(RejectReason::InvalidParam(_))) => {
                 StatusCode::BAD_REQUEST
             }
-            Self::Issue(IssueError::Rejected(_) | IssueError::ArmCancelled) => StatusCode::CONFLICT,
-            Self::Issue(IssueError::NotWired(_)) => StatusCode::NOT_IMPLEMENTED,
+            Self::Issue(
+                IssueError::Rejected(_) | IssueError::ArmCancelled | IssueError::SequencerReleased,
+            ) => StatusCode::CONFLICT,
             Self::Issue(IssueError::Send(error)) => match error {
                 SendError::LinkUnavailable(
                     LinkUnavailable::NoRoute | LinkUnavailable::Congested,
@@ -438,7 +444,8 @@ pub fn routes(commander: Commander) -> Routes {
 
 /// Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency
 /// command its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,
-/// where the vehicle may or may not have acted.
+/// where the vehicle may or may not have acted. Any request to the vehicle, even one that does
+/// not parse, first ends its land_here wait (spec A-5).
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/commands",
@@ -451,9 +458,16 @@ async fn issue_command(
     Path(sysid): Path<u8>,
     body: Bytes,
 ) -> Result<Json<CommandAccepted>, CommandError> {
-    let command = parse(&body)?;
-    let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle)?;
-    let outcome = commander.issue(sysid, command).await?;
+    let parsed = parse(&body);
+    let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle);
+    if let (Err(_), Ok(sysid)) = (&parsed, &sysid) {
+        let sysid = *sysid;
+        commander.cancel_land_here(sysid);
+    }
+    let (command, sysid) = (parsed?, sysid?);
+    let outcome = commander
+        .issue(sysid, command, CommandSource::Operator)
+        .await?;
     Ok(Json(CommandAccepted::from(outcome)))
 }
 

@@ -151,6 +151,15 @@ export interface components {
             amsl_m: number;
             position: components["schemas"]["Position"];
         };
+        /**
+         * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
+         *     less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
+         *     Any command to the vehicle ends the wait.
+         */
+        LandHereWait: {
+            deadline: components["schemas"]["Moment"];
+            target: components["schemas"]["Position"];
+        };
         LinkRoute: {
             /** Format: int32 */
             autopilot_component: number;
@@ -332,6 +341,37 @@ export interface components {
             };
         };
         /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_MissionCurrent: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            value: {
+                /** Format: int32 */
+                seq: number;
+                /**
+                 * Format: int32
+                 * @description Items on the vehicle; `null` when it did not say.
+                 */
+                total?: number | null;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            value: {
+                /** Format: int32 */
+                seq: number;
+                /**
+                 * Format: int32
+                 * @description Items on the vehicle; `null` when it did not say.
+                 */
+                total?: number | null;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
         Observed_Position: {
             /** @enum {string} */
             state: "unknown";
@@ -390,6 +430,29 @@ export interface components {
             server_time: components["schemas"]["Moment"];
             vehicles: components["schemas"]["FrameVehicle"][];
         };
+        PadBlocker: {
+            reason: components["schemas"]["WaitReason"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        PadHold: "pausing" | "held";
+        /** @description The vehicle's place in a pad order (spec FLT-11). */
+        PadOrderWait: {
+            hold?: components["schemas"]["PadHold"] | null;
+            /** Format: double */
+            layer_m: number;
+            /** Format: int64 */
+            order: number;
+            phase: components["schemas"]["PadPhase"];
+            waiting_for?: components["schemas"]["PadBlocker"] | null;
+        };
+        /** @enum {string} */
+        PadPhase: "climb" | "landing";
+        Pending: {
+            land_here?: components["schemas"]["LandHereWait"] | null;
+            pad_order?: components["schemas"]["PadOrderWait"] | null;
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -437,8 +500,18 @@ export interface components {
             home?: components["schemas"]["Home"] | null;
             identity: components["schemas"]["VehicleIdentity"];
             link: components["schemas"]["VehicleLink"];
+            /**
+             * @description The mission item flown now. Always sent; optional in the schema only until the web
+             *     fixtures carry it.
+             */
+            mission?: components["schemas"]["Observed_MissionCurrent"];
             mode: components["schemas"]["Observed_FlightMode"];
             origin: components["schemas"]["VehicleOrigin"];
+            /**
+             * @description What the server's land_here and pad order sequencers wait to do for this vehicle. Always
+             *     sent; optional in the schema only until the web fixtures carry it.
+             */
+            pending?: components["schemas"]["Pending"];
             position: components["schemas"]["Observed_Position"];
             profile: components["schemas"]["VehicleProfile"];
             source: components["schemas"]["TelemetrySource"];
@@ -526,6 +599,12 @@ export interface components {
          * @enum {string}
          */
         VerbName: "arm" | "disarm" | "takeoff" | "land" | "rtl" | "set_mode" | "change_speed" | "pause" | "continue" | "mission_start" | "set_current" | "goto" | "land_here" | "change_altitude" | "set_yaw" | "hold_yaw" | "capture" | "gimbal" | "point_gimbal_at" | "point_gimbal_clear" | "stop_tracking" | "motor_test" | "motor_stop";
+        /**
+         * @description `peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any
+         *     flight command releases this vehicle from the order.
+         * @enum {string}
+         */
+        WaitReason: "peer_in_the_way" | "peer_unknown";
     };
     responses: never;
     parameters: never;

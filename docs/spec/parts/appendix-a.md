@@ -88,7 +88,7 @@
 - 이유: NAV_LAND에 좌표를 실으면 ArduCopter가 ACCEPTED를 주고 제자리에 착륙했다(SITL 수평 이동 0.0 m). 그래서 GCS가 이동과 착륙을 잇는다. 속도 조건이 없으면 목표를 지나가는 중에 착륙한다. 기한은 포기선이라 순항보다 느린 2 m/s로 나눠 맞바람에 느려진 기체를 자르지 않는다. `d5dd8c4a6d`(2026-09-07).
 - 출처: `backend/commands/land_here_sequencer.py:21`(3.0 m), `:24`(1.0 m/s), `:26`(0.5 s), `:30-31`(60 s, 2 m/s), `:36-39`, `:89-142`. `dispatch.py:707-711`, `:844-848`, `:952-955`.
 - 옛 시험: `tests/commands/test_land_here_sequencer.py` 12개(`test_반경_안이면_닿은_것으로_본다`, `test_목표를_지나가는_중이면_아직_도착이_아니다`, `test_속도_미상은_도착을_막지_않는다`, `test_시한을_넘기면_착륙을_잇지_않는다` 등). `test_commands.py`의 `test_다음_명령_하나가_착륙_대기를_푼다`, `test_land_here가_펜스에_잘리면_잘린_지점을_기다린다`.
-- Rust: 위치 신선도 거부는 `crates/ops-vehicle/src/command/validate.rs`의 `Verb::LandHere` 분기다(G2-14). 도착 대기는 G2-18이다.
+- Rust: 위치 신선도 거부는 `crates/ops-vehicle/src/command/validate.rs`의 `Verb::LandHere` 분기다(G2-14). 도착 대기는 `crates/ops-vehicle/src/sequencer/land_here.rs`의 `LandHere`다. 0.5 s마다 보지 않고 기체 스냅샷 `watch`가 바뀔 때마다 본다. 취소는 `Commander::issue`가 맨 먼저 하고, HTTP 경로는 body를 읽지 못해도 취소한다. 대기는 스냅샷 `pending.land_here`(목표점, 기한)에 실린다. 착륙은 출처 `CommandSource::LandHere`로 보낸다. 이동 고도는 기체가 지금 나는 고도다(계획의 `LandHere`에 고도 칸이 없다).
 - 시험: `a05_land_here_rejects_stale_position`, `a05_land_here_arrival_3m_deadline`, `a05_land_here_cancelled_by_next_command`
 - PR: G2-18
 - 참고: 구조 문서의 "상태가 없으면 거부"는 옛 코드에서 인코딩의 `profile_unresolved`로 나온다. 거부라는 결과는 같다. 옛 시험은 기한 식과 3.0 m 바깥 경계를 고정하지 않았다. `a05_land_here_arrival_3m_deadline`이 처음 고정한다. `a05_land_here_cancelled_by_next_command`는 거부된 다음 명령도 취소하는지 본다.
@@ -110,13 +110,13 @@
 - 출처: `backend/spatial/geofence.py:44`(5.0 m), `:49`(3.0 m), `:52`(1.0 m), `:242-287`(`clamp_destination`), `:318-327`. `backend/spatial/query.py:89-108`. `dispatch.py:1096-1126`(`_gate_goto`, `_position_of`). 운용 조립은 `backend/app.py:644-648`, `:676`.
 - 옛 시험: `test_commands.py`의 `test_goto는_지오펜스_경계_앞에서_잘려_나간다`, `test_펜스를_모르면_이동_명령을_보내지_않는다`, `test_묵은_위치로는_경로를_긋지_않고_목표만_본다`. `tests/spatial/test_spatial.py`의 `test_이미_금지_구역_안에_있으면_그_펜스는_제한하지_않는다`, `test_판정선에_붙어_있으면_그_방향으로는_못_간다`, `test_keep_in_clear_requires_safe_margin_after_breach`.
 - Rust: 판정은 `crates/ops-vehicle/src/fence/clamp.rs`의 `clamp`다. 5 m와 3 m는 `crates/ops-vehicle/src/fence/mod.rs`의 `Margin`, 작은 허용 구역은 `Fence::margin`이 본다. 검증은 `crates/ops-vehicle/src/command/validate.rs`의 `MoveCheck`로 묻고 거절 이유를 `GeofenceBlocked`의 `why`(`target`, `path_crosses`, `short_move`, `toward_breach`, `outside_area`)에 싣는다. 등록부는 `crates/ops-vehicle/src/fence/registry.rs`다. 표를 읽기 전이나 저장된 행 하나라도 읽을 수 없으면 `Fences::NotLoaded`이고 goto와 land_here는 `GeofenceUnknown`이다. 침범 감시는 `crates/ops-vehicle/src/fence/breach.rs`의 `BreachWatch`다. 기하는 `crates/simi-geo/src/polygon.rs`가 평면(UTM-K)에서 정확히 푼다. 후퇴 판정은 `Fence::retreats`이고, 경계까지 거리가 줄지 않는지를 `ValidPolygon::distance_monotone`이 정확히 본다. UTM-K 판정 영역은 `crates/simi-geo/src/tm.rs`의 `in_area`다. fixture 대조는 `crates/ops-vehicle/tests/clamp_fixture.rs`이고 뺀 건과 이유를 `EXCLUDED`에 적는다.
-- 시험: `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m`, `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`, `a06_outside_the_utmk_area_refused`, `a06_the_first_band_on_the_path_decides`. 독립 오라클(감김수와 촘촘한 표본) 대조는 `crates/ops-vehicle/tests/fence_property.rs`, 땅 위 5 m 확인은 `crates/ops-vehicle/tests/fence_area.rs`다.
+- 시험: `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_goto_refused_without_fresh_position`, `a06_breach_hysteresis_3m`, `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`, `a06_outside_the_utmk_area_refused`, `a06_the_first_band_on_the_path_decides`. 독립 오라클(감김수와 촘촘한 표본) 대조는 `crates/ops-vehicle/tests/fence_property.rs`, 땅 위 5 m 확인은 `crates/ops-vehicle/tests/fence_area.rs`다.
 - PR: G2-16
 - **결정(2026-12-08)**
   1. 짧은 이동. 펜스 클램프가 1.0 m 미만으로 자른 이동만 `geofence_blocked`다(옛 동작). 운용자가 일부러 보낸 짧은 이동은 보낸다. `a06_short_move_blocked`는 이 뜻으로 고정한다.
      - 결정 전 구조 문서와 계획 G2-16: "1 m 미만 이동은 `geofence_blocked`".
      - 옛 동작: 펜스에 잘린 이동만 1 m로 본다. 펜스와 상관없는 0.3 m goto는 보낸다.
-  2. 여유 띠 안이나 경계 너머의 기체. 펜스를 건너뛰지 않는다. 목표는 늘 클램프한다. 현재 위치에서 목표까지의 직선이 금지 구역을 가로지르거나 허용 구역 밖으로 나가면 `geofence_blocked`로 거부한다. 이미 여유 띠 안이거나 경계를 넘은 기체는 넘은 경계에서 멀어지는 목표로만 움직일 수 있다. 그 밖의 목표는 `geofence_blocked`다. 시험은 `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`다. 위치를 모르거나 묵었으면 경로를 긋지 않고 목표점만 보는 규칙은 그대로다.
+  2. 여유 띠 안이나 경계 너머의 기체. 펜스를 건너뛰지 않는다. 목표는 늘 클램프한다. 현재 위치에서 목표까지의 직선이 금지 구역을 가로지르거나 허용 구역 밖으로 나가면 `geofence_blocked`로 거부한다. 이미 여유 띠 안이거나 경계를 넘은 기체는 넘은 경계에서 멀어지는 목표로만 움직일 수 있다. 그 밖의 목표는 `geofence_blocked`다. 시험은 `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`다. 위치를 모르거나 묵었으면 경로를 긋지 않고 목표점만 보는 규칙은 그대로였다. 2026-12-09 결정 4가 이것을 거부로 바꿨다.
      - 결정 전 계획 G2-16: "이미 밖에 있는 펜스는 무시".
      - 옛 동작: 경계 안쪽 5 m 여유 띠에 있는 기체도 그 펜스를 통째로 무시한다. 그래서 금지 구역 경계에서 3 m 떨어진 기체가 금지 구역 안쪽을 목표로 한 goto는 잘리지 않고 나간다.
      - `clamp_matches_python` fixture 중 옛 코드가 펜스를 건너뛰었거나 가로지르는 경로를 잘라 보낸 건은 대조에서 빼고 위 두 시험이 맡는다.
@@ -134,6 +134,12 @@
      - 세계 어디서나 쓰려면 펜스마다 국지 TM을 두는 일이 남았다.
   3. 펜스 모양 한도. 가로세로 중 긴 변이 100 km를 넘거나, 긴 변이 최소 간격의 10,000배를 넘는 가는 조각, 지도(경위도)에서 그린 면적이 UTM-K 면적과 10 % 넘게 다른 고리(같은 위도 위의 세 점 같은)는 `invalid_fence`다. 검증은 저장 전에 async 스레드 밖에서 돈다. 허용 구역 깊이 탐색은 칸 하나에서 시작해 칸 수 한도 안에서 끝난다. 그래서 저장된 나쁜 행도 등록부를 정해진 시간 안에 "읽지 않음"으로 두고 오류를 남긴다.
 
+  4. 신선한 위치 없는 이동. 기체에 적용되는 펜스가 하나라도 있으면 goto와 land_here는 신선한 위치(3.0 s 미만, A-5와 같은 기준)가 있어야 한다. 위치를 본 적이 없으면 `observation_unknown`, 묵었으면 `observation_stale`로 409 거부하고 아무것도 보내지 않는다. 판정은 미리보기(`availability`)와 발행이 같다. 적용되는 펜스가 없으면 전처럼 목표를 그대로 보낸다. rtl, land, change_speed는 그대로다(A-26). 시험은 `a06_goto_refused_without_fresh_position`이다.
+     - 결정 전 규칙: "위치가 없거나 묵었으면 경로를 긋지 않고 목표점만 본다." 독립 검토(G2-16)에서 묵은 위치로는 금지 구역을 가로지르는 직선 goto가 기체로 나가고, 같은 goto가 신선한 위치로는 `path_crosses`로 거부되는 것을 찾았다.
+     - 그래서 `FenceBlock::Target`(목표만 본 거부)은 없앴다. 클램프 미리보기는 이 경우 `no_fresh_position`을 답한다.
+     - `clamp_matches_python` fixture의 `no_position-001`~`030`은 대조에서 빼고 이 결정이 맡는다.
+  5. 후퇴 깊이의 최소. 결정 1의 "출발점보다 깊다"는 1 cm 이상 깊은 것이다. 반올림만으로 경계를 따라가는 이동이 후퇴로 보이지 않게 한다.
+  6. 클램프는 정점이 많으면 수십 ms가 걸려 async 스레드 밖에서 돈다. 펜스 이동 명령의 검증과 클램프 미리보기가 그렇다. 다른 명령은 그 자리에서 검증해 비상 명령이 blocking 스레드를 기다리지 않는다.
 ### A-7 펌웨어 모름
 
 - 규칙
@@ -390,7 +396,7 @@
 - 이유: 화면 안내대로 모두 ARM하면 순서 제어가 풀려 3대가 동시에 떴다(ISS-182). 운용자 arm과 mission_start는 순서를 지키게 고쳤다. 첫 구현은 `e661a3c2ec`(2026-10-27), 수정은 `fc089b51f0`, `aa081ff182`(2026-11-04, PR #306)다.
 - 출처: `backend/commands/pad_order_sequencer.py:36-40`(`ORDER_NEUTRAL_VERBS`, `ORDER_START_VERBS`), `:243-254`, `:305`. `dispatch.py:905-909`.
 - 옛 시험: `tests/commands/test_pad_order_sequencer.py`의 `test_a_mission_start_to_a_drone_held_for_landing_is_refused`, `test_a_mission_start_while_the_pause_is_in_flight_is_refused`, `test_camera_gimbal_speed_and_ground_only_commands_keep_the_pad_order`, `test_a_flight_command_the_gcs_refused_does_not_release_the_drone`, `test_any_flight_command_that_goes_out_releases_the_drone`.
-- Rust: `crates/ops-vehicle/src/command/http.rs`의 `CommandBody`(`deny_unknown_fields`). 모르는 칸은 400 `invalid_command`, 범위 밖 값은 400 `invalid_param {field}`다. `CommandSource`는 아직 만들지 않았다. 값이 운용자 하나뿐이어서다. 서버 안 발행자가 생기는 G2-18이 만든다.
+- Rust: `crates/ops-vehicle/src/command/http.rs`의 `CommandBody`(`deny_unknown_fields`). 모르는 칸은 400 `invalid_command`, 범위 밖 값은 400 `invalid_param {field}`다. 출처는 `crates/ops-vehicle/src/command/issue.rs`의 `CommandSource { Operator, LandHere, PadOrder }`이고 HTTP 경로는 늘 `Operator`를 붙인다. 순서 검사는 `crates/ops-vehicle/src/sequencer/pad_order.rs`의 `PadOrders::gate`이고 검증 뒤, 송신 전에 돈다. 거부는 409 `pad_order_held`이고 기다리는 기체를 `waiting_for`에 싣는다. 시퀀서 자신의 명령은 그 기체가 아직 순서 안에 있을 때만 나간다. 순서는 `POST /api/ops/v1/pad-orders`, `DELETE /api/ops/v1/pad-orders/{id}`이고 기체마다 스냅샷 `pending.pad_order`에 실린다. 임무 끝 판정은 MISSION_CURRENT(스냅샷 `mission`)를 읽는다. ArduPilot은 home을 `total`에서 빼므로 마지막 항목 번호가 `total`이고 PX4는 `total - 1`이다. 옛 구현은 둘을 같게 보아 ArduPilot 기체가 home 위에서 이륙 항목을 날 때 임무 끝으로 보았다(SITL `pad_order_swarm.py`에서 찾았다).
 - 시험: `a22_pad_order_held_rejects_mission_start`, `a22_operator_command_releases_hold`, `a22_client_cannot_set_source`
 - PR: G2-18, G2-15(`a22_client_cannot_set_source`)
 - **결정(2026-12-08)**: 명령 출처는 서버만 붙인다. HTTP body `Command`에는 출처 칸이 없다. 클라이언트가 보낸 `source`(예 `pad_order`)는 HTTP 경계에서 모르는 칸으로 400 거부한다. 시퀀서, 지정 착륙, 운용자 짐벌 덮기는 서버 안에서 출처를 붙여 발행한다. 시험은 `a22_client_cannot_set_source`(G2-15)다.

@@ -1,9 +1,9 @@
 //! `parity/fixtures/geo/fence_clamp.json`: 300 goto clamp cases run through the old GCS
 //! (`GeofenceMonitor.clamp_destination`), compared with `ops_vehicle::fence::clamp`.
 //!
-//! Cases where the A-6 decisions (2026-12-08, and the retreat rule of 2026-12-09) replace the old
-//! behaviour are listed in [`EXCLUDED`] with the decision's outcome; every other case must match
-//! the old outcome, fence and point.
+//! Cases where the A-6 decisions (2026-12-08, and the retreat and fresh-position rules of
+//! 2026-12-09) replace the old behaviour are listed in [`EXCLUDED`] with the decision's outcome;
+//! every other case must match the old outcome, fence and point.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,18 +69,22 @@ enum Exclusion {
     /// Decision 2. The straight path enters a fence's band and leaves it again; the old code
     /// pulled the target back to the entry and sent it. Now the path is refused as crossing.
     CrossingCut,
+    /// Decision 2026-12-09. No position was known; the old code judged the target alone. With a
+    /// fence that applies, the move is now refused for want of a fresh position.
+    NoPosition,
 }
 
-use Exclusion::{CrossingCut, SkippedFence};
+use Exclusion::{CrossingCut, NoPosition, SkippedFence};
 
 /// What the decision answers instead.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Now {
     Blocked(FenceBlock),
     Clamped,
+    NoFreshPosition,
 }
 
-use Now::{Blocked, Clamped};
+use Now::{Blocked, Clamped, NoFreshPosition};
 
 /// Every excluded case, with the reason and the decision's answer.
 const EXCLUDED: &[(&str, Exclusion, Now)] = &[
@@ -123,6 +127,36 @@ const EXCLUDED: &[(&str, Exclusion, Now)] = &[
     ("multi_shape-007", CrossingCut, Blocked(PathCrosses)),
     ("multi_shape-008", CrossingCut, Blocked(PathCrosses)),
     ("multi_shape-010", CrossingCut, Blocked(PathCrosses)),
+    ("no_position-001", NoPosition, NoFreshPosition),
+    ("no_position-002", NoPosition, NoFreshPosition),
+    ("no_position-003", NoPosition, NoFreshPosition),
+    ("no_position-004", NoPosition, NoFreshPosition),
+    ("no_position-005", NoPosition, NoFreshPosition),
+    ("no_position-006", NoPosition, NoFreshPosition),
+    ("no_position-007", NoPosition, NoFreshPosition),
+    ("no_position-008", NoPosition, NoFreshPosition),
+    ("no_position-009", NoPosition, NoFreshPosition),
+    ("no_position-010", NoPosition, NoFreshPosition),
+    ("no_position-011", NoPosition, NoFreshPosition),
+    ("no_position-012", NoPosition, NoFreshPosition),
+    ("no_position-013", NoPosition, NoFreshPosition),
+    ("no_position-014", NoPosition, NoFreshPosition),
+    ("no_position-015", NoPosition, NoFreshPosition),
+    ("no_position-016", NoPosition, NoFreshPosition),
+    ("no_position-017", NoPosition, NoFreshPosition),
+    ("no_position-018", NoPosition, NoFreshPosition),
+    ("no_position-019", NoPosition, NoFreshPosition),
+    ("no_position-020", NoPosition, NoFreshPosition),
+    ("no_position-021", NoPosition, NoFreshPosition),
+    ("no_position-022", NoPosition, NoFreshPosition),
+    ("no_position-023", NoPosition, NoFreshPosition),
+    ("no_position-024", NoPosition, NoFreshPosition),
+    ("no_position-025", NoPosition, NoFreshPosition),
+    ("no_position-026", NoPosition, NoFreshPosition),
+    ("no_position-027", NoPosition, NoFreshPosition),
+    ("no_position-028", NoPosition, NoFreshPosition),
+    ("no_position-029", NoPosition, NoFreshPosition),
+    ("no_position-030", NoPosition, NoFreshPosition),
 ];
 
 fn polygon(vertices: &[LatLon]) -> ValidPolygon {
@@ -205,6 +239,7 @@ fn run(case: &Case) -> (String, Option<Position>, Option<String>, Option<FenceBl
             Some(refusal.fence.as_str().to_owned()),
             Some(refusal.why),
         ),
+        ClampResult::NoFreshPosition => ("no_fresh_position".to_owned(), None, None, None),
     }
 }
 
@@ -228,18 +263,21 @@ fn clamp_matches_python() {
     for case in &fixture.cases {
         let (outcome, point, fence, why) = run(case);
         if let Some((exclusion, now)) = excluded.get(case.id.as_str()) {
-            let old_expected = match exclusion {
-                Exclusion::SkippedFence => "unchanged",
-                Exclusion::CrossingCut => "clamped",
-            };
-            assert_eq!(
-                case.result.outcome, old_expected,
-                "{}: {exclusion:?}",
-                case.id
-            );
+            match exclusion {
+                Exclusion::SkippedFence => {
+                    assert_eq!(case.result.outcome, "unchanged", "{}", case.id);
+                }
+                Exclusion::CrossingCut => {
+                    assert_eq!(case.result.outcome, "clamped", "{}", case.id);
+                }
+                Exclusion::NoPosition => {
+                    assert!(case.from.is_none(), "{}", case.id);
+                }
+            }
             let expected = match now {
                 Now::Blocked(block) => ("geofence_blocked", Some(*block)),
                 Now::Clamped => ("clamped", None),
+                Now::NoFreshPosition => ("no_fresh_position", None),
             };
             assert_eq!(
                 (outcome.as_str(), why),
@@ -278,6 +316,9 @@ fn clamp_matches_python() {
                             case.id
                         );
                     }
+                }
+                Exclusion::NoPosition => {
+                    assert!(!set.is_empty(), "{}: a fence applies", case.id);
                 }
                 Exclusion::CrossingCut => {
                     let cutting = fence_named(case.result.fence.as_deref().unwrap());

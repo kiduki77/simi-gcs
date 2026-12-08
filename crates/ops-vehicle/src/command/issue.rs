@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ops_api::{
-    Armed, Firmware, GimbalPointing, IdentityState, LinkControl, Profile, RejectReason, SendError,
-    Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb,
+    Armed, Firmware, GimbalPointing, IdentityState, LinkControl, PadOrderId, Profile, RejectReason,
+    SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, FlightMode, GlobalPoint, MavCommand, Mode,
@@ -29,6 +29,18 @@ use crate::command::validate::{Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
+use crate::sequencer::land_here::LandHere;
+use crate::sequencer::pad_order::{Gate, Layer, PadOrders};
+
+/// Who issued a command. Only the server sets it: the HTTP body has no such field (spec A-22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CommandSource {
+    Operator,
+    /// The landing a land_here wait sends on arrival (spec A-5).
+    LandHere,
+    /// A pad order's pause or resume (spec A-22). It skips the order's own gate.
+    PadOrder,
+}
 
 /// How long after the send an ambiguous emergency command may be confirmed by telemetry.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
@@ -59,8 +71,8 @@ pub enum IssueError {
     Rejected(RejectReason),
     /// Another command reached the vehicle while the arm waited for the log download (A-23).
     ArmCancelled,
-    /// The verb needs a part a later unit builds. Nothing was sent.
-    NotWired(Verb),
+    /// A pad order's own command for a vehicle the order no longer flies. Nothing was sent.
+    SequencerReleased,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
     Send(SendError),
 }
@@ -79,6 +91,8 @@ pub struct Commander {
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
     latest: Arc<Latest>,
+    land_here: Arc<LandHere>,
+    pad_orders: Arc<PadOrders>,
 }
 
 /// One command ready for the wire.
@@ -101,7 +115,37 @@ impl Commander {
             fences,
             log_yield,
             latest: Arc::default(),
+            land_here: Arc::default(),
+            pad_orders: Arc::default(),
         }
+    }
+
+    pub(crate) fn fleet(&self) -> &Fleet {
+        &self.fleet
+    }
+
+    pub(crate) fn land_here(&self) -> &LandHere {
+        &self.land_here
+    }
+
+    pub(crate) fn pad_orders(&self) -> &PadOrders {
+        &self.pad_orders
+    }
+
+    /// Registers vehicles that take off and land from one pad (spec FLT-11).
+    pub fn register_pad_order(&self, layers: &[Layer], vertical_minimum_m: f64) -> PadOrderId {
+        self.pad_orders.register(self, layers, vertical_minimum_m)
+    }
+
+    /// Ends a pad order; false for an unknown id. Vehicles it holds stay held.
+    pub fn delete_pad_order(&self, id: PadOrderId) -> bool {
+        self.pad_orders.delete(&self.fleet, id)
+    }
+
+    /// Spec A-5. Any command to the vehicle ends its land_here wait, even one refused or one that
+    /// does not parse.
+    pub fn cancel_land_here(&self, sysid: Sysid) {
+        self.land_here.cancel(&self.fleet, sysid);
     }
 
     /// The registry as it stands now; a command is judged by the fences of the moment it goes.
@@ -113,10 +157,18 @@ impl Commander {
         &self,
         sysid: Sysid,
         command: Command,
+        source: CommandSource,
     ) -> Result<CommandOutcome, IssueError> {
+        self.cancel_land_here(sysid);
         let ticket = self.latest.take(sysid);
         let mut vehicle = self.snapshot(sysid)?;
-        let mut validated = validate(&vehicle, &command, &self.current_fences(), now().mono)?;
+        let mut validated = self.validate(&vehicle, &command).await?;
+        self.pad_orders
+            .gate(&self.fleet, sysid, command.verb(), source)
+            .map_err(|gate| match gate {
+                Gate::Held(reason) => IssueError::Rejected(reason),
+                Gate::Released => IssueError::SequencerReleased,
+            })?;
         let mut log_download_paused = false;
         if let Some(hook) = self
             .log_yield
@@ -128,7 +180,7 @@ impl Commander {
                 return Err(IssueError::ArmCancelled);
             }
             vehicle = self.snapshot(sysid)?;
-            validated = validate(&vehicle, &command, &self.current_fences(), now().mono)?;
+            validated = self.validate(&vehicle, &command).await?;
         }
         let outgoing = encode(&vehicle, &validated)?;
         if matches!(command, Command::Gimbal { .. }) {
@@ -146,6 +198,11 @@ impl Commander {
         let confirmed_by = match sent {
             Ok(()) => {
                 self.accepted(sysid, &command).await;
+                if let Command::LandHere { .. } = command {
+                    let target = fenced_point(&validated);
+                    let from = vehicle.position.value().copied();
+                    self.land_here.start(self, sysid, from, target);
+                }
                 Confirmation::Ack
             }
             Err(SendError::AckAmbiguous) => match candidate {
@@ -161,6 +218,25 @@ impl Commander {
             adjusted: validated.adjusted().cloned(),
             log_download_paused,
         })
+    }
+
+    /// A fenced command's clamp may take tens of milliseconds, so it runs off the async threads.
+    /// Every other command is validated in place, so an emergency command never waits for a
+    /// blocking thread.
+    async fn validate(
+        &self,
+        vehicle: &Arc<VehicleSnapshot>,
+        command: &Command,
+    ) -> Result<Validated, RejectReason> {
+        let fences = self.current_fences();
+        let at = now().mono;
+        if command.fenced_target().is_none() {
+            return validate(vehicle, command, &fences, at);
+        }
+        let (vehicle, command) = (Arc::clone(vehicle), command.clone());
+        tokio::task::spawn_blocking(move || validate(&vehicle, &command, &fences, at))
+            .await
+            .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
     fn snapshot(&self, sysid: Sysid) -> Result<Arc<VehicleSnapshot>, IssueError> {
@@ -290,6 +366,17 @@ fn expected_mode(vehicle: &VehicleSnapshot, command: &Command) -> Option<Expecte
     }
 }
 
+/// Where a fenced move goes: the clamped point, or the requested one.
+fn fenced_point(validated: &Validated) -> ops_api::Position {
+    match validated.adjusted() {
+        Some(clamp) => clamp.applied,
+        None => validated
+            .command()
+            .fenced_target()
+            .expect("only goto and land_here ask"),
+    }
+}
+
 fn firmware(vehicle: &VehicleSnapshot) -> Result<Firmware, RejectReason> {
     match vehicle.profile {
         Profile::Resolved { firmware, .. } => Ok(firmware),
@@ -363,16 +450,22 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
             autopilot(CommandLong::mission_start(first_item.0).into())
         }
         Command::SetCurrent { item } => autopilot(CommandLong::set_mission_current(item.0).into()),
-        Command::Goto { lat, lon, alt_m } => {
-            let target = validated
-                .adjusted()
-                .map_or((lat.get(), lon.get()), |clamp| {
-                    (clamp.applied.lat_deg, clamp.applied.lon_deg)
-                });
-            let at = point(target.0, target.1)?;
+        Command::Goto { alt_m, .. } => {
+            let target = fenced_point(validated);
+            let at = point(target.lat_deg, target.lon_deg)?;
             autopilot(CommandInt::reposition(at, altitude(vehicle, alt_m.get())?).into())
         }
-        Command::LandHere { .. } => return Err(IssueError::NotWired(Verb::LandHere)),
+        Command::LandHere { .. } => {
+            // The transit keeps the altitude the vehicle flies at now.
+            let alt_m = vehicle
+                .altitude
+                .value()
+                .ok_or(RejectReason::Unknown(ops_api::FieldGroup::Position))?
+                .above_home_m;
+            let target = fenced_point(validated);
+            let at = point(target.lat_deg, target.lon_deg)?;
+            autopilot(CommandInt::reposition(at, altitude(vehicle, alt_m)?).into())
+        }
         Command::ChangeAltitude { alt_m } => {
             let here = vehicle
                 .position
