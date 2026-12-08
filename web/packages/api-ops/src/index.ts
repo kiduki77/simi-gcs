@@ -169,6 +169,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The paired companion agent's health as it observes it, apart from what it declares it can do. */
+        get: operations["vehicle_diagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
         parameters: {
             query?: never;
@@ -214,6 +231,15 @@ export interface components {
             applied: components["schemas"]["Position"];
             fence: string;
             requested: components["schemas"]["Position"];
+        };
+        /** @description `dxsky_agent.models.HealthReport`. */
+        AgentHealth: {
+            agent_version: string;
+            disk: components["schemas"]["DiskHealth"];
+            services: components["schemas"]["ServiceHealth"][];
+            /** @description The worst subsystem status. */
+            status: components["schemas"]["HealthStatus"];
+            subsystems?: components["schemas"]["SubsystemHealth"][];
         };
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
@@ -364,6 +390,52 @@ export interface components {
         };
         /** @enum {string} */
         ConfirmedBy: "ack" | "mode_observed";
+        /** @description `GET /api/v1/capabilities`: its headline fields, and the whole document as declared. */
+        Declarations: {
+            agent_version: string;
+            build_sha?: string | null;
+            /** @description Wire rule versions. Null from an agent older than the block. */
+            contracts?: {
+                [key: string]: number;
+            } | null;
+            document: Record<string, unknown>;
+            software_version?: string | null;
+        };
+        /** @description Declared values. */
+        DeclarationsReading: {
+            declarations: components["schemas"]["Declarations"];
+            /** @enum {string} */
+            status: "declared";
+        } | {
+            reason: components["schemas"]["ReadFailure"];
+            /** @enum {string} */
+            status: "unavailable";
+        };
+        Diagnostics: {
+            declarations: components["schemas"]["DeclarationsReading"];
+            device_id: string;
+            health: components["schemas"]["HealthReading"];
+            /**
+             * Format: int64
+             * @description When the GCS asked, in Unix milliseconds.
+             */
+            observed_at_unix_ms: number;
+        };
+        DiskHealth: {
+            /** @description False means the next flight will not be recorded. */
+            accepting_sorties: boolean;
+            /** Format: int64 */
+            floor_bytes: number;
+            /** Format: int64 */
+            free_bytes: number;
+            sortie_root: string;
+            /** Format: int64 */
+            sorties: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            unreleased_bytes: number;
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -407,6 +479,18 @@ export interface components {
             /** @enum {string} */
             state: "overridden";
         };
+        /** @description Observed values. */
+        HealthReading: {
+            report: components["schemas"]["AgentHealth"];
+            /** @enum {string} */
+            status: "observed";
+        } | {
+            reason: components["schemas"]["ReadFailure"];
+            /** @enum {string} */
+            status: "unavailable";
+        };
+        /** @enum {string} */
+        HealthStatus: "ok" | "degraded" | "failed" | "unknown" | "disabled";
         /** @description The altitude is above mean sea level. */
         Home: {
             /** Format: double */
@@ -776,6 +860,25 @@ export interface components {
             /** Format: double */
             lon_deg: number;
         };
+        /** @description Why one read gave nothing. */
+        ReadFailure: {
+            /** @enum {string} */
+            code: "unreachable";
+        } | {
+            /** @enum {string} */
+            code: "tls_pin_mismatch";
+        } | {
+            /** @enum {string} */
+            code: "response_signature_invalid";
+        } | {
+            /** @enum {string} */
+            code: "refused";
+            /** Format: int32 */
+            status: number;
+        } | {
+            /** @enum {string} */
+            code: "unreadable";
+        };
         RecordedEvent: {
             /**
              * Format: int64
@@ -804,6 +907,10 @@ export interface components {
             /** Format: int32 */
             vid?: number | null;
         };
+        ServiceHealth: {
+            active: string;
+            unit: string;
+        };
         /**
          * @description MAV_SEVERITY.
          * @enum {string}
@@ -827,6 +934,20 @@ export interface components {
              * @description Serial links. 4 Hz unless set.
              */
             radio_hz: number;
+        };
+        SubsystemHealth: {
+            /**
+             * Format: double
+             * @description Seconds since the unit last published. Null when it has not this boot.
+             */
+            age_s?: number | null;
+            /** @description The subsystem this one waits on, which is the one at fault. */
+            blocked_by?: string | null;
+            /** @description What the unit published, as published. */
+            facts?: Record<string, unknown>;
+            name: string;
+            reason: string;
+            status: components["schemas"]["HealthStatus"];
         };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
@@ -1417,6 +1538,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommandAccepted"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_diagnostics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Diagnostics"];
                 };
             };
             /** @description ErrorEnvelope */

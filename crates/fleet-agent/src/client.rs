@@ -1,0 +1,268 @@
+//! Signed HTTP and WebSocket to one paired drone agent (`backend/fleet/agent_request_signing.py`,
+//! `adapters/signed_agent_transport.py`, `adapters/signed_agent_websocket.py`).
+//!
+//! Every connection is TLS 1.3 pinned to the drone's paired key, and the pin is checked before a byte
+//! of the request is written. Every request carries the GCS's signature. A response body is handed
+//! out only as a [`VerifiedBody`], after the drone's signature over it checked out.
+
+use std::fmt;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use http_body_util::{BodyExt as _, Full, Limited};
+use hyper::body::Bytes;
+use hyper::header::HOST;
+use hyper::{Request, Uri};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
+use rustls::{CertificateError, Error as TlsError};
+use simi_identity::{GcsIdentity, PinRefusal, PinVerifier};
+use simi_wire::signing::{
+    DeviceKey, HEADER_DEVICE_SIGNATURE, Nonce, RequestToSign, ResponseRejected, SignedRequest,
+    UnsignableField, VerifiedBody, verify_response,
+};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+/// One exchange, connection and handshake included, gives up after this long.
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const JSON: &str = "application/json";
+
+/// A drone this GCS paired with: where its agent listens and the key it must prove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedAgent {
+    pub address: SocketAddr,
+    pub device: DeviceKey,
+}
+
+/// The session with one paired agent. Cheap to clone.
+#[derive(Clone)]
+pub struct AgentClient {
+    gcs: Arc<GcsIdentity>,
+    agent: PairedAgent,
+    tls: TlsConnector,
+}
+
+pub type AgentWebSocket = WebSocketStream<TlsStream<TcpStream>>;
+
+impl AgentClient {
+    pub fn new(gcs: Arc<GcsIdentity>, agent: PairedAgent) -> Self {
+        let pinned = PinVerifier::new(agent.device.clone()).client_config();
+        Self {
+            gcs,
+            agent,
+            tls: TlsConnector::from(Arc::new(pinned)),
+        }
+    }
+
+    pub fn agent(&self) -> &PairedAgent {
+        &self.agent
+    }
+
+    /// A signed `GET`. `path_and_query` goes on the wire and into the signature byte for byte.
+    pub async fn get(&self, path_and_query: &str) -> Result<VerifiedBody, AgentError> {
+        self.send("GET", path_and_query, "", Vec::new()).await
+    }
+
+    pub async fn post_json(
+        &self,
+        path_and_query: &str,
+        body: Vec<u8>,
+    ) -> Result<VerifiedBody, AgentError> {
+        self.send("POST", path_and_query, JSON, body).await
+    }
+
+    /// A WebSocket whose upgrade request is signed. The agent does not sign its `101`, so the stream
+    /// is trusted by the pin alone.
+    pub async fn websocket(&self, path_and_query: &str) -> Result<AgentWebSocket, AgentError> {
+        within_timeout(async {
+            let uri: Uri = format!("wss://{}{path_and_query}", self.agent.address)
+                .parse()
+                .map_err(|_| AgentError::Unsignable(UnsignableField("raw_path")))?;
+            let signed = self.sign("GET", &uri, "", &[])?;
+            let mut request = uri.into_client_request().map_err(protocol)?;
+            for (name, value) in signed.headers() {
+                let value = HeaderValue::from_str(value).map_err(protocol)?;
+                request.headers_mut().insert(*name, value);
+            }
+            let stream = self.connect().await?;
+            let (socket, _) = tokio_tungstenite::client_async(request, stream)
+                .await
+                .map_err(protocol)?;
+            Ok(socket)
+        })
+        .await
+    }
+
+    async fn send(
+        &self,
+        method: &'static str,
+        path_and_query: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<VerifiedBody, AgentError> {
+        within_timeout(async {
+            let uri: Uri = path_and_query
+                .parse()
+                .ok()
+                .filter(|uri: &Uri| uri.scheme().is_none() && uri.authority().is_none())
+                .ok_or(AgentError::Unsignable(UnsignableField("raw_path")))?;
+            let signed = self.sign(method, &uri, content_type, &body)?;
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(HOST, self.agent.address.to_string());
+            for (name, value) in signed.headers() {
+                request = request.header(*name, value);
+            }
+            let request = request
+                .body(Full::new(Bytes::from(body)))
+                .map_err(protocol)?;
+
+            let stream = self.connect().await?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .map_err(protocol)?;
+            let connection = AbortOnDrop(tokio::spawn(connection));
+            let response = sender.send_request(request).await.map_err(protocol)?;
+            let status = response.status().as_u16();
+            // A header that is not text is malformed, not missing.
+            let signature = response
+                .headers()
+                .get(HEADER_DEVICE_SIGNATURE)
+                .map(|value| value.to_str().unwrap_or_default().to_owned());
+            let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
+                .collect()
+                .await
+                .map_err(|error| AgentError::Protocol(error.to_string()))?
+                .to_bytes()
+                .to_vec();
+            drop(connection);
+            verify_response(
+                &self.agent.device,
+                signed.signature(),
+                status,
+                signature.as_deref(),
+                body,
+            )
+            .map_err(AgentError::ResponseSignatureInvalid)
+        })
+        .await
+    }
+
+    /// Signs the path and query exactly as the request line will carry them.
+    fn sign(
+        &self,
+        method: &str,
+        uri: &Uri,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<SignedRequest, AgentError> {
+        let nonce = Nonce::generate();
+        self.gcs
+            .sign_request(&RequestToSign {
+                device_id: self.agent.device.device_id(),
+                method,
+                raw_path: uri.path(),
+                raw_query: uri.query().unwrap_or_default(),
+                content_type,
+                timestamp: unix_now(),
+                nonce: &nonce,
+                body,
+            })
+            .map_err(AgentError::Unsignable)
+    }
+
+    async fn connect(&self) -> Result<TlsStream<TcpStream>, AgentError> {
+        let socket = TcpStream::connect(self.agent.address)
+            .await
+            .map_err(AgentError::Unreachable)?;
+        self.tls
+            .connect(ServerName::from(self.agent.address.ip()), socket)
+            .await
+            .map_err(handshake_error)
+    }
+}
+
+/// Why an exchange with a paired agent gave nothing usable.
+#[derive(Debug)]
+pub enum AgentError {
+    /// No connection, or no answer within [`TIMEOUT`].
+    Unreachable(io::Error),
+    /// The server did not prove it holds the paired key. Nothing was sent.
+    TlsPinMismatch(TlsError),
+    /// Any other TLS failure.
+    Tls(TlsError),
+    /// Not an HTTP or WebSocket exchange this client reads.
+    Protocol(String),
+    Unsignable(UnsignableField),
+    /// The response was not signed by the paired key. Its body was not read.
+    ResponseSignatureInvalid(ResponseRejected),
+}
+
+impl fmt::Display for AgentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreachable(error) => write!(f, "agent unreachable: {error}"),
+            Self::TlsPinMismatch(error) => write!(f, "agent is not the paired device: {error}"),
+            Self::Tls(error) => write!(f, "TLS: {error}"),
+            Self::Protocol(reason) => write!(f, "agent protocol: {reason}"),
+            Self::Unsignable(field) => field.fmt(f),
+            Self::ResponseSignatureInvalid(rejected) => rejected.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AgentError {}
+
+fn protocol(error: impl fmt::Display) -> AgentError {
+    AgentError::Protocol(error.to_string())
+}
+
+fn handshake_error(error: io::Error) -> AgentError {
+    match error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<TlsError>())
+    {
+        Some(tls) if refused_by_pin(tls) => AgentError::TlsPinMismatch(tls.clone()),
+        Some(tls) => AgentError::Tls(tls.clone()),
+        None => AgentError::Unreachable(error),
+    }
+}
+
+/// A certificate the pin refused, or a `CertificateVerify` the certificate's key did not sign.
+pub(crate) fn refused_by_pin(error: &TlsError) -> bool {
+    PinRefusal::of(error).is_some()
+        || *error == TlsError::InvalidCertificate(CertificateError::BadSignature)
+}
+
+async fn within_timeout<T>(
+    exchange: impl Future<Output = Result<T, AgentError>>,
+) -> Result<T, AgentError> {
+    tokio::time::timeout(TIMEOUT, exchange)
+        .await
+        .unwrap_or_else(|_| Err(AgentError::Unreachable(io::ErrorKind::TimedOut.into())))
+}
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) fn unix_now() -> i64 {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+}

@@ -20,6 +20,40 @@
         ],
         "type": "object"
       },
+      "AgentHealth": {
+        "description": "`dxsky_agent.models.HealthReport`.",
+        "properties": {
+          "agent_version": {
+            "type": "string"
+          },
+          "disk": {
+            "$ref": "#/components/schemas/DiskHealth"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceHealth"
+            },
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/HealthStatus",
+            "description": "The worst subsystem status."
+          },
+          "subsystems": {
+            "items": {
+              "$ref": "#/components/schemas/SubsystemHealth"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "agent_version",
+          "disk",
+          "services"
+        ],
+        "type": "object"
+      },
       "ArmedBasis": {
         "description": "An arm or disarm ACK shows at once; the next telemetry wins.",
         "enum": [
@@ -536,6 +570,161 @@
         ],
         "type": "string"
       },
+      "Declarations": {
+        "description": "`GET /api/v1/capabilities`: its headline fields, and the whole document as declared.",
+        "properties": {
+          "agent_version": {
+            "type": "string"
+          },
+          "build_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contracts": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Wire rule versions. Null from an agent older than the block.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "document": {
+            "type": "object"
+          },
+          "software_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent_version",
+          "document"
+        ],
+        "type": "object"
+      },
+      "DeclarationsReading": {
+        "description": "Declared values.",
+        "oneOf": [
+          {
+            "properties": {
+              "declarations": {
+                "$ref": "#/components/schemas/Declarations"
+              },
+              "status": {
+                "enum": [
+                  "declared"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "declarations",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/ReadFailure"
+              },
+              "status": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Diagnostics": {
+        "properties": {
+          "declarations": {
+            "$ref": "#/components/schemas/DeclarationsReading"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthReading"
+          },
+          "observed_at_unix_ms": {
+            "description": "When the GCS asked, in Unix milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "observed_at_unix_ms",
+          "health",
+          "declarations"
+        ],
+        "type": "object"
+      },
+      "DiskHealth": {
+        "properties": {
+          "accepting_sorties": {
+            "description": "False means the next flight will not be recorded.",
+            "type": "boolean"
+          },
+          "floor_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "free_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sortie_root": {
+            "type": "string"
+          },
+          "sorties": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unreleased_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sortie_root",
+          "free_bytes",
+          "total_bytes",
+          "floor_bytes",
+          "accepting_sorties",
+          "sorties",
+          "unreleased_bytes"
+        ],
+        "type": "object"
+      },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
         "properties": {
@@ -740,6 +929,57 @@
             "type": "object"
           }
         ]
+      },
+      "HealthReading": {
+        "description": "Observed values.",
+        "oneOf": [
+          {
+            "properties": {
+              "report": {
+                "$ref": "#/components/schemas/AgentHealth"
+              },
+              "status": {
+                "enum": [
+                  "observed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "report",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/ReadFailure"
+              },
+              "status": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HealthStatus": {
+        "enum": [
+          "ok",
+          "degraded",
+          "failed",
+          "unknown",
+          "disabled"
+        ],
+        "type": "string"
       },
       "Home": {
         "description": "The altitude is above mean sea level.",
@@ -2039,6 +2279,91 @@
         ],
         "type": "object"
       },
+      "ReadFailure": {
+        "description": "Why one read gave nothing.",
+        "oneOf": [
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "unreachable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The server at the paired address did not prove the paired key.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "tls_pin_mismatch"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The answer was not signed by the paired key.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "response_signature_invalid"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The agent answered with this status, signed.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The answer was signed but is not the document this GCS reads.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "unreadable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "RecordedEvent": {
         "properties": {
           "at_mono": {
@@ -2119,6 +2444,21 @@
         ],
         "type": "object"
       },
+      "ServiceHealth": {
+        "properties": {
+          "active": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "active"
+        ],
+        "type": "object"
+      },
       "Severity": {
         "description": "MAV_SEVERITY.",
         "enum": [
@@ -2175,6 +2515,44 @@
         "required": [
           "radio_hz",
           "ip_hz"
+        ],
+        "type": "object"
+      },
+      "SubsystemHealth": {
+        "properties": {
+          "age_s": {
+            "description": "Seconds since the unit last published. Null when it has not this boot.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "blocked_by": {
+            "description": "The subsystem this one waits on, which is the one at fault.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "facts": {
+            "description": "What the unit published, as published.",
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/HealthStatus"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "reason"
         ],
         "type": "object"
       },
@@ -3448,6 +3826,61 @@
           }
         ],
         "summary": "Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency\ncommand its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,\nwhere the vehicle may or may not have acted."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/diagnostics": {
+      "get": {
+        "operationId": "vehicle_diagnostics",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diagnostics"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The paired companion agent's health as it observes it, apart from what it declares it can do."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
