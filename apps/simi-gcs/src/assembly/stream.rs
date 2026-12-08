@@ -808,6 +808,7 @@ mod tests {
                 ops_link::MIGRATIONS,
                 ops_records::MIGRATIONS,
                 ops_vehicle::fence::MIGRATIONS,
+                crate::assembly::platform::first_run::MIGRATIONS,
             ])
             .await
             .unwrap();
@@ -861,6 +862,18 @@ mod tests {
         let (identity, _) =
             simi_identity::GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))
                 .unwrap();
+        let host =
+            super::super::platform::Host::new(store.clone(), dir.path(), Vec::new(), secrets);
+        let first_run = super::super::platform::first_run::FirstRun::new(
+            accounts.clone(),
+            &host,
+            &ops,
+            dir.path(),
+            super::super::platform::first_run::NetworkBinding::of(
+                &crate::config::GcsConfig::default(),
+            ),
+            super::super::platform::first_run::RestartRequest::new().0,
+        );
         let health = crate::assembly::platform::health::Health::new(
             store.clone(),
             &ops,
@@ -891,12 +904,8 @@ mod tests {
                     accounts.clone(),
                 ),
                 health: &health,
-                host: &super::super::platform::Host::new(
-                    store.clone(),
-                    dir.path(),
-                    Vec::new(),
-                    secrets,
-                ),
+                host: &host,
+                first_run: &first_run,
             },
             dir.path(),
             AllowedHosts::new(&[]),
