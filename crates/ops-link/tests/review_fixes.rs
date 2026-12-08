@@ -301,7 +301,7 @@ async fn signing_floor_survives_a_restart_and_stops_old_replays() {
         settle_all().await;
         assert!(route_link(&manager, sysid(11)).is_some());
     }
-    settle_all().await;
+    store_settled().await;
 
     let manager = net.manager();
     manager

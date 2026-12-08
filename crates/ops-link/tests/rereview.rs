@@ -166,14 +166,6 @@ fn discovered(manager: &LinkManager) -> usize {
     discovered_ids(manager).len()
 }
 
-/// Lets the store task finish what the managers asked of it. The paused clock does not move
-/// while a blocking store call runs.
-async fn store_settled() {
-    settle_all().await;
-    tokio::time::sleep(Duration::from_millis(1)).await;
-    settle_all().await;
-}
-
 // D1: one ambiguity rule, emergency commands never blocked.
 
 #[tokio::test(start_paused = true)]

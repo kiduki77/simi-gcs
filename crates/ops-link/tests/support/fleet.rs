@@ -78,6 +78,14 @@ pub async fn settle_all() {
     }
 }
 
+/// Lets the store task finish what the managers asked of it. The paused clock does not move
+/// while a blocking store call runs.
+pub async fn store_settled() {
+    settle_all().await;
+    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    settle_all().await;
+}
+
 pub fn vehicle(manager: &LinkManager, sysid: Sysid) -> Option<VehicleLink> {
     manager.vehicle_links().borrow().get(&sysid).cloned()
 }
