@@ -229,7 +229,9 @@
   - 충돌 중에도 비상 명령(A-26의 set_mode, rtl, land, change_speed와 이를 쓰는 pause, continue)은 막지 않는다. 비상 명령은 그 sysid의 후보 링크 모두로 나간다. 어느 보드가 받았는지 모르므로 ACK는 `SendError::AckAmbiguous`로 끝난다. 결과는 텔레메트리로 확인한다(G2-15). 그 밖의 프레임은 위 결정대로 막는다.
   - 충돌 중에는 AUTOPILOT_VERSION을 10 s마다 후보 링크 모두에 다시 묻는다. 충돌 차단을 넘는 주기 요청은 이것 하나다.
   - 한 보드가 30 s 동안 답했고 다른 보드가 그동안 답하지 않았으면 답하지 않은 보드를 잊고 충돌을 푼다. 두 보드가 다 답하거나 다 조용하면 충돌은 이어진다. 위 규칙의 경로 만료, 재연결, 링크 제거도 그대로 충돌을 푼다.
-  - 관리자 동작 `acknowledge_identity(sysid, board)`는 본 적 있는 보드 하나를 믿고 충돌을 푼다. 그 뒤 다른 보드의 증거는 무시한다. 그 sysid가 모든 링크에서 조용해지면 믿음을 잊는다. 본 적 없는 보드는 `LinkAdminError::UnknownBoard`로 거부한다.
+  - (2026-12-08, 마지막 검토 반영) 30 s는 보드의 마지막 답과 충돌 시작 중 늦은 쪽부터 잰다. 첫 보드가 답한 지 30 s가 지나 충돌이 시작되어도 두 보드 모두 탐침에 답할 시간을 온전히 받는다.
+  - (2026-12-08, 마지막 검토 반영) 한 보드를 남기고 다른 보드를 버리면(답하지 않음, 관리자 믿음, 서명 증거) 버린 보드만 들린 링크는 경로로 고르지 않는다. 그 링크가 남긴 보드를 보고하거나 그 sysid를 더 듣지 않으면 다시 고른다. 남긴 보드가 들리는 링크가 없으면 `no_route`다. 시험은 `crates/ops-link/tests/final_review.rs`의 `an_acknowledged_board_is_commanded_only_where_it_was_heard`, `a_board_dropped_for_silence_is_never_commanded_on_its_link`, `the_dropped_board_never_gets_a_command_once_the_kept_one_goes_quiet`, `a_late_conflict_gives_both_boards_a_full_window`다.
+  - 관리자 동작 `acknowledge_identity(sysid, board)`(`LinkAdmin` trait, 관리자 HTTP 경로만 부른다)는 본 적 있는 보드 하나를 믿고 충돌을 푼다. 그 뒤 다른 보드의 증거는 무시한다. 그 sysid가 모든 링크에서 조용해지면 믿음을 잊는다. 본 적 없는 보드는 `LinkAdminError::UnknownBoard`로 거부한다.
   - 충돌이 시작될 때 기다리던 파라미터 읽기·쓰기·전체 받기는 `identity_conflict`로 실패한다.
   - 발견 링크(A-25)의 프레임은 신원 증거가 아니다. 서명 경로가 있는 sysid는 서명 프레임만 증거로 쓴다.
   - 시험은 `a15_identity_conflict_blocks_all_sends`와 `crates/ops-link/tests/rereview.rs`의 `a_spoofed_board_stops_counting_once_only_the_real_one_answers`, `the_conflict_lasts_while_both_boards_answer_or_neither_does`, `only_emergency_commands_pass_a_conflict`, `an_acknowledged_board_is_trusted_until_the_sysid_is_silent_everywhere`, `params_pending_when_a_conflict_starts_fail`, `discovered_frames_are_never_identity_evidence`다.
@@ -302,6 +304,7 @@
   - 비상 명령(A-26의 set_mode, rtl, land, change_speed)은 격리 중이거나 진행 중인 다른 명령에 막히지 않는다. 앞 명령을 대신하고, 아직 기다리던 앞 명령은 `SendError::Superseded`로 끝난다. ACK가 앞 명령의 것일 수 있으면 비상 명령은 `SendError::AckAmbiguous`로 끝난다. 결과는 텔레메트리로 확인한다(G2-15).
   - IN_PROGRESS는 호출자에게 수락으로 끝내고 자리를 푼다. 그 명령은 마지막 IN_PROGRESS 뒤 6.0 s(ACK 기한과 격리) 동안 답을 받을 수 있는 것으로 남는다. 그동안 다른 명령에 온 최종 ACK는 위 모호성 규칙을 따른다.
   - 비상 명령이 아니고 바이트도 다른 명령은 격리 중 `request_in_flight`로 거부한다.
+  - (2026-12-08, 마지막 검토 반영) IN_PROGRESS를 받은 명령은 다른 명령이 대신하거나 ACK가 모호해도 진행 중으로 남고, 그 키에 오는 IN_PROGRESS마다 6.0 s를 다시 받는다. 그래서 그 명령이 계속 보내는 IN_PROGRESS는 뒤 명령을 수락으로 끝내지 않는다. 시험은 `final_review.rs`의 `a_stale_in_progress_never_accepts_a_later_command`다.
   - 시험은 `crates/ops-link/tests/rereview.rs`의 `an_identical_retry_supersedes_the_quarantine_and_resolves_normally`, `hold_goes_out_through_a_quarantined_mode_change_and_is_never_clean`, `an_emergency_command_supersedes_a_waiting_one`, `in_progress_frees_the_key_and_a_later_final_ack_is_ambiguous`, `each_in_progress_keeps_the_running_command_on_its_key`다.
   - 결정 전 규칙: 뒤에 오는 최종 ACK는 대기가 없어 버린다.
 

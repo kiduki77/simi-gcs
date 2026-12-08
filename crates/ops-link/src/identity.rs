@@ -11,11 +11,16 @@
 //!
 //! A conflict ends in one of four ways. While it lasts the manager asks for AUTOPILOT_VERSION
 //! every [`PROBE_EVERY`], and a board that has not answered for [`ANSWER_WINDOW`] while another
-//! did is forgotten. A board is forgotten once every link it was heard on has stopped hearing the
-//! sysid (its route there expired after `HEARTBEAT_TIMEOUT` of silence). An administrator may trust
-//! one board, and evidence from any other is ignored from then on. And the whole record is
-//! forgotten when the sysid is silent on every link, so a sysid handed to a new aircraft does not
-//! stay in conflict forever.
+//! did is forgotten. The window counts from the later of its last answer and the start of the
+//! conflict, so each board gets a full window to answer the probes. A board is forgotten once
+//! every link it was heard on has stopped hearing the sysid (its route there expired after
+//! `HEARTBEAT_TIMEOUT` of silence). An administrator may trust one board, and evidence from any
+//! other is ignored from then on. And the whole record is forgotten when the sysid is silent on
+//! every link, so a sysid handed to a new aircraft does not stay in conflict forever.
+//!
+//! A board dropped while another is kept may still be on the air. Every link where only the
+//! dropped board was heard is excluded from route choice, until that link reports the kept board
+//! or stops hearing the sysid.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -64,6 +69,54 @@ struct Record {
     boards: Vec<Seen>,
     /// The board an administrator trusts. Evidence from any other board is ignored.
     trusted: Option<BoardId>,
+    /// The board kept when the last other board was dropped.
+    kept: Option<BoardId>,
+    /// Links where a dropped board was heard and the kept board was not. No route uses them.
+    excluded: BTreeSet<LinkId>,
+    /// When the current conflict started.
+    conflict_since: Option<Instant>,
+}
+
+impl Record {
+    /// Drops the boards `keep` refuses. When one board is left, it is the kept board and every
+    /// link only the dropped boards were heard on is excluded.
+    fn drop_boards(&mut self, keep: impl Fn(&Seen) -> bool) {
+        let (kept, dropped): (Vec<Seen>, Vec<Seen>) = self.boards.drain(..).partition(keep);
+        self.boards = kept;
+        let [survivor] = self.boards.as_slice() else {
+            return;
+        };
+        if dropped.is_empty() {
+            return;
+        }
+        self.kept = Some(survivor.board);
+        self.excluded.retain(|link| !survivor.links.contains(link));
+        self.excluded.extend(
+            dropped
+                .iter()
+                .flat_map(|seen| seen.links.iter())
+                .filter(|link| !survivor.links.contains(link)),
+        );
+    }
+
+    /// Notes which board `link` reports: the kept board lifts its exclusion, another board on a
+    /// link the kept board was not heard on excludes it.
+    fn reported(&mut self, link: LinkId, board: BoardId) {
+        let Some(kept) = self.kept else {
+            return;
+        };
+        if board == kept {
+            self.excluded.remove(&link);
+            return;
+        }
+        let kept_there = self
+            .boards
+            .iter()
+            .any(|seen| seen.board == kept && seen.links.contains(&link));
+        if !kept_there {
+            self.excluded.insert(link);
+        }
+    }
 }
 
 /// Two boards are a conflict; a third adds nothing.
@@ -85,16 +138,17 @@ impl Identities {
         }
         let was_conflict = self.in_conflict(sysid);
         let record = self.vehicles.entry(sysid).or_default();
+        record.reported(evidence.link, evidence.board);
         if record
             .trusted
             .is_some_and(|trusted| trusted != evidence.board)
         {
             return false;
         }
-        let boards = &mut record.boards;
         if signed_route {
-            boards.retain(|seen| seen.signed);
+            record.drop_boards(|seen| seen.signed);
         }
+        let boards = &mut record.boards;
         let room = boards.len() < MAX_BOARDS;
         match boards.iter_mut().find(|seen| seen.board == evidence.board) {
             Some(seen) => {
@@ -110,8 +164,9 @@ impl Identities {
             }),
             None => {}
         }
-        let started = !was_conflict && self.in_conflict(sysid);
+        let started = !was_conflict && record.boards.len() > 1;
         if started {
+            record.conflict_since = Some(evidence.at);
             self.next_probe = Some(evidence.at);
         }
         started
@@ -120,13 +175,14 @@ impl Identities {
     /// The sysid gained a signed route: unsigned evidence no longer counts.
     pub fn signed_route(&mut self, sysid: Sysid) {
         if let Some(record) = self.vehicles.get_mut(&sysid) {
-            record.boards.retain(|seen| seen.signed);
+            record.drop_boards(|seen| seen.signed);
         }
     }
 
     /// `link` stopped hearing the sysid. A board heard on no remaining link is forgotten.
     pub fn link_lost(&mut self, sysid: Sysid, link: LinkId) {
         if let Some(record) = self.vehicles.get_mut(&sysid) {
+            record.excluded.remove(&link);
             for seen in &mut record.boards {
                 seen.links.remove(&link);
             }
@@ -134,10 +190,15 @@ impl Identities {
         }
     }
 
-    /// Keeps only the sysids `heard` says some link still hears.
+    /// Keeps only the sysids `heard` says some link still hears. A record that still trusts or
+    /// excludes something stays while the sysid is heard, even with no board left.
     pub fn retain(&mut self, heard: impl Fn(Sysid) -> bool) {
-        self.vehicles
-            .retain(|sysid, record| !record.boards.is_empty() && heard(*sysid));
+        self.vehicles.retain(|sysid, record| {
+            let holds = !record.boards.is_empty()
+                || record.trusted.is_some()
+                || !record.excluded.is_empty();
+            holds && heard(*sysid)
+        });
     }
 
     /// Trusts `board` as `sysid` and forgets every other board. False when the board was not
@@ -149,7 +210,7 @@ impl Identities {
         if !record.boards.iter().any(|seen| seen.board == board) {
             return false;
         }
-        record.boards.retain(|seen| seen.board == board);
+        record.drop_boards(|seen| seen.board == board);
         record.trusted = Some(board);
         true
     }
@@ -163,10 +224,13 @@ impl Identities {
     /// in conflict, which the caller asks for AUTOPILOT_VERSION again.
     pub fn probe(&mut self, now: Instant) -> BTreeSet<Sysid> {
         for record in self.vehicles.values_mut() {
-            let answering =
-                |seen: &Seen| now.saturating_duration_since(seen.last_answer) < ANSWER_WINDOW;
+            let since = record.conflict_since;
+            let answering = |seen: &Seen| {
+                let from = since.map_or(seen.last_answer, |since| since.max(seen.last_answer));
+                now.saturating_duration_since(from) < ANSWER_WINDOW
+            };
             if record.boards.len() > 1 && record.boards.iter().any(answering) {
-                record.boards.retain(answering);
+                record.drop_boards(answering);
             }
         }
         let conflicted = self.conflicted();
@@ -187,6 +251,14 @@ impl Identities {
             },
             _ => IdentityState::Ok,
         }
+    }
+
+    /// Links no route to `sysid` may use: only a dropped board was heard there.
+    pub fn excluded(&self, sysid: Sysid) -> BTreeSet<LinkId> {
+        self.vehicles
+            .get(&sysid)
+            .map(|record| record.excluded.clone())
+            .unwrap_or_default()
     }
 
     /// The boards heard as `sysid`.
@@ -310,6 +382,60 @@ mod tests {
     }
 
     #[test]
+    fn links_only_a_dropped_board_was_heard_on_stay_excluded_until_cleared() {
+        let sysid = Sysid::new(5).unwrap();
+        let (a, b, c) = (LinkId::new(1), LinkId::new(2), LinkId::new(3));
+        let mut identities = Identities::default();
+        identities.observe(sysid, seen(a, 2, false), false);
+        identities.observe(sysid, seen(c, 2, false), false);
+        identities.observe(sysid, seen(b, 1, false), false);
+        identities.observe(sysid, seen(c, 1, false), false);
+        assert!(
+            identities.excluded(sysid).is_empty(),
+            "nothing is dropped yet"
+        );
+        assert!(identities.acknowledge(sysid, BoardId::Uid(1)));
+        assert_eq!(
+            identities.excluded(sysid),
+            BTreeSet::from([a]),
+            "c also heard the kept board"
+        );
+        identities.link_lost(sysid, b);
+        identities.link_lost(sysid, c);
+        identities.retain(|_| true);
+        assert_eq!(
+            identities.excluded(sysid),
+            BTreeSet::from([a]),
+            "the exclusion outlives the kept board"
+        );
+        identities.observe(sysid, seen(c, 2, false), false);
+        assert_eq!(identities.excluded(sysid), BTreeSet::from([a, c]));
+        identities.observe(sysid, seen(a, 1, false), false);
+        assert_eq!(identities.excluded(sysid), BTreeSet::from([c]));
+        identities.link_lost(sysid, c);
+        assert!(identities.excluded(sysid).is_empty());
+        identities.retain(|_| false);
+        assert!(identities.excluded(sysid).is_empty());
+    }
+
+    #[test]
+    fn a_late_conflict_counts_the_window_from_its_start() {
+        let sysid = Sysid::new(5).unwrap();
+        let a = LinkId::new(1);
+        let start = Instant::now();
+        let late = start + ANSWER_WINDOW + Duration::from_secs(1);
+        let mut identities = Identities::default();
+        identities.observe(sysid, seen_at(a, 1, false, start), false);
+        assert!(identities.observe(sysid, seen_at(a, 2, false, late), false));
+        assert_eq!(identities.probe(late), BTreeSet::from([sysid]));
+        let nearly = late + ANSWER_WINDOW - Duration::from_millis(1);
+        assert_eq!(identities.probe(nearly), BTreeSet::from([sysid]));
+        identities.observe(sysid, seen_at(a, 1, false, nearly), false);
+        assert!(identities.probe(late + ANSWER_WINDOW).is_empty());
+        assert_eq!(identities.boards(sysid), vec![BoardId::Uid(1)]);
+    }
+
+    #[test]
     fn unsigned_evidence_never_conflicts_a_signed_vehicle() {
         let sysid = Sysid::new(5).unwrap();
         let (a, b) = (LinkId::new(1), LinkId::new(2));
@@ -342,6 +468,7 @@ mod tests {
             !identities.in_conflict(sysid),
             "signed evidence on a signed route discards the unsigned board"
         );
+        assert_eq!(identities.excluded(sysid), BTreeSet::from([b]));
         identities.observe(sysid, seen(b, 1, false), false);
         identities.signed_route(sysid);
         assert_eq!(

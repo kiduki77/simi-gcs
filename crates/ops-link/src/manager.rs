@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use ops_api::link::BoxFuture;
 use ops_api::{
-    BoardId, Host, IdentityState, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin,
-    LinkPhase, LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable,
+    BoardId, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId,
+    LinkOrigin, LinkPhase, LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable,
     MavlinkFrame, ParamError, ParamName, ParamReading, SendError, SigningKeys,
     SigningTimestampStore, SigningTimestamps, Stamp, Sysid, TargetComponent,
 };
@@ -280,6 +280,40 @@ impl LinkManager {
 const STOPPED: SendError = SendError::LinkUnavailable(LinkUnavailable::NoRoute);
 const PARAM_STOPPED: ParamError = ParamError::LinkUnavailable(LinkUnavailable::NoRoute);
 
+impl LinkAdmin for LinkManager {
+    fn retire_signing_key(
+        &self,
+        link: LinkId,
+        version: u32,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::RetireKey {
+                link,
+                version,
+                reply,
+            })
+            .await
+            .unwrap_or(Err(LinkAdminError::ManagerStopped))
+        })
+    }
+
+    fn acknowledge_identity(
+        &self,
+        sysid: Sysid,
+        board: BoardId,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::AcknowledgeIdentity {
+                sysid,
+                board,
+                reply,
+            })
+            .await
+            .unwrap_or(Err(LinkAdminError::ManagerStopped))
+        })
+    }
+}
+
 impl LinkControl for LinkManager {
     fn add_link(&self, spec: LinkSpec) -> BoxFuture<'_, Result<LinkId, LinkAdminError>> {
         Box::pin(async move {
@@ -323,38 +357,6 @@ impl LinkControl for LinkManager {
             self.ask(|reply| Request::SetSigning {
                 link,
                 signing,
-                reply,
-            })
-            .await
-            .unwrap_or(Err(LinkAdminError::ManagerStopped))
-        })
-    }
-
-    fn retire_signing_key(
-        &self,
-        link: LinkId,
-        version: u32,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
-        Box::pin(async move {
-            self.ask(|reply| Request::RetireKey {
-                link,
-                version,
-                reply,
-            })
-            .await
-            .unwrap_or(Err(LinkAdminError::ManagerStopped))
-        })
-    }
-
-    fn acknowledge_identity(
-        &self,
-        sysid: Sysid,
-        board: BoardId,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
-        Box::pin(async move {
-            self.ask(|reply| Request::AcknowledgeIdentity {
-                sysid,
-                board,
                 reply,
             })
             .await
@@ -848,7 +850,8 @@ where
         if self.identities.in_conflict(sysid) {
             return unavailable(LinkUnavailable::IdentityConflict);
         }
-        let Some(route) = self.routes.route(sysid) else {
+        let excluded = self.identities.excluded(sysid);
+        let Some(route) = self.routes.route_avoiding(sysid, &excluded) else {
             return unavailable(LinkUnavailable::NoRoute);
         };
         if self.held(route.link, now) {
@@ -1178,8 +1181,8 @@ where
                         .fail_vehicle(sysid, SendError::LinkUnavailable(CONFLICT), now);
                     self.params
                         .fail_vehicle(sysid, &ParamError::LinkUnavailable(CONFLICT));
-                    self.publish();
                 }
+                self.publish();
             }
             _ => {}
         }
@@ -1306,7 +1309,7 @@ where
                 origin: entry.spec.origin,
                 phase: entry.phase,
                 vehicles: self.routes.heard_on(*id),
-                signing: entry.spec.signing.as_ref().and(entry.keys),
+                signing: entry.spec.signing.as_ref().and(entry.keys.clone()),
             })
             .collect();
         self.statuses.send_if_modified(|current| {
@@ -1321,7 +1324,7 @@ where
             .vehicles()
             .map(|sysid| {
                 let link = VehicleLink {
-                    link: self.routes.state(sysid),
+                    link: self.routes.state(sysid, &self.identities.excluded(sysid)),
                     identity: self.identities.state(sysid),
                     boards: self.identities.boards(sysid),
                 };

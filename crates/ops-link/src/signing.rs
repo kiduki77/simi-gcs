@@ -13,9 +13,12 @@
 //!
 //! A key change rolls out per vehicle. Frames signed with the pending key are accepted, a frame
 //! addressed to a vehicle that uses the pending key is signed with it, and the pending key becomes
-//! current once every vehicle heard on the link in the last [`PROMOTE_AFTER_SILENCE`] uses it. The
-//! old key is then retired, not dropped: a vehicle that was out of range during the rollout comes
-//! back on it and keeps working, until the operator retires the key or [`RETIRED_KEY_TTL`] passes.
+//! current once every vehicle heard on the link in the last [`PROMOTE_AFTER_SILENCE`] uses it, or
+//! at the latest [`PROMOTE_DEADLINE`] after the rollout began. A vehicle's key only moves forward
+//! (retired, current, pending), so whoever still holds the old key can neither move a vehicle back
+//! to it nor hold the rollout for longer than the deadline. The old key is then retired, not
+//! dropped: a vehicle that was out of range during the rollout comes back on it and keeps
+//! working, until the operator retires the key or [`RETIRED_KEY_TTL`] passes.
 //! While vehicles on the link sign with different keys, every broadcast frame goes out once per
 //! key in use.
 
@@ -45,6 +48,8 @@ const IFLAG_SIGNED: u8 = 0x01;
 /// A vehicle silent on the link this long no longer holds back a key promotion, and no longer
 /// gets a broadcast copy signed with its key.
 pub const PROMOTE_AFTER_SILENCE: Duration = Duration::from_secs(5);
+/// The longest a vehicle still on the old key holds back a promotion.
+pub const PROMOTE_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// How long a retired key stays valid when nobody retires it.
 pub const RETIRED_KEY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -89,6 +94,8 @@ struct Retired {
 
 pub(crate) struct Signing {
     keys: LinkSigning,
+    /// When the pending key was first in use here.
+    pending_since: Option<Instant>,
     retired: Option<Retired>,
     /// Newest accepted timestamp per stream, the stored ones included.
     streams: SigningTimestamps,
@@ -105,6 +112,7 @@ impl Signing {
     pub fn new(keys: LinkSigning, stored: SigningTimestamps) -> Self {
         Self {
             keys,
+            pending_since: None,
             retired: None,
             streams: stored,
             observed: None,
@@ -123,19 +131,38 @@ impl Signing {
         &self.streams
     }
 
-    /// The key versions in use at `now`.
+    /// The key versions in use at `now`, after a promotion that is due.
     pub fn keys(&mut self, now: Instant) -> SigningKeys {
         self.expire_retired(now);
+        self.promote_when_due(now);
+        let newest = self
+            .keys
+            .pending
+            .as_ref()
+            .map_or(&self.keys.current.key, |pending| &pending.key);
+        let mut behind: Vec<Sysid> = self
+            .vehicles
+            .iter()
+            .filter(|(_, (key, heard))| {
+                key != newest && now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE
+            })
+            .filter_map(|(system, _)| Sysid::new(*system))
+            .collect();
+        behind.sort_unstable();
         SigningKeys {
             current: self.keys.current.version,
             pending: self.keys.pending.as_ref().map(|pending| pending.version),
             retired: self.retired.as_ref().map(|retired| retired.key.version),
+            behind,
         }
     }
 
     /// Keeps every observation and the retired key, unless the new keys include it. A key change
     /// can happen in flight and must not hold commands again.
     pub fn replace_keys(&mut self, keys: LinkSigning) {
+        if keys.pending != self.keys.pending {
+            self.pending_since = None;
+        }
         self.keys = keys;
         let in_ring = |retired: &Retired| {
             retired.key.key == self.keys.current.key
@@ -190,8 +217,8 @@ impl Signing {
                         self.phase = SigningPhase::Verified { at };
                     }
                     if let (Some(key), Ok(system)) = (key, u8::try_from(raw.system_id())) {
-                        self.vehicles.insert(system, (key, at.mono));
-                        self.promote_when_all_moved(at.mono);
+                        self.vehicle_signed(system, key, at.mono);
+                        self.promote_when_due(at.mono);
                     }
                 }
                 Verdict::Unsigned if self.admits(verdict) => {
@@ -226,17 +253,48 @@ impl Signing {
         .flatten()
     }
 
-    /// Makes the pending key current once every vehicle heard lately signs with it, and retires
-    /// the old current key.
-    fn promote_when_all_moved(&mut self, now: Instant) {
+    /// How far along the rollout a key is: retired, current, pending. `None` outside the ring.
+    fn step(&self, key: &SigningKey) -> Option<u8> {
+        if self.keys.pending.as_ref().is_some_and(|p| p.key == *key) {
+            Some(2)
+        } else if self.keys.current.key == *key {
+            Some(1)
+        } else if self.retired.as_ref().is_some_and(|r| r.key.key == *key) {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    /// Records the key a vehicle's autopilot signed with, unless that key is behind the one the
+    /// vehicle already moved to.
+    fn vehicle_signed(&mut self, system: u8, key: SigningKey, now: Instant) {
+        let behind = self
+            .vehicles
+            .get(&system)
+            .is_some_and(|(moved_to, _)| self.step(&key) < self.step(moved_to));
+        if !behind {
+            self.vehicles.insert(system, (key, now));
+        }
+    }
+
+    /// Makes the pending key current once a vehicle was heard lately and every one heard lately
+    /// signs with it, or once it has waited [`PROMOTE_DEADLINE`], and retires the old current key.
+    fn promote_when_due(&mut self, now: Instant) {
         let Some(pending) = &self.keys.pending else {
             return;
         };
-        self.vehicles
-            .retain(|_, (_, heard)| now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE);
-        if !self.vehicles.values().all(|(key, _)| *key == pending.key) {
+        let since = *self.pending_since.get_or_insert(now);
+        let mut recent = self
+            .vehicles
+            .values()
+            .filter(|(_, heard)| now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE)
+            .peekable();
+        let all_moved = recent.peek().is_some() && recent.all(|(key, _)| *key == pending.key);
+        if !all_moved && now.saturating_duration_since(since) < PROMOTE_DEADLINE {
             return;
         }
+        self.pending_since = None;
         if let Some(pending) = self.keys.pending.take() {
             let old = std::mem::replace(&mut self.keys.current, pending);
             self.retired = Some(Retired {
@@ -483,6 +541,7 @@ mod tests {
             current: 1,
             pending: Some(2),
             retired: None,
+            behind: vec![Sysid::new(2).unwrap()],
         };
         assert_eq!(signing.keys(now), rolling, "vehicle 2 still signs with 1");
         signing.check(&frame_from(2, 2, 101, 1), stamp(now));
@@ -490,8 +549,57 @@ mod tests {
             current: 2,
             pending: None,
             retired: Some(1),
+            behind: Vec::new(),
         };
         assert_eq!(signing.keys(now), promoted);
+    }
+
+    #[test]
+    fn a_vehicle_key_only_moves_forward() {
+        let now = Instant::now();
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(2, 1, 100, 1), stamp(now));
+        signing.check(&frame_from(1, 2, 100, 1), stamp(now));
+        assert_eq!(
+            signing.check(&frame_from(1, 1, 101, 1), stamp(now)),
+            Verdict::Accepted
+        );
+        let to = |system| Sysid::new(system);
+        assert_eq!(
+            key_bytes(&signing.keys_for(to(1), now)),
+            [2],
+            "not moved back"
+        );
+        assert_eq!(signing.keys(now).behind, [Sysid::new(2).unwrap()]);
+        signing.check(&frame_from(2, 2, 101, 1), stamp(now));
+        assert_eq!(signing.keys(now).retired, Some(1));
+        signing.check(&frame_from(2, 1, 102, 1), stamp(now));
+        assert_eq!(
+            key_bytes(&signing.keys_for(to(2), now)),
+            [2],
+            "a retired-key frame does not move it back either"
+        );
+    }
+
+    #[test]
+    fn the_rollout_waits_at_most_the_deadline() {
+        let start = Instant::now();
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(1, 1, 100, 1), stamp(start));
+        let nearly = start + PROMOTE_DEADLINE - Duration::from_millis(1);
+        signing.check(&frame_from(1, 1, 101, 1), stamp(nearly));
+        assert_eq!(signing.keys(nearly).pending, Some(2));
+        let due = start + PROMOTE_DEADLINE;
+        signing.check(&frame_from(1, 1, 102, 1), stamp(due));
+        let keys = signing.keys(due);
+        assert_eq!((keys.current, keys.retired), (2, Some(1)));
+        assert_eq!(keys.behind, [Sysid::new(1).unwrap()]);
+        assert_eq!(
+            signing.check(&frame_from(1, 1, 103, 1), stamp(due)),
+            Verdict::Accepted,
+            "the old key stays valid inbound"
+        );
+        assert_eq!(key_bytes(&signing.keys_for(Sysid::new(1), due)), [1]);
     }
 
     #[test]
@@ -572,6 +680,21 @@ mod tests {
             signing.check(&frame_from(2, 1, 102, 1), stamp(expired)),
             Verdict::BadSignature
         );
+    }
+
+    #[test]
+    fn new_pending_keys_get_their_own_deadline() {
+        let start = Instant::now();
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(1, 1, 100, 1), stamp(start));
+        let later = start + PROMOTE_DEADLINE / 2;
+        signing.replace_keys(keys(1, Some(3)));
+        signing.check(&frame_from(1, 1, 101, 1), stamp(later));
+        let due = start + PROMOTE_DEADLINE;
+        signing.check(&frame_from(1, 1, 102, 1), stamp(due));
+        assert_eq!(signing.keys(due).pending.map(|_| ()), Some(()));
+        signing.check(&frame_from(1, 1, 103, 1), stamp(later + PROMOTE_DEADLINE));
+        assert_eq!(signing.keys(later + PROMOTE_DEADLINE).pending, None);
     }
 
     #[test]

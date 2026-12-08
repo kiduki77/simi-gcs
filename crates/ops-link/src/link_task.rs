@@ -722,8 +722,8 @@ impl<C: Connect> LinkTask<C> {
                 phase,
             });
         }
-        if self.reported_keys != Some(keys) {
-            self.reported_keys = Some(keys);
+        if self.reported_keys.as_ref() != Some(&keys) {
+            self.reported_keys = Some(keys.clone());
             self.report(LinkEvent::Keys {
                 link: self.id,
                 keys,

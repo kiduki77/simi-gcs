@@ -200,8 +200,12 @@ struct Outstanding {
 }
 
 impl Outstanding {
-    /// Answers a waiting caller with `error` and holds the key for [`ACK_QUARANTINE`].
+    /// Answers a waiting caller with `error` and holds the key for [`ACK_QUARANTINE`]. A command
+    /// already answered keeps its stage: a running one stays answerable.
     fn end(&mut self, error: SendError, now: Instant) {
+        if !self.awaiting() {
+            return;
+        }
         if let Stage::Awaiting { reply, .. } =
             std::mem::replace(&mut self.stage, Stage::Quarantined)
         {
@@ -325,7 +329,11 @@ impl CommandWaits {
             }
             several => {
                 for index in several {
-                    outstanding[*index].end(SendError::AckAmbiguous, now);
+                    let command = &mut outstanding[*index];
+                    if matches!(command.stage, Stage::Running) {
+                        command.until = now + ACK_TIMEOUT + ACK_QUARANTINE;
+                    }
+                    command.end(SendError::AckAmbiguous, now);
                 }
             }
         }

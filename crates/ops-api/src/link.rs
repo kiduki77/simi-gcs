@@ -171,7 +171,7 @@ pub enum LinkPhase {
 }
 
 /// The signing keys a signed link uses right now, by version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SigningKeys {
     pub current: u32,
     /// Accepted inbound while a key change rolls out. Becomes current once every vehicle heard
@@ -180,6 +180,9 @@ pub struct SigningKeys {
     /// The key current before the last promotion. Still accepted inbound and used for vehicles
     /// that sign with it, until it is retired or a day has passed.
     pub retired: Option<u32>,
+    /// Vehicles heard on the link in the last few seconds that still sign with an older key than
+    /// the newest one. While a key change waits, these are what holds it back.
+    pub behind: Vec<Sysid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +342,27 @@ pub trait SigningTimestampStore: Send + Sync {
     fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps);
 }
 
+/// Security decisions about links that only an administrator makes. Only admin-gated HTTP
+/// routes hold this trait (G2-09, G3); operator code paths get [`LinkControl`] alone.
+pub trait LinkAdmin: Send + Sync {
+    /// Stops accepting and using the link's retired key if its version is `version` or older.
+    fn retire_signing_key(
+        &self,
+        link: LinkId,
+        version: u32,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
+
+    /// Ends an identity conflict (spec A-15) by trusting `board` as `sysid`. Evidence from any
+    /// other board is ignored until no link hears the sysid, and a link where only another board
+    /// was heard carries no route until it reports `board` or stops hearing the sysid. The caller
+    /// audits the decision.
+    fn acknowledge_identity(
+        &self,
+        sysid: Sysid,
+        board: BoardId,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
+}
+
 /// Link administration and the raw sends other areas need. Callers that write to a vehicle pass
 /// [`crate::ArmedGuard`] first; this trait only moves frames.
 pub trait LinkControl: Send + Sync {
@@ -352,21 +376,6 @@ pub trait LinkControl: Send + Sync {
         &self,
         link: LinkId,
         signing: Option<LinkSigning>,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
-
-    /// Stops accepting and using the link's retired key if its version is `version` or older.
-    fn retire_signing_key(
-        &self,
-        link: LinkId,
-        version: u32,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
-
-    /// Ends an identity conflict (spec A-15) by trusting `board` as `sysid`. Evidence from any
-    /// other board is ignored until no link hears the sysid. The caller audits the decision.
-    fn acknowledge_identity(
-        &self,
-        sysid: Sysid,
-        board: BoardId,
     ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
 
     /// Resolves when the vehicle accepts (IN_PROGRESS counts, spec A-19) or the send fails. The

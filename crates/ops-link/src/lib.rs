@@ -32,7 +32,8 @@ pub use manager::{
 };
 pub use params::PARAM_TIMEOUT;
 pub use signing::{
-    MemorySigningTimestamps, PROMOTE_AFTER_SILENCE, RETIRED_KEY_TTL, SIGNING_PENDING, SigningPhase,
+    MemorySigningTimestamps, PROMOTE_AFTER_SILENCE, PROMOTE_DEADLINE, RETIRED_KEY_TTL,
+    SIGNING_PENDING, SigningPhase,
 };
 pub use transport::{
     Connect, Destination, EndpointConnector, EndpointTransport, Inbound, Transport,

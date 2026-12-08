@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ops_api::{
-    BoardId, IdentityState, LinkAdminError, LinkControl, LinkEndpoint, LinkRole, LinkSigning,
-    LinkUnavailable, ParamError, ParamName, SendError, SigningKey, SigningKeys,
+    BoardId, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkRole,
+    LinkSigning, LinkUnavailable, ParamError, ParamName, SendError, SigningKey, SigningKeys,
     SigningTimestampStore, SigningTimestamps, TargetComponent, VersionedKey,
 };
 use ops_link::{
@@ -823,7 +823,7 @@ async fn signed_link(signing: LinkSigning) -> (FakeNet, LinkManager, LinkEndpoin
 }
 
 fn link_keys(manager: &LinkManager) -> Option<SigningKeys> {
-    manager.link_statuses()[0].signing
+    manager.link_statuses()[0].signing.clone()
 }
 
 /// Frames the GCS sent to `vehicle` after `mark`, and the keys they were signed with.
@@ -872,6 +872,7 @@ async fn a_vehicle_out_of_range_during_the_rollout_comes_back_on_the_retired_key
             current: 2,
             pending: None,
             retired: Some(1),
+            behind: Vec::new(),
         }),
         "12, silent for 8 s, did not hold the promotion"
     );
@@ -927,6 +928,7 @@ async fn new_operator_keys_after_a_promotion_are_what_the_link_shows() {
             current: 2,
             pending: Some(3),
             retired: Some(1),
+            behind: vec![sysid(11)],
         })
     );
 }
