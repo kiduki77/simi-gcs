@@ -413,7 +413,7 @@ async fn two_uploads_hold_both_slots() {
     let server = server(UploadLimits::default()).await;
     let mut senders = Vec::new();
     let mut replies = Vec::new();
-    for _ in 0..fleet_models::CONCURRENT_IMPORTS {
+    for _ in 0..2 {
         let (request, sender) = streamed_upload(ADMIN);
         let router = server.router.clone();
         replies.push(tokio::spawn(async move { send(&router, request).await }));
@@ -422,7 +422,7 @@ async fn two_uploads_hold_both_slots() {
     }
     let artifacts = server.artifacts();
     wait_until("both uploads to start", || {
-        entries(&artifacts.join("imports")).len() == fleet_models::CONCURRENT_IMPORTS
+        entries(&artifacts.join("imports")).len() == 2
     })
     .await;
 
@@ -448,7 +448,7 @@ async fn a_stalled_upload_times_out_and_frees_its_slot() {
     let server = server(limits).await;
     let mut held = Vec::new();
     let mut replies = Vec::new();
-    for _ in 0..fleet_models::CONCURRENT_IMPORTS {
+    for _ in 0..2 {
         let (request, sender) = streamed_upload(ADMIN);
         let router = server.router.clone();
         replies.push(tokio::spawn(async move { send(&router, request).await }));
@@ -468,6 +468,28 @@ async fn a_stalled_upload_times_out_and_frees_its_slot() {
     )
     .await;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{:?}", accepted.body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_storage_failure_settles_the_import() {
+    let server = server(UploadLimits::default()).await;
+    // A file where the releases directory belongs: placing the release fails.
+    std::fs::create_dir_all(server.artifacts()).unwrap();
+    std::fs::write(server.artifacts().join("releases"), b"in the way").unwrap();
+    let reply = upload(
+        &server,
+        "det.dxmodel",
+        &fixture_input("dxmodel_rfdetr_valid"),
+    )
+    .await;
+    let failed = settled(&server.models, &reply.import().id).await;
+    assert_eq!(failed.state, ImportState::Rejected, "{failed:?}");
+    let rejection = failed.rejection.unwrap();
+    assert_eq!(
+        (rejection.stage.as_str(), rejection.reason.as_str()),
+        ("storage", "storage_failed")
+    );
+    assert!(server.imports().is_empty(), "{:?}", server.imports());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -647,9 +647,11 @@ impl FleetModels {
         });
     }
 
-    /// Settles an import whose check could not finish for the GCS's own
-    /// reasons as rejected, and removes its files.
+    /// Removes the files of an import whose check could not finish for the
+    /// GCS's own reasons, then settles it as rejected. Files go first: a
+    /// rejected import never has files to read.
     async fn abandon(&self, id: &str, reason: &'static str) {
+        let _ = tokio::fs::remove_dir_all(self.import_dir(id)).await;
         let row_id = id.to_owned();
         let written = self
             .inner
@@ -666,7 +668,6 @@ impl FleetModels {
         if let Err(error) = written {
             tracing::error!(%error, import = %id, "abandoned model import not recorded");
         }
-        let _ = tokio::fs::remove_dir_all(self.import_dir(id)).await;
     }
 
     async fn run_check(&self, id: &str) -> Result<(), ModelsError> {
@@ -775,6 +776,9 @@ impl FleetModels {
                 };
                 let checks = to_json(&board.0);
                 let rejection = to_json(&Rejection::from(&rejected));
+                if state == ImportState::Rejected {
+                    let _ = tokio::fs::remove_dir_all(&dir).await;
+                }
                 self.inner
                     .store
                     .write(Durability::Normal, move |tx| {
@@ -786,9 +790,6 @@ impl FleetModels {
                         Ok::<_, StoreError>(())
                     })
                     .await?;
-                if state == ImportState::Rejected {
-                    let _ = tokio::fs::remove_dir_all(&dir).await;
-                }
             }
             Outcome::Registered(registration) => {
                 // Held to the commit: no other import can take the name or

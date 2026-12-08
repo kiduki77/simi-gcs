@@ -119,7 +119,15 @@ async fn import_resumes_interrupted() {
         case["release_digest"].as_str().unwrap()
     );
     assert_eq!(detail.inspection["opset"], case["inspection"]["opset"]);
-    assert!(!dir.exists(), "a registered import's upload is removed");
+    // Removed right after the row commits.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while dir.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "a registered import's upload is removed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let blob = root
         .path()
         .join("model-artifacts/blobs")
