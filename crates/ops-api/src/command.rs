@@ -3,6 +3,7 @@
 //! time (spec OPS-07, appendix A), so the screen reads a verdict instead of judging again.
 
 use crate::fence::FenceBlock;
+use crate::vehicle::Sysid;
 
 macro_rules! verbs {
     ($($verb:ident,)+) => {
@@ -112,8 +113,11 @@ pub enum RejectReason {
     },
     /// A-6. The fence registry has not been read, which is not the same as no fences.
     GeofenceUnknown,
-    /// A-22.
-    PadOrderHeld,
+    /// A-22. A pad order holds the vehicle for its turn; `waiting_for` is the vehicle it waits
+    /// for, when known.
+    PadOrderHeld {
+        waiting_for: Option<Sysid>,
+    },
     /// A-13. Tracking goes only to the tracking component the vehicle reported, on its own sysid,
     /// and none was reported.
     NoTrackingComponent,

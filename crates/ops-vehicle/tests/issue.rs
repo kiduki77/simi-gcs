@@ -15,7 +15,7 @@ use ops_api::{
     Sysid, TargetComponent, TargetIntel, VehicleResult,
 };
 use ops_vehicle::{
-    AltM, CONFIRM_WINDOW, Command, Confirmation, GimbalPitch, GimbalYaw, IssueError,
+    AltM, CONFIRM_WINDOW, Command, CommandSource, Confirmation, GimbalPitch, GimbalYaw, IssueError,
     LOG_YIELD_WAIT, Lat, LogYield, Lon, Mps,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
@@ -130,6 +130,7 @@ async fn a12_coordinate_commands_use_command_int_1e7() {
                 lon: Lon::new(127.000_000_05).unwrap(),
                 alt_m: AltM::new(30.0).unwrap(),
             },
+            CommandSource::Operator,
         )
         .await
         .unwrap();
@@ -150,15 +151,20 @@ async fn a13_tracking_only_reported_component() {
     let link = FakeControl::default();
     let commander = commander(&rig, &link, None);
     assert_eq!(
-        commander.issue(sysid(1), point_at()).await,
+        commander
+            .issue(sysid(1), point_at(), CommandSource::Operator)
+            .await,
         Err(IssueError::Rejected(RejectReason::NoTrackingComponent))
     );
     assert!(link.sent().is_empty(), "nothing goes to the autopilot");
 
     tracker(&rig).await;
-    commander.issue(sysid(1), point_at()).await.unwrap();
     commander
-        .issue(sysid(1), Command::StopTracking)
+        .issue(sysid(1), point_at(), CommandSource::Operator)
+        .await
+        .unwrap();
+    commander
+        .issue(sysid(1), Command::StopTracking, CommandSource::Operator)
         .await
         .unwrap();
     let sent = link.sent();
@@ -182,7 +188,10 @@ async fn a13_operator_gimbal_overrides_tracking() {
     tracker(&rig).await;
     let link = FakeControl::default();
     let commander = commander(&rig, &link, None);
-    commander.issue(sysid(1), point_at()).await.unwrap();
+    commander
+        .issue(sysid(1), point_at(), CommandSource::Operator)
+        .await
+        .unwrap();
     settle().await;
     assert!(matches!(
         rig.vehicle(1).pointing,
@@ -191,7 +200,10 @@ async fn a13_operator_gimbal_overrides_tracking() {
 
     // The stop never answers; the operator's command goes out regardless and right after it.
     link.answer(None);
-    let outcome = commander.issue(sysid(1), gimbal()).await.unwrap();
+    let outcome = commander
+        .issue(sysid(1), gimbal(), CommandSource::Operator)
+        .await
+        .unwrap();
     assert_eq!(outcome.confirmed_by, Confirmation::Ack);
     let sent = link.sent();
     let [_, stop, angles] = &sent[..] else {
@@ -218,7 +230,10 @@ async fn a14_gimbal_angles_only_rates_nan() {
     settle().await;
     let link = FakeControl::default();
     let commander = commander(&rig, &link, None);
-    commander.issue(sysid(1), gimbal()).await.unwrap();
+    commander
+        .issue(sysid(1), gimbal(), CommandSource::Operator)
+        .await
+        .unwrap();
     let [sent] = &link.sent()[..] else {
         panic!("one command");
     };
@@ -273,7 +288,10 @@ async fn a23_ardupilot_arm_waits_log_yield_2s_then_revalidates() {
     // Paused in time: the arm goes out and says so.
     let quick = Companion::new(Some(Duration::from_millis(300)));
     let commander = commander(&rig, &link, Some(quick.clone()));
-    let outcome = commander.issue(sysid(1), Command::Arm).await.unwrap();
+    let outcome = commander
+        .issue(sysid(1), Command::Arm, CommandSource::Operator)
+        .await
+        .unwrap();
     assert!(outcome.log_download_paused);
     assert_eq!(quick.asked.load(Ordering::SeqCst), 1);
     advance(Duration::from_millis(100)).await;
@@ -284,7 +302,10 @@ async fn a23_ardupilot_arm_waits_log_yield_2s_then_revalidates() {
     let silent = Companion::new(None);
     let commander = commander_with(&rig, &link, silent.clone());
     let start = tokio::time::Instant::now();
-    let outcome = commander.issue(sysid(1), Command::Arm).await.unwrap();
+    let outcome = commander
+        .issue(sysid(1), Command::Arm, CommandSource::Operator)
+        .await
+        .unwrap();
     assert!(!outcome.log_download_paused);
     assert_eq!(start.elapsed(), LOG_YIELD_WAIT);
     assert_eq!(link.sent().len(), 2);
@@ -294,10 +315,17 @@ async fn a23_ardupilot_arm_waits_log_yield_2s_then_revalidates() {
     let commander = commander_with(&rig, &link, silent.clone());
     let arming = tokio::spawn({
         let commander = commander.clone();
-        async move { commander.issue(sysid(1), Command::Arm).await }
+        async move {
+            commander
+                .issue(sysid(1), Command::Arm, CommandSource::Operator)
+                .await
+        }
     });
     advance(Duration::from_millis(500)).await;
-    commander.issue(sysid(1), Command::Rtl).await.unwrap();
+    commander
+        .issue(sysid(1), Command::Rtl, CommandSource::Operator)
+        .await
+        .unwrap();
     advance(LOG_YIELD_WAIT).await;
     assert_eq!(arming.await.unwrap(), Err(IssueError::ArmCancelled));
     let sent = link.messages();
@@ -314,7 +342,11 @@ async fn a23_ardupilot_arm_waits_log_yield_2s_then_revalidates() {
     // The vehicle armed by itself during the wait: validated again, refused.
     let arming = tokio::spawn({
         let commander = commander.clone();
-        async move { commander.issue(sysid(1), Command::Arm).await }
+        async move {
+            commander
+                .issue(sysid(1), Command::Arm, CommandSource::Operator)
+                .await
+        }
     });
     settle().await;
     rig.send(L1, 1, heartbeat(GUIDED, true));
@@ -347,7 +379,10 @@ async fn px4_arms_without_asking_the_companion() {
     let link = FakeControl::default();
     let companion = Companion::new(None);
     let commander = commander(&rig, &link, Some(companion.clone()));
-    let outcome = commander.issue(sysid(1), Command::Arm).await.unwrap();
+    let outcome = commander
+        .issue(sysid(1), Command::Arm, CommandSource::Operator)
+        .await
+        .unwrap();
     assert!(!outcome.log_download_paused);
     assert_eq!(companion.asked.load(Ordering::SeqCst), 0);
 }
@@ -359,7 +394,7 @@ async fn an_accepted_arm_shows_armed_from_the_ack_until_telemetry_speaks() {
     advance(Duration::from_millis(100)).await;
     let link = FakeControl::default();
     commander(&rig, &link, None)
-        .issue(sysid(1), Command::Arm)
+        .issue(sysid(1), Command::Arm, CommandSource::Operator)
         .await
         .unwrap();
     settle().await;
@@ -391,7 +426,11 @@ fn issue_later(
     command: Command,
 ) -> tokio::task::JoinHandle<Result<ops_vehicle::CommandOutcome, IssueError>> {
     let commander = commander.clone();
-    tokio::spawn(async move { commander.issue(sysid(1), command).await })
+    tokio::spawn(async move {
+        commander
+            .issue(sysid(1), command, CommandSource::Operator)
+            .await
+    })
 }
 
 fn set_mode(name: &str) -> Command {
@@ -725,7 +764,8 @@ async fn an_ambiguous_ack_is_never_success_for_a_verb_telemetry_cannot_show() {
                 sysid(1),
                 Command::ChangeAltitude {
                     alt_m: AltM::new(40.0).unwrap()
-                }
+                },
+                CommandSource::Operator,
             )
             .await,
         Err(IssueError::Send(SendError::AckAmbiguous))
@@ -743,7 +783,7 @@ async fn an_accepted_disarm_shows_disarmed_from_the_ack() {
     run_for(Duration::from_millis(100)).await;
     let link = FakeControl::default();
     commander(&rig, &link, None)
-        .issue(sysid(1), Command::Disarm)
+        .issue(sysid(1), Command::Disarm, CommandSource::Operator)
         .await
         .unwrap();
     settle().await;
@@ -768,12 +808,16 @@ async fn link_results_reach_the_caller_as_they_are() {
     ] {
         link.answer(Some(Err(error)));
         assert_eq!(
-            commander.issue(sysid(1), Command::Land).await,
+            commander
+                .issue(sysid(1), Command::Land, CommandSource::Operator)
+                .await,
             Err(IssueError::Send(error))
         );
     }
     assert_eq!(
-        commander.issue(sysid(9), Command::Land).await,
+        commander
+            .issue(sysid(9), Command::Land, CommandSource::Operator)
+            .await,
         Err(IssueError::UnknownVehicle)
     );
 }
@@ -806,7 +850,9 @@ async fn validation_reads_freshness_at_the_send() {
     let link = FakeControl::default();
     let commander = commander(&rig, &link, None);
     assert_eq!(
-        commander.issue(sysid(1), Command::Disarm).await,
+        commander
+            .issue(sysid(1), Command::Disarm, CommandSource::Operator)
+            .await,
         Err(IssueError::Rejected(RejectReason::AlreadyDisarmed))
     );
     tokio::time::advance(Duration::from_secs(4)).await;
@@ -814,7 +860,10 @@ async fn validation_reads_freshness_at_the_send() {
         rig.vehicle(1).updated.mono < now().mono,
         "the snapshot predates the send"
     );
-    commander.issue(sysid(1), Command::Disarm).await.unwrap();
+    commander
+        .issue(sysid(1), Command::Disarm, CommandSource::Operator)
+        .await
+        .unwrap();
 }
 
 /// A keep-in square 200 m across, centred where `flying` puts the vehicle.
@@ -871,14 +920,19 @@ async fn a06_a_command_is_judged_by_the_registry_as_it_stands() {
     };
 
     assert!(matches!(
-        commander.issue(sysid(1), east()).await,
+        commander
+            .issue(sysid(1), east(), CommandSource::Operator)
+            .await,
         Err(IssueError::Rejected(RejectReason::GeofenceUnknown))
     ));
     assert!(link.messages().is_empty());
 
     rig.fences
         .send_replace(Fences::Loaded(Arc::new(FenceSet::new([square_field()]))));
-    let outcome = commander.issue(sysid(1), east()).await.unwrap();
+    let outcome = commander
+        .issue(sysid(1), east(), CommandSource::Operator)
+        .await
+        .unwrap();
     let clamp = outcome.adjusted.expect("pulled back to the field");
     assert_eq!(clamp.fence.as_str(), "field");
     let [MavMessage::COMMAND_INT(goto)] = &link.messages()[..] else {

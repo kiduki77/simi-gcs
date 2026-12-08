@@ -22,7 +22,7 @@ use simi_geo::polygon::TOUCH_M;
 use simi_geo::{Spans, Trend, Utmk, ValidPolygon};
 
 use crate::command::types::Clamp;
-use crate::command::validate::{FenceCheck, MoveCheck};
+use crate::command::validate::{FenceCheck, MoveCheck, MoveRefusal};
 
 pub use breach::BreachWatch;
 pub use clamp::{ClampResult, clamp};
@@ -53,6 +53,9 @@ impl Margin {
 }
 /// A move the fence cut shorter than this is refused: the operator would think it moved.
 pub const MIN_TRAVEL_M: f64 = 1.0;
+/// A partial retreat must end at least this much deeper than it started. Below it, a move along
+/// the boundary would count as a retreat through rounding alone.
+pub const MIN_RETREAT_M: f64 = 0.01;
 
 /// Which vehicles a fence applies to. `Only` is never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,14 +200,15 @@ impl Fence {
     /// `a b` up to `until` retreats. The legal depth never falls on the way: on the wrong side
     /// the vehicle only nears the boundary, and once across it only draws away and never goes
     /// back. When `ends_there`, `until` is where the move ends while still in the band or
-    /// beyond, and the end must lie deeper than the start: a partial retreat.
+    /// beyond, and the end must lie at least [`MIN_RETREAT_M`] deeper than the start: a partial
+    /// retreat.
     pub fn retreats(&self, a: Utmk, b: Utmk, until: f64, ends_there: bool) -> bool {
         let len = (b.x - a.x).hypot(b.y - a.y);
         let at = |t: f64| Utmk {
             x: a.x + (b.x - a.x) * t,
             y: a.y + (b.y - a.y) * t,
         };
-        if ends_there && self.legal_depth(at(until)) <= self.legal_depth(a) + TOUCH_M {
+        if ends_there && self.legal_depth(at(until)) < self.legal_depth(a) + MIN_RETREAT_M {
             return false;
         }
         if len == 0.0 {
@@ -293,12 +297,16 @@ pub struct FenceRefusal {
 }
 
 impl MoveCheck for FenceSet {
+    fn applies_to(&self, sysid: Sysid) -> bool {
+        self.applying_to(sysid).next().is_some()
+    }
+
     fn check_move(
         &self,
         sysid: Sysid,
         here: Option<Position>,
         target: Position,
-    ) -> Result<Option<Clamp>, FenceRefusal> {
+    ) -> Result<Option<Clamp>, MoveRefusal> {
         match clamp(sysid, here, target, self) {
             ClampResult::Unchanged => Ok(None),
             ClampResult::Clamped { applied, fence } => Ok(Some(Clamp {
@@ -306,7 +314,8 @@ impl MoveCheck for FenceSet {
                 applied,
                 fence,
             })),
-            ClampResult::Blocked(refusal) => Err(refusal),
+            ClampResult::Blocked(refusal) => Err(MoveRefusal::Fence(refusal)),
+            ClampResult::NoFreshPosition => Err(MoveRefusal::NoFreshPosition),
         }
     }
 }

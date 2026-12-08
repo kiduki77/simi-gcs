@@ -114,7 +114,6 @@ impl From<&Fences> for FenceRegistryView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FenceBlockName {
-    Target,
     PathCrosses,
     ShortMove,
     TowardBreach,
@@ -124,7 +123,6 @@ pub enum FenceBlockName {
 impl From<FenceBlock> for FenceBlockName {
     fn from(why: FenceBlock) -> Self {
         match why {
-            FenceBlock::Target => Self::Target,
             FenceBlock::PathCrosses => Self::PathCrosses,
             FenceBlock::ShortMove => Self::ShortMove,
             FenceBlock::TowardBreach => Self::TowardBreach,
@@ -166,6 +164,9 @@ pub enum ClampPreview {
     },
     /// The registry is unread (`geofence_unknown`).
     Unknown,
+    /// A fence applies and the vehicle's position is unknown or stale, so the path cannot be
+    /// drawn. A goto is refused as `observation_unknown` or `observation_stale`.
+    NoFreshPosition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,7 +345,8 @@ async fn delete_fence(
 }
 
 /// What a goto of this vehicle to the point would do now: go as is, be pulled back to `applied`,
-/// or be refused. Uses the vehicle's position only while it is fresh.
+/// or be refused. Uses the vehicle's position only while it is fresh; without one, any fence
+/// that applies refuses.
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/clamp-preview",
@@ -376,7 +378,9 @@ async fn clamp_preview(
         Freshness::Fresh { value, .. } if snapshot.identity.observations_trusted() => Some(*value),
         _ => None,
     };
-    Ok(Json(match clamp(snapshot.sysid, here, target, &set) {
+    let sysid = snapshot.sysid;
+    let result = blocking(move || clamp(sysid, here, target, &set)).await;
+    Ok(Json(match result {
         ClampResult::Unchanged => ClampPreview::Unchanged,
         ClampResult::Clamped { applied, fence } => ClampPreview::Clamped {
             applied: applied.into(),
@@ -386,10 +390,12 @@ async fn clamp_preview(
             fence: refusal.fence.as_str().to_owned(),
             why: refusal.why.into(),
         },
+        ClampResult::NoFreshPosition => ClampPreview::NoFreshPosition,
     }))
 }
 
-/// Polygon validation is quadratic in the vertices, so it runs off the async threads.
+/// Polygon validation is quadratic in the vertices and a clamp over many vertices takes tens of
+/// milliseconds, so both run off the async threads.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(work)
         .await
