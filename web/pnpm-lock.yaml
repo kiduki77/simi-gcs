@@ -35,6 +35,12 @@ importers:
       '@simi/api-fleet':
         specifier: workspace:*
         version: link:../../packages/api-fleet
+      '@simi/api-gcs':
+        specifier: workspace:*
+        version: link:../../packages/api-gcs
+      '@simi/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@simi/i18n':
         specifier: workspace:*
         version: link:../../packages/i18n
@@ -50,6 +56,9 @@ importers:
       '@tanstack/react-query':
         specifier: 5.107.1
         version: 5.107.1(@types/react@18.3.31)(react@18.3.1)
+      lucide-react:
+        specifier: 0.487.0
+        version: 0.487.0(react@18.3.1)
       react:
         specifier: 18.3.1
         version: 18.3.1
@@ -116,16 +125,51 @@ importers:
         version: 5.9.3
 
   packages/api-gcs:
+    dependencies:
+      zustand:
+        specifier: 5.1.0
+        version: 5.1.0(@types/react@18.3.31)(react@18.3.1)
     devDependencies:
+      '@types/react':
+        specifier: 18.3.31
+        version: 18.3.31
+      react:
+        specifier: 18.3.1
+        version: 18.3.1
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+      vitest:
+        specifier: 5.1.0
+        version: 5.1.0(jsdom@25.0.1)(vite@8.3.6(jiti@2.7.0))
 
   packages/api-ops:
     devDependencies:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+
+  packages/auth:
+    dependencies:
+      '@simi/api-auth':
+        specifier: workspace:*
+        version: link:../api-auth
+      zustand:
+        specifier: 5.1.0
+        version: 5.1.0(@types/react@18.3.31)(react@18.3.1)
+    devDependencies:
+      '@types/react':
+        specifier: 18.3.31
+        version: 18.3.31
+      react:
+        specifier: 18.3.1
+        version: 18.3.1
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 5.1.0
+        version: 5.1.0(jsdom@25.0.1)(vite@8.3.6(jiti@2.7.0))
 
   packages/i18n:
     devDependencies:

@@ -1,16 +1,20 @@
-import type { RouteObject } from 'react-router'
-import { AppFrame, EmptyScreen } from './AppFrame'
+import { Navigate, type RouteObject } from 'react-router'
 import { ModelsScreen } from './ai/ModelsScreen'
+import { AppShell } from './app/AppShell'
+import { EmptyScreen } from './app/EmptyScreen'
+import { FIRST_SCREEN } from './app/nav'
 import { LazyMapScenePreview } from './dev/LazyMapScenePreview'
+import { LoginScreen } from './login/LoginScreen'
 
 export const BASENAME = '/gcs'
 
 export const routes: RouteObject[] = [
+  { path: '/login', element: <LoginScreen /> },
   {
     path: '/',
-    element: <AppFrame />,
+    element: <AppShell />,
     children: [
-      { index: true, element: <EmptyScreen /> },
+      { index: true, element: <Navigate to={FIRST_SCREEN} replace /> },
       { path: 'ai/models', element: <ModelsScreen /> },
       { path: 'dev/map-scene', element: <LazyMapScenePreview /> },
       { path: '*', element: <EmptyScreen /> },
