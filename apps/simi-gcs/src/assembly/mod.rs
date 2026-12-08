@@ -22,12 +22,14 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
+use fleet_agent::{FleetAgent, PairedAgent, PairedAgents};
 use ops::Ops;
-use ops_api::SystemClock;
+use ops_api::{Sysid, SystemClock};
 use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
-    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
+    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, BoxFuture, DomainError, RouteSpec,
+    Routes,
 };
 use simi_store::Store;
 use studio_link::StudioLink;
@@ -51,6 +53,7 @@ pub struct Domains<'a> {
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
     pub registry: &'a fleet_registry::Registry,
+    pub agent: &'a FleetAgent,
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
 }
@@ -68,6 +71,7 @@ pub fn assemble(
         catalog,
         models,
         registry,
+        agent,
         ops,
         studio_link,
     } = *domains;
@@ -87,8 +91,10 @@ pub fn assemble(
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
+        .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, accounts.service_token_routes())
@@ -110,6 +116,16 @@ pub fn assemble(
 /// and audit table as [`assemble`]'s; none of its routes.
 pub fn studio_link_router(store: Store, accounts: &Accounts, studio_link: &StudioLink) -> Router {
     studio_link.router(ApiContext::new(store, Arc::new(accounts.clone())))
+}
+
+/// Which device is paired for a sysid. No registry exists yet (G5-04), so
+/// none is, and diagnostics answer `device_not_paired`.
+pub struct NoRegistry;
+
+impl PairedAgents for NoRegistry {
+    fn paired_agent(&self, _: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
+        Box::pin(async { None })
+    }
 }
 
 type Document = Arc<OnceLock<Value>>;

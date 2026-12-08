@@ -6,9 +6,11 @@ mod logging;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use accounts::Accounts;
 use catalog::Catalog;
+use fleet_agent::FleetAgent;
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
 use simi_identity::GcsIdentity;
@@ -17,7 +19,7 @@ use tokio::sync::watch;
 
 use crate::assembly::ops::Ops;
 use crate::assembly::studio_link::{self, StudioLink};
-use crate::assembly::{AllowedHosts, Domains};
+use crate::assembly::{AllowedHosts, Domains, NoRegistry};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
@@ -100,6 +102,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         },
     )
     .await?;
+    let agent = FleetAgent::open(&var.join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -122,6 +125,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             catalog: &catalog,
             models: &models,
             registry: &registry,
+            agent: &agent,
             ops: &ops,
             studio_link: &link,
         },
@@ -242,6 +246,7 @@ async fn print_openapi() -> Result<(), Error> {
         namer(&registry),
     )
     .await?;
+    let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
@@ -250,6 +255,7 @@ async fn print_openapi() -> Result<(), Error> {
             catalog: &catalog,
             models: &models,
             registry: &registry,
+            agent: &agent,
             ops: &ops,
             studio_link: &StudioLink::new(&identity, accounts.clone()),
         },
