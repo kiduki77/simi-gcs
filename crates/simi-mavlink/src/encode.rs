@@ -235,6 +235,14 @@ impl CommandLong {
         Ok(Self::new(MavCmd::MAV_CMD_CONDITION_YAW, params))
     }
 
+    /// Asks for one message once. Harmless on every firmware, so it also probes a command path.
+    pub fn request_message(message_id: u32) -> Self {
+        Self::new(
+            MavCmd::MAV_CMD_REQUEST_MESSAGE,
+            [message_id as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+    }
+
     /// Exactly one image.
     pub fn image_capture() -> Self {
         Self::new(

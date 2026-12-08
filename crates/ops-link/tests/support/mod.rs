@@ -8,12 +8,17 @@ use std::time::{Duration, Instant};
 
 use ops_api::LinkId;
 use ops_api::link::BoxFuture;
-use ops_link::{Connect, Inbound, LinkEvent, LinkHandle, StreamRate, Transport, spawn_link};
+use ops_link::{
+    Connect, Destination, Inbound, LinkConfig, LinkEvent, LinkHandle, StreamRate, Transport,
+    spawn_link,
+};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     ATTITUDE_DATA, HEARTBEAT_DATA, MavAutopilot, MavMessage, MavType,
 };
 use simi_mavlink::mavlink::{self, MavHeader, MavlinkReader};
 use tokio::sync::mpsc;
+
+pub mod fleet;
 
 pub const LINK: LinkId = LinkId::new(7);
 
@@ -71,7 +76,7 @@ impl Transport for FakeTransport {
         received
     }
 
-    async fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+    async fn send(&mut self, bytes: &[u8], _to: Destination) -> io::Result<()> {
         let hang = {
             let mut shared = self.shared.lock().unwrap();
             shared.log.push((now(), Io::Sent(bytes.to_vec())));
@@ -199,9 +204,17 @@ pub fn rate(hz: u8) -> StreamRate {
     StreamRate::new(hz).unwrap()
 }
 
+/// 10 Hz streams, no signing.
+pub fn config() -> LinkConfig {
+    LinkConfig {
+        stream_rate: rate(10),
+        signing: None,
+    }
+}
+
 pub fn spawn(fake: &FakeLink) -> (LinkHandle, mpsc::Receiver<LinkEvent>) {
     let (events, rx) = mpsc::channel(1024);
-    (spawn_link(LINK, fake.clone(), rate(10), events), rx)
+    (spawn_link(LINK, fake.clone(), config(), events), rx)
 }
 
 pub fn frame(system_id: u8, component_id: u8, message: &MavMessage) -> Vec<u8> {

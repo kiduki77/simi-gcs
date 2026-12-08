@@ -3,37 +3,40 @@
 //! evidence: a UDP send succeeds into nothing, and a radio can lose the uplink while the downlink
 //! still works.
 //!
-//! The task never waits on its manager. Phase and route events queue inside the task until the
-//! event channel has room; frames that find the channel full are dropped and counted. A stalled
-//! manager therefore cannot stop the GCS HEARTBEAT, delay a death, or cause a false one.
+//! On a signed link every outgoing frame is signed, the first HEARTBEAT included, and liveness is
+//! decided after the signature check: with inbound enforcement an unsigned HEARTBEAT keeps
+//! nothing alive.
+//!
+//! The task never waits on its manager. Phase, route and signing events queue inside the task
+//! until the event channel has room; frames that find the channel full are dropped and counted. A
+//! stalled manager therefore cannot stop the GCS HEARTBEAT, delay a death, or cause a false one.
 //!
 //! All timing reads tokio's clock, so a test with paused time drives every deadline exactly.
 
-use std::collections::VecDeque;
-use std::future::{Future, pending, ready};
+use std::collections::{BTreeSet, VecDeque};
+use std::future::{pending, ready};
 use std::io;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use ops_api::link::BoxFuture;
-use ops_api::{LinkEndpoint, LinkId, LinkPhase, MavlinkFrame, Stamp, Sysid};
+use ops_api::{LinkId, LinkPhase, LinkSigning, MavlinkFrame, Stamp, Sysid};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     CAMERA_TRIGGER_DATA, COMMAND_LONG_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot,
     MavCmd, MavMessage, MavModeFlag, MavState, MavType, SYSTEM_TIME_DATA,
 };
-use simi_mavlink::mavlink::error::MessageReadError;
-use simi_mavlink::mavlink::{self, MavHeader, MavlinkReader, MessageData};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket, lookup_host};
+use simi_mavlink::mavlink::{MavHeader, Message, MessageData};
+use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout};
-use tokio_serial::{SerialPortBuilderExt, SerialStream};
 
+use crate::codec::{FrameParser, autopilot_heartbeat, encode};
 use crate::route_expiry::VehicleRoutes;
+use crate::signing::{Signing, SigningPhase, Verdict};
+use crate::transport::{Connect, Destination, Inbound, Transport};
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 pub const STREAM_REQUEST_INTERVAL: Duration = Duration::from_secs(30);
@@ -44,14 +47,24 @@ pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
 /// because a vehicle that is still booting looks the same as a dead one.
 pub const FIRST_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Our identity on every link. Gimbal manager commands carry these values as parameters, and PX4
-/// takes component 0 as primary control.
-pub const GCS_SYSTEM_ID: u8 = 255;
-pub const GCS_COMPONENT_ID: u8 = 0;
+/// The component the link task's own requests come from. A COMMAND_ACK addressed back to it
+/// answers the link task, never an operator command sent from [`GCS_COMPONENT_ID`].
+pub const LINK_TASK_COMPONENT_ID: u8 = 25;
+
+/// The commands the link task sends on its own. A COMMAND_ACK for one of these that does not say
+/// who asked cannot be told apart from the link task's, so it never confirms an operator command.
+#[expect(
+    deprecated,
+    reason = "the capability request is how both firmwares are asked"
+)]
+pub const LINK_TASK_COMMANDS: [MavCmd; 2] = [
+    MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
+    MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
+];
 
 /// The component every autopilot is addressed at. An autopilot that sends from component 0 is
 /// answered here too.
-const AUTOPILOT_COMPONENT: u8 = 1;
+pub(crate) const AUTOPILOT_COMPONENT: u8 = 1;
 
 const REOPEN_DELAY: Duration = Duration::from_secs(1);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,10 +72,6 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// so the transport is reopened. The link phase does not change.
 const SEND_TIMEOUT: Duration = Duration::from_secs(1);
 const CONTROL_QUEUE: usize = 256;
-const DATAGRAM_MAX: usize = 65_536;
-const STREAM_READ_MAX: usize = 4_096;
-/// One UDP listen socket answers at most this many vehicles, one per valid sysid.
-const UDP_PEER_MAX: usize = 250;
 /// Reads already waiting that a deadline check takes in first, so a HEARTBEAT that arrived while
 /// the task was not scheduled still counts.
 const DRAIN_MAX: usize = 256;
@@ -85,6 +94,13 @@ impl StreamRate {
     }
 }
 
+/// How a link starts.
+#[derive(Debug, Clone)]
+pub struct LinkConfig {
+    pub stream_rate: StreamRate,
+    pub signing: Option<LinkSigning>,
+}
+
 /// What a link task reports to its manager, in the order it happened.
 #[derive(Debug, Clone)]
 #[expect(
@@ -92,17 +108,20 @@ impl StreamRate {
     reason = "nearly every event is a frame; boxing would allocate once per frame"
 )]
 pub enum LinkEvent {
-    /// A decoded frame, after the phase and route events it caused. Dropped, never delayed, when
-    /// the event channel is full; [`LinkHandle::dropped_frames`] counts them.
+    /// A decoded frame that passed the signature check, after the phase and route events it
+    /// caused. Dropped, never delayed, when the event channel is full;
+    /// [`LinkHandle::dropped_frames`] counts them.
     Frame(MavlinkFrame),
     /// Sent whenever the phase value changes, so `Alive` repeats with each autopilot HEARTBEAT.
     /// While the manager lags, queued `Alive` events collapse into the newest one.
     Phase { link: LinkId, phase: LinkPhase },
     /// A vehicle's autopilot was heard on this link for the first time since it last expired.
+    /// `signed` tells whether that HEARTBEAT passed the signature check.
     VehicleHeard {
         link: LinkId,
         sysid: Sysid,
         autopilot_component: u8,
+        signed: bool,
         at: Stamp,
     },
     /// The vehicle sent no autopilot HEARTBEAT on this link for [`HEARTBEAT_TIMEOUT`], whatever
@@ -113,230 +132,8 @@ pub enum LinkEvent {
         sysid: Sysid,
         last_heartbeat: Stamp,
     },
-}
-
-/// What one receive brought. A datagram is parsed on its own; stream bytes continue the frame
-/// the previous read left unfinished.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Inbound {
-    Stream(Vec<u8>),
-    Datagram { bytes: Vec<u8>, from: SocketAddr },
-}
-
-/// A byte pipe to vehicles. The link task frames and parses; the transport only moves bytes.
-pub trait Transport: Send + 'static {
-    /// The next bytes received, never empty. Must be cancel safe. An error means the transport is
-    /// down and the task will reopen it; errors a transport can live through are its own business.
-    fn recv(&mut self) -> impl Future<Output = io::Result<Inbound>> + Send;
-
-    /// Sends bytes holding whole frames. The task ignores the result apart from logging it.
-    fn send(&mut self, bytes: &[u8]) -> impl Future<Output = io::Result<()>> + Send;
-
-    /// The datagram source `from` just sent a valid autopilot HEARTBEAT. A transport that answers
-    /// many sources on one socket answers it until it stays silent for [`HEARTBEAT_TIMEOUT`].
-    fn admit_peer(&mut self, _from: SocketAddr) {}
-}
-
-/// Opens a fresh transport. Called at start, after the transport fails, and when a dead link is
-/// reopened.
-pub trait Connect: Send + 'static {
-    type Transport: Transport;
-
-    fn connect(&self) -> BoxFuture<'static, io::Result<Self::Transport>>;
-}
-
-/// The real transports: UDP server and client, TCP client, serial.
-#[derive(Debug, Clone)]
-pub struct EndpointConnector(LinkEndpoint);
-
-impl EndpointConnector {
-    pub fn new(endpoint: LinkEndpoint) -> Self {
-        Self(endpoint)
-    }
-}
-
-impl Connect for EndpointConnector {
-    type Transport = EndpointTransport;
-
-    fn connect(&self) -> BoxFuture<'static, io::Result<EndpointTransport>> {
-        let endpoint = self.0.clone();
-        Box::pin(async move { EndpointTransport::open(endpoint).await })
-    }
-}
-
-#[derive(Debug)]
-pub struct EndpointTransport {
-    io: EndpointIo,
-    buffer: Box<[u8]>,
-}
-
-#[derive(Debug)]
-enum EndpointIo {
-    /// A swarm shares one listen port from many source ports, so replies go to every admitted
-    /// peer.
-    UdpListen {
-        socket: UdpSocket,
-        peers: UdpPeers,
-    },
-    UdpClient {
-        socket: UdpSocket,
-        remote: SocketAddr,
-    },
-    Tcp(TcpStream),
-    Serial(SerialStream),
-}
-
-/// Sources on a UDP listen socket that sent a valid autopilot HEARTBEAT within
-/// [`HEARTBEAT_TIMEOUT`]. Anything else that reaches the port hears nothing back. A full table
-/// refuses newcomers rather than cut off a vehicle it already answers.
-#[derive(Debug, Default)]
-struct UdpPeers {
-    last_heard: Vec<(SocketAddr, Instant)>,
-}
-
-impl UdpPeers {
-    fn admit(&mut self, from: SocketAddr, now: Instant) {
-        self.expire(now);
-        if let Some((_, at)) = self.last_heard.iter_mut().find(|(addr, _)| *addr == from) {
-            *at = now;
-        } else if self.last_heard.len() < UDP_PEER_MAX {
-            self.last_heard.push((from, now));
-        }
-    }
-
-    fn live(&mut self, now: Instant) -> Vec<SocketAddr> {
-        self.expire(now);
-        self.last_heard.iter().map(|(addr, _)| *addr).collect()
-    }
-
-    fn expire(&mut self, now: Instant) {
-        self.last_heard
-            .retain(|(_, at)| now.saturating_duration_since(*at) < HEARTBEAT_TIMEOUT);
-    }
-}
-
-fn clock() -> Instant {
-    tokio::time::Instant::now().into_std()
-}
-
-impl EndpointTransport {
-    async fn open(endpoint: LinkEndpoint) -> io::Result<Self> {
-        let (io, buffer_len) = match endpoint {
-            LinkEndpoint::UdpListen { bind } => {
-                let socket = UdpSocket::bind(bind).await?;
-                let peers = UdpPeers::default();
-                (EndpointIo::UdpListen { socket, peers }, DATAGRAM_MAX)
-            }
-            LinkEndpoint::UdpClient { host, port } => {
-                let remote = lookup_host((host.as_str(), port.get()))
-                    .await?
-                    .next()
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))?;
-                let local: SocketAddr = if remote.is_ipv4() {
-                    "0.0.0.0:0"
-                } else {
-                    "[::]:0"
-                }
-                .parse()
-                .expect("unspecified address literal");
-                let socket = UdpSocket::bind(local).await?;
-                socket.connect(remote).await?;
-                (EndpointIo::UdpClient { socket, remote }, DATAGRAM_MAX)
-            }
-            LinkEndpoint::TcpClient { host, port } => {
-                let stream = TcpStream::connect((host.as_str(), port.get())).await?;
-                stream.set_nodelay(true)?;
-                (EndpointIo::Tcp(stream), STREAM_READ_MAX)
-            }
-            LinkEndpoint::Serial { device, baud } => {
-                // Opening a serial device blocks, for seconds on some USB drivers.
-                let port = tokio::task::spawn_blocking(move || {
-                    tokio_serial::new(device.as_str(), baud.get()).open_native_async()
-                })
-                .await
-                .map_err(io::Error::other)?
-                .map_err(io::Error::from)?;
-                (EndpointIo::Serial(port), STREAM_READ_MAX)
-            }
-        };
-        Ok(Self {
-            io,
-            buffer: vec![0; buffer_len].into_boxed_slice(),
-        })
-    }
-}
-
-/// ICMP port unreachable surfaces as a receive error on the next read: on Windows for any UDP
-/// socket, elsewhere for a connected one. The socket still works.
-fn udp_survivable(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused
-    )
-}
-
-fn closed() -> io::Error {
-    io::Error::new(io::ErrorKind::UnexpectedEof, "transport closed")
-}
-
-impl Transport for EndpointTransport {
-    async fn recv(&mut self) -> io::Result<Inbound> {
-        let buffer = &mut self.buffer;
-        loop {
-            let received = match &mut self.io {
-                EndpointIo::UdpListen { socket, .. } => socket
-                    .recv_from(buffer)
-                    .await
-                    .map(|(len, from)| (len, Some(from))),
-                EndpointIo::UdpClient { socket, remote } => {
-                    socket.recv(buffer).await.map(|len| (len, Some(*remote)))
-                }
-                EndpointIo::Tcp(stream) => match stream.read(buffer).await? {
-                    0 => return Err(closed()),
-                    len => Ok((len, None)),
-                },
-                EndpointIo::Serial(port) => match port.read(buffer).await? {
-                    0 => return Err(closed()),
-                    len => Ok((len, None)),
-                },
-            };
-            match received {
-                Ok((0, _)) => {}
-                Ok((len, from)) => {
-                    let bytes = buffer[..len].to_vec();
-                    return Ok(match from {
-                        Some(from) => Inbound::Datagram { bytes, from },
-                        None => Inbound::Stream(bytes),
-                    });
-                }
-                Err(error) if udp_survivable(&error) => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    async fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        match &mut self.io {
-            EndpointIo::UdpListen { socket, peers } => {
-                let mut result = Ok(());
-                for peer in peers.live(clock()) {
-                    if let Err(error) = socket.send_to(bytes, peer).await {
-                        result = Err(error);
-                    }
-                }
-                result
-            }
-            EndpointIo::UdpClient { socket, .. } => socket.send(bytes).await.map(drop),
-            EndpointIo::Tcp(stream) => stream.write_all(bytes).await,
-            EndpointIo::Serial(port) => port.write_all(bytes).await,
-        }
-    }
-
-    fn admit_peer(&mut self, from: SocketAddr) {
-        if let EndpointIo::UdpListen { peers, .. } = &mut self.io {
-            peers.admit(from, clock());
-        }
-    }
+    /// The signed link's standing with the flight controller changed. Only signed links send it.
+    Signing { link: LinkId, phase: SigningPhase },
 }
 
 /// The manager's side of a running link task. Dropping it stops the task and closes its socket
@@ -346,6 +143,8 @@ pub struct LinkHandle {
     id: LinkId,
     outbound: mpsc::Sender<MavMessage>,
     stream_rate: watch::Sender<StreamRate>,
+    signing: watch::Sender<Option<LinkSigning>>,
+    muted: watch::Sender<Arc<BTreeSet<Sysid>>>,
     dropped_frames: Arc<AtomicU64>,
     task: JoinHandle<()>,
 }
@@ -379,6 +178,18 @@ impl LinkHandle {
         self.stream_rate.send_replace(rate);
     }
 
+    /// Replaces the signing keys and policy. Observations stay, so a key change does not hold
+    /// commands again.
+    pub fn set_signing(&self, signing: Option<LinkSigning>) {
+        self.signing.send_replace(signing);
+    }
+
+    /// From now on nothing addressed to these vehicles leaves this link (spec A-15): neither the
+    /// link task's own requests nor queued messages.
+    pub fn set_muted(&self, muted: Arc<BTreeSet<Sysid>>) {
+        self.muted.send_replace(muted);
+    }
+
     /// Frames this link dropped because the event channel was full.
     pub fn dropped_frames(&self) -> u64 {
         self.dropped_frames.load(Ordering::Relaxed)
@@ -404,18 +215,43 @@ impl Drop for LinkHandle {
 pub fn spawn_link<C: Connect>(
     id: LinkId,
     connector: C,
-    stream_rate: StreamRate,
+    config: LinkConfig,
     events: mpsc::Sender<LinkEvent>,
 ) -> LinkHandle {
     let (outbound, outbound_rx) = mpsc::channel(CONTROL_QUEUE);
-    let (rate_tx, rate_rx) = watch::channel(stream_rate);
+    let (rate_tx, rate_rx) = watch::channel(config.stream_rate);
+    let (signing_tx, signing_rx) = watch::channel(config.signing.clone());
+    let (muted_tx, muted_rx) = watch::channel(Arc::default());
     let dropped_frames = Arc::new(AtomicU64::new(0));
-    let task = LinkTask::new(id, connector, rate_rx, events, dropped_frames.clone());
-    let task = tokio::spawn(task.run(outbound_rx));
+    let start = now();
+    let task = LinkTask {
+        id,
+        connector,
+        events,
+        backlog: VecDeque::new(),
+        dropped_frames: dropped_frames.clone(),
+        stream_rate: rate_rx,
+        muted: muted_rx,
+        signing: config.signing.map(Signing::new),
+        reported_signing: None,
+        phase: LinkPhase::Opening { since: start },
+        first_open: None,
+        routes: VehicleRoutes::default(),
+        slot: Slot::Down {
+            retry_at: start.mono,
+        },
+        parser: FrameParser::new(),
+        sequence: 0,
+        heartbeat_due: start.mono,
+        streams_due: start.mono + STREAM_REQUEST_INTERVAL,
+    };
+    let task = tokio::spawn(task.run(outbound_rx, signing_rx));
     LinkHandle {
         id,
         outbound,
         stream_rate: rate_tx,
+        signing: signing_tx,
+        muted: muted_tx,
         dropped_frames,
         task,
     }
@@ -452,6 +288,7 @@ impl<T: Transport> Slot<T> {
 enum Wake<T> {
     Timer,
     Outbound(Option<MavMessage>),
+    Signing,
     Room(Result<mpsc::OwnedPermit<LinkEvent>, mpsc::error::SendError<()>>),
     Transport(TransportWake<T>),
 }
@@ -460,10 +297,14 @@ struct LinkTask<C: Connect> {
     id: LinkId,
     connector: C,
     events: mpsc::Sender<LinkEvent>,
-    /// Phase and route events waiting for room in `events`, oldest first. Frames never queue.
+    /// Phase, route and signing events waiting for room in `events`, oldest first. Frames never
+    /// queue.
     backlog: VecDeque<LinkEvent>,
     dropped_frames: Arc<AtomicU64>,
     stream_rate: watch::Receiver<StreamRate>,
+    muted: watch::Receiver<Arc<BTreeSet<Sysid>>>,
+    signing: Option<Signing>,
+    reported_signing: Option<SigningPhase>,
     phase: LinkPhase,
     /// When the transport first opened. The first-HEARTBEAT deadline counts from here.
     first_open: Option<Instant>,
@@ -475,7 +316,11 @@ struct LinkTask<C: Connect> {
     streams_due: Instant,
 }
 
-fn now() -> Stamp {
+pub(crate) fn clock() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+pub(crate) fn now() -> Stamp {
     Stamp {
         wall: SystemTime::now(),
         mono: clock(),
@@ -491,41 +336,26 @@ fn stamp_at(at: Stamp, mono: Instant) -> Stamp {
     }
 }
 
-impl<C: Connect> LinkTask<C> {
-    fn new(
-        id: LinkId,
-        connector: C,
-        stream_rate: watch::Receiver<StreamRate>,
-        events: mpsc::Sender<LinkEvent>,
-        dropped_frames: Arc<AtomicU64>,
-    ) -> Self {
-        let start = now();
-        Self {
-            id,
-            connector,
-            events,
-            backlog: VecDeque::new(),
-            dropped_frames,
-            stream_rate,
-            phase: LinkPhase::Opening { since: start },
-            first_open: None,
-            routes: VehicleRoutes::default(),
-            slot: Slot::Down {
-                retry_at: start.mono,
-            },
-            parser: FrameParser::new(),
-            sequence: 0,
-            heartbeat_due: start.mono,
-            streams_due: start.mono + STREAM_REQUEST_INTERVAL,
-        }
-    }
+/// Who a message is for, from its target system field.
+fn destination(message: &MavMessage) -> Destination {
+    message
+        .target_system_id()
+        .and_then(Sysid::new)
+        .map_or(Destination::Everyone, Destination::Vehicle)
+}
 
-    async fn run(mut self, mut outbound: mpsc::Receiver<MavMessage>) {
+impl<C: Connect> LinkTask<C> {
+    async fn run(
+        mut self,
+        mut outbound: mpsc::Receiver<MavMessage>,
+        mut signing_rx: watch::Receiver<Option<LinkSigning>>,
+    ) {
         let phase = self.phase;
         self.report(LinkEvent::Phase {
             link: self.id,
             phase,
         });
+        self.report_signing();
         loop {
             if self.flush().is_err() {
                 return;
@@ -537,6 +367,7 @@ impl<C: Connect> LinkTask<C> {
                 biased;
                 () = sleep_until(wake_at) => Wake::Timer,
                 message = outbound.recv() => Wake::Outbound(message),
+                Ok(()) = signing_rx.changed() => Wake::Signing,
                 permit = self.events.clone().reserve_owned(), if backlogged => Wake::Room(permit),
                 woke = self.slot.next() => Wake::Transport(woke),
             };
@@ -544,10 +375,15 @@ impl<C: Connect> LinkTask<C> {
             let handled = match wake {
                 Wake::Timer => self.on_timers(at).await,
                 Wake::Outbound(Some(message)) => {
-                    self.transmit(&message).await;
+                    self.transmit(&message, GCS_COMPONENT_ID).await;
                     Ok(())
                 }
                 Wake::Outbound(None) => return,
+                Wake::Signing => {
+                    let keys = signing_rx.borrow_and_update().clone();
+                    self.replace_signing(keys, at);
+                    Ok(())
+                }
                 Wake::Room(Ok(permit)) => {
                     permit.send(self.backlog.pop_front().expect("backlog was not empty"));
                     Ok(())
@@ -562,6 +398,10 @@ impl<C: Connect> LinkTask<C> {
                     };
                     self.first_open.get_or_insert(at.mono);
                     self.heartbeat_due = at.mono;
+                    if let Some(signing) = &mut self.signing {
+                        signing.transport_opened(at);
+                    }
+                    self.report_signing();
                     Ok(())
                 }
                 Wake::Transport(TransportWake::Opened(Err(error))) => {
@@ -577,6 +417,24 @@ impl<C: Connect> LinkTask<C> {
                 return;
             }
         }
+    }
+
+    fn replace_signing(&mut self, keys: Option<LinkSigning>, at: Stamp) {
+        match (&mut self.signing, keys) {
+            (Some(signing), Some(keys)) => signing.replace_keys(keys),
+            (signing @ None, Some(keys)) => {
+                let mut fresh = Signing::new(keys);
+                if matches!(self.slot, Slot::Up { .. }) {
+                    fresh.transport_opened(at);
+                }
+                *signing = Some(fresh);
+            }
+            (signing, None) => {
+                *signing = None;
+                self.reported_signing = None;
+            }
+        }
+        self.report_signing();
     }
 
     fn death_deadline(&self) -> Option<Instant> {
@@ -656,7 +514,7 @@ impl<C: Connect> LinkTask<C> {
         }
         if self.heartbeat_due <= at.mono {
             self.heartbeat_due = at.mono + HEARTBEAT_INTERVAL;
-            self.transmit(&gcs_heartbeat()).await;
+            self.transmit(&gcs_heartbeat(), GCS_COMPONENT_ID).await;
         }
         if self.streams_due <= at.mono {
             self.streams_due = at.mono + STREAM_REQUEST_INTERVAL;
@@ -703,27 +561,34 @@ impl<C: Connect> LinkTask<C> {
     }
 
     async fn on_inbound(&mut self, inbound: Inbound, at: Stamp) -> Result<(), ManagerGone> {
-        let frames = match inbound {
-            Inbound::Stream(bytes) => self.parser.push(&bytes),
-            Inbound::Datagram { bytes, from } => {
-                let frames = FrameParser::new().push(&bytes);
-                let from_autopilot = frames
-                    .iter()
-                    .any(|(header, message)| autopilot_heartbeat(header, message).is_some());
-                if from_autopilot && let Slot::Up { transport, .. } = &mut self.slot {
-                    transport.admit_peer(from);
-                }
-                frames
-            }
+        let (parsed, from) = match inbound {
+            Inbound::Stream(bytes) => (self.parser.push(&bytes), None),
+            Inbound::Datagram { bytes, from } => (FrameParser::new().push(&bytes), Some(from)),
         };
-        for (header, message) in frames {
-            if let Some(sysid) = autopilot_heartbeat(&header, &message) {
+        for frame in parsed {
+            let signed = match &mut self.signing {
+                Some(signing) => {
+                    let verdict = signing.check(&frame.raw, at);
+                    if !signing.admits(verdict) {
+                        tracing::trace!(link = self.id.get(), ?verdict, "frame dropped");
+                        continue;
+                    }
+                    verdict == Verdict::Accepted
+                }
+                None => false,
+            };
+            self.report_signing();
+            if let Some(sysid) = autopilot_heartbeat(&frame.header, &frame.message) {
+                if let (Some(from), Slot::Up { transport, .. }) = (from, &mut self.slot) {
+                    transport.admit_peer(from, sysid);
+                }
                 self.set_phase(LinkPhase::Alive { last_heartbeat: at });
                 if self.routes.heartbeat(sysid, at) {
                     self.report(LinkEvent::VehicleHeard {
                         link: self.id,
                         sysid,
                         autopilot_component: AUTOPILOT_COMPONENT,
+                        signed,
                         at,
                     });
                     self.request_streams(sysid).await;
@@ -731,8 +596,9 @@ impl<C: Connect> LinkTask<C> {
             }
             self.frame(MavlinkFrame {
                 link: self.id,
-                header,
-                message,
+                header: frame.header,
+                message: frame.message,
+                signed,
                 received: at,
             })?;
         }
@@ -748,6 +614,20 @@ impl<C: Connect> LinkTask<C> {
             link: self.id,
             phase,
         });
+    }
+
+    /// Reports the signing phase when it differs from the last one reported.
+    fn report_signing(&mut self) {
+        let Some(phase) = self.signing.as_ref().map(Signing::phase) else {
+            return;
+        };
+        if self.reported_signing != Some(phase) {
+            self.reported_signing = Some(phase);
+            self.report(LinkEvent::Signing {
+                link: self.id,
+                phase,
+            });
+        }
     }
 
     /// Queues an event the manager must not miss.
@@ -807,26 +687,35 @@ impl<C: Connect> LinkTask<C> {
     async fn request_streams(&mut self, sysid: Sysid) {
         let rate = *self.stream_rate.borrow();
         for message in stream_requests(sysid.get(), AUTOPILOT_COMPONENT, rate) {
-            self.transmit(&message).await;
+            self.transmit(&message, LINK_TASK_COMPONENT_ID).await;
         }
     }
 
-    async fn transmit(&mut self, message: &MavMessage) {
+    async fn transmit(&mut self, message: &MavMessage, component: u8) {
+        let to = destination(message);
+        if let Destination::Vehicle(sysid) = to
+            && self.muted.borrow().contains(&sysid)
+        {
+            tracing::debug!(link = self.id.get(), sysid = sysid.get(), "muted, not sent");
+            return;
+        }
         let Slot::Up { transport, .. } = &mut self.slot else {
             return;
         };
         let header = MavHeader {
             system_id: u32::from(GCS_SYSTEM_ID),
-            component_id: GCS_COMPONENT_ID,
+            component_id: component,
             sequence: self.sequence,
         };
         self.sequence = self.sequence.wrapping_add(1);
-        let mut bytes = Vec::new();
-        if let Err(error) = mavlink::write_v2_msg(&mut bytes, header, message) {
-            tracing::warn!(link = self.id.get(), ?error, "frame did not encode");
-            return;
-        }
-        match timeout(SEND_TIMEOUT, transport.send(&bytes)).await {
+        let bytes = encode(
+            header,
+            message,
+            self.signing.as_mut(),
+            SystemTime::now(),
+            clock(),
+        );
+        match timeout(SEND_TIMEOUT, transport.send(&bytes, to)).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::debug!(link = self.id.get(), %error, "send failed");
@@ -837,22 +726,6 @@ impl<C: Connect> LinkTask<C> {
             }
         }
     }
-}
-
-/// A HEARTBEAT that keeps a link and a route alive: from an autopilot (not MAV_AUTOPILOT_INVALID,
-/// not a GCS) at component 0 or 1, from a valid sysid. A companion computer that reports itself
-/// as a generic autopilot from component 191 does not count.
-fn autopilot_heartbeat(header: &MavHeader, message: &MavMessage) -> Option<Sysid> {
-    let MavMessage::HEARTBEAT(heartbeat) = message else {
-        return None;
-    };
-    if heartbeat.autopilot == MavAutopilot::MAV_AUTOPILOT_INVALID
-        || heartbeat.mavtype == MavType::MAV_TYPE_GCS
-        || !matches!(header.component_id, 0 | 1)
-    {
-        return None;
-    }
-    u8::try_from(header.system_id).ok().and_then(Sysid::new)
 }
 
 fn gcs_heartbeat() -> MavMessage {
@@ -870,7 +743,7 @@ fn gcs_heartbeat() -> MavMessage {
 /// HEARTBEAT until asked and forgets on an autopilot reboot, so the request repeats. HOME_POSITION
 /// and SYSTEM_TIME are not in MAV_DATA_STREAM_ALL, and PX4 does not send CAMERA_TRIGGER on the GCS
 /// instance unless asked. AUTOPILOT_VERSION is asked again to catch a firmware change behind a
-/// link that stayed up.
+/// link that stayed up, and it carries the board id the identity check reads.
 #[expect(
     deprecated,
     reason = "ArduPilot streams only on REQUEST_DATA_STREAM; capabilities are asked the way both firmwares answer"
@@ -925,124 +798,4 @@ fn command_long(
         target_component: component,
         confirmation: 0,
     })
-}
-
-/// Turns received bytes into frames. Keeps a partial frame for the next chunk, skips frames that
-/// fail CRC or are not in the dialect.
-struct FrameParser {
-    reader: MavlinkReader<VecDeque<u8>>,
-}
-
-impl FrameParser {
-    fn new() -> Self {
-        Self {
-            reader: MavlinkReader::new(VecDeque::new()),
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) -> Vec<(MavHeader, MavMessage)> {
-        self.reader.get_mut().extend(bytes);
-        let mut frames = Vec::new();
-        loop {
-            match self.reader.read_any_message::<MavMessage>() {
-                Ok(frame) => frames.push(frame),
-                Err(MessageReadError::Parse(_)) => {}
-                Err(MessageReadError::Io(_)) => return frames,
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn encode(header: MavHeader, message: &MavMessage) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        mavlink::write_v2_msg(&mut bytes, header, message).unwrap();
-        bytes
-    }
-
-    #[test]
-    fn parser_joins_split_frames_and_skips_garbage() {
-        let header = MavHeader {
-            system_id: 1,
-            component_id: 1,
-            sequence: 7,
-        };
-        let frame = encode(header, &gcs_heartbeat());
-        let mut stream = vec![0xFD, 0x00, 0x42];
-        stream.extend_from_slice(&frame);
-        stream.extend_from_slice(&frame);
-        let (first, rest) = stream.split_at(stream.len() - 5);
-
-        let mut parser = FrameParser::new();
-        assert_eq!(parser.push(first).len(), 1);
-        let tail = parser.push(rest);
-        assert_eq!(tail.len(), 1);
-        assert_eq!(tail[0].0, header);
-    }
-
-    #[test]
-    fn only_autopilot_heartbeats_count() {
-        let heartbeat = |autopilot, mavtype| {
-            MavMessage::HEARTBEAT(HEARTBEAT_DATA {
-                autopilot,
-                mavtype,
-                ..HEARTBEAT_DATA::DEFAULT
-            })
-        };
-        let from = |system_id, component_id| MavHeader {
-            system_id,
-            component_id,
-            sequence: 0,
-        };
-        let ardupilot = heartbeat(
-            MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
-            MavType::MAV_TYPE_QUADROTOR,
-        );
-        let sysid = Sysid::new(3);
-        assert_eq!(autopilot_heartbeat(&from(3, 1), &ardupilot), sysid);
-        assert_eq!(autopilot_heartbeat(&from(3, 0), &ardupilot), sysid);
-        assert_eq!(autopilot_heartbeat(&from(3, 191), &ardupilot), None);
-        assert_eq!(autopilot_heartbeat(&from(0, 1), &ardupilot), None);
-        assert_eq!(autopilot_heartbeat(&from(255, 1), &ardupilot), None);
-        let gcs = heartbeat(MavAutopilot::MAV_AUTOPILOT_INVALID, MavType::MAV_TYPE_GCS);
-        assert_eq!(autopilot_heartbeat(&from(3, 1), &gcs), None);
-        let gcs_claiming_autopilot = heartbeat(
-            MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
-            MavType::MAV_TYPE_GCS,
-        );
-        assert_eq!(
-            autopilot_heartbeat(&from(3, 1), &gcs_claiming_autopilot),
-            None
-        );
-    }
-
-    #[test]
-    fn udp_peers_expire_after_silence_and_are_capped() {
-        let start = Instant::now();
-        let addr = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
-        let mut peers = UdpPeers::default();
-        peers.admit(addr(1), start);
-        peers.admit(addr(2), start + Duration::from_secs(3));
-        peers.admit(addr(1), start + Duration::from_secs(4));
-        assert_eq!(
-            peers.live(start + Duration::from_secs(4)),
-            [addr(1), addr(2)]
-        );
-        let just_after = start + Duration::from_secs(4) + HEARTBEAT_TIMEOUT;
-        assert_eq!(peers.live(just_after - Duration::from_millis(1)), [addr(1)]);
-        assert_eq!(peers.live(just_after), []);
-
-        for port in 0..=u16::try_from(UDP_PEER_MAX).unwrap() {
-            peers.admit(addr(1000 + port), just_after);
-        }
-        let live = peers.live(just_after);
-        assert_eq!(live.len(), UDP_PEER_MAX);
-        assert!(
-            !live.contains(&addr(1000 + 250)),
-            "a full table refuses a newcomer"
-        );
-    }
 }

@@ -180,12 +180,14 @@ pub struct LinkStatus {
 }
 
 /// One frame as a link task received it, for code that needs raw messages (setup wizard,
-/// calibration).
+/// calibration). `signed` is true when the frame passed the link's signature check; a link that
+/// enforces signing hands over no other frame.
 #[derive(Debug, Clone)]
 pub struct MavlinkFrame {
     pub link: LinkId,
     pub header: MavHeader,
     pub message: MavMessage,
+    pub signed: bool,
     pub received: Stamp,
 }
 
@@ -223,8 +225,12 @@ pub struct ParamReading {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkUnavailable {
     NoRoute,
+    /// Two devices answer as this sysid (spec A-15).
     IdentityConflict,
+    /// The route's signed link does not know the flight controller's clock yet (spec A-16).
     SigningPending,
+    /// The route's link has not caught up with earlier messages. Nothing was sent.
+    Congested,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -267,7 +273,11 @@ pub enum ParamError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkAdminError {
     UnknownLink(LinkId),
-    EndpointInUse { existing: LinkId },
+    EndpointInUse {
+        existing: LinkId,
+    },
+    /// The link manager is no longer running.
+    ManagerStopped,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

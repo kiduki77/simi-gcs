@@ -1,0 +1,914 @@
+//! The link manager: one actor that owns every link task and the `sysid -> Route` table, and
+//! through them every frame the GCS sends to a vehicle.
+//!
+//! A send passes, in order, the identity check (A-15), the route (A-21), the signing hold (A-16)
+//! and single flight (A-17), then waits for the reply that matches it exactly (A-18).
+//!
+//! The actor never waits on anyone. Callers get answers on oneshot channels, readers watch
+//! snapshots, frame subscribers read a broadcast that drops what a slow reader misses, and link
+//! tasks take messages through `try_send`. Its only awaits are its own inputs and timers.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::time::Instant;
+
+use ops_api::link::BoxFuture;
+use ops_api::{
+    Host, IdentityState, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase,
+    LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame,
+    ParamError, ParamName, ParamReading, SendError, Stamp, Sysid, TargetComponent,
+};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{MavMessage, PARAM_SET_DATA};
+use simi_mavlink::{CommandLong, ParamConvention, ParamType, Profile, Target};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::time::sleep_until;
+
+use crate::ack::{ACK_TIMEOUT, CommandKey, CommandWaits, Flight, FlightKey, InFlight};
+use crate::beacon::{Beacon, Discoveries, Discovery};
+use crate::codec::autopilot_heartbeat;
+use crate::identity::{Board, Identities};
+use crate::link_task::{
+    AUTOPILOT_COMPONENT, HEARTBEAT_TIMEOUT, LinkConfig, LinkEvent, LinkHandle, QueueError,
+    StreamRate, clock, now, spawn_link,
+};
+use crate::params::{PARAM_TIMEOUT, ParamOp, ParamWaits, request_list, request_read};
+use crate::routes::{Route, RouteTable};
+use crate::signing::SigningPhase;
+use crate::transport::{Connect, EndpointConnector};
+
+const EVENT_QUEUE: usize = 4_096;
+const REQUEST_QUEUE: usize = 256;
+const FRAME_BROADCAST: usize = 4_096;
+
+/// How the manager starts.
+#[derive(Debug)]
+pub struct ManagerConfig {
+    pub stream_rate: StreamRate,
+    /// Beacons from [`crate::listen_beacons`], when discovery runs.
+    pub discovery: Option<DiscoveryInput>,
+}
+
+#[derive(Debug)]
+pub struct DiscoveryInput {
+    pub beacons: mpsc::Receiver<Beacon>,
+    /// The port a discovered vehicle takes link traffic on.
+    pub link_port: NonZeroU16,
+}
+
+/// How one vehicle is reached and whether it can be trusted to be one device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VehicleLink {
+    pub link: LinkState,
+    pub identity: IdentityState,
+}
+
+pub type VehicleLinks = Arc<BTreeMap<Sysid, VehicleLink>>;
+
+/// The single in-flight mission exchange with one vehicle, pinned to the link it started on.
+/// Another for the same vehicle is refused while this one lives.
+#[derive(Debug)]
+pub struct MissionTransaction {
+    sysid: Sysid,
+    link: LinkId,
+    _flight: Flight,
+}
+
+impl MissionTransaction {
+    pub fn sysid(&self) -> Sysid {
+        self.sysid
+    }
+
+    pub fn link(&self) -> LinkId {
+        self.link
+    }
+}
+
+/// The handle every other area uses. Dropping the last clone stops the manager and every link.
+#[derive(Debug, Clone)]
+pub struct LinkManager {
+    requests: mpsc::Sender<Request>,
+    statuses: watch::Receiver<Vec<LinkStatus>>,
+    vehicles: watch::Receiver<VehicleLinks>,
+    frames: broadcast::Sender<MavlinkFrame>,
+}
+
+type Reply<T> = oneshot::Sender<T>;
+
+#[derive(Debug)]
+enum Request {
+    AddLink {
+        spec: LinkSpec,
+        reply: Reply<Result<LinkId, LinkAdminError>>,
+    },
+    RemoveLink {
+        link: LinkId,
+        reply: Reply<Result<(), LinkAdminError>>,
+    },
+    SetSigning {
+        link: LinkId,
+        signing: Option<LinkSigning>,
+        reply: Reply<Result<(), LinkAdminError>>,
+    },
+    Command {
+        sysid: Sysid,
+        component: TargetComponent,
+        command: CommandLong,
+        reply: Reply<Result<(), SendError>>,
+    },
+    ReadParam {
+        sysid: Sysid,
+        name: ParamName,
+        reply: Reply<Result<ParamReading, ParamError>>,
+    },
+    WriteParam {
+        sysid: Sysid,
+        name: ParamName,
+        value: f64,
+        ty: ParamType,
+        reply: Reply<Result<ParamReading, ParamError>>,
+    },
+    FetchParams {
+        sysid: Sysid,
+        reply: Reply<Result<Vec<ParamReading>, ParamError>>,
+    },
+    BeginMission {
+        sysid: Sysid,
+        reply: Reply<Result<MissionTransaction, SendError>>,
+    },
+}
+
+impl LinkManager {
+    pub fn spawn(config: ManagerConfig) -> Self {
+        Self::spawn_with(config, |endpoint: &LinkEndpoint| {
+            EndpointConnector::new(endpoint.clone())
+        })
+    }
+
+    /// Like [`Self::spawn`] with transports from `connect`, so tests run on fake links.
+    pub fn spawn_with<C, F>(config: ManagerConfig, connect: F) -> Self
+    where
+        C: Connect,
+        F: Fn(&LinkEndpoint) -> C + Send + 'static,
+    {
+        let (requests, requests_rx) = mpsc::channel(REQUEST_QUEUE);
+        let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
+        let (statuses_tx, statuses) = watch::channel(Vec::new());
+        let (vehicles_tx, vehicles) = watch::channel(VehicleLinks::default());
+        let (frames, _) = broadcast::channel(FRAME_BROADCAST);
+        let (beacons, link_port) = match config.discovery {
+            Some(input) => (Some(input.beacons), Some(input.link_port)),
+            None => (None, None),
+        };
+        let actor = Actor {
+            connect,
+            stream_rate: config.stream_rate,
+            events_tx,
+            links: BTreeMap::new(),
+            next_link: 1,
+            routes: RouteTable::default(),
+            identities: Identities::default(),
+            profiles: BTreeMap::new(),
+            flights: InFlight::default(),
+            commands: CommandWaits::default(),
+            params: ParamWaits::default(),
+            discoveries: Discoveries::default(),
+            link_port,
+            muted: Arc::default(),
+            frames: frames.clone(),
+            statuses: statuses_tx,
+            vehicles: vehicles_tx,
+        };
+        tokio::spawn(actor.run(requests_rx, events_rx, beacons));
+        Self {
+            requests,
+            statuses,
+            vehicles,
+            frames,
+        }
+    }
+
+    /// Every frame any link received, after the manager acted on it. A reader that falls behind
+    /// by more than the buffer loses the oldest frames, never the manager's time.
+    pub fn subscribe_frames(&self) -> broadcast::Receiver<MavlinkFrame> {
+        self.frames.subscribe()
+    }
+
+    pub fn vehicle_links(&self) -> watch::Receiver<VehicleLinks> {
+        self.vehicles.clone()
+    }
+
+    /// Claims the vehicle's mission slot (spec A-17) on its current route.
+    pub async fn begin_mission(&self, sysid: Sysid) -> Result<MissionTransaction, SendError> {
+        self.ask(|reply| Request::BeginMission { sysid, reply })
+            .await
+            .unwrap_or(Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute)))
+    }
+
+    async fn ask<T>(&self, request: impl FnOnce(Reply<T>) -> Request) -> Option<T> {
+        let (reply, answer) = oneshot::channel();
+        self.requests.send(request(reply)).await.ok()?;
+        answer.await.ok()
+    }
+}
+
+const STOPPED: SendError = SendError::LinkUnavailable(LinkUnavailable::NoRoute);
+const PARAM_STOPPED: ParamError = ParamError::LinkUnavailable(LinkUnavailable::NoRoute);
+
+impl LinkControl for LinkManager {
+    fn add_link(&self, spec: LinkSpec) -> BoxFuture<'_, Result<LinkId, LinkAdminError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::AddLink { spec, reply })
+                .await
+                .unwrap_or(Err(LinkAdminError::ManagerStopped))
+        })
+    }
+
+    fn remove_link(&self, link: LinkId) -> BoxFuture<'_, Result<(), LinkAdminError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::RemoveLink { link, reply })
+                .await
+                .unwrap_or(Err(LinkAdminError::ManagerStopped))
+        })
+    }
+
+    fn link_statuses(&self) -> Vec<LinkStatus> {
+        self.statuses.borrow().clone()
+    }
+
+    fn set_link_signing(
+        &self,
+        link: LinkId,
+        signing: Option<LinkSigning>,
+    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::SetSigning {
+                link,
+                signing,
+                reply,
+            })
+            .await
+            .unwrap_or(Err(LinkAdminError::ManagerStopped))
+        })
+    }
+
+    fn send_command_long(
+        &self,
+        sysid: Sysid,
+        component: TargetComponent,
+        command: CommandLong,
+    ) -> BoxFuture<'_, Result<(), SendError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::Command {
+                sysid,
+                component,
+                command,
+                reply,
+            })
+            .await
+            .unwrap_or(Err(STOPPED))
+        })
+    }
+
+    fn read_param(
+        &self,
+        sysid: Sysid,
+        name: ParamName,
+    ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::ReadParam { sysid, name, reply })
+                .await
+                .unwrap_or(Err(PARAM_STOPPED))
+        })
+    }
+
+    fn write_param(
+        &self,
+        sysid: Sysid,
+        name: ParamName,
+        value: f64,
+        ty: ParamType,
+    ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::WriteParam {
+                sysid,
+                name,
+                value,
+                ty,
+                reply,
+            })
+            .await
+            .unwrap_or(Err(PARAM_STOPPED))
+        })
+    }
+
+    fn fetch_params(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<ParamReading>, ParamError>> {
+        Box::pin(async move {
+            self.ask(|reply| Request::FetchParams { sysid, reply })
+                .await
+                .unwrap_or(Err(PARAM_STOPPED))
+        })
+    }
+}
+
+struct LinkEntry {
+    handle: LinkHandle,
+    spec: LinkSpec,
+    phase: LinkPhase,
+    /// `None` on an unsigned link.
+    signing: Option<SigningPhase>,
+    last_heartbeat: Option<Stamp>,
+}
+
+struct Actor<F> {
+    connect: F,
+    stream_rate: StreamRate,
+    events_tx: mpsc::Sender<LinkEvent>,
+    links: BTreeMap<LinkId, LinkEntry>,
+    next_link: u32,
+    routes: RouteTable,
+    identities: Identities,
+    profiles: BTreeMap<Sysid, Profile>,
+    flights: InFlight,
+    commands: CommandWaits,
+    params: ParamWaits,
+    discoveries: Discoveries,
+    link_port: Option<NonZeroU16>,
+    muted: Arc<BTreeSet<Sysid>>,
+    frames: broadcast::Sender<MavlinkFrame>,
+    statuses: watch::Sender<Vec<LinkStatus>>,
+    vehicles: watch::Sender<VehicleLinks>,
+}
+
+enum Wake {
+    Timer,
+    Request(Option<Request>),
+    Event(LinkEvent),
+    Beacon(Beacon),
+}
+
+fn to_param_error(error: SendError) -> ParamError {
+    match error {
+        SendError::LinkUnavailable(unavailable) => ParamError::LinkUnavailable(unavailable),
+        SendError::RequestInFlight => ParamError::RequestInFlight,
+        SendError::NoAck | SendError::VehicleRejected(_) => ParamError::NoResponse,
+    }
+}
+
+impl<C, F> Actor<F>
+where
+    C: Connect,
+    F: Fn(&LinkEndpoint) -> C + Send + 'static,
+{
+    async fn run(
+        mut self,
+        mut requests: mpsc::Receiver<Request>,
+        mut events: mpsc::Receiver<LinkEvent>,
+        mut beacons: Option<mpsc::Receiver<Beacon>>,
+    ) {
+        loop {
+            let deadline = [self.commands.next_deadline(), self.params.next_deadline()]
+                .into_iter()
+                .flatten()
+                .min();
+            let wake = tokio::select! {
+                biased;
+                () = sleep_until(deadline.unwrap_or_else(clock).into()), if deadline.is_some() => Wake::Timer,
+                request = requests.recv() => Wake::Request(request),
+                Some(event) = events.recv() => Wake::Event(event),
+                Some(beacon) = async { beacons.as_mut()?.recv().await }, if beacons.is_some() => Wake::Beacon(beacon),
+            };
+            match wake {
+                Wake::Timer => self.on_timers(clock()),
+                Wake::Request(Some(request)) => self.on_request(request),
+                Wake::Request(None) => return,
+                Wake::Event(event) => self.on_event(event),
+                Wake::Beacon(beacon) => self.on_beacon(beacon),
+            }
+        }
+    }
+
+    fn on_timers(&mut self, now: Instant) {
+        self.commands.expire(now);
+        for (sysid, messages) in self.params.tick(now, AUTOPILOT_COMPONENT) {
+            let Ok(route) = self.ready_route(sysid, now) else {
+                continue;
+            };
+            for message in messages {
+                let _ = self.send(route.link, message);
+            }
+        }
+    }
+
+    fn on_request(&mut self, request: Request) {
+        let at = now();
+        let now = at.mono;
+        match request {
+            Request::AddLink { spec, reply } => {
+                let _ = reply.send(self.add_link(spec, at));
+            }
+            Request::RemoveLink { link, reply } => match self.remove_link(link, at) {
+                Some(handle) => {
+                    // Closing waits for the task to drop its socket; the actor does not wait.
+                    tokio::spawn(async move {
+                        handle.close().await;
+                        let _ = reply.send(Ok(()));
+                    });
+                }
+                None => {
+                    let _ = reply.send(Err(LinkAdminError::UnknownLink(link)));
+                }
+            },
+            Request::SetSigning {
+                link,
+                signing,
+                reply,
+            } => {
+                let _ = reply.send(self.set_signing(link, signing));
+            }
+            Request::Command {
+                sysid,
+                component,
+                command,
+                reply,
+            } => match self.command(sysid, component, command, now) {
+                Ok((key, flight)) => self.commands.insert(key, flight, now + ACK_TIMEOUT, reply),
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            },
+            Request::ReadParam { sysid, name, reply } => match self.read_param(sysid, &name, now) {
+                Ok((flight, convention)) => self.params.insert_single(
+                    flight,
+                    sysid,
+                    name,
+                    ParamOp::Read,
+                    convention,
+                    now + PARAM_TIMEOUT,
+                    reply,
+                ),
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            },
+            Request::WriteParam {
+                sysid,
+                name,
+                value,
+                ty,
+                reply,
+            } => match self.write_param(sysid, &name, value, ty, now) {
+                Ok((flight, convention, wire)) => self.params.insert_single(
+                    flight,
+                    sysid,
+                    name,
+                    ParamOp::Write { wire },
+                    convention,
+                    now + PARAM_TIMEOUT,
+                    reply,
+                ),
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            },
+            Request::FetchParams { sysid, reply } => match self.fetch_params(sysid, now) {
+                Ok((flight, convention)) => {
+                    self.params
+                        .insert_list(flight, sysid, convention, now, reply);
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            },
+            Request::BeginMission { sysid, reply } => {
+                let result = self.ready_route(sysid, now).and_then(|route| {
+                    let flight = self.flights.claim(FlightKey::Mission(sysid))?;
+                    Ok(MissionTransaction {
+                        sysid,
+                        link: route.link,
+                        _flight: flight,
+                    })
+                });
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    fn add_link(&mut self, spec: LinkSpec, at: Stamp) -> Result<LinkId, LinkAdminError> {
+        if let Some((existing, _)) = self
+            .links
+            .iter()
+            .find(|(_, entry)| entry.spec.endpoint == spec.endpoint)
+        {
+            return Err(LinkAdminError::EndpointInUse {
+                existing: *existing,
+            });
+        }
+        let id = LinkId::new(self.next_link);
+        self.next_link += 1;
+        let config = LinkConfig {
+            stream_rate: self.stream_rate,
+            signing: spec.signing.clone(),
+        };
+        let handle = spawn_link(
+            id,
+            (self.connect)(&spec.endpoint),
+            config,
+            self.events_tx.clone(),
+        );
+        handle.set_muted(self.muted.clone());
+        let signing = spec
+            .signing
+            .as_ref()
+            .map(|_| SigningPhase::Listening { opened: None });
+        self.links.insert(
+            id,
+            LinkEntry {
+                handle,
+                spec,
+                phase: LinkPhase::Opening { since: at },
+                signing,
+                last_heartbeat: None,
+            },
+        );
+        self.publish();
+        Ok(id)
+    }
+
+    fn remove_link(&mut self, link: LinkId, at: Stamp) -> Option<LinkHandle> {
+        let entry = self.links.remove(&link)?;
+        self.discoveries.link_removed(link);
+        self.routes.link_gone(link, at);
+        self.forget_unheard();
+        self.publish();
+        Some(entry.handle)
+    }
+
+    fn set_signing(
+        &mut self,
+        link: LinkId,
+        signing: Option<LinkSigning>,
+    ) -> Result<(), LinkAdminError> {
+        let entry = self
+            .links
+            .get_mut(&link)
+            .ok_or(LinkAdminError::UnknownLink(link))?;
+        entry.handle.set_signing(signing.clone());
+        entry.signing = match (&signing, entry.signing) {
+            (None, _) => None,
+            (Some(_), Some(phase)) => Some(phase),
+            (Some(_), None) => Some(SigningPhase::Listening { opened: None }),
+        };
+        entry.spec.signing = signing;
+        Ok(())
+    }
+
+    /// The route a send to `sysid` may use now, or why there is none.
+    fn ready_route(&self, sysid: Sysid, now: Instant) -> Result<Route, SendError> {
+        let unavailable = |reason| Err(SendError::LinkUnavailable(reason));
+        if self.identities.in_conflict(sysid) {
+            return unavailable(LinkUnavailable::IdentityConflict);
+        }
+        let Some(route) = self.routes.route(sysid) else {
+            return unavailable(LinkUnavailable::NoRoute);
+        };
+        let held = self
+            .links
+            .get(&route.link)
+            .and_then(|entry| entry.signing)
+            .is_some_and(|phase| phase.holds_commands(now));
+        if held {
+            return unavailable(LinkUnavailable::SigningPending);
+        }
+        Ok(route)
+    }
+
+    fn send(&self, link: LinkId, message: MavMessage) -> Result<(), SendError> {
+        let entry = self
+            .links
+            .get(&link)
+            .ok_or(SendError::LinkUnavailable(LinkUnavailable::NoRoute))?;
+        entry.handle.send(message).map_err(|error| {
+            SendError::LinkUnavailable(match error {
+                QueueError::Full => LinkUnavailable::Congested,
+                QueueError::Closed => LinkUnavailable::NoRoute,
+            })
+        })
+    }
+
+    fn command(
+        &mut self,
+        sysid: Sysid,
+        component: TargetComponent,
+        command: CommandLong,
+        now: Instant,
+    ) -> Result<(CommandKey, Flight), SendError> {
+        let route = self.ready_route(sysid, now)?;
+        let component = match component {
+            TargetComponent::Autopilot => route.autopilot_component,
+            TargetComponent::Id(id) => id.get(),
+        };
+        let key = CommandKey::new(sysid, command.command(), component);
+        let flight = self.flights.claim(FlightKey::Command(key))?;
+        let target = Target {
+            system: sysid.get(),
+            component,
+        };
+        self.send(route.link, command.to_message(target))?;
+        Ok((key, flight))
+    }
+
+    fn param_target(
+        &self,
+        sysid: Sysid,
+        now: Instant,
+    ) -> Result<(Route, ParamConvention), ParamError> {
+        let route = self.ready_route(sysid, now).map_err(to_param_error)?;
+        match self.profiles.get(&sysid) {
+            Some(Profile::Resolved { firmware, .. }) => Ok((route, ParamConvention::of(*firmware))),
+            _ => Err(ParamError::ProfileUnresolved),
+        }
+    }
+
+    fn read_param(
+        &mut self,
+        sysid: Sysid,
+        name: &ParamName,
+        now: Instant,
+    ) -> Result<(Flight, ParamConvention), ParamError> {
+        let (route, convention) = self.param_target(sysid, now)?;
+        let key = FlightKey::Param {
+            sysid,
+            name: name.clone(),
+        };
+        let flight = self.flights.claim(key).map_err(to_param_error)?;
+        let request = request_read(sysid, route.autopilot_component, name);
+        self.send(route.link, request).map_err(to_param_error)?;
+        Ok((flight, convention))
+    }
+
+    fn write_param(
+        &mut self,
+        sysid: Sysid,
+        name: &ParamName,
+        value: f64,
+        ty: ParamType,
+        now: Instant,
+    ) -> Result<(Flight, ParamConvention, f32), ParamError> {
+        let (route, convention) = self.param_target(sysid, now)?;
+        let wire = convention.encode(value, ty).map_err(ParamError::Encode)?;
+        let key = FlightKey::Param {
+            sysid,
+            name: name.clone(),
+        };
+        let flight = self.flights.claim(key).map_err(to_param_error)?;
+        let request = MavMessage::PARAM_SET(PARAM_SET_DATA {
+            param_value: wire,
+            target_system: sysid.get(),
+            target_component: route.autopilot_component,
+            param_id: name.as_str().into(),
+            param_type: ty.to_mav(),
+        });
+        self.send(route.link, request).map_err(to_param_error)?;
+        Ok((flight, convention, wire))
+    }
+
+    fn fetch_params(
+        &mut self,
+        sysid: Sysid,
+        now: Instant,
+    ) -> Result<(Flight, ParamConvention), ParamError> {
+        let (route, convention) = self.param_target(sysid, now)?;
+        let flight = self
+            .flights
+            .claim(FlightKey::ParamList(sysid))
+            .map_err(to_param_error)?;
+        let request = request_list(sysid, route.autopilot_component);
+        self.send(route.link, request).map_err(to_param_error)?;
+        Ok((flight, convention))
+    }
+
+    fn on_event(&mut self, event: LinkEvent) {
+        match event {
+            LinkEvent::Frame(frame) => {
+                if self.links.contains_key(&frame.link) {
+                    self.on_frame(&frame);
+                    let _ = self.frames.send(frame);
+                }
+            }
+            LinkEvent::Phase { link, phase } => {
+                let Some(entry) = self.links.get_mut(&link) else {
+                    return;
+                };
+                entry.phase = phase;
+                match phase {
+                    LinkPhase::Alive { last_heartbeat } => {
+                        entry.last_heartbeat = Some(last_heartbeat);
+                    }
+                    LinkPhase::Dead { since } => {
+                        self.routes.link_gone(link, since);
+                        self.forget_unheard();
+                    }
+                    LinkPhase::Opening { .. } => {}
+                }
+                self.publish();
+            }
+            LinkEvent::VehicleHeard {
+                link,
+                sysid,
+                autopilot_component,
+                signed,
+                at,
+            } => {
+                let Some(entry) = self.links.get(&link) else {
+                    return;
+                };
+                let route = Route {
+                    link,
+                    autopilot_component,
+                    role: entry.spec.role,
+                    signed,
+                    last_heartbeat: at,
+                };
+                self.routes.heard(sysid, route);
+                self.publish();
+            }
+            LinkEvent::VehicleExpired {
+                link,
+                sysid,
+                last_heartbeat,
+            } => {
+                if !self.links.contains_key(&link) {
+                    return;
+                }
+                let since = Stamp {
+                    wall: last_heartbeat.wall + HEARTBEAT_TIMEOUT,
+                    mono: last_heartbeat.mono + HEARTBEAT_TIMEOUT,
+                };
+                self.routes.lost(sysid, link, since);
+                self.forget_unheard();
+                self.publish();
+            }
+            LinkEvent::Signing { link, phase } => {
+                if let Some(entry) = self.links.get_mut(&link) {
+                    entry.signing = Some(phase);
+                }
+            }
+        }
+    }
+
+    fn on_frame(&mut self, frame: &MavlinkFrame) {
+        let Some(sysid) = u8::try_from(frame.header.system_id)
+            .ok()
+            .and_then(Sysid::new)
+        else {
+            return;
+        };
+        let component = frame.header.component_id;
+        let route = self.routes.route(sysid);
+        let from_autopilot = matches!(component, 0 | 1)
+            || route.is_some_and(|route| route.autopilot_component == component);
+        match &frame.message {
+            MavMessage::HEARTBEAT(heartbeat) => {
+                if autopilot_heartbeat(&frame.header, &frame.message).is_none() {
+                    return;
+                }
+                self.profiles
+                    .insert(sysid, Profile::from_heartbeat(heartbeat));
+                if let Some(candidate) = self.routes.candidate(sysid, frame.link) {
+                    self.routes.heard(
+                        sysid,
+                        Route {
+                            signed: frame.signed,
+                            last_heartbeat: frame.received,
+                            ..candidate
+                        },
+                    );
+                    self.publish();
+                }
+            }
+            MavMessage::COMMAND_ACK(ack) => {
+                let autopilot = route.map(|route| route.autopilot_component);
+                self.commands.on_ack(sysid, component, ack, autopilot);
+            }
+            MavMessage::PARAM_VALUE(value) if from_autopilot => {
+                self.params.on_value(sysid, value);
+            }
+            MavMessage::AUTOPILOT_VERSION(version) if from_autopilot => {
+                if let Some(board) = Board::of(version)
+                    && self.identities.observe(sysid, frame.link, board)
+                {
+                    tracing::error!(sysid = sysid.get(), "two devices answer as one sysid");
+                    self.publish();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_beacon(&mut self, beacon: Beacon) {
+        let Some(link_port) = self.link_port else {
+            return;
+        };
+        let at = now();
+        let links = &self.links;
+        let silence = |link: LinkId| {
+            links
+                .get(&link)
+                .and_then(|entry| entry.last_heartbeat)
+                .map(|heard| at.mono.saturating_duration_since(heard.mono))
+        };
+        let host = match self.discoveries.observe(beacon, silence) {
+            Discovery::Keep => return,
+            Discovery::Add { host } => host,
+            Discovery::Replace { old, host } => {
+                tracing::info!(sysid = beacon.sysid.get(), %host, "discovered vehicle moved");
+                self.remove_link(old, at);
+                host
+            }
+        };
+        self.add_discovered(beacon.sysid, host, link_port, at);
+    }
+
+    fn add_discovered(&mut self, sysid: Sysid, host: IpAddr, port: NonZeroU16, at: Stamp) {
+        let Some(host_name) = Host::new(&host.to_string()) else {
+            return;
+        };
+        let spec = LinkSpec {
+            endpoint: LinkEndpoint::UdpClient {
+                host: host_name,
+                port,
+            },
+            role: LinkRole::Primary,
+            origin: LinkOrigin::Discovered,
+            signing: None,
+        };
+        let (Ok(link) | Err(LinkAdminError::EndpointInUse { existing: link })) =
+            self.add_link(spec, at)
+        else {
+            return;
+        };
+        self.discoveries.added(sysid, link, host);
+    }
+
+    /// Identity records end when the vehicle is silent on every link, and the mute with them.
+    fn forget_unheard(&mut self) {
+        let silent: Vec<Sysid> = self
+            .routes
+            .vehicles()
+            .filter(|sysid| self.routes.unheard(*sysid))
+            .collect();
+        for sysid in silent {
+            self.identities.forget(sysid);
+        }
+    }
+
+    /// Publishes the mute list, link statuses and vehicle links when they changed.
+    fn publish(&mut self) {
+        let muted = Arc::new(self.identities.conflicted());
+        if muted != self.muted {
+            self.muted = muted;
+            for entry in self.links.values() {
+                entry.handle.set_muted(self.muted.clone());
+            }
+        }
+        let statuses: Vec<LinkStatus> = self
+            .links
+            .iter()
+            .map(|(id, entry)| LinkStatus {
+                id: *id,
+                endpoint: entry.spec.endpoint.clone(),
+                role: entry.spec.role,
+                origin: entry.spec.origin,
+                phase: entry.phase,
+                vehicles: self.routes.heard_on(*id),
+            })
+            .collect();
+        self.statuses.send_if_modified(|current| {
+            let changed = *current != statuses;
+            if changed {
+                *current = statuses;
+            }
+            changed
+        });
+        let vehicles: BTreeMap<Sysid, VehicleLink> = self
+            .routes
+            .vehicles()
+            .map(|sysid| {
+                let link = VehicleLink {
+                    link: self.routes.state(sysid),
+                    identity: self.identities.state(sysid),
+                };
+                (sysid, link)
+            })
+            .collect();
+        self.vehicles.send_if_modified(|current| {
+            let changed = **current != vehicles;
+            if changed {
+                *current = Arc::new(vehicles);
+            }
+            changed
+        });
+    }
+}
