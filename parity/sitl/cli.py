@@ -6,7 +6,8 @@
 
 A stack is one file in parity/sitl/stacks/. Images come from parity/pins.toml.
 Each stack runs as compose project `simi-sitl-<name>`, so `up` on a running stack
-only waits for it to be ready again.
+only waits for it to be ready again. A service with `image = "drone"` runs the
+dx-sky_drone companion image, built from SIMI_DRONE_REPO at the pinned commit.
 """
 
 from __future__ import annotations
@@ -33,6 +34,10 @@ STACKS_DIR = REPO / "parity" / "sitl" / "stacks"
 PINS = REPO / "parity" / "pins.toml"
 PROJECT_PREFIX = "simi-sitl-"
 SELECT_ENV = "SIMI_SITL_STACKS"
+DRONE_REPO_ENV = "SIMI_DRONE_REPO"
+# Stack image key for the companion image built from the dx-sky_drone checkout, not a pins.toml image.
+DRONE_IMAGE = "drone"
+AGENT_S = 60.0
 
 _SERVICE_DEFAULTS = {
     "init": True,
@@ -68,8 +73,11 @@ class Stack:
     server: str | None
     observer: str | None
     rtsp: str | None
+    # host:port of the companion agent's TLS-only HTTP port. Its compose service is named `agent`.
+    agent: str | None
     host_ports: tuple[HostPort, ...]
     compose: dict | DroneCompose
+    builds_drone_image: bool
 
     @property
     def project(self) -> str:
@@ -90,7 +98,8 @@ def load_stack(name: str) -> Stack:
     if not path.is_file():
         raise HarnessError(f"unknown stack {name!r}; stacks are {', '.join(stack_names())}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    allowed = {"description", "sysids", "server", "observer", "rtsp", "host_ports", "services", "compose_file"}
+    allowed = {"description", "sysids", "server", "observer", "rtsp", "agent", "host_ports", "services",
+               "compose_file"}
     if unknown := set(raw) - allowed:
         raise HarnessError(f"{path.name}: unknown keys {sorted(unknown)}")
     if ("services" in raw) == ("compose_file" in raw):
@@ -99,11 +108,14 @@ def load_stack(name: str) -> Stack:
         raise HarnessError(f"{path.name}: sysids need an observer endpoint")
 
     if "services" in raw:
-        compose: dict | DroneCompose = _render(raw["services"], _pins()["images"], path.name)
+        images = {**_pins()["images"], DRONE_IMAGE: _drone_image_tag()}
+        compose: dict | DroneCompose = _render(raw["services"], images, path.name)
         host_ports = _published_ports(compose)
+        builds_drone_image = any(spec.get("image") == DRONE_IMAGE for spec in raw["services"].values())
     else:
         compose = DroneCompose(**raw["compose_file"])
         host_ports = tuple(_parse_host_port(p) for p in raw.get("host_ports", []))
+        builds_drone_image = False
     return Stack(
         name=name,
         description=raw["description"],
@@ -111,8 +123,10 @@ def load_stack(name: str) -> Stack:
         server=raw.get("server"),
         observer=raw.get("observer"),
         rtsp=raw.get("rtsp"),
+        agent=raw.get("agent"),
         host_ports=host_ports,
         compose=compose,
+        builds_drone_image=builds_drone_image,
     )
 
 
@@ -136,6 +150,8 @@ def up(stack: Stack) -> UpResult:
         _docker(["compose", "-p", stack.project, "-f", str(compose_file), "up", "-d", "--build",
                  "--remove-orphans"], env=env, what=f"up {stack.name}")
     else:
+        if stack.builds_drone_image:
+            _build_drone_image()
         _docker(["compose", "-p", stack.project, "-f", "-", "up", "-d", "--remove-orphans", "--quiet-pull"],
                 stdin=json.dumps(stack.compose), what=f"up {stack.name}")
     containers_s = time.monotonic() - started
@@ -147,6 +163,24 @@ def down(stack: Stack) -> None:
     _require_docker()
     _docker(["compose", "-p", stack.project, "down", "--remove-orphans", "--volumes", "--timeout", "5"],
             what=f"down {stack.name}")
+
+
+def open_pairing(stack: Stack) -> dict:
+    """Open a pairing offer on the stack's agent as `sudo dxsky pair` does on a vehicle. Returns the
+    CLI's JSON: device_id, pairing_code, expires_at. `--replace` lets a kept stack pair again."""
+    if stack.agent is None:
+        raise HarnessError(f"stack {stack.name} has no companion agent")
+    out = _docker(["compose", "-p", stack.project, "exec", "-T", "-u", "root", "agent",
+                   "python", "-m", "dxsky_setup", "pair", "--json", "--replace"], what=f"pair on {stack.name}")
+    return json.loads(out)
+
+
+def agent_answers(address: str, timeout_s: float = 3.0) -> bool:
+    """True once the agent's TLS-only port refuses plain HTTP with 426, which only the agent sends."""
+    host, _, port = address.rpartition(":")
+    with socket.create_connection((host, int(port)), timeout=timeout_s) as sock:
+        sock.sendall(b"GET /health HTTP/1.1\r\nHost: agent\r\n\r\n")
+        return sock.recv(64).startswith(b"HTTP/1.1 426 ")
 
 
 def rtsp_describe(url: str, timeout_s: float = 3.0) -> str:
@@ -183,6 +217,20 @@ def _wait_ready(stack: Stack) -> None:
                     obs.wait_heartbeat(sysid, HEARTBEAT_S)
         except ObserverTimeout as error:
             raise HarnessError(f"{stack.name}: {error}\n{_logs_tail(stack)}") from None
+    if stack.agent:
+        deadline = time.monotonic() + AGENT_S
+        reason: object = "no answer"
+        while time.monotonic() < deadline:
+            try:
+                if agent_answers(stack.agent):
+                    break
+                reason = "an answer that is not the agent's 426"
+            except OSError as error:
+                reason = error
+            time.sleep(1.0)
+        else:
+            raise HarnessError(f"{stack.name}: agent at {stack.agent} not answering within {AGENT_S:.0f} s: {reason}\n"
+                               f"{_logs_tail(stack)}")
     if stack.rtsp:
         deadline = time.monotonic() + HEARTBEAT_S
         last: Exception | None = None
@@ -225,22 +273,41 @@ def _pins() -> dict:
     return tomllib.loads(PINS.read_text(encoding="utf-8"))
 
 
-def _drone_compose(spec: DroneCompose) -> tuple[Path, dict[str, str]]:
-    repo_text = os.environ.get(spec.repo_env)
+def _drone_repo(repo_env: str) -> tuple[Path, str]:
+    """The dx-sky_drone checkout named by `repo_env` and its commit, which must be the pinned one."""
+    repo_text = os.environ.get(repo_env)
     if not repo_text:
-        raise HarnessError(f"set {spec.repo_env} to a local dx-sky_drone checkout; its images are not in any registry")
+        raise HarnessError(f"set {repo_env} to a local dx-sky_drone checkout; its images are not in any registry")
     repo = Path(repo_text)
-    compose_file = repo / spec.path
-    if not compose_file.is_file():
-        raise HarnessError(f"{spec.repo_env}={repo}: {spec.path} not found")
     head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
                           capture_output=True, encoding="utf-8", errors="replace", check=False).stdout.strip()
     pinned = _pins()["drone_commit"]
     if head != pinned:
         raise HarnessError(f"{repo} is at {head or 'no commit'}, parity/pins.toml drone_commit is {pinned}; "
                            "check out the pinned commit or move the pin in its own commit")
+    return repo, pinned
+
+
+def _drone_compose(spec: DroneCompose) -> tuple[Path, dict[str, str]]:
+    repo, pinned = _drone_repo(spec.repo_env)
+    compose_file = repo / spec.path
+    if not compose_file.is_file():
+        raise HarnessError(f"{spec.repo_env}={repo}: {spec.path} not found")
     tag = pinned[:12]
     return compose_file, {**os.environ, "DXSKY_IMAGE_TAG": tag, "DXSKY_PX4_TAG": tag, "BUILD_SHA": pinned}
+
+
+def _drone_image_tag() -> str:
+    """The tag docker-compose-sitl.yml gives the companion image under _drone_compose's environment."""
+    return f"dx-sky-drone:{_pins()['drone_commit'][:12]}"
+
+
+def _build_drone_image() -> None:
+    """Build the companion image as docker-compose-sitl.yml does. Docker's layer cache makes a rebuild
+    of an unchanged checkout take seconds."""
+    repo, pinned = _drone_repo(DRONE_REPO_ENV)
+    _docker(["build", "-q", "-t", _drone_image_tag(), "--build-arg", f"BUILD_SHA={pinned}", str(repo)],
+            what="build the dx-sky_drone image")
 
 
 def _require_docker() -> None:
@@ -327,8 +394,8 @@ def _status_line(stack: Stack) -> str:
                 seen = f", vehicles seen {obs.vehicles()} of {list(stack.sysids)}"
         except ObserverTimeout as error:
             seen = f", observer: {error}"
-    endpoints = ", ".join(f"{k} {v}" for k, v in
-                          (("server", stack.server), ("observer", stack.observer), ("rtsp", stack.rtsp)) if v)
+    endpoints = ", ".join(f"{k} {v}" for k, v in (("server", stack.server), ("observer", stack.observer),
+                                                   ("rtsp", stack.rtsp), ("agent", stack.agent)) if v)
     return f"{stack.name:14} up ({len(containers)} containers){seen}; {endpoints}"
 
 
@@ -336,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="parity/sitl/cli.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    up_cmd = sub.add_parser("up", help="start stacks and wait for HEARTBEAT (or RTSP)")
+    up_cmd = sub.add_parser("up", help="start stacks and wait for HEARTBEAT (or RTSP, or the agent)")
     up_cmd.add_argument("stacks", nargs="+", choices=stack_names())
     down_cmd = sub.add_parser("down", help="stop stacks (all when none named)")
     down_cmd.add_argument("stacks", nargs="*", choices=stack_names())
@@ -350,7 +417,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = up(stack)
                 print(f"{name}: containers {result.containers_s:.1f} s, ready {result.ready_s:.1f} s; "
                       + ", ".join(f"{k} {v}" for k, v in
-                                  (("server", stack.server), ("observer", stack.observer), ("rtsp", stack.rtsp)) if v))
+                                  (("server", stack.server), ("observer", stack.observer), ("rtsp", stack.rtsp),
+                                   ("agent", stack.agent)) if v))
         elif args.command == "down":
             for name in args.stacks or stack_names():
                 down(load_stack(name))
