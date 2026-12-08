@@ -25,8 +25,8 @@ use crate::session::{SessionUser, Token, unix_ms};
 use crate::throttle::ClientNet;
 use crate::{AccountRole, Accounts, db};
 
-const MAX_USERNAME_CHARS: usize = 64;
-/// Request bodies on these routes are a username, a password, and a token.
+pub(crate) const MAX_USERNAME_CHARS: usize = 64;
+/// Request bodies on these routes are a few short text fields.
 const MAX_BODY_BYTES: usize = 8 * 1024;
 /// 128 bits as hex. A shorter token file is refused, since it is the only
 /// thing standing between the LAN and the first admin.
@@ -78,7 +78,7 @@ impl From<SessionUser> for Me {
 
 /// A JSON body of at most [`MAX_BODY_BYTES`], refused with 413
 /// `payload_too_large` before more is buffered.
-struct SmallJson<T>(T);
+pub(crate) struct SmallJson<T>(pub(crate) T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for SmallJson<T> {
     type Rejection = Response;
@@ -112,7 +112,7 @@ impl Accounts {
             ),
             assistant: AssistantClass::Forbidden,
         };
-        Routes::new()
+        let session = Routes::new()
             .route(simi_http::handler!(login), public_write)
             .route(
                 simi_http::handler!(logout),
@@ -138,8 +138,8 @@ impl Accounts {
                     assistant: AssistantClass::Forbidden,
                 },
             )
-            .route(simi_http::handler!(create_first_admin), public_write)
-            .with_state(self.clone())
+            .route(simi_http::handler!(create_first_admin), public_write);
+        crate::users::routes(session).with_state(self.clone())
     }
 
     fn logged_in(&self, status: StatusCode, token: &Token, user: SessionUser) -> Response {
@@ -150,31 +150,33 @@ impl Accounts {
     /// Writes the session and its audit row in one transaction.
     async fn issue_session(
         &self,
-        user: SessionUser,
+        user_id: i64,
         verified_hash: String,
         peer: SocketAddr,
-    ) -> Result<Token, AuthError> {
+    ) -> Result<(Token, SessionUser), AuthError> {
         let token = Token::generate();
         let key = token.key();
         let write_key = key.clone();
-        let audited = user.clone();
         let now_ms = unix_ms(SystemTime::now());
-        self.inner
+        let user = self
+            .inner
             .store
             .write(Durability::Normal, move |tx| {
-                db::insert_session(tx, &write_key, audited.id, &verified_hash, now_ms)?;
+                let user = db::insert_session(tx, &write_key, user_id, &verified_hash, now_ms)?;
                 simi_http::record_audit(
                     tx,
-                    &audited.actor(),
+                    &user.actor(),
                     LOGIN,
-                    &format!("users/{}", audited.id),
+                    &format!("users/{}", user.id),
                     &serde_json::json!({ "address": peer.ip().to_string() }),
                 )?;
-                Ok::<_, AuthError>(())
+                Ok::<_, AuthError>(user)
             })
             .await?;
-        self.inner.sessions.insert_new(key, user, Instant::now());
-        Ok(token)
+        self.inner
+            .sessions
+            .insert_new(key, user.clone(), Instant::now());
+        Ok((token, user))
     }
 }
 
@@ -230,9 +232,7 @@ async fn login(
         .lock()
         .expect("throttle lock")
         .succeeded(&attempt);
-    let token = accounts
-        .issue_session(user.clone(), verified_hash, peer)
-        .await?;
+    let (token, user) = accounts.issue_session(user.id, verified_hash, peer).await?;
     tracing::info!(user = user.id, "logged in");
     Ok(accounts.logged_in(StatusCode::OK, &token, user))
 }
@@ -345,7 +345,7 @@ fn parse_username(raw: &str) -> Result<String, AuthError> {
 /// Unicode's format characters (category Cf: zero-width spaces and joiners,
 /// direction marks and overrides, the BOM, tags) and the line and paragraph
 /// separators.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
