@@ -3,15 +3,17 @@
 //! Readiness is read twice a second by the app stream, so the parameters are not read per
 //! request. One task reads them from each reachable vehicle when it becomes reachable, again
 //! every [`REFRESH_AFTER`], and [`RETRY_AFTER`] after a failed read. A vehicle that is not
-//! reachable has no reading: its values may change while nobody listens.
+//! reachable has no reading: its values may change while nobody listens. A reading counts only in
+//! the link epoch it was read in, so a reconnect between two scans never lends it to the board
+//! that answers now.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ops_api::{
-    Clock, Firmware, LinkControl, LinkState, ParamError, ParamName, Profile, Stamp, Sysid,
-    VehicleSnapshot, VehicleStates,
+    Clock, Firmware, LinkControl, LinkEpoch, LinkState, ParamError, ParamName, Profile, Stamp,
+    Sysid, VehicleSnapshot, VehicleStates,
 };
 use simi_mavlink::ParamValue;
 use tokio::time::MissedTickBehavior;
@@ -66,6 +68,8 @@ pub const fn rules(firmware: Firmware) -> [Rule; 2] {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FailsafeReading {
     pub firmware: Firmware,
+    /// The link epoch the values were read in. They describe no later epoch.
+    pub link_epoch: LinkEpoch,
     pub at: Stamp,
     pub values: Result<[i64; 2], ParamError>,
 }
@@ -87,7 +91,9 @@ pub fn check(vehicle: &VehicleSnapshot, reading: Option<&FailsafeReading>) -> Ch
     let Profile::Resolved { firmware, .. } = vehicle.profile else {
         return unreadable("profile_unresolved");
     };
-    let Some(reading) = reading.filter(|reading| reading.firmware == firmware) else {
+    let Some(reading) = reading
+        .filter(|reading| reading.firmware == firmware && reading.link_epoch == vehicle.link_epoch)
+    else {
         return unreadable("failsafe_not_read_yet");
     };
     let Ok(values) = reading.values else {
@@ -148,17 +154,19 @@ impl FailsafeParams {
         lock(&self.shared.book).readings.get(&sysid).cloned()
     }
 
-    /// The vehicles to read now. Forgets the readings of vehicles that are not reachable.
-    fn due(&self, vehicles: &[(Sysid, Option<Firmware>)]) -> Vec<(Sysid, Firmware)> {
+    /// The vehicles to read now. Forgets the readings of vehicles that are not reachable, and
+    /// those from an earlier link epoch.
+    fn due(&self, vehicles: &[(Sysid, Option<Readable>)]) -> Vec<(Sysid, Readable)> {
         let now = self.shared.clock.now().mono;
         let mut book = lock(&self.shared.book);
-        let reachable: BTreeMap<Sysid, Firmware> = vehicles
+        let reachable: BTreeMap<Sysid, Readable> = vehicles
             .iter()
-            .filter_map(|(sysid, firmware)| firmware.map(|firmware| (*sysid, firmware)))
+            .filter_map(|(sysid, readable)| readable.map(|readable| (*sysid, readable)))
             .collect();
-        book.readings
-            .retain(|sysid, reading| reachable.get(sysid) == Some(&reading.firmware));
-        let due: Vec<(Sysid, Firmware)> = reachable
+        book.readings.retain(|sysid, reading| {
+            reachable.get(sysid) == Some(&(reading.firmware, reading.link_epoch))
+        });
+        let due: Vec<(Sysid, Readable)> = reachable
             .into_iter()
             .filter(|(sysid, _)| !book.reading_now.contains(sysid))
             .filter(|(sysid, _)| {
@@ -176,7 +184,7 @@ impl FailsafeParams {
         due
     }
 
-    async fn read(self, sysid: Sysid, firmware: Firmware) {
+    async fn read(self, sysid: Sysid, (firmware, link_epoch): Readable) {
         let mut values = [0; 2];
         let mut failed = None;
         for (slot, rule) in values.iter_mut().zip(rules(firmware)) {
@@ -191,6 +199,7 @@ impl FailsafeParams {
         }
         let reading = FailsafeReading {
             firmware,
+            link_epoch,
             at: self.shared.clock.now(),
             values: failed.map_or(Ok(values), Err),
         };
@@ -211,12 +220,15 @@ fn lock(book: &Mutex<Book>) -> std::sync::MutexGuard<'_, Book> {
     book.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a read is for: the firmware that names the parameters, and the epoch it describes.
+type Readable = (Firmware, LinkEpoch);
+
 /// A vehicle is read while its link is alive, its identity trusted, and its firmware known.
-fn readable(vehicle: &VehicleSnapshot) -> Option<Firmware> {
+fn readable(vehicle: &VehicleSnapshot) -> Option<Readable> {
     let alive = matches!(vehicle.link, LinkState::Alive { .. });
     match vehicle.profile {
         Profile::Resolved { firmware, .. } if alive && vehicle.identity.observations_trusted() => {
-            Some(firmware)
+            Some((firmware, vehicle.link_epoch))
         }
         _ => None,
     }
@@ -232,13 +244,13 @@ async fn scan(params: FailsafeParams, states: Arc<dyn VehicleStates>) {
         if Arc::strong_count(&params.shared) == 1 {
             return;
         }
-        let vehicles: Vec<(Sysid, Option<Firmware>)> = fleet
+        let vehicles: Vec<(Sysid, Option<Readable>)> = fleet
             .borrow()
             .values()
             .map(|vehicle| (vehicle.sysid, readable(vehicle)))
             .collect();
-        for (sysid, firmware) in params.due(&vehicles) {
-            tokio::spawn(params.clone().read(sysid, firmware));
+        for (sysid, readable) in params.due(&vehicles) {
+            tokio::spawn(params.clone().read(sysid, readable));
         }
     }
 }

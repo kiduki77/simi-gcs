@@ -157,6 +157,73 @@ fn gps_loss_clears_only_after_a_3d_fix_holds() {
 }
 
 #[test]
+fn a_stale_gap_restarts_the_gps_clear_wait() {
+    let mut book = AlertBook::default();
+    let start = Stamp::now();
+    let judge = |book: &mut AlertBook, fix: FixType, offset_ms: u64| {
+        let now = later(start, Duration::from_millis(offset_ms));
+        book.judge(&fleet([with_fix(vehicle(1, now), fix, now)]), &[], now);
+        kinds(book).contains(&AlertKind::GpsLoss)
+    };
+    assert!(judge(&mut book, FixType::NoFix, 0));
+    assert!(judge(&mut book, FixType::Fix3d, 1_000));
+    let gap = later(start, Duration::from_secs(5));
+    book.judge(
+        &fleet([with_fix(
+            vehicle(1, gap),
+            FixType::Fix3d,
+            later(start, Duration::from_secs(1)),
+        )]),
+        &[],
+        gap,
+    );
+    assert!(
+        judge(&mut book, FixType::Fix3d, 6_500),
+        "the 3D run began again after the gap, 0 s ago"
+    );
+    let hold = GPS_CLEAR_AFTER.as_millis() as u64;
+    assert!(!judge(&mut book, FixType::Fix3d, 6_500 + hold));
+}
+
+#[test]
+fn a_fix_type_that_names_no_dimension_neither_raises_nor_clears_gps_loss() {
+    let mut book = AlertBook::default();
+    let start = Stamp::now();
+    let judge = |book: &mut AlertBook, fix: FixType, offset_ms: u64| {
+        let now = later(start, Duration::from_millis(offset_ms));
+        book.judge(&fleet([with_fix(vehicle(1, now), fix, now)]), &[], now);
+        kinds(book).contains(&AlertKind::GpsLoss)
+    };
+    assert!(!judge(&mut book, FixType::Static, 0));
+    assert!(judge(&mut book, FixType::NoFix, 1_000));
+    assert!(judge(&mut book, FixType::Other(42), 2_000));
+    assert!(judge(&mut book, FixType::Static, 8_000), "still standing");
+}
+
+#[test]
+fn alert_ids_never_repeat_across_server_runs() {
+    let boot = SystemTime::now();
+    let now = Stamp::now();
+    let mut first_run = AlertBook::for_run(boot);
+    for pct in [10.0, 50.0, 10.0, 50.0, 10.0] {
+        battery_at(&mut first_run, pct, now);
+    }
+    let first_id = first_run.list()[0].id;
+    let mut next_run = AlertBook::for_run(boot + Duration::from_secs(1));
+    battery_at(&mut next_run, 10.0, now);
+    let next_id = next_run.list()[0].id;
+    assert!(
+        next_id > first_id,
+        "a screen left open across a restart cannot acknowledge another alert"
+    );
+    assert!(
+        next_id.get() < 1 << 53,
+        "the id survives a JSON number: {}",
+        next_id.get()
+    );
+}
+
+#[test]
 fn an_unknown_or_stale_value_neither_raises_nor_clears() {
     let mut book = AlertBook::default();
     let start = Stamp::now();

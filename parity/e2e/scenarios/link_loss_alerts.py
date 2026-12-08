@@ -24,7 +24,7 @@ SERVICE = "ardupilot"
 ROUTE_S = 90.0
 CUT_S = 30.0
 BACK_S = 60.0
-LIVE_CHECKS = ("battery", "gps", "ekf", "failsafe")
+LIVE_CHECKS = ("battery", "gps", "ekf", "onboard_fence", "failsafe")
 
 
 @pytest.fixture

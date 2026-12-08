@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::watch;
@@ -52,6 +53,25 @@ pub enum Airborne {
 pub enum VehicleOrigin {
     Real,
     Sim { studio: String, run_id: String },
+}
+
+/// One unbroken stretch in which the GCS hears the vehicle on a live link with a trusted identity.
+/// A new epoch begins each time that stretch ends: the link is lost, or the identity stops being
+/// trusted or keeps another board. A fact read from the vehicle in one epoch says nothing about
+/// the next, because another board may answer on the same sysid by then. Unique within one server
+/// run, across vehicles too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LinkEpoch(u64);
+
+impl LinkEpoch {
+    /// The epoch of a snapshot built outside the fleet, as tests do.
+    pub const INITIAL: Self = Self(0);
+
+    /// An epoch nothing in this run has used.
+    pub fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 /// Spec A-15. Two devices answering as one sysid make every observation of it untrustworthy.
@@ -306,6 +326,7 @@ pub struct VehicleSnapshot {
     pub origin: VehicleOrigin,
     pub profile: Profile,
     pub link: LinkState,
+    pub link_epoch: LinkEpoch,
     pub identity: IdentityState,
     pub source: TelemetrySource,
     pub armed: Fresh<(Armed, ArmedBasis)>,
@@ -345,6 +366,7 @@ impl VehicleSnapshot {
             origin,
             profile: Profile::Unresolved,
             link,
+            link_epoch: LinkEpoch::INITIAL,
             identity,
             source: TelemetrySource {
                 current: Source::Mavlink,

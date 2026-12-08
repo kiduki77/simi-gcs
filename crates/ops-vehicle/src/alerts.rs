@@ -7,14 +7,15 @@
 //! back is a new alert with a new id, so an old acknowledgement never covers it.
 //!
 //! Low battery and GPS loss clear only past a margin, so a value hovering at the threshold does
-//! not flap. A value the vehicle stopped reporting, or one gone stale, neither raises nor clears
-//! either alert: an unknown value is never taken as recovered.
+//! not flap. A value the vehicle stopped reporting, one gone stale, or a GPS fix type that names no
+//! dimension neither raises nor clears either alert: an unknown value is never taken as recovered.
+//! Each such value also ends a run of 3D fixes, so the GPS clear waits again from the next one.
 
 pub mod http;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ops_api::{
     Clock, FixType, FleetSnapshot, IdentityState, LinkState, Source, Stamp, SwitchReason, Sysid,
@@ -36,7 +37,8 @@ pub const GPS_CLEAR_AFTER: Duration = Duration::from_secs(5);
 /// How often ports are asked again, and how often time alone is judged.
 pub const PORT_EVERY: Duration = Duration::from_secs(1);
 
-/// Unique within one server run.
+/// Unique across server runs, so a screen left open over a restart never acknowledges another
+/// alert: see [`AlertBook::for_run`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AlertId(u64);
 
@@ -152,6 +154,18 @@ pub struct AlertBook {
 }
 
 impl AlertBook {
+    /// A book whose ids start above every id of a run that started at least a second earlier:
+    /// the start second times 2^20. Below 2^53 until the year 2242, so a JSON number holds it.
+    pub fn for_run(started: SystemTime) -> Self {
+        let second = started
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        Self {
+            next: second << 20,
+            ..Self::default()
+        }
+    }
+
     /// Judges every vehicle of `fleet` and every port condition at `now`. A port condition of a
     /// kind the fleet decides is ignored. `true` when the list changed.
     pub fn judge(&mut self, fleet: &FleetSnapshot, conditions: &[Condition], now: Stamp) -> bool {
@@ -251,7 +265,10 @@ impl AlertBook {
     }
 
     fn gps_loss(&mut self, vehicle: &VehicleSnapshot, now: Stamp) -> Verdict {
-        let Some(gps) = fresh_value(&vehicle.gps, now.mono) else {
+        let Some(gps) = fresh_value(&vehicle.gps, now.mono)
+            .filter(|gps| !matches!(gps.fix, FixType::Static | FixType::Other(_)))
+        else {
+            self.gps_good_since.remove(&vehicle.sysid);
             return Verdict::Hold;
         };
         let fix = gps.fix.to_mavlink();
@@ -358,7 +375,7 @@ impl Alerts {
         clock: Arc<dyn Clock>,
     ) -> Self {
         let shared = Arc::new(Shared {
-            book: Mutex::default(),
+            book: Mutex::new(AlertBook::for_run(clock.now().wall)),
             list: watch::Sender::new(AlertList::from([])),
             clock,
         });

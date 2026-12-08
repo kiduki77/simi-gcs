@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use ops_api::{
-    Availabilities, Availability, Battery, FixType, Fresh, GpsFix, Hdop, IdentityState, LinkId,
-    LinkState, ParamError, Priority, Profile, RouteSummary, SensorHealth, SensorState, Stamp,
-    Sysid, VehicleOrigin, VehicleSnapshot,
+    Availabilities, Availability, Battery, FixType, Fresh, GpsFix, Hdop, IdentityState, LinkEpoch,
+    LinkId, LinkState, ParamError, Priority, Profile, RouteSummary, SensorHealth, SensorState,
+    Stamp, Sysid, VehicleOrigin, VehicleSnapshot,
 };
-use ops_vehicle::readiness::failsafe::FailsafeReading;
+use ops_vehicle::readiness::failsafe::{self, FailsafeReading};
 use ops_vehicle::readiness::{Facts, FenceStanding, built_in_checks, summarize};
 use ops_vehicle::{Check, Outcome, Readiness, ReadinessStatus, Thresholds, UnknownCause};
 use proptest::prelude::*;
@@ -75,6 +75,7 @@ fn ready_vehicle(now: Stamp) -> VehicleSnapshot {
 fn failsafe_on(now: Stamp) -> FailsafeReading {
     FailsafeReading {
         firmware: Firmware::ArduPilot,
+        link_epoch: LinkEpoch::INITIAL,
         at: now,
         values: Ok([1, 2]),
     }
@@ -106,7 +107,7 @@ fn outcome(readiness: &Readiness, id: &str) -> Outcome {
         .outcome
 }
 
-const LIVE_CHECKS: [&str; 4] = ["battery", "gps", "ekf", "failsafe"];
+const LIVE_CHECKS: [&str; 5] = ["battery", "gps", "ekf", "onboard_fence", "failsafe"];
 
 #[test]
 fn a_ready_vehicle_is_ready() {
@@ -137,14 +138,10 @@ fn cutting_the_link_turns_readiness_unknown() {
     let readiness = judge(
         &vehicle,
         now.mono,
-        FenceStanding::NotVerified,
+        FenceStanding::Verified,
         Some(&failsafe_on(now)),
     );
-    assert_eq!(
-        readiness.status,
-        ReadinessStatus::Unknown,
-        "even with a failed check"
-    );
+    assert_eq!(readiness.status, ReadinessStatus::Unknown);
     for id in LIVE_CHECKS {
         assert_eq!(
             outcome(&readiness, id),
@@ -155,12 +152,21 @@ fn cutting_the_link_turns_readiness_unknown() {
             "{id}"
         );
     }
-    assert_eq!(
-        outcome(&readiness, "onboard_fence"),
-        Outcome::Fail {
-            reason: "onboard_fence_not_verified"
+
+    let mut low = vehicle;
+    low.battery = Fresh::observed(
+        Battery {
+            voltage_v: None,
+            remaining_pct: Some(10.0),
+            current_a: None,
         },
-        "a known failure is still listed"
+        now,
+    );
+    let readiness = judge(&low, now.mono, FenceStanding::NotVerified, None);
+    assert_eq!(
+        readiness.status,
+        ReadinessStatus::Unknown,
+        "even with a value that would fail"
     );
 }
 
@@ -260,6 +266,16 @@ fn each_check_fails_for_its_own_reason() {
         outcome(&gps(FixType::Fix3d, Some(12), 120), "gps"),
         Outcome::Pass
     );
+    for fix in [FixType::Static, FixType::Other(42)] {
+        assert_eq!(
+            outcome(&gps(fix, Some(20), 50), "gps"),
+            Outcome::Unknown {
+                cause: UnknownCause::Unreadable,
+                reason: "gps_fix_unrecognized"
+            },
+            "{fix:?} says nothing about a 3D position"
+        );
+    }
     assert_eq!(
         outcome(&gps(FixType::Fix3d, Some(12), u16::MAX), "gps"),
         Outcome::Unknown {
@@ -305,6 +321,7 @@ fn the_failsafe_check_reads_the_link_loss_and_low_battery_failsafes() {
     let with = |values: Result<[i64; 2], ParamError>| {
         let reading = FailsafeReading {
             firmware: Firmware::ArduPilot,
+            link_epoch: LinkEpoch::INITIAL,
             at: now,
             values,
         };
@@ -335,6 +352,7 @@ fn the_failsafe_check_reads_the_link_loss_and_low_battery_failsafes() {
     );
     let px4_reading = FailsafeReading {
         firmware: Firmware::Px4,
+        link_epoch: LinkEpoch::INITIAL,
         at: now,
         values: Ok([2, 3]),
     };
@@ -353,6 +371,21 @@ fn the_failsafe_check_reads_the_link_loss_and_low_battery_failsafes() {
             reason: "failsafe_not_read_yet"
         },
         "a reading from another firmware does not count"
+    );
+}
+
+#[test]
+fn a_failsafe_reading_from_an_earlier_link_epoch_does_not_count() {
+    let now = Stamp::now();
+    let mut reconnected = ready_vehicle(now);
+    reconnected.link_epoch = LinkEpoch::fresh();
+    assert_eq!(
+        failsafe::check(&reconnected, Some(&failsafe_on(now))).outcome,
+        Outcome::Unknown {
+            cause: UnknownCause::Unreadable,
+            reason: "failsafe_not_read_yet"
+        },
+        "another board may answer on this sysid now"
     );
 }
 
@@ -379,6 +412,13 @@ fn the_onboard_fence_check_claims_only_what_was_verified() {
         Outcome::Unknown {
             cause: UnknownCause::NotConfigured,
             reason: "no_fence_for_vehicle"
+        }
+    );
+    assert_eq!(
+        fence(FenceStanding::UnverifiedSinceReconnect),
+        Outcome::Unknown {
+            cause: UnknownCause::Unreadable,
+            reason: "fence_unverified_since_reconnect"
         }
     );
     assert_eq!(
@@ -451,6 +491,7 @@ proptest! {
         fence in prop_oneof![
             Just(FenceStanding::Verified),
             Just(FenceStanding::NotVerified),
+            Just(FenceStanding::UnverifiedSinceReconnect),
             Just(FenceStanding::NoneApply),
             Just(FenceStanding::RegistryUnread),
         ],
@@ -495,7 +536,7 @@ proptest! {
             },
             now,
         );
-        let reading = failsafe.map(|values| FailsafeReading { firmware: Firmware::ArduPilot, at: now, values });
+        let reading = failsafe.map(|values| FailsafeReading { firmware: Firmware::ArduPilot, link_epoch: LinkEpoch::INITIAL, at: now, values });
         let readiness = judge(&vehicle, now.mono, fence, reading.as_ref());
 
         let live = link == 0 && !conflict;
@@ -514,7 +555,7 @@ proptest! {
             prop_assert!(live && read);
         }
         if passes("onboard_fence") {
-            prop_assert_eq!(fence, FenceStanding::Verified);
+            prop_assert!(live && fence == FenceStanding::Verified);
         }
         if link != 0 {
             prop_assert_eq!(readiness.status, ReadinessStatus::Unknown);
@@ -714,6 +755,48 @@ mod reader {
             values(&params).await,
             Some(Ok([0, 1])),
             "a failed read is retried"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_between_scans_never_lends_the_old_reading_to_a_swapped_vehicle() {
+        let now = TokioClock.now();
+        let fleet = Arc::new(Fleet(watch::Sender::new(fleet_of(ready_vehicle(now)))));
+        let link = Arc::new(Params::default());
+        link.set("FS_GCS_ENABLE", 1);
+        link.set("BATT_FS_LOW_ACT", 2);
+        let params = FailsafeParams::spawn(fleet.clone(), link.clone(), Arc::new(TokioClock));
+        assert_eq!(values(&params).await, Some(Ok([1, 2])));
+        let first = fleet.snapshot(Sysid::new(1).unwrap()).unwrap();
+        let reading = params.reading(first.sysid);
+        assert_eq!(
+            failsafe::check(&first, reading.as_ref()).outcome,
+            Outcome::Pass
+        );
+
+        link.set("FS_GCS_ENABLE", 0);
+        let mut swapped = ready_vehicle(TokioClock.now());
+        swapped.link_epoch = LinkEpoch::fresh();
+        fleet.0.send_replace(fleet_of(swapped.clone()));
+        let reading = params.reading(swapped.sysid);
+        assert_eq!(
+            failsafe::check(&swapped, reading.as_ref()).outcome,
+            Outcome::Unknown {
+                cause: UnknownCause::Unreadable,
+                reason: "failsafe_not_read_yet"
+            },
+            "the lost and alive flip fell between two scans"
+        );
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        settle().await;
+        let reading = params.reading(swapped.sysid);
+        assert_eq!(
+            failsafe::check(&swapped, reading.as_ref()).outcome,
+            Outcome::Fail {
+                reason: "gcs_failsafe_off"
+            },
+            "the next scan reads the vehicle that answers now"
         );
     }
 }

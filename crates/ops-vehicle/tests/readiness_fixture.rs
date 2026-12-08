@@ -171,6 +171,7 @@ fn failsafe_outcome(firmware: Firmware, values: [i64; 2]) -> Outcome {
     };
     let reading = FailsafeReading {
         firmware,
+        link_epoch: snapshot.link_epoch,
         at: now,
         values: Ok(values),
     };

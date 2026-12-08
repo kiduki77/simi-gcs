@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use ops_api::{
-    Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, Breach, ClearReason,
-    FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
-    IdentityState, LinkState, MavlinkFrame, Position, PositionBasis, SensorHealth, Source,
-    SourceSwitch, Stamp, SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin,
+    Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, BoardId, Breach,
+    ClearReason, FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
+    IdentityState, LinkEpoch, LinkState, MavlinkFrame, Position, PositionBasis, SensorHealth,
+    Source, SourceSwitch, Stamp, SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin,
     VehicleSnapshot, VehicleStatus, Velocity,
 };
 use simi_mavlink::{Mode, Profile};
@@ -117,6 +117,7 @@ pub(crate) fn now() -> Stamp {
 struct Vehicle {
     sysid: Sysid,
     link: LinkView,
+    link_epoch: LinkEpoch,
     profile: Profile,
     source: TelemetrySource,
     companion_heard: Option<Stamp>,
@@ -145,6 +146,7 @@ impl Vehicle {
         Self {
             sysid,
             link,
+            link_epoch: LinkEpoch::fresh(),
             profile: Profile::Unresolved,
             source: TelemetrySource {
                 current: Source::Mavlink,
@@ -354,12 +356,22 @@ impl Vehicle {
         .min()
     }
 
+    /// Begins a new link epoch when the live, trusted link ends or speaks for another board.
+    fn set_link(&mut self, view: LinkView) {
+        let before = trusted_board(&self.link);
+        if before.is_some() && before != trusted_board(&view) {
+            self.link_epoch = LinkEpoch::fresh();
+        }
+        self.link = view;
+    }
+
     fn snapshot(&self, updated: Stamp) -> VehicleSnapshot {
         let mut snapshot = VehicleSnapshot {
             sysid: self.sysid,
             origin: VehicleOrigin::Real,
             profile: self.profile,
             link: self.link.link,
+            link_epoch: self.link_epoch,
             identity: self.link.identity.clone(),
             source: self.source,
             armed: self.armed,
@@ -382,6 +394,17 @@ impl Vehicle {
         snapshot.availability = availability(&snapshot, &self.fences, updated.mono);
         snapshot
     }
+}
+
+/// The board a live link with a trusted identity speaks for (`Some(None)` while no board was
+/// singled out), or `None` when there is no such link.
+fn trusted_board(view: &LinkView) -> Option<Option<BoardId>> {
+    let live = matches!(view.link, LinkState::Alive { .. }) && view.identity.observations_trusted();
+    let kept = match &view.identity {
+        IdentityState::Restricted { kept, .. } => Some(*kept),
+        IdentityState::Ok | IdentityState::Conflict { .. } => None,
+    };
+    live.then_some(kept)
 }
 
 fn view_of(views: &LinkViews, sysid: Sysid) -> Option<LinkView> {
@@ -455,7 +478,7 @@ pub(crate) async fn run(
             changed = views.changed(), if views_open => match changed {
                 Ok(()) => {
                     if let Some(view) = view_of(&views.borrow_and_update(), sysid) {
-                        vehicle.link = view;
+                        vehicle.set_link(view);
                     }
                 }
                 Err(_) => views_open = false,

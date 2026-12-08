@@ -98,9 +98,15 @@ pub struct Readiness {
     pub checks: Vec<Check>,
 }
 
+/// How long one port may take to answer for one vehicle.
+pub const PORT_TIMEOUT: Duration = Duration::from_millis(250);
+
 /// How another area adds checks. The assembly wires each port in.
 pub trait ReadinessCheckPort: Send + Sync {
-    /// This area's checks for one vehicle, with ids no other area uses.
+    /// The ids of this area's checks, which no other area uses.
+    fn ids(&self) -> &'static [&'static str];
+
+    /// This area's checks for one vehicle. Past [`PORT_TIMEOUT`] each of [`Self::ids`] is unknown.
     fn checks(&self, sysid: Sysid) -> BoxFuture<'_, Vec<Check>>;
 }
 
@@ -127,16 +133,19 @@ impl Default for Thresholds {
 ///
 /// Verified means the GCS uploaded these fences, read the items back with a matching hash and
 /// read the breach action and enable parameters back as set (ArduPilot `FENCE_ENABLE` with the
-/// polygon bit of `FENCE_TYPE`, PX4 `GF_ACTION`), and that the registry would still upload the
-/// same items. It says nothing about the altitude and circle fences (the other `FENCE_TYPE`
-/// bits, `FENCE_ALT_MAX`, `FENCE_RADIUS`), `FENCE_MARGIN`, or PX4 `GF_MAX_*`, and the vehicle
-/// is not read again: only an operator's verify reads it back.
+/// polygon bit of `FENCE_TYPE`, PX4 `GF_ACTION`) in the vehicle's current link epoch, and that
+/// the registry would still upload the same items. It says nothing about the altitude and circle
+/// fences (the other `FENCE_TYPE` bits, `FENCE_ALT_MAX`, `FENCE_RADIUS`), `FENCE_MARGIN`, or PX4
+/// `GF_MAX_*`, and the vehicle is not read again: only an operator's verify reads it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FenceStanding {
     Verified,
     /// A record exists, but the registry would upload different items now, or a fence is gone.
     Outdated,
     NotVerified,
+    /// The record matches, but the vehicle was not read back since its link epoch began: the
+    /// board answering now may not be the one that was verified.
+    UnverifiedSinceReconnect,
     /// No registered fence applies to this vehicle.
     NoneApply,
     /// Onboard fences go only to ArduPilot and PX4 multicopters.
@@ -161,7 +170,7 @@ pub fn built_in_checks(facts: &Facts<'_>) -> Vec<Check> {
         battery(facts),
         gps(facts),
         ekf(facts),
-        onboard_fence(facts.fence),
+        onboard_fence(facts),
         failsafe::check(facts.vehicle, facts.failsafe),
     ]
 }
@@ -242,7 +251,21 @@ fn gps(facts: &Facts<'_>) -> Check {
     let Some(gps) = fresh_value(&facts.vehicle.gps, facts.now) else {
         return Check::new(ID, NOT_REPORTED);
     };
-    let has_3d = !matches!(gps.fix, FixType::NoGps | FixType::NoFix | FixType::Fix2d);
+    let has_3d = match gps.fix {
+        FixType::NoGps | FixType::NoFix | FixType::Fix2d => false,
+        FixType::Fix3d | FixType::Dgps | FixType::RtkFloat | FixType::RtkFixed | FixType::Ppp => {
+            true
+        }
+        FixType::Static | FixType::Other(_) => {
+            return Check::new(
+                ID,
+                Outcome::Unknown {
+                    cause: UnknownCause::Unreadable,
+                    reason: "gps_fix_unrecognized",
+                },
+            );
+        }
+    };
     let thresholds = facts.thresholds;
     let fail = if !has_3d {
         Some("gps_no_3d_fix")
@@ -310,8 +333,11 @@ fn ekf(facts: &Facts<'_>) -> Check {
     }
 }
 
-fn onboard_fence(standing: FenceStanding) -> Check {
+fn onboard_fence(facts: &Facts<'_>) -> Check {
     const ID: &str = "onboard_fence";
+    if let Some(outcome) = not_live(facts.vehicle) {
+        return Check::new(ID, outcome);
+    }
     let unreadable = |reason| Outcome::Unknown {
         cause: UnknownCause::Unreadable,
         reason,
@@ -320,7 +346,7 @@ fn onboard_fence(standing: FenceStanding) -> Check {
         cause: UnknownCause::NotConfigured,
         reason,
     };
-    match standing {
+    match facts.fence {
         FenceStanding::Verified => Check::new(ID, Outcome::Pass),
         FenceStanding::Outdated => Check::new(
             ID,
@@ -336,6 +362,10 @@ fn onboard_fence(standing: FenceStanding) -> Check {
             },
         )
         .hint("upload_onboard_fence"),
+        FenceStanding::UnverifiedSinceReconnect => {
+            Check::new(ID, unreadable("fence_unverified_since_reconnect"))
+                .hint("verify_onboard_fence")
+        }
         FenceStanding::NoneApply => {
             Check::new(ID, not_configured("no_fence_for_vehicle")).hint("register_fence")
         }
@@ -423,7 +453,18 @@ impl ReadinessJudge {
         };
         let mut checks = built_in_checks(&facts);
         for port in &inner.ports {
-            checks.extend(port.checks(vehicle.sysid).await);
+            match tokio::time::timeout(PORT_TIMEOUT, port.checks(vehicle.sysid)).await {
+                Ok(answered) => checks.extend(answered),
+                Err(_) => checks.extend(port.ids().iter().map(|id| {
+                    Check::new(
+                        id,
+                        Outcome::Unknown {
+                            cause: UnknownCause::Unreadable,
+                            reason: "check_timed_out",
+                        },
+                    )
+                })),
+            }
         }
         summarize(vehicle, checks)
     }
@@ -434,10 +475,12 @@ impl ReadinessJudge {
             return FenceStanding::StorageUnavailable;
         };
         if let Some(record) = record {
-            return match onboard.registry_matches(&record) {
-                None => FenceStanding::RegistryUnread,
-                Some(true) => FenceStanding::Verified,
-                Some(false) => FenceStanding::Outdated,
+            let this_epoch = onboard.read_back_in(vehicle.sysid) == Some(vehicle.link_epoch);
+            return match (onboard.registry_matches(&record), this_epoch) {
+                (None, _) => FenceStanding::RegistryUnread,
+                (Some(false), _) => FenceStanding::Outdated,
+                (Some(true), true) => FenceStanding::Verified,
+                (Some(true), false) => FenceStanding::UnverifiedSinceReconnect,
             };
         }
         let none_apply = match &*self.inner.fences.borrow() {
