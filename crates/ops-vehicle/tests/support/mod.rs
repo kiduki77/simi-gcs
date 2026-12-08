@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -71,18 +72,34 @@ impl Rig {
 
     pub fn send_from(&self, link: LinkId, id: u8, component: u8, message: MavMessage) {
         self.frames
-            .send(MavlinkFrame {
-                link,
-                header: MavHeader {
-                    system_id: u32::from(id),
-                    component_id: component,
-                    sequence: 0,
-                },
-                message,
-                signed: false,
-                received: now(),
-            })
+            .send(frame(link, id, component, message))
             .unwrap();
+    }
+
+    /// A frame the link received at `received`, delivered only now.
+    pub fn send_late(&self, link: LinkId, id: u8, message: MavMessage, received: Stamp) {
+        let mut frame = frame(link, id, 1, message);
+        frame.received = received;
+        self.frames.send(frame).unwrap();
+    }
+
+    /// `id` heartbeats armed on `link` once a second from now on, as a real vehicle does.
+    pub fn pulse(&self, link: LinkId, id: u8, custom_mode: u32) -> Pulse {
+        let mode = Arc::new(AtomicU32::new(custom_mode));
+        let frames = self.frames.clone();
+        let task = tokio::spawn({
+            let mode = Arc::clone(&mode);
+            async move {
+                let mut ticks = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    ticks.tick().await;
+                    let beat = heartbeat(mode.load(Ordering::SeqCst), true);
+                    // The fleet may already be gone at the end of a test.
+                    let _ = frames.send(frame(link, id, 1, beat));
+                }
+            }
+        });
+        Pulse { mode, task }
     }
 
     pub fn snapshot(&self, id: u8) -> Option<Arc<VehicleSnapshot>> {
@@ -91,6 +108,39 @@ impl Rig {
 
     pub fn vehicle(&self, id: u8) -> Arc<VehicleSnapshot> {
         self.snapshot(id).expect("vehicle in the fleet")
+    }
+}
+
+fn frame(link: LinkId, id: u8, component: u8, message: MavMessage) -> MavlinkFrame {
+    MavlinkFrame {
+        link,
+        header: MavHeader {
+            system_id: u32::from(id),
+            component_id: component,
+            sequence: 0,
+        },
+        message,
+        signed: false,
+        received: now(),
+    }
+}
+
+/// A running 1 Hz heartbeat. Dropping it silences the vehicle.
+pub struct Pulse {
+    mode: Arc<AtomicU32>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Pulse {
+    /// The next heartbeat reports `custom_mode`.
+    pub fn set(&self, custom_mode: u32) {
+        self.mode.store(custom_mode, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Pulse {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -104,6 +154,18 @@ pub async fn settle() {
 pub async fn advance(by: Duration) {
     tokio::time::advance(by).await;
     settle().await;
+}
+
+/// Moves the clock in 50 ms steps, so periodic tasks run at their own times rather than all at
+/// the end.
+pub async fn run_for(span: Duration) {
+    let step = Duration::from_millis(50);
+    let mut left = span;
+    while !left.is_zero() {
+        let by = left.min(step);
+        advance(by).await;
+        left -= by;
+    }
 }
 
 pub fn alive() -> LinkState {

@@ -5,20 +5,20 @@
 //! the caller as it is: no ACK, an ACK that may be another command's or another device's
 //! (`AckAmbiguous`), a later emergency command that replaced this one (`Superseded`), and every
 //! link-stage refusal. For an A-26 emergency command whose ACK was ambiguous, telemetry decides:
-//! the vehicle reporting the requested mode after the send confirms it, and nothing else does.
+//! the vehicle changing into the requested mode within 3 s of the send, under the identity it had
+//! at the send, confirms it, and nothing else does.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ops_api::{
-    Armed, Firmware, GimbalPointing, LinkControl, Profile, RejectReason, SendError, Sysid,
-    TargetComponent, VehicleSnapshot, VehicleStates, Verb,
+    Armed, Firmware, GimbalPointing, IdentityState, LinkControl, Profile, RejectReason, SendError,
+    Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb,
 };
 use simi_mavlink::{
-    CommandAltitude, CommandInt, CommandLong, FlightMode, GlobalPoint, MavCommand, ModeCategory,
-    MotorTest, Yaw,
+    CommandAltitude, CommandInt, CommandLong, FlightMode, GlobalPoint, MavCommand, Mode,
+    ModeCategory, MotorTest, Yaw,
 };
-use tokio::sync::watch;
 
 use crate::actor::{Input, now};
 use crate::command::arm_yield::{self, Latest, LogYield};
@@ -26,8 +26,9 @@ use crate::command::gimbal;
 use crate::command::types::{Clamp, Command, YawTarget};
 use crate::command::validate::{FenceCheck, Validated, validate};
 use crate::fleet::Fleet;
+use crate::fresh::fresh_value;
 
-/// How long an ambiguous emergency command waits for telemetry to show its mode.
+/// How long after the send an ambiguous emergency command may be confirmed by telemetry.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
 /// What made the server call a command done.
@@ -35,7 +36,8 @@ pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 pub enum Confirmation {
     /// The vehicle's own ACK, tied to this command.
     Ack,
-    /// The ACK was ambiguous, and telemetry after the send showed the requested mode.
+    /// The ACK was ambiguous, and telemetry after the send showed the vehicle change into the
+    /// requested mode.
     ModeObserved,
 }
 
@@ -126,6 +128,10 @@ impl Commander {
             gimbal::take_back(&self.link, &self.fleet, &vehicle).await;
         }
         let sent_at = now().mono;
+        let candidate = self
+            .fleet
+            .snapshot(sysid)
+            .and_then(|before| Candidate::before_send(&before, &command, sent_at));
         let sent = self
             .link
             .send_command(sysid, outgoing.component, outgoing.command)
@@ -135,8 +141,8 @@ impl Commander {
                 self.accepted(sysid, &command).await;
                 Confirmation::Ack
             }
-            Err(SendError::AckAmbiguous) => match expected_mode(&vehicle, &command) {
-                Some(expected) if self.mode_seen(sysid, expected, sent_at).await => {
+            Err(SendError::AckAmbiguous) => match candidate {
+                Some(candidate) if self.mode_seen(sysid, &candidate).await => {
                     Confirmation::ModeObserved
                 }
                 _ => return Err(IssueError::Send(SendError::AckAmbiguous)),
@@ -180,29 +186,67 @@ impl Commander {
         self.fleet.input(sysid, input).await;
     }
 
-    /// Whether trusted telemetry observed after `sent_at` shows `expected` within
-    /// [`CONFIRM_WINDOW`].
-    async fn mode_seen(&self, sysid: Sysid, expected: Expected, sent_at: Instant) -> bool {
+    /// Whether the vehicle showed `candidate`'s mode change before its deadline. A closed fleet
+    /// ends the wait with what it last showed.
+    async fn mode_seen(&self, sysid: Sysid, candidate: &Candidate) -> bool {
         let mut fleet = self.fleet.subscribe();
-        let seen = |fleet: &watch::Receiver<ops_api::FleetSnapshot>| {
-            fleet
-                .borrow()
+        let mut verdict = None;
+        let decided = fleet.wait_for(|fleet| {
+            verdict = fleet
                 .get(&sysid)
-                .is_some_and(|vehicle| shows(vehicle, expected, sent_at))
+                .and_then(|vehicle| candidate.verdict(vehicle));
+            verdict.is_some()
+        });
+        let deadline = tokio::time::Instant::from_std(candidate.deadline());
+        let _ = tokio::time::timeout_at(deadline, decided).await;
+        verdict == Some(Verdict::Confirmed)
+    }
+}
+
+/// What an ambiguous A-26 command needs telemetry to show: the expected mode, reported after the
+/// send and inside the window, under the identity of the send. Exists only when the mode just
+/// before the send was trusted, fresh, and not already the expected one, so that report is a
+/// change the vehicle made after the send.
+struct Candidate {
+    expected: Expected,
+    identity: IdentityState,
+    sent_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Confirmed,
+    /// The identity changed during the wait, so whose mode it is cannot be told.
+    IdentityChanged,
+}
+
+impl Candidate {
+    fn before_send(before: &VehicleSnapshot, command: &Command, sent_at: Instant) -> Option<Self> {
+        let expected = expected_mode(before, command)?;
+        if !before.identity.observations_trusted() {
+            return None;
+        }
+        let mode = fresh_value(&before.mode, sent_at)?;
+        (!expected.matches(*mode)).then(|| Self {
+            expected,
+            identity: before.identity.clone(),
+            sent_at,
+        })
+    }
+
+    fn deadline(&self) -> Instant {
+        self.sent_at + CONFIRM_WINDOW
+    }
+
+    fn verdict(&self, vehicle: &VehicleSnapshot) -> Option<Verdict> {
+        if vehicle.identity != self.identity {
+            return Some(Verdict::IdentityChanged);
+        }
+        let (Some(mode), Some(at)) = (vehicle.mode.value(), vehicle.mode.at()) else {
+            return None;
         };
-        let wait = async {
-            loop {
-                if seen(&fleet) {
-                    return true;
-                }
-                if fleet.changed().await.is_err() {
-                    return false;
-                }
-            }
-        };
-        tokio::time::timeout(CONFIRM_WINDOW, wait)
-            .await
-            .unwrap_or(false)
+        let in_window = at.mono >= self.sent_at && at.mono <= self.deadline();
+        (in_window && self.expected.matches(*mode)).then_some(Verdict::Confirmed)
     }
 }
 
@@ -211,6 +255,15 @@ impl Commander {
 enum Expected {
     Category(ModeCategory),
     Mode(&'static FlightMode),
+}
+
+impl Expected {
+    fn matches(self, mode: Mode) -> bool {
+        match self {
+            Self::Category(category) => mode.category() == Some(category),
+            Self::Mode(target) => mode.name() == Some(target.name()),
+        }
+    }
 }
 
 fn expected_mode(vehicle: &VehicleSnapshot, command: &Command) -> Option<Expected> {
@@ -228,20 +281,6 @@ fn expected_mode(vehicle: &VehicleSnapshot, command: &Command) -> Option<Expecte
         Command::Continue => mode(table()?.resume()),
         _ => None,
     }
-}
-
-fn shows(vehicle: &VehicleSnapshot, expected: Expected, sent_at: Instant) -> bool {
-    if !vehicle.identity.observations_trusted() {
-        return false;
-    }
-    let (Some(mode), Some(at)) = (vehicle.mode.value(), vehicle.mode.at()) else {
-        return false;
-    };
-    at.mono >= sent_at
-        && match expected {
-            Expected::Category(category) => mode.category() == Some(category),
-            Expected::Mode(target) => mode.name() == Some(target.name()),
-        }
 }
 
 fn firmware(vehicle: &VehicleSnapshot) -> Result<Firmware, RejectReason> {

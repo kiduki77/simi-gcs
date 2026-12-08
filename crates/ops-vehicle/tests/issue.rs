@@ -16,14 +16,19 @@ use ops_api::{
 };
 use ops_vehicle::{
     AltM, CONFIRM_WINDOW, Command, Confirmation, GimbalPitch, GimbalYaw, IssueError,
-    LOG_YIELD_WAIT, Lat, LogYield, Lon,
+    LOG_YIELD_WAIT, Lat, LogYield, Lon, Mps,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage,
 };
 use support::*;
 
+const AUTO: u32 = 3;
+const LOITER: u32 = 5;
 const RTL: u32 = 6;
+const LAND: u32 = 9;
+const BRAKE: u32 = 17;
+const SMART_RTL: u32 = 21;
 const TRACKER: u8 = 25;
 const GIMBAL_MANAGER: u8 = 154;
 
@@ -370,18 +375,352 @@ async fn an_accepted_arm_shows_armed_from_the_ack_until_telemetry_speaks() {
     );
 }
 
+/// An ArduCopter flying in `custom_mode` with home known, its identity trusted, heartbeating
+/// once a second.
+async fn pulsing(rig: &Rig, custom_mode: u32) -> Pulse {
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, home(375_000_000));
+    rig.send(L1, 1, position(375_000_000));
+    let pulse = rig.pulse(L1, 1, custom_mode);
+    settle().await;
+    pulse
+}
+
+fn issue_later(
+    commander: &ops_vehicle::Commander,
+    command: Command,
+) -> tokio::task::JoinHandle<Result<ops_vehicle::CommandOutcome, IssueError>> {
+    let commander = commander.clone();
+    tokio::spawn(async move { commander.issue(sysid(1), command).await })
+}
+
+fn set_mode(name: &str) -> Command {
+    Command::SetMode {
+        mode: ops_vehicle::ModeName::new(name).unwrap(),
+    }
+}
+
+const AMBIGUOUS: Result<Confirmation, IssueError> = Err(IssueError::Send(SendError::AckAmbiguous));
+
+/// Issues `command` with an ambiguous ACK from a vehicle heartbeating in `before`, which switches
+/// to `after` 400 ms after the send, and answers how the command ended.
+async fn ambiguous_then(
+    before: u32,
+    command: Command,
+    after: u32,
+) -> Result<Confirmation, IssueError> {
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, before).await;
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let task = issue_later(&commander(&rig, &link, None), command);
+    run_for(Duration::from_millis(400)).await;
+    pulse.set(after);
+    run_for(CONFIRM_WINDOW).await;
+    task.await.unwrap().map(|outcome| outcome.confirmed_by)
+}
+
+/// Spec A-26: the vehicle's own mode change after the send confirms an ambiguous emergency
+/// command. The 1 Hz heartbeat that keeps reporting the mode it was already in proves nothing.
 #[tokio::test(start_paused = true)]
-async fn an_ambiguous_ack_is_never_success_without_the_mode() {
+async fn a26_only_a_change_into_the_requested_mode_confirms() {
+    for (before, command, after, expected) in [
+        (GUIDED, Command::Rtl, RTL, Ok(Confirmation::ModeObserved)),
+        (GUIDED, Command::Land, LAND, Ok(Confirmation::ModeObserved)),
+        (GUIDED, Command::Land, RTL, AMBIGUOUS),
+        (
+            GUIDED,
+            Command::Pause,
+            BRAKE,
+            Ok(Confirmation::ModeObserved),
+        ),
+        (GUIDED, Command::Pause, LOITER, AMBIGUOUS),
+        (
+            BRAKE,
+            Command::Continue,
+            AUTO,
+            Ok(Confirmation::ModeObserved),
+        ),
+        (
+            GUIDED,
+            set_mode("LOITER"),
+            LOITER,
+            Ok(Confirmation::ModeObserved),
+        ),
+        (GUIDED, set_mode("LOITER"), RTL, AMBIGUOUS),
+        // Already there before the send.
+        (RTL, Command::Rtl, RTL, AMBIGUOUS),
+        (SMART_RTL, Command::Rtl, SMART_RTL, AMBIGUOUS),
+        (SMART_RTL, Command::Rtl, RTL, AMBIGUOUS),
+        (LOITER, set_mode("LOITER"), LOITER, AMBIGUOUS),
+        // A speed change shows in no mode.
+        (
+            GUIDED,
+            Command::ChangeSpeed {
+                mps: Mps::new(5.0).unwrap(),
+            },
+            RTL,
+            AMBIGUOUS,
+        ),
+    ] {
+        let label = format!("{before} {command:?} {after}");
+        assert_eq!(
+            ambiguous_then(before, command, after).await,
+            expected,
+            "{label}"
+        );
+    }
+}
+
+/// Paused in BRAKE, the operator pauses again and the ACK is ambiguous: it may be the late ACK of
+/// an earlier continue. The vehicle keeps reporting BRAKE, then shows AUTO.
+#[tokio::test(start_paused = true)]
+async fn a26_pause_while_braking_is_not_confirmed_by_the_brake_heartbeat() {
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, BRAKE).await;
+    run_for(Duration::from_millis(700)).await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let pause = issue_later(&commander(&rig, &link, None), Command::Pause);
+    run_for(Duration::from_millis(1_500)).await;
+    pulse.set(AUTO);
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        pause.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a26_a_mode_unknown_or_stale_before_the_send_confirms_nothing() {
+    // Stale: the last heartbeat is older than STALE_AFTER at the send.
     let rig = Rig::new();
     flying(&rig);
+    run_for(Duration::from_secs(4)).await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(400)).await;
+    let _pulse = rig.pulse(L1, 1, RTL);
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+
+    // Unknown: no heartbeat before the send.
+    let rig = Rig::new();
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, position(375_000_000));
     settle().await;
     let link = FakeControl::default();
-    let commander = commander(&rig, &link, None);
-
-    // A non-emergency verb has nothing to confirm it.
     link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(400)).await;
+    let _pulse = rig.pulse(L1, 1, RTL);
+    run_for(CONFIRM_WINDOW).await;
     assert_eq!(
-        commander
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+}
+
+/// The window is 3 s from the send, however long the ambiguous answer took.
+#[tokio::test(start_paused = true)]
+async fn a26_the_window_counts_from_the_send() {
+    async fn rtl_shown(
+        ack_after: Duration,
+        rtl_from: Duration,
+    ) -> Result<Confirmation, IssueError> {
+        let rig = Rig::new();
+        let pulse = pulsing(&rig, GUIDED).await;
+        run_for(Duration::from_millis(100)).await;
+        let link = FakeControl::default();
+        link.delay(ack_after);
+        link.answer(Some(Err(SendError::AckAmbiguous)));
+        let task = issue_later(&commander(&rig, &link, None), Command::Rtl);
+        run_for(rtl_from).await;
+        pulse.set(RTL);
+        run_for(Duration::from_secs(6)).await;
+        task.await.unwrap().map(|outcome| outcome.confirmed_by)
+    }
+    let rig = Rig::new();
+    let _pulse = pulsing(&rig, GUIDED).await;
+    let link = FakeControl::default();
+    link.delay(Duration::from_millis(2_900));
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(2_950)).await;
+    assert!(!rtl.is_finished(), "still waiting at 2.95 s");
+    run_for(Duration::from_millis(100)).await;
+    assert!(
+        rtl.is_finished(),
+        "done at 3 s from the send, not from the answer"
+    );
+
+    assert_eq!(
+        rtl_shown(Duration::from_millis(2_900), Duration::from_millis(1_500)).await,
+        Ok(Confirmation::ModeObserved),
+        "RTL from 1.9 s, answer at 2.9 s"
+    );
+    assert_eq!(
+        rtl_shown(Duration::from_millis(2_900), Duration::from_millis(5_000)).await,
+        AMBIGUOUS,
+        "RTL from 5.9 s, answer at 2.9 s"
+    );
+    assert_eq!(
+        rtl_shown(Duration::from_millis(4_500), Duration::from_millis(3_200)).await,
+        AMBIGUOUS,
+        "RTL from 3.9 s, answer at 4.5 s"
+    );
+}
+
+/// The RTL report arrived after the send, and then the server learned two boards share the
+/// sysid: the report may be the other board's.
+#[tokio::test(start_paused = true)]
+async fn a26_an_untrusted_identity_never_confirms_by_telemetry() {
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, GUIDED).await;
+    let link = FakeControl::default();
+    link.delay(Duration::from_secs(1));
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(400)).await;
+    pulse.set(RTL);
+    rig.send(L1, 1, heartbeat(RTL, true));
+    settle().await;
+    rig.identity(
+        1,
+        IdentityState::Conflict {
+            links: vec![L1, L2],
+        },
+    );
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+}
+
+/// Spec A-15. RTL was seen on L2 while the identity was open. Then L2 turned out to carry another
+/// board, and the kept board on L1 shows RTL too. The identity changed during the wait, so which
+/// board switched is unknown.
+#[tokio::test(start_paused = true)]
+async fn a15_an_identity_change_during_the_wait_confirms_nothing() {
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, GUIDED).await;
+    let link = FakeControl::default();
+    link.delay(Duration::from_secs(1));
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(400)).await;
+    rig.send(L2, 1, heartbeat(RTL, true));
+    settle().await;
+    rig.identity(1, restricted_to_l1());
+    pulse.set(RTL);
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+}
+
+/// Spec A-15. One board kept on L1; the RTL report comes only from L2.
+#[tokio::test(start_paused = true)]
+async fn a15_a_report_from_an_unroutable_link_confirms_nothing() {
+    let rig = Rig::new();
+    let _pulse = pulsing(&rig, GUIDED).await;
+    rig.identity(1, restricted_to_l1());
+    settle().await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(400)).await;
+    let _other = rig.pulse(L2, 1, RTL);
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+}
+
+/// An RTL report the link received before the send, delivered after it, says the vehicle was in
+/// RTL before the command could reach it.
+#[tokio::test(start_paused = true)]
+async fn a26_a_report_received_before_the_send_confirms_nothing() {
+    let rig = Rig::new();
+    let _pulse = pulsing(&rig, GUIDED).await;
+    run_for(Duration::from_millis(300)).await;
+    let received = now();
+    run_for(Duration::from_millis(50)).await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(100)).await;
+    rig.send_late(L1, 1, heartbeat(RTL, true), received);
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+}
+
+/// Spec A-15. In a conflict MAVLink feeds nothing, but the companion still reports. A mode it
+/// reports then may be either board's.
+#[tokio::test(start_paused = true)]
+async fn a15_a_conflict_at_the_send_confirms_nothing() {
+    let rig = Rig::new();
+    let _pulse = pulsing(&rig, GUIDED).await;
+    rig.identity(
+        1,
+        IdentityState::Conflict {
+            links: vec![L1, L2],
+        },
+    );
+    let report = |mode: &str| {
+        rig.fleet
+            .companion(
+                sysid(1),
+                now(),
+                vec![ops_vehicle::DecodedTelemetry::CompanionMode(
+                    mode.to_owned(),
+                )],
+            )
+            .unwrap();
+    };
+    report("GUIDED");
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    for _ in 0..4 {
+        run_for(Duration::from_millis(500)).await;
+        report("RTL");
+    }
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+}
+
+fn restricted_to_l1() -> IdentityState {
+    IdentityState::Restricted {
+        kept: ops_api::BoardId::Uid(1),
+        routable: vec![L1],
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ambiguous_ack_is_never_success_for_a_verb_telemetry_cannot_show() {
+    let rig = Rig::new();
+    let _pulse = pulsing(&rig, GUIDED).await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        commander(&rig, &link, None)
             .issue(
                 sysid(1),
                 Command::ChangeAltitude {
@@ -391,71 +730,26 @@ async fn an_ambiguous_ack_is_never_success_without_the_mode() {
             .await,
         Err(IssueError::Send(SendError::AckAmbiguous))
     );
-
-    // RTL with no RTL mode reported within the window stays ambiguous.
-    link.answer(Some(Err(SendError::AckAmbiguous)));
-    let start = tokio::time::Instant::now();
-    assert_eq!(
-        commander.issue(sysid(1), Command::Rtl).await,
-        Err(IssueError::Send(SendError::AckAmbiguous))
-    );
-    assert_eq!(start.elapsed(), CONFIRM_WINDOW);
-
-    // RTL reported after the send confirms it.
-    link.answer(Some(Err(SendError::AckAmbiguous)));
-    let rtl = tokio::spawn({
-        let commander = commander.clone();
-        async move { commander.issue(sysid(1), Command::Rtl).await }
-    });
-    advance(Duration::from_millis(400)).await;
-    rig.send(L1, 1, heartbeat(RTL, true));
-    settle().await;
-    let outcome = rtl.await.unwrap().unwrap();
-    assert_eq!(outcome.confirmed_by, Confirmation::ModeObserved);
-
-    // RTL already reported before the send proves nothing.
-    advance(Duration::from_secs(1)).await;
-    link.answer(Some(Err(SendError::AckAmbiguous)));
-    let rtl = tokio::spawn({
-        let commander = commander.clone();
-        async move { commander.issue(sysid(1), Command::Rtl).await }
-    });
-    advance(CONFIRM_WINDOW).await;
-    assert_eq!(
-        rtl.await.unwrap(),
-        Err(IssueError::Send(SendError::AckAmbiguous))
-    );
+    assert_eq!(start.elapsed(), Duration::ZERO, "nothing to wait for");
 }
 
-/// The RTL report arrived after the send, and then the server learned two boards share the
-/// sysid: the report may be the other board's.
 #[tokio::test(start_paused = true)]
-async fn an_untrusted_identity_never_confirms_by_telemetry() {
+async fn an_accepted_disarm_shows_disarmed_from_the_ack() {
     let rig = Rig::new();
-    flying(&rig);
-    settle().await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    rig.send(L1, 1, home(375_000_000));
+    rig.send(L1, 1, ground());
+    run_for(Duration::from_millis(100)).await;
     let link = FakeControl::default();
-    let commander = commander(&rig, &link, None);
-    link.delay(Duration::from_secs(1));
-    link.answer(Some(Err(SendError::AckAmbiguous)));
-    let rtl = tokio::spawn({
-        let commander = commander.clone();
-        async move { commander.issue(sysid(1), Command::Rtl).await }
-    });
-    advance(Duration::from_millis(400)).await;
-    rig.send(L1, 1, heartbeat(RTL, true));
+    commander(&rig, &link, None)
+        .issue(sysid(1), Command::Disarm)
+        .await
+        .unwrap();
     settle().await;
-    rig.identity(
-        1,
-        IdentityState::Conflict {
-            links: vec![L1, L2],
-        },
-    );
-    advance(Duration::from_secs(1)).await;
-    advance(CONFIRM_WINDOW).await;
     assert_eq!(
-        rtl.await.unwrap(),
-        Err(IssueError::Send(SendError::AckAmbiguous))
+        rig.vehicle(1).armed.value(),
+        Some(&(Armed::Disarmed, ArmedBasis::CommandAck))
     );
 }
 
@@ -482,4 +776,43 @@ async fn link_results_reach_the_caller_as_they_are() {
         commander.issue(sysid(9), Command::Land).await,
         Err(IssueError::UnknownVehicle)
     );
+}
+
+/// A range-checked value must still be itself once it is a MAVLink f32: never inf, never 0.
+#[test]
+fn every_accepted_altitude_and_speed_survives_f32() {
+    for value in [1e39, 1e-50, f64::from(f32::MAX) * 2.0, 1e5] {
+        assert!(AltM::new(value).is_err(), "alt_m {value}");
+        assert!(Mps::new(value).is_err(), "mps {value}");
+    }
+    for value in [0.5, 120.0, AltM::MAX] {
+        let alt = AltM::new(value).unwrap();
+        assert!((alt.get() as f32).is_finite() && alt.get() as f32 > 0.0);
+    }
+    for value in [0.5, 15.0, Mps::MAX] {
+        let mps = Mps::new(value).unwrap();
+        assert!((mps.get() as f32).is_finite() && mps.get() as f32 > 0.0);
+    }
+    assert!(AltM::new(AltM::MAX * 1.001).is_err());
+    assert!(Mps::new(Mps::MAX * 1.001).is_err());
+}
+
+/// Freshness is judged at the send, not when the actor last published the snapshot.
+#[tokio::test(start_paused = true)]
+async fn validation_reads_freshness_at_the_send() {
+    let rig = Rig::new();
+    on_ground(&rig);
+    settle().await;
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    assert_eq!(
+        commander.issue(sysid(1), Command::Disarm).await,
+        Err(IssueError::Rejected(RejectReason::AlreadyDisarmed))
+    );
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(
+        rig.vehicle(1).updated.mono < now().mono,
+        "the snapshot predates the send"
+    );
+    commander.issue(sysid(1), Command::Disarm).await.unwrap();
 }

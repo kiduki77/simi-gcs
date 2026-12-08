@@ -34,7 +34,7 @@ pub enum CommandBody {
     Disarm {},
     Takeoff {
         /// Metres above home.
-        #[schema(exclusive_minimum = 0.0)]
+        #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
         alt_m: f64,
     },
     Land {},
@@ -44,7 +44,7 @@ pub enum CommandBody {
     },
     ChangeSpeed {
         /// Ground speed in metres per second.
-        #[schema(exclusive_minimum = 0.0)]
+        #[schema(exclusive_minimum = 0.0, maximum = 100.0)]
         mps: f64,
     },
     Pause {},
@@ -62,7 +62,7 @@ pub enum CommandBody {
         #[schema(minimum = -180.0, maximum = 180.0)]
         lon: f64,
         /// Metres above home.
-        #[schema(exclusive_minimum = 0.0)]
+        #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
         alt_m: f64,
     },
     LandHere {
@@ -73,7 +73,7 @@ pub enum CommandBody {
     },
     ChangeAltitude {
         /// Metres above home.
-        #[schema(exclusive_minimum = 0.0)]
+        #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
         alt_m: f64,
     },
     SetYaw {
@@ -448,22 +448,29 @@ async fn issue_command(
     Path(sysid): Path<u8>,
     body: Bytes,
 ) -> Result<Json<CommandAccepted>, CommandError> {
-    let body: CommandBody =
-        serde_json::from_slice(&body).map_err(|_| CommandError::InvalidCommand)?;
-    let command = body.command()?;
+    let command = parse(&body)?;
     let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle)?;
     let outcome = commander.issue(sysid, command).await?;
     Ok(Json(CommandAccepted::from(outcome)))
 }
 
+/// serde also reads a tagged enum from an array such as `["arm"]`; only an object is a command.
+fn parse(body: &[u8]) -> Result<Command, CommandError> {
+    if body.trim_ascii_start().first() != Some(&b'{') {
+        return Err(CommandError::InvalidCommand);
+    }
+    serde_json::from_slice::<CommandBody>(body)
+        .map_err(|_| CommandError::InvalidCommand)?
+        .command()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::types::OutOfRange;
 
     fn parse(json: &str) -> Result<Command, CommandError> {
-        serde_json::from_str::<CommandBody>(json)
-            .map_err(|_| CommandError::InvalidCommand)?
-            .command()
+        super::parse(json.as_bytes())
     }
 
     #[test]
@@ -485,6 +492,67 @@ mod tests {
             Err(CommandError::InvalidCommand)
         );
         assert_eq!(parse("not json"), Err(CommandError::InvalidCommand));
+        assert_eq!(parse(r#" {"verb":"arm"}"#), Ok(Command::Arm));
+        for array in [r#"["arm"]"#, r#"["takeoff", 10]"#, r#" ["rtl"]"#] {
+            assert_eq!(parse(array), Err(CommandError::InvalidCommand), "{array}");
+        }
+    }
+
+    /// A value MAVLink would carry as f32 inf or 0 is refused, not sent.
+    #[test]
+    fn altitude_and_speed_have_an_upper_bound() {
+        for body in [
+            r#"{"verb":"takeoff","alt_m":1e39}"#,
+            r#"{"verb":"takeoff","alt_m":1e-50}"#,
+            r#"{"verb":"takeoff","alt_m":10000.001}"#,
+            r#"{"verb":"change_altitude","alt_m":1e39}"#,
+            r#"{"verb":"goto","lat":1,"lon":2,"alt_m":1e39}"#,
+        ] {
+            let error = parse(body).unwrap_err();
+            assert_eq!(error, CommandError::InvalidParam("alt_m"), "{body}");
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        }
+        for body in [
+            r#"{"verb":"change_speed","mps":1e39}"#,
+            r#"{"verb":"change_speed","mps":1e-50}"#,
+            r#"{"verb":"change_speed","mps":100.001}"#,
+        ] {
+            assert_eq!(
+                parse(body),
+                Err(CommandError::InvalidParam("mps")),
+                "{body}"
+            );
+        }
+        assert!(parse(r#"{"verb":"takeoff","alt_m":10000}"#).is_ok());
+        assert!(parse(r#"{"verb":"change_speed","mps":100}"#).is_ok());
+        assert_eq!(AltM::new(1e39), Err(OutOfRange("AltM")));
+    }
+
+    #[test]
+    fn a_telemetry_confirmation_says_so() {
+        let accepted = CommandAccepted::from(CommandOutcome {
+            confirmed_by: Confirmation::ModeObserved,
+            adjusted: None,
+            log_download_paused: false,
+        });
+        assert_eq!(
+            serde_json::to_value(accepted).unwrap(),
+            serde_json::json!({
+                "confirmed_by": "mode_observed",
+                "adjusted": null,
+                "log_download_paused": false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_vehicle_refusal_is_a_conflict_naming_the_result() {
+        let error = CommandError::Issue(IssueError::Send(SendError::VehicleRejected(
+            VehicleResult::Denied,
+        )));
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "vehicle_rejected");
+        assert_eq!(error.params().get("result"), Some(&"denied".into()));
     }
 
     /// Spec A-22: only the server says where a command came from.

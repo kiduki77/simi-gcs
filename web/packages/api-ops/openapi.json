@@ -94,6 +94,7 @@
                 "description": "Metres above home.",
                 "exclusiveMinimum": 0,
                 "format": "double",
+                "maximum": 10000,
                 "type": "number"
               },
               "verb": {
@@ -161,6 +162,7 @@
                 "description": "Ground speed in metres per second.",
                 "exclusiveMinimum": 0,
                 "format": "double",
+                "maximum": 100,
                 "type": "number"
               },
               "verb": {
@@ -249,6 +251,7 @@
                 "description": "Metres above home.",
                 "exclusiveMinimum": 0,
                 "format": "double",
+                "maximum": 10000,
                 "type": "number"
               },
               "lat": {
@@ -312,6 +315,7 @@
                 "description": "Metres above home.",
                 "exclusiveMinimum": 0,
                 "format": "double",
+                "maximum": 10000,
                 "type": "number"
               },
               "verb": {

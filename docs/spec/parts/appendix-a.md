@@ -320,7 +320,7 @@
 - 이유: IN_PROGRESS를 거부로 보면 보정 같은 긴 명령이 실패로 보고된다. 최종 ACK를 기다리면 HTTP 요청이 붙잡히고, 같은 command_id의 취소 명령이 단일 비행에 막힌다. `36996d5231`(2026-08-28).
 - 출처: `pymavlink_command_transport.py:77-80`. `pymavlink_shared.py:17`, `:19`.
 - 옛 시험: `test_comms_adapter.py`의 `test_진행_보고는_거부가_아니라_수락이다`, `test_진행_중인_명령을_같은_id로_취소할_수_있다`.
-- Rust: `LinkControl::send_command` 계약(`crates/ops-api/src/link.rs`). 거부 결과는 `VehicleResult`로 나눈다(OPS-06). 시험은 `crates/ops-link/tests/appendix_a.rs`. HTTP는 깨끗한 수락만 200이다. `AckAmbiguous`는 504 `ack_ambiguous`다. 다만 A-26 비상 명령(rtl, land, set_mode, pause, continue)은 송신 뒤 3 s 안에 믿는 신원의 텔레메트리가 요청한 모드를 보이면 `confirmed_by: mode_observed`로 200이다(`crates/ops-vehicle/src/command/issue.rs`의 `mode_seen`). change_speed는 모드로 확인할 수 없어 모호한 채 끝난다.
+- Rust: `LinkControl::send_command` 계약(`crates/ops-api/src/link.rs`). 거부 결과는 `VehicleResult`로 나눈다(OPS-06). 시험은 `crates/ops-link/tests/appendix_a.rs`. HTTP는 깨끗한 수락만 200이다. `AckAmbiguous`는 504 `ack_ambiguous`다. 다만 A-26 비상 명령(rtl, land, set_mode, pause, continue)은 기체가 요청한 모드로 바뀌는 것을 텔레메트리가 보이면 `confirmed_by: mode_observed`로 200이다. 송신 직전 모드가 믿는 신원의 신선한 값이고 요청한 모드(rtl, land는 같은 범주)가 아니어야 한다. 송신 뒤 받은 보고가 송신 시각부터 3 s 안에 요청한 모드를 보여야 한다. 기다리는 동안 신원 상태가 송신 때와 달라지면 모호한 채 끝난다(`crates/ops-vehicle/src/command/issue.rs`의 `Candidate`). change_speed는 모드로 확인할 수 없어 모호한 채 끝난다.
 - 시험: `a19_in_progress_counts_as_accepted`
 - PR: G2-15
 - 참고: 시험은 IN_PROGRESS 뒤 같은 command_id 요청이 단일 비행에 막히지 않는 것까지 본다.

@@ -77,6 +77,12 @@ impl EventKind {
         self.on_audit_failure
     }
 
+    /// A flight command's row also carries its JSON body: what was asked matters as much as who
+    /// asked. Command bodies hold no secrets; settings bodies may, so theirs stay out.
+    pub(crate) const fn audits_body(&self) -> bool {
+        matches!(self.on_audit_failure, OnAuditFailure::Proceed)
+    }
+
     /// A setting's first phase must survive a power cut, since the change
     /// runs only once it is written. A flight command never waits for it.
     pub(crate) const fn durability(&self) -> Durability {
