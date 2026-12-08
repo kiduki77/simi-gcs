@@ -1,0 +1,551 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "holybro/x500-v2",
+   "kind": "frame",
+   "vendor": "Holybro",
+   "model_name": "X500 V2",
+   "source_urls": [
+    "https://docs.holybro.com/drone-development-kit/px4-development-kit-x500v2",
+    "https://www.readymaderc.com/products/details/87065-holybro-x500-frame-kit"
+   ],
+   "note": "축간거리 500 mm, 프레임 키트 610 g(랜딩기어 포함 키트). 본체 판 144x144 mm(두께 2 mm), 상하 판 간격 28 mm. 몸체 높이는 판 간격 28 mm + 판 두께 2 mm x 2. 다리 간격는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "quad_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.25,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.61,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.144,
+     "basis": "datasheet"
+    },
+    "body_width_m": {
+     "value": 0.144,
+     "basis": "datasheet"
+    },
+    "landing_gear_height_m": {
+     "value": 0.215,
+     "basis": "datasheet"
+    },
+    "body_height_m": {
+     "value": 0.032,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.246,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/holybro__x500-v2.webp"
+  },
+  {
+   "catalog_key": "holybro/x650",
+   "kind": "frame",
+   "vendor": "Holybro",
+   "model_name": "X650",
+   "source_urls": [
+    "https://docs.holybro.com/drone-development-kit/x650-development-kit/overview",
+    "https://www.readymaderc.com/products/details/87062-holybro-x650-frame-kit"
+   ],
+   "note": "축간거리 650 mm, 본체 상하 판 160x160 mm(두께 2 mm). 프레임 단독 무게는 공개 안 됨(키트 2000 g은 모터 등 포함). 프레임 무게는 공개되지 않아 같은 회사 X500 V2(610 g)를 팔 길이 제곱에 비례해 환산. 다리 높이·다리 간격·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "quad_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.325,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.16,
+     "basis": "datasheet"
+    },
+    "body_width_m": {
+     "value": 0.16,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.031,
+     "basis": "estimated"
+    },
+    "landing_gear_height_m": {
+     "value": 0.226,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.32,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.042,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/holybro__x650.webp"
+  },
+  {
+   "catalog_key": "holybro/s500-v2",
+   "kind": "frame",
+   "vendor": "Holybro",
+   "model_name": "S500 V2",
+   "source_urls": [
+    "https://docs.px4.io/v1.15/en/frames_multicopter/holybro_s500_v2_pixhawk4.html"
+   ],
+   "note": "축간거리 480 mm. PX4 문서의 외형 383x385x240 mm는 어느 부분인지 불명확해 넣지 않음. 프레임 무게는 공개되지 않아 같은 회사 X500 V2(610 g)를 팔 길이 제곱에 비례해 환산. 몸체 길이·다리 높이·다리 간격·몸체 폭·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "quad_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.24,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.562,
+     "basis": "estimated"
+    },
+    "body_length_m": {
+     "value": 0.146,
+     "basis": "estimated"
+    },
+    "landing_gear_height_m": {
+     "value": 0.167,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.236,
+     "basis": "estimated"
+    },
+    "body_width_m": {
+     "value": 0.146,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.031,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/holybro__s500-v2.webp"
+  },
+  {
+   "catalog_key": "tarot/650-sport",
+   "kind": "frame",
+   "vendor": "Tarot",
+   "model_name": "650 Sport TL65S01",
+   "source_urls": [
+    "https://readymaderc.com/products/details/86704-tarot-tl65s01-650-sport-carbon-quad-frame-w-retracting-gear"
+   ],
+   "note": "축간거리 600 mm. 무게 0.75 kg은 전동 접이식 랜딩기어 세트 포함 순중량(판매처 표기). 몸체 길이·다리 높이·다리 간격·몸체 폭·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "quad_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.3,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.75,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.182,
+     "basis": "estimated"
+    },
+    "landing_gear_height_m": {
+     "value": 0.208,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.296,
+     "basis": "estimated"
+    },
+    "body_width_m": {
+     "value": 0.182,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.038,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tarot__650-sport.webp"
+  },
+  {
+   "catalog_key": "tarot/680-pro",
+   "kind": "frame",
+   "vendor": "Tarot",
+   "model_name": "680 Pro",
+   "source_urls": [
+    "https://hobbyking.com/en_us/tarot-680pro-hexacopter-folding-frame-3k-carbon-kit.html",
+    "https://st.robu.in/product/tarot-multi-rotor-frame-hexarotor-680pro-tl68p00"
+   ],
+   "note": "휠베이스는 Tarot 사양표 695 mm(판매처 HobbyKing은 모터 간 685 mm). 무게 780 g은 HobbyKing 표기. 착륙 다리 높이는 땅에서 아래 봉까지 180 mm. 몸체 길이·다리 간격·몸체 폭·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "hexa_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.3475,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.78,
+     "basis": "datasheet"
+    },
+    "landing_gear_height_m": {
+     "value": 0.18,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.211,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.342,
+     "basis": "estimated"
+    },
+    "body_width_m": {
+     "value": 0.211,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.044,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tarot__680-pro.webp"
+  },
+  {
+   "catalog_key": "tarot/x6-tl6x001",
+   "kind": "frame",
+   "vendor": "Tarot",
+   "model_name": "X6 TL6X001",
+   "source_urls": [
+    "https://www.readymaderc.com/products/details/85932-tarot-x6-6-axis-hexacopter-tl6x001"
+   ],
+   "note": "축간거리 960 mm, 순중량 2000 g(전동 접이식 랜딩기어 포함 구성, 판매처 표기), 랜딩기어 높이 395 mm. 본체는 원판이라 지름 328 mm를 가로·세로로 넣음(HobbyKing은 338 mm 표기) 다리 간격·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "hexa_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.48,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.0,
+     "basis": "datasheet"
+    },
+    "landing_gear_height_m": {
+     "value": 0.395,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.328,
+     "basis": "datasheet"
+    },
+    "body_width_m": {
+     "value": 0.328,
+     "basis": "datasheet"
+    },
+    "landing_gear_span_m": {
+     "value": 0.473,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.061,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tarot__x6-tl6x001.webp"
+  },
+  {
+   "catalog_key": "dji/flame-wheel-f330",
+   "kind": "frame",
+   "vendor": "DJI",
+   "model_name": "Flame Wheel F330",
+   "source_urls": [
+    "https://www-v1.dji.com/product/flame-wheel-arf/spec.html",
+    "https://dl.djicdn.com/downloads/flamewheel/en/F330_User_Manual_v1.6_en.pdf"
+   ],
+   "note": "대각 축간거리 330 mm, 프레임 무게 156 g. 몸체 길이·다리 높이·다리 간격·몸체 폭·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "quad_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.165,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.156,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.1,
+     "basis": "estimated"
+    },
+    "landing_gear_height_m": {
+     "value": 0.115,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.163,
+     "basis": "estimated"
+    },
+    "body_width_m": {
+     "value": 0.1,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.021,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/dji__flame-wheel-f330.webp"
+  },
+  {
+   "catalog_key": "dji/flame-wheel-f450",
+   "kind": "frame",
+   "vendor": "DJI",
+   "model_name": "Flame Wheel F450",
+   "source_urls": [
+    "https://www-v1.dji.com/product/flame-wheel-arf/spec.html",
+    "https://dl.djicdn.com/downloads/flamewheel/en/F450_User_Manual_v2.2_en.pdf"
+   ],
+   "note": "대각 축간거리 450 mm, 프레임 무게 282 g. 몸체 길이·다리 높이·다리 간격·몸체 폭·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "quad_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.225,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.282,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.137,
+     "basis": "estimated"
+    },
+    "landing_gear_height_m": {
+     "value": 0.156,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.222,
+     "basis": "estimated"
+    },
+    "body_width_m": {
+     "value": 0.137,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.029,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/dji__flame-wheel-f450.webp"
+  },
+  {
+   "catalog_key": "dji/flame-wheel-f550",
+   "kind": "frame",
+   "vendor": "DJI",
+   "model_name": "Flame Wheel F550",
+   "source_urls": [
+    "https://www-v1.dji.com/product/flame-wheel-arf/spec.html",
+    "https://dl.djicdn.com/downloads/flamewheel/en/F550_User_Manual_v2.0_en.pdf"
+   ],
+   "note": "대각 축간거리 550 mm, 프레임 무게 478 g. 몸체 길이·다리 높이·다리 간격·몸체 폭·몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "hexa_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.275,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.478,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.167,
+     "basis": "estimated"
+    },
+    "landing_gear_height_m": {
+     "value": 0.191,
+     "basis": "estimated"
+    },
+    "landing_gear_span_m": {
+     "value": 0.271,
+     "basis": "estimated"
+    },
+    "body_width_m": {
+     "value": 0.167,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.035,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/dji__flame-wheel-f550.webp"
+  },
+  {
+   "catalog_key": "dji/spreading-wings-s900",
+   "kind": "frame",
+   "vendor": "DJI",
+   "model_name": "Spreading Wings S900",
+   "source_urls": [
+    "https://www-v1.dji.com/spreading-wings-s900/spec.html"
+   ],
+   "note": "대각 축간거리 900 mm. 프레임 무게는 암(모터 포함)과 센터가 따로 표기되어 넣지 않음. 프레임 무게는 공개 전체 무게 3.3 kg에서 모터 158 g·ESC 35 g·프로펠러 13 g x 6개를 뺀 값. 몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "hexa_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.45,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.272,
+     "basis": "datasheet"
+    },
+    "body_width_m": {
+     "value": 0.272,
+     "basis": "datasheet"
+    },
+    "landing_gear_height_m": {
+     "value": 0.36,
+     "basis": "datasheet"
+    },
+    "landing_gear_span_m": {
+     "value": 0.45,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.064,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.058,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/dji__spreading-wings-s900.webp"
+  },
+  {
+   "catalog_key": "dji/spreading-wings-s1000",
+   "kind": "frame",
+   "vendor": "DJI",
+   "model_name": "Spreading Wings S1000",
+   "source_urls": [
+    "https://www-v1.dji.com/spreading-wings-s1000/spec.html"
+   ],
+   "note": "대각 축간거리 1045 mm. 프레임 무게는 암(모터 포함)과 센터가 따로 표기되어 넣지 않음. 프레임 무게는 공개 전체 무게 4.2 kg에서 모터 158 g·ESC 35 g·프로펠러 13 g x 8개를 뺀 값. 몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "octo_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.5225,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.3375,
+     "basis": "datasheet"
+    },
+    "body_width_m": {
+     "value": 0.3375,
+     "basis": "datasheet"
+    },
+    "landing_gear_height_m": {
+     "value": 0.305,
+     "basis": "datasheet"
+    },
+    "landing_gear_span_m": {
+     "value": 0.511,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.552,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.067,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/dji__spreading-wings-s1000.webp"
+  },
+  {
+   "catalog_key": "dji/spreading-wings-s1000-plus",
+   "kind": "frame",
+   "vendor": "DJI",
+   "model_name": "Spreading Wings S1000+",
+   "source_urls": [
+    "https://www-v1.dji.com/spreading-wings-s1000-plus/spec.html"
+   ],
+   "note": "대각 축간거리 1045 mm. 프레임 무게는 암(모터 포함)과 센터가 따로 표기되어 넣지 않음. 프레임 무게는 공개 전체 무게 4.4 kg에서 모터 158 g·ESC 35 g·프로펠러 13 g x 8개를 뺀 값. 몸체 높이는 공개되지 않아 치수가 공개된 카탈로그 프레임의 팔 길이 대비 평균 비율로 계산.",
+   "items": {
+    "configuration": {
+     "value": "octo_x",
+     "basis": "datasheet"
+    },
+    "arm_length_m": {
+     "value": 0.5225,
+     "basis": "datasheet"
+    },
+    "body_length_m": {
+     "value": 0.337,
+     "basis": "datasheet"
+    },
+    "body_width_m": {
+     "value": 0.337,
+     "basis": "datasheet"
+    },
+    "landing_gear_height_m": {
+     "value": 0.305,
+     "basis": "datasheet"
+    },
+    "landing_gear_span_m": {
+     "value": 0.511,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.752,
+     "basis": "estimated"
+    },
+    "body_height_m": {
+     "value": 0.067,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/dji__spreading-wings-s1000-plus.webp"
+  }
+ ]
+}

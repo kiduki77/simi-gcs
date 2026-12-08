@@ -12,7 +12,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Every path prefix and the package its types go to. A path under none of
 /// them fails `gen`, so the PR that mounts a new domain adds its row here.
-const PACKAGES: &[(&str, &str)] = &[("/api/auth/v1/", "api-auth"), ("/api/gcs/v1/", "api-gcs")];
+const PACKAGES: &[(&str, &str)] = &[
+    ("/api/auth/v1/", "api-auth"),
+    ("/api/catalog/v1/", "api-catalog"),
+    ("/api/gcs/v1/", "api-gcs"),
+];
 
 const SCHEMA_REF: &str = "#/components/schemas/";
 

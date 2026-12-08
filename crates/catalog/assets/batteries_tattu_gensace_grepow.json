@@ -1,0 +1,1622 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "tattu/5200mah-4s-35c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "5200mAh 4S 35C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-4s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 5.2,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.4365,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.133,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.045,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0335,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01177,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__5200mah-4s-35c.webp"
+  },
+  {
+   "catalog_key": "tattu/10000mah-4s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "10000mAh 4S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-4s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 10.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.935,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.177,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.066,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.039,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.00849,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__10000mah-4s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/16000mah-4s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "16000mAh 4S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-4s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 16.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.351,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.192,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.077,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.044,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.00671,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__16000mah-4s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/22000mah-4s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "22000mAh 4S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-4s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.677,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.208,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.092,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.042,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.00572,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__22000mah-4s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/6000mah-6s-35c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "6000mAh 6S 35C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-6s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 6.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.885,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.148,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.045,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.059,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01643,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__6000mah-6s-35c.webp"
+  },
+  {
+   "catalog_key": "tattu/10000mah-6s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "10000mAh 6S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-6s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 10.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.36,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.177,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.066,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.058,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01273,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__10000mah-6s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/12000mah-6s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "12000mAh 6S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-6s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 12.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.532,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.192,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.072,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.054,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01162,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__12000mah-6s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/16000mah-6s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "16000mAh 6S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-6s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 16.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.974,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.19,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.076,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.065,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01006,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__16000mah-6s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/22000mah-6s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "22000mAh 6S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-6s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표 기준(L×W×H). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.46,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.206,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.091,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.061,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.00858,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__22000mah-6s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/10000mah-6s-25c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "10000mAh 6S 25C",
+   "source_urls": [
+    "https://www.adorama.com/used-tattu-10000mah-222v-25c-6s1p-lipo-battery-pack-for-uav-drones-sku1194542/p/us1194542"
+   ],
+   "note": "일반형(Plus 아님). 판매처 표기 무게 1400 g(±20 g), 치수 165x64x59 mm. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 10.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.4,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.165,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.064,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.059,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01273,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__10000mah-6s-25c.webp"
+  },
+  {
+   "catalog_key": "tattu/plus-10000mah-6s-25c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "Plus 10000mAh 6S 25C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/25c-10000-6s-lipo-tattu-smart-battery.html"
+   ],
+   "note": "스마트 배터리. 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 10.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.517,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.186,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.07,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.063,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01273,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__plus-10000mah-6s-25c.webp"
+  },
+  {
+   "catalog_key": "tattu/plus-16000mah-6s-15c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "Plus 16000mAh 6S 15C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/6s-16000mah-22-2v-15c-lipo-smart-drone-battery.html"
+   ],
+   "note": "스마트 배터리. 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 16.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.063,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.202,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.088,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.069,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01006,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__plus-16000mah-6s-15c.webp"
+  },
+  {
+   "catalog_key": "tattu/plus-22000mah-6s-25c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "Plus 22000mAh 6S 25C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/6s-22000mah-22-2v-25c-lipo-smart-drone-battery.html"
+   ],
+   "note": "스마트 배터리. 무게 ±10 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.64,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.214,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.096,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.068,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.00858,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__plus-22000mah-6s-25c.webp"
+  },
+  {
+   "catalog_key": "tattu/10000mah-12s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "10000mAh 12S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-12s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표기 무게 오차 ±100 g, 치수 L×W×H ±5 mm. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 12,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 10.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.182,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.067,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.115,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.02546,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__10000mah-12s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/16000mah-12s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "16000mAh 12S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-12s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표기 무게 오차 ±100 g, 치수 L×W×H ±5 mm. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 12,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 16.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 4.0,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.191,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.078,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.13,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.02012,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__16000mah-12s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/22000mah-12s-30c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "22000mAh 12S 30C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-12s-lipo-drone-battery.html"
+   ],
+   "note": "제조사 표기 무게 오차 ±100 g, 치수 L×W×H ±5 mm. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 12,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 4.65,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.206,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.093,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.119,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01716,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__22000mah-12s-30c.webp"
+  },
+  {
+   "catalog_key": "tattu/plus-1-0-10000mah-12s-15c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "Plus 1.0 10000mAh 12S 15C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-plus-1-0-12s-10000mah-44-4v-15c-lipo-drone-battery.html"
+   ],
+   "note": "스마트 배터리. 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 12,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 10.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.978,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.217,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.08,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.15,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.02546,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__plus-1-0-10000mah-12s-15c.webp"
+  },
+  {
+   "catalog_key": "tattu/plus-1-0-16000mah-12s-15c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "Plus 1.0 16000mAh 12S 15C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/15c-16000-12s-lipo-tattu-smart-uav-battery.html"
+   ],
+   "note": "스마트 배터리. 길이 217(±5), 폭 150(±2), 높이 80(±2) mm, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 12,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 16.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 4.25,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.217,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.15,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.08,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.02012,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__plus-1-0-16000mah-12s-15c.webp"
+  },
+  {
+   "catalog_key": "tattu/pro-22000mah-12s-25c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "Pro 22000mAh 12S 25C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/tattu-pro-12s-22000mah-44-4v-25c-lipo-smart-drone-battery.html"
+   ],
+   "note": "스마트 배터리. 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 12,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 6.3,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.117,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.174,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.238,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01716,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__pro-22000mah-12s-25c.webp"
+  },
+  {
+   "catalog_key": "tattu/pro-22000mah-14s-25c",
+   "kind": "battery",
+   "vendor": "Tattu",
+   "model_name": "Pro 22000mAh 14S 25C",
+   "source_urls": [
+    "https://www.grepow.com/uav-battery/25c-22000-14s-lipo-tattu-pro-smart-battery.html"
+   ],
+   "note": "스마트 배터리. 무게 ±100 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 14,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 7.2,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.117,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.174,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.238,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.02002,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/tattu__pro-22000mah-14s-25c.webp"
+  },
+  {
+   "catalog_key": "gensace/5000mah-4s-45c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "5000mAh 4S 45C G-Tech EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-5000mah-4s-45c-14-8v-g-tech-lipo-battery-pack-with-ec5-plug/"
+   ],
+   "note": "제조사(지에스) 페이지 표기. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 5.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.468,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.156,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.047,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.03,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.012,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__5000mah-4s-45c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/5000mah-6s-60c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "5000mAh 6S 60C G-Tech EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-5000mah-6s-60c-22-2v-g-tech-lipo-battery-pack-with-ec5-plug/"
+   ],
+   "note": "제조사 페이지 표기, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 5.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.755,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.165,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.045,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.047,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.018,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__5000mah-6s-60c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/5100mah-6s-80c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "5100mAh 6S 80C G-Tech EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-5100mah-6s-80c-22-2v-g-tech-lipo-battery-pack-with-ec5-plug/"
+   ],
+   "note": "제조사 페이지 표기, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 5.1,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.774,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.15,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.049,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.051,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01782,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__5100mah-6s-80c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/5300mah-4s-60c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "5300mAh 4S 60C HardCase G-Tech EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-5300mah-4s-60c-14-8v-hardcase-g-tech-lipo-battery14-with-ec5-plug/"
+   ],
+   "note": "제조사 페이지 표기, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 5.3,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.528,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.13869,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.04941,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.04609,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01166,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__5300mah-4s-60c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/5500mah-6s-60c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "5500mAh 6S 60C G-Tech EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-5500mah-6s-60c-22-2v-g-tech-lipo-battery-pack-with-ec5-plug/"
+   ],
+   "note": "제조사(지에스) 페이지 표기. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 5.5,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.82,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.163,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.046,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.052,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01716,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__5500mah-6s-60c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/5600mah-6s-80c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "5600mAh 6S 80C G-Tech EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-5600mah-6s-80c-22-2v-g-tech-lipo-battery-pack-with-ec5-plug/"
+   ],
+   "note": "제조사 페이지 표기, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 5.6,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.796,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.152,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.05,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.052,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01701,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__5600mah-6s-80c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/6800mah-4s-120c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "6800mAh 4S 120C Bashing EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-6800mah-4s-120c-14-8v-g-tech-bashing-series-lipo-battery-pack-with-ec5-plug/"
+   ],
+   "note": "제조사 페이지 표기, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 6.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.673,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.15907,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.04719,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.04215,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01029,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__6800mah-4s-120c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/6800mah-6s-120c-ec5",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "6800mAh 6S 120C Bashing EC5",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-6800mah-6s-120c-22-2v-g-tech-bashing-series-lipo-battery-pack-with-ec5-plug/"
+   ],
+   "note": "제조사 페이지 표기, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 6.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.961,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.15917,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.04755,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.06207,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01543,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__6800mah-6s-120c-ec5.webp"
+  },
+  {
+   "catalog_key": "gensace/8500mah-4s-60c-xt60",
+   "kind": "battery",
+   "vendor": "Gens Ace",
+   "model_name": "8500mAh 4S 60C G-Tech XT60",
+   "source_urls": [
+    "https://genstattu.com/gens-ace-4s-8500mah-60c-14-8v-g-tech-lipo-battery-pack-with-xt60-plug-for-xmaxx-8s-car/"
+   ],
+   "note": "제조사 페이지 표기, 무게 ±20 g. 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산.",
+   "items": {
+    "kind": {
+     "value": "lipo",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 8.5,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.668,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.1558,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.0478,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.043,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.0092,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gensace__8500mah-4s-60c-xt60.webp"
+  },
+  {
+   "catalog_key": "grepow/semi-solid-uhv-4s-22ah",
+   "kind": "battery",
+   "vendor": "Grepow",
+   "model_name": "Semi-Solid UHV 4S 22Ah TARBUHV22K04S10X",
+   "source_urls": [
+    "https://www.grepow.com/semi-solid-state-battery/4-45-v-ultra-high-voltage-series-battery-pack.html"
+   ],
+   "note": "반고체 초고전압 팩, 셀 만충 4.45 V(제조사 표기). 무게 ±200 g, 치수 T×W×L ±5 mm(두께를 높이로 기입). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산. 반고체 셀은 일반 LiPo의 1.5배로 봄.",
+   "items": {
+    "kind": {
+     "value": "lihv",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 4,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.36,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.218,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.0735,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0403,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.00858,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/grepow__semi-solid-uhv-4s-22ah.webp"
+  },
+  {
+   "catalog_key": "grepow/semi-solid-uhv-6s-17ah",
+   "kind": "battery",
+   "vendor": "Grepow",
+   "model_name": "Semi-Solid UHV 6S 17Ah TARBUHV17K06S10X",
+   "source_urls": [
+    "https://www.grepow.com/semi-solid-state-battery/4-45-v-ultra-high-voltage-series-battery-pack.html"
+   ],
+   "note": "반고체 초고전압 팩, 셀 만충 4.45 V(제조사 표기). 무게 ±200 g, 치수 T×W×L ±5 mm(두께를 높이로 기입). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산. 반고체 셀은 일반 LiPo의 1.5배로 봄.",
+   "items": {
+    "kind": {
+     "value": "lihv",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 17,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 1.586,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.187,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.0715,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0591,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01464,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/grepow__semi-solid-uhv-6s-17ah.webp"
+  },
+  {
+   "catalog_key": "grepow/semi-solid-uhv-6s-22ah",
+   "kind": "battery",
+   "vendor": "Grepow",
+   "model_name": "Semi-Solid UHV 6S 22Ah TARBUHV22K06S10X",
+   "source_urls": [
+    "https://www.grepow.com/semi-solid-state-battery/4-45-v-ultra-high-voltage-series-battery-pack.html"
+   ],
+   "note": "반고체 초고전압 팩, 셀 만충 4.45 V(제조사 표기). 무게 ±200 g, 치수 T×W×L ±5 mm(두께를 높이로 기입). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산. 반고체 셀은 일반 LiPo의 1.5배로 봄.",
+   "items": {
+    "kind": {
+     "value": "lihv",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 22,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.018,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.218,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.0735,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0597,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01287,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/grepow__semi-solid-uhv-6s-22ah.webp"
+  },
+  {
+   "catalog_key": "grepow/semi-solid-uhv-6s-33ah",
+   "kind": "battery",
+   "vendor": "Grepow",
+   "model_name": "Semi-Solid UHV 6S 33Ah TARBUHV33K06S10X",
+   "source_urls": [
+    "https://www.grepow.com/semi-solid-state-battery/4-45-v-ultra-high-voltage-series-battery-pack.html"
+   ],
+   "note": "반고체 초고전압 팩, 셀 만충 4.45 V(제조사 표기). 무게 ±200 g, 치수 T×W×L ±5 mm(두께를 높이로 기입). 내부 저항은 공개되지 않아 셀당 3 mΩ x √(5 Ah/셀 용량)(대용량 LiPo 실측 경향)에 직렬 수를 곱해 계산. 반고체 셀은 일반 LiPo의 1.5배로 봄.",
+   "items": {
+    "kind": {
+     "value": "lihv",
+     "basis": "datasheet"
+    },
+    "cells_series": {
+     "value": 6,
+     "basis": "datasheet"
+    },
+    "cells_parallel": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "capacity_ah": {
+     "value": 33,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 2.972,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.217,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.1205,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0543,
+     "basis": "datasheet"
+    },
+    "internal_resistance_ohm": {
+     "value": 0.01051,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/grepow__semi-solid-uhv-6s-33ah.webp"
+  }
+ ]
+}

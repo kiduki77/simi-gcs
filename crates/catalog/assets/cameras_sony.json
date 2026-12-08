@@ -1,0 +1,277 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "sony/ilx-lr1-sel35f28z",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "ILX-LR1 + Sonnar T* FE 35mm F2.8 ZA",
+   "source_urls": [
+    "https://sony.jp/products/catalog/ILX-LR1_2412.pdf",
+    "https://www.sony.jp/ichigan/products/SEL35F28Z/spec.html"
+   ],
+   "note": "Sony 카탈로그 추천 렌즈. 연사 Mid 3.0 fps. 전력은 FE 28-70 장착 시 정지 3.8 W, 동영상 6.5 W를 평균·최대로 씀. 무게는 본체 243 g(배터리 없음, DC 구동)+렌즈 120 g, 길이는 본체 깊이 42.5+렌즈 길이 36.5 mm 합. 디지털 줌은 없는 것으로 둠.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0357,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0238,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.035,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 9504,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 6336,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "datasheet"
+    },
+    "min_capture_interval_s": {
+     "value": 0.3333,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 59.94,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.363,
+     "basis": "estimated"
+    },
+    "length_m": {
+     "value": 0.079,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.1,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.074,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 3.8,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 6.5,
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/sony__ilx-lr1-sel35f28z.webp"
+  },
+  {
+   "catalog_key": "sony/ilce-6000-sel20f28",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "a6000 + E 20mm F2.8 (SEL20F28)",
+   "source_urls": [
+    "https://www.laptopsdirect.co.uk/PDFs/ILCE6000LS.CEC_UserManual1.PDF?v=1",
+    "https://www.imaging-resource.com/cameras/sony-a6000-review/specifications/",
+    "https://www.sony.jp/ichigan/products/SEL20F28/spec.html"
+   ],
+   "note": "20 mm 팬케이크 렌즈. 해상도·최고 연사 11.1 fps는 Imaging Resource, 나머지는 Sony 매뉴얼·렌즈 사양. 무게는 배터리·카드 포함 344 g+렌즈 69 g, 길이는 본체 깊이 45.1+렌즈 20.4 mm 합. 전력은 16-50 킷렌즈 EVF 사용 2.8 W뿐이라 최대도 같은 값. 동영상 1080/60p.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0235,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0156,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.02,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 6000,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 4000,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "datasheet"
+    },
+    "min_capture_interval_s": {
+     "value": 0.0901,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 1920,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 1080,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 60,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.413,
+     "basis": "estimated"
+    },
+    "length_m": {
+     "value": 0.0655,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.12,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0669,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 2.8,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/sony__ilce-6000-sel20f28.webp"
+  },
+  {
+   "catalog_key": "sony/dsc-rx1rm2",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "RX1R II (Sonnar T* 35mm F2)",
+   "source_urls": [
+    "https://helpguide.sony.net/dsc/1550/v1/nl/contents/TP0000910297.html",
+    "https://helpguide.sony.net/dsc/1550/v1/en/contents/TP0000823199.html",
+    "https://www.imaging-resource.com/cameras/sony-rx1r-ii-review/specifications/"
+   ],
+   "note": "고정 35 mm 렌즈. 연사는 속도 우선 5 fps(Imaging Resource). 무게 507 g은 배터리·카드 포함. 전력은 뷰파인더 사용 2.7 W뿐이라 최대도 같은 값. 동영상은 XAVC S HD 120p(1920x1080). 셔터 형식은 출처에 없어 리프 셔터를 mechanical로 둠.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0359,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.024,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.035,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 7952,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 5304,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 0.2,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 1920,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 1080,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 120,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.507,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.072,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.1133,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0654,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 2.7,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 2.7,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/sony__dsc-rx1rm2.webp"
+  }
+ ]
+}

@@ -1,0 +1,552 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "sony/ilce-6100-sel16f28",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "a6100 + E 16mm F2.8 (SEL16F28)",
+   "source_urls": [
+    "https://helpguide.sony.net/ilc/1950/v1/en/contents/TP0002687049.html",
+    "https://www.imaging-resource.com/cameras/sony-a6100-review/specifications/",
+    "https://www.sony.jp/ichigan/products/SEL16F28/spec.html"
+   ],
+   "note": "16 mm 팬케이크 렌즈. 화소 수·4K 30p는 Imaging Resource, 나머지는 Sony 도움말·렌즈 사양. 연사는 Hi+ 약 11장/초. 무게는 배터리·카드 포함 396 g+렌즈 67 g, 길이는 본체 깊이 59.4+렌즈 22.5 mm 합. 전력은 E PZ 16-50 장착 뷰파인더 2.3 W뿐이라 최대도 같은 값.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0235,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0156,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.016,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 6000,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 4000,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "datasheet"
+    },
+    "min_capture_interval_s": {
+     "value": 0.0909,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.463,
+     "basis": "estimated"
+    },
+    "length_m": {
+     "value": 0.0819,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.12,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0669,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 2.3,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 2.3,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/sony__ilce-6100-sel16f28.webp"
+  },
+  {
+   "catalog_key": "sony/ilce-7rm4-sel35f18f",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "a7R IV + FE 35mm F1.8 (SEL35F18F)",
+   "source_urls": [
+    "https://helpguide.sony.net/ilc/1930/v1/en/contents/TP0002728094.html",
+    "https://www.imaging-resource.com/cameras/sony-a7r-iv-review/specifications/",
+    "https://www.sony.jp/ichigan/products/SEL35F18F/spec.html"
+   ],
+   "note": "6100만 화소 풀프레임에 35 mm F1.8 단렌즈. 화소 수·4K 30p는 Imaging Resource, 연사 Hi+ 약 10장/초는 Sony 도움말. 무게는 배터리·카드 포함 665 g+렌즈 280 g, 길이는 본체 깊이 77.5+렌즈 길이 73 mm 합. 전력은 FE 28-70 장착 뷰파인더 3.7 W뿐이라 최대도 같은 값.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0357,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0238,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.035,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 9504,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 6336,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "datasheet"
+    },
+    "min_capture_interval_s": {
+     "value": 0.1,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 1.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.945,
+     "basis": "estimated"
+    },
+    "length_m": {
+     "value": 0.1505,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.1289,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0964,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 3.7,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 3.7,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/sony__ilce-7rm4-sel35f18f.webp"
+  },
+  {
+   "catalog_key": "sony/ilce-7cm2-sel28f20",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "a7C II + FE 28mm F2 (SEL28F20)",
+   "source_urls": [
+    "https://helpguide.sony.net/ilc/2360/v1/en/contents/231h_specifications_ilc2360.html",
+    "https://helpguide.sony.net/ilc/2360/v1/en/contents/0404M_jpeg_image_size.html",
+    "https://helpguide.sony.net/ilc/2360/v1/en/contents/1003C_recordable_time_movie.html",
+    "https://www.sony.jp/ichigan/products/SEL28F20/spec.html"
+   ],
+   "note": "3300만 화소 풀프레임에 28 mm F2 단렌즈. 화소 수는 L 크기 3:2, 4K 60p는 녹화 설정표. 연사 Hi+ 약 10장/초. 무게는 배터리·카드 포함 514 g+렌즈 200 g, 길이는 본체 깊이 63.4+렌즈 길이 60 mm 합. 전력은 FE 28-60 장착 시 정지 3.7 W, 동영상 6.0 W.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0359,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0239,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.028,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 7008,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 4672,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "datasheet"
+    },
+    "min_capture_interval_s": {
+     "value": 0.1,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 60,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.714,
+     "basis": "estimated"
+    },
+    "length_m": {
+     "value": 0.1234,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.124,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0711,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 3.7,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 6.0,
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/sony__ilce-7cm2-sel28f20.webp"
+  },
+  {
+   "catalog_key": "sony/ilce-6700-sel20f28",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "a6700 + E 20mm F2.8 (SEL20F28)",
+   "source_urls": [
+    "https://helpguide.sony.net/ilc/2320/v1/en/contents/221h_specifications_ilc2320.html",
+    "https://helpguide.sony.net/ilc/2320/v1/en/contents/0404M_jpeg_image_size.html",
+    "https://helpguide.sony.net/ilc/2320/v1/en/contents/1003C_recordable_time_movie.html",
+    "https://www.sony.jp/ichigan/products/SEL20F28/spec.html"
+   ],
+   "note": "2600만 화소 APS-C에 20 mm 팬케이크 렌즈. 화소 수는 L 크기 3:2, 4K 60p는 녹화 설정표. 연사 Hi+ 약 11장/초. 무게는 배터리·카드 포함 493 g+렌즈 69 g, 길이는 본체 깊이 75.1+렌즈 20.4 mm 합. 전력은 E PZ 16-50 장착 시 정지 3.6 W, 동영상 최대 5.3 W.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0233,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0155,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.02,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 6192,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 4128,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "datasheet"
+    },
+    "min_capture_interval_s": {
+     "value": 0.0909,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 60,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.562,
+     "basis": "estimated"
+    },
+    "length_m": {
+     "value": 0.0955,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.122,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.069,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 3.6,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 5.3,
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/sony__ilce-6700-sel20f28.webp"
+  },
+  {
+   "catalog_key": "sony/dsc-rx0m2",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "RX0 II (ZEISS Tessar T* 24mm F4)",
+   "source_urls": [
+    "https://helpguide.sony.net/dsc/1910/v1/en/contents/TP0002240270.html",
+    "https://www.photographyblog.com/reviews/sony_rx0_ii_review/conclusion"
+   ],
+   "note": "고정 렌즈 7.9 mm(환산 24 mm) F4.0, 1인치 센서. 화소 수·연사 16장/초(속도 우선)·4K 30p는 Photography Blog, 나머지는 Sony 도움말. 사양표에 전자 셔터만 있어 셔터는 rolling으로 둠. 전력은 정격 입력 1.3 W뿐이라 최대도 같은 값.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0132,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0088,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.0079,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 4800,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 3200,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 0.0625,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 4.0,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.132,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.035,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.059,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.0405,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 1.3,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 1.3,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/sony__dsc-rx0m2.webp"
+  },
+  {
+   "catalog_key": "sony/ilx-lr1-sel24f28g",
+   "kind": "camera",
+   "vendor": "Sony",
+   "model_name": "ILX-LR1 + FE 24mm F2.8 G (SEL24F28G)",
+   "source_urls": [
+    "https://helpguide.sony.net/ilc/2390/v1/en/contents/221h_specifications.html",
+    "https://sony.jp/products/catalog/ILX-LR1_2412.pdf",
+    "https://www.sony.jp/ichigan/products/SEL24F28G/spec.html"
+   ],
+   "note": "24 mm 단렌즈 조합. 연사 Hi+ 약 8장/초(Sony 도움말), 화소 수·4K 60p는 Sony 카탈로그. 전력은 FE 28-70 장착 시 정지 3.8 W, 동영상 6.5 W. 무게는 본체 243 g(배터리 없음, DC 구동)+렌즈 162 g, 길이는 본체 깊이 42.5+렌즈 길이 45 mm 합.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0357,
+     "basis": "datasheet"
+    },
+    "sensor_height_m": {
+     "value": 0.0238,
+     "basis": "datasheet"
+    },
+    "focal_length_m": {
+     "value": 0.024,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 9504,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 6336,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "mechanical",
+     "basis": "datasheet"
+    },
+    "min_capture_interval_s": {
+     "value": 0.125,
+     "basis": "datasheet"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 59.94,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.405,
+     "basis": "estimated"
+    },
+    "length_m": {
+     "value": 0.0875,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.1,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.074,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 3.8,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 6.5,
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/sony__ilx-lr1-sel24f28g.webp"
+  }
+ ]
+}

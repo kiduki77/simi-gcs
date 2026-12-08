@@ -1,0 +1,275 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "gremsy/mio",
+   "kind": "gimbal",
+   "vendor": "Gremsy",
+   "model_name": "Mio",
+   "source_urls": [
+    "https://docs.gremsy.com/gimbals/mio/getting-started/specification",
+    "https://gremsy.com/products/mio",
+    "https://docs.gremsy.com/gimbals/mio-two-axis/getting-started/specification",
+    "https://ardupilot.org/copter/docs/common-gremsy-pixyu-gimbal.html"
+   ],
+   "note": "각도는 제어 범위, 속도 180도/s. 팬은 +-320도라 항목 상한 +-180도로 자름(estimated). 무게 240 g, 최대 탑재 400 g. 전류는 14.5 V 기준 대기 0.5 A, 동적 1 A, 잠김 3.8 A로 계산. 2축판 사양에 Gimbal MAVLink 지원이 적혀 있어 mavlink_gimbal_v2(estimated).",
+   "items": {
+    "roll_min_rad": {
+     "value": -0.5236,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.5236,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "datasheet"
+    },
+    "pitch_min_rad": {
+     "value": -2.0944,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 0.6981,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "datasheet"
+    },
+    "yaw_min_rad": {
+     "value": -3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "datasheet"
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.000349,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.4,
+     "basis": "datasheet"
+    },
+    "power_idle_w": {
+     "value": 7.25,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy Mio 공식 문서(specification)",
+      "conditions": "14.5 V x 0.5 A(대기) = 7.25 W. 출처에는 전류만 있다"
+     }
+    },
+    "mass_kg": {
+     "value": 0.24,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.12,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.099,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.175,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 14.5,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy Mio 공식 문서(specification)",
+      "conditions": "14.5 V x 1 A(동적) = 14.5 W. 출처에는 전류만 있다"
+     }
+    },
+    "power_max_w": {
+     "value": 55.1,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy Mio 공식 문서(specification)",
+      "conditions": "14.5 V x 3.8 A(잠금 모터 최대) = 55.1 W. 출처에는 전류만 있다"
+     }
+    },
+    "control_protocol": {
+     "value": "mavlink_gimbal_v2",
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "source": 2,
+      "document": "Gremsy Mio 2축판 사양",
+      "conditions": "2축판 사양에 Gimbal MAVLink 지원이 적혀 있어 추정. ArduPilot 문서는 Mio가 ArduPilot과 통신하지 못한다고 적는다",
+      "applies_to": "Mio 3축 제품의 프로토콜 지원은 확인하지 못했다",
+      "conflicts": [
+       {
+        "value": "mavlink_gimbal_v2",
+        "source": 3,
+        "document": "ArduPilot Copter 문서: Gremsy",
+        "method": "driver_assumption",
+        "note": "Mio는 ArduPilot과 통신하지 못한다고 적혀 있다. 값이 아니라 연동 불가 서술이라 같은 값을 둔다"
+       }
+      ]
+     }
+    }
+   },
+   "photo": "photos/gremsy__mio.webp"
+  },
+  {
+   "catalog_key": "gremsy/t3v3",
+   "kind": "gimbal",
+   "vendor": "Gremsy",
+   "model_name": "T3V3",
+   "source_urls": [
+    "https://docs.gremsy.com/gimbals/gremsy-t3v3/getting-started/specification",
+    "https://gremsy.com/products/gremsy-t3v3",
+    "https://gremsy.com/products/gremsy-two-axis-t3v3",
+    "https://docs.gremsy.com/gimbals/gremsy-two-axis-t3v3/getting-started/specification",
+    "https://docs.gremsy.com/gremsysdk",
+    "https://ardupilot.org/copter/docs/common-gremsy-pixyu-gimbal.html"
+   ],
+   "note": "각도는 기구 끝점 범위. 팬 +-345도, 롤 -264도는 항목 한계 +-180도로 자름(estimated). 속도 180도/s와 진동 +-0.02도는 T3V3 2축판 페이지 값을 같은 계열이라 가져옴(estimated). 전류는 14.5 V 기준 대기 0.3 A, 동적 0.6 A, 잠김 4 A로 계산. 사양에 gSDK, Mavlink gimbal v2가 적혀 있다.",
+   "items": {
+    "roll_min_rad": {
+     "value": -3.14159,
+     "basis": "estimated"
+    },
+    "roll_max_rad": {
+     "value": 1.3963,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "source": 3,
+      "document": "Gremsy T3V3 2축판 공식 문서(specification)",
+      "conditions": "같은 계열인 2축판 값을 가져왔다. 3축판 사양에는 속도·정확도 항목이 없다"
+     }
+    },
+    "pitch_min_rad": {
+     "value": -2.618,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 2.618,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "source": 3,
+      "document": "Gremsy T3V3 2축판 공식 문서(specification)",
+      "conditions": "같은 계열인 2축판 값을 가져왔다. 3축판 사양에는 속도·정확도 항목이 없다"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "source": 3,
+      "document": "Gremsy T3V3 2축판 공식 문서(specification)",
+      "conditions": "같은 계열인 2축판 값을 가져왔다. 3축판 사양에는 속도·정확도 항목이 없다"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.000349,
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "source": 3,
+      "document": "Gremsy T3V3 2축판 공식 문서(specification)",
+      "conditions": "같은 계열인 2축판 값을 가져왔다. 3축판 사양에는 속도·정확도 항목이 없다"
+     }
+    },
+    "max_payload_mass_kg": {
+     "value": 1.7,
+     "basis": "datasheet"
+    },
+    "power_idle_w": {
+     "value": 4.35,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy T3V3 공식 문서(specification)",
+      "conditions": "14.5 V x 0.3 A(정적) = 4.35 W. 출처에는 전류만 있다"
+     }
+    },
+    "mass_kg": {
+     "value": 1.2,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.184,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.237,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.288,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 8.7,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy T3V3 공식 문서(specification)",
+      "conditions": "14.5 V x 0.6 A(동적) = 8.7 W. 출처에는 전류만 있다"
+     }
+    },
+    "power_max_w": {
+     "value": 58.0,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy T3V3 공식 문서(specification)",
+      "conditions": "14.5 V x 4 A(잠금 모터 최대) = 58 W. 출처에는 전류만 있다"
+     }
+    },
+    "control_protocol": {
+     "value": "mavlink_gimbal_v2",
+     "basis": "datasheet",
+     "evidence": {
+      "method": "product_spec",
+      "source": 0,
+      "document": "Gremsy T3V3 공식 문서(specification)",
+      "firmware": "7.7.3-Preview 이상 (ArduPilot 문서)",
+      "conditions": "사양에 gSDK와 Mavlink gimbal v2가 적혀 있다. 펌웨어 요건은 ArduPilot 문서 기준. 공식 gSDK는 MAVLink Gimbal v1·v2를 모두 구현하고 예제 기본은 v1이다",
+      "applies_to": "ArduPilot 연동. SDK 지원과 제품 프로토콜 지원은 따로 확인해야 한다"
+     }
+    }
+   },
+   "photo": "photos/gremsy__t3v3.webp"
+  }
+ ]
+}
