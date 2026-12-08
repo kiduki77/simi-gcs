@@ -33,6 +33,7 @@
 //! route answers 403 `password_change_required` and a WebSocket closes with
 //! 4403.
 
+mod clock;
 mod db;
 mod error;
 mod local;
@@ -46,7 +47,7 @@ mod users;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,7 @@ use simi_store::{Durability, MigrationSet, Store};
 use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use utoipa::ToSchema;
 
+pub use clock::{Clock, ManualClock};
 pub use error::AuthError;
 pub use local::{LocalResetError, reset_password_locally};
 pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me, PasswordChange};
@@ -122,6 +124,7 @@ pub struct Accounts {
 struct Inner {
     store: Store,
     config: Config,
+    clock: Clock,
     sessions: Sessions,
     throttle: Mutex<LoginThrottle>,
     hash_queue: Semaphore,
@@ -133,11 +136,17 @@ impl Accounts {
     /// `store` must have [`MIGRATIONS`] applied. Starts the resync task on
     /// the current tokio runtime; it stops when the last clone is dropped.
     pub fn new(store: Store, config: Config) -> Accounts {
+        Accounts::with_clock(store, config, Clock::System)
+    }
+
+    /// [`Accounts::new`] judging lifetimes and login limits by `clock`.
+    pub fn with_clock(store: Store, config: Config, clock: Clock) -> Accounts {
         let every = config.resync_every;
         let inner = Arc::new(Inner {
             store,
             config,
-            sessions: Sessions::default(),
+            sessions: Sessions::new(clock.clone()),
+            clock,
             throttle: Mutex::new(LoginThrottle::new()),
             hash_queue: Semaphore::new(QUEUED_HASHES),
             hashing: Semaphore::new(CONCURRENT_HASHES),
@@ -154,7 +163,7 @@ impl Accounts {
 
     async fn session_user(&self, key: SessionKey) -> Result<SessionUser, AuthError> {
         let inner = &self.inner;
-        match inner.sessions.lookup(&key, Instant::now()) {
+        match inner.sessions.lookup(&key, inner.clock.now()) {
             Lookup::Live(user) => return Ok(user),
             Lookup::Ended => return Err(AuthError::SessionExpired),
             Lookup::Unknown => {}
@@ -165,7 +174,7 @@ impl Accounts {
             .read(move |conn| db::live_session(conn, &read_key))
             .await?
             .ok_or(AuthError::SessionExpired)?;
-        match inner.sessions.admit(key, stored, Instant::now()) {
+        match inner.sessions.admit(key, stored, inner.clock.now()) {
             Lookup::Live(user) => Ok(user),
             Lookup::Ended | Lookup::Unknown => Err(AuthError::SessionExpired),
         }
@@ -256,9 +265,10 @@ impl Authenticator for Accounts {
     /// keep theirs.
     fn session_ended(&self, actor: &Actor, headers: &HeaderMap) -> BoxFuture<'static, ()> {
         match (actor, Token::from_headers(headers)) {
-            (Actor::User { .. }, Some(token)) => {
-                self.inner.sessions.ended(&token.key(), Instant::now())
-            }
+            (Actor::User { .. }, Some(token)) => self
+                .inner
+                .sessions
+                .ended(&token.key(), self.inner.clock.now()),
             _ => Box::pin(std::future::ready(())),
         }
     }
@@ -280,7 +290,7 @@ async fn resync_loop(inner: Weak<Inner>, every: Duration) {
 }
 
 async fn resync(inner: &Inner) -> Result<(), AuthError> {
-    let now = Instant::now();
+    let now = inner.clock.now();
     inner.sessions.sweep(now);
     inner.throttle.lock().expect("throttle lock").prune(now);
     let live = inner.sessions.live(now);
@@ -303,7 +313,7 @@ async fn resync(inner: &Inner) -> Result<(), AuthError> {
             }
         }
     }
-    let now_ms = session::unix_ms(SystemTime::now());
+    let now_ms = session::unix_ms(inner.clock.wall());
     inner
         .store
         .write(Durability::Normal, move |tx| {
