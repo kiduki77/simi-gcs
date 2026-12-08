@@ -94,7 +94,7 @@ new/
 │  ├─ fleet-registry/      등록부, 장치, 팀, sysid, 페어링, 탑재 장비 개체·장착 이력
 │  ├─ fleet-config/        설정 Push, RTK·사이트 프로필, MAVLink 서명 키
 │  ├─ fleet-deploy/        AI·OTA 공통 job/rollout/ticket 엔진, 드론 SW 라이브러리, AI 상태
-│  ├─ fleet-models/        모델 등록부, ONNX 검사
+│  ├─ fleet-models/        모델 등록부, 형식 판별, ONNX 입출력 읽기
 │  ├─ fleet-setup/         파라미터, 보정, 설정 마법사, 링크 관리, NTRIP
 │  ├─ assistant/           턴, 도구 등록부, 승인 카드, CLI 세션, 음성
 │  ├─ cli-sandbox/         CLI argv 허용목록, Job Object spawn. 데스크톱 셸과 공유
@@ -190,7 +190,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 | 래스터 | `tiff` + GeoKey 파싱, `geo-rasterize` | GDAL 없이 단일 밴드 EPSG:4326 GeoTIFF만 |
 | 수치 | ndarray, nalgebra, realfft, rayon | GIL 회피용 프로세스 풀 6개를 rayon 풀 + 레인별 세마포어로 |
 | 영상 분석 | ffprobe/ffmpeg CLI | 녹화본 타임스탬프·썸네일. OpenCV 번들 제거 |
-| ONNX | 처음엔 기존 검사 사이드카, 이후 `ort` | 이미 메모리 상한 걸린 자식 프로세스 |
+| 모델 파일 | 직접 짠 ONNX protobuf 읽기, `zip`(`.dxmodel`) | GCS는 모델을 실행하지 않는다. 회사가 사내에서 시험한 모델만 올리므로(2026-12-08) 형식, 크기, sha256만 보고 ONNX 입출력을 보여 준다 |
 | 음성 | `ct2rs` (CTranslate2) | 기존 모델과 no_speech_prob 의미 유지 |
 | 로그 | tracing + JSON Lines | `logs/gcs.jsonl` 형식 유지 |
 

@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@simi/api-fleet": "workspace:*",
     "@simi/i18n": "workspace:*",
     "@simi/map": "workspace:*",
     "@simi/scene3d": "workspace:*",

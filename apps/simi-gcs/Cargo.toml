@@ -9,6 +9,7 @@ publish.workspace = true
 accounts = { path = "../../crates/accounts" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 catalog = { path = "../../crates/catalog" }
+fleet-models = { path = "../../crates/fleet-models" }
 getrandom = "0.4.4"
 hex = "0.4.3"
 serde = { version = "1", features = ["derive"] }

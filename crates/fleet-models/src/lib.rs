@@ -1,0 +1,316 @@
+//! Model registry: uploads and the model list.
+//!
+//! Models come only from the company, tested in house, so an upload is
+//! checked for its format and size and nothing more. The file streams to
+//! `tmp/` under `var/model-artifacts/`, then is renamed to
+//! `blobs/<sha256>`. A file uploaded twice is one model.
+
+mod dxmodel;
+mod error;
+mod format;
+mod onnx;
+mod routes;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use simi_http::Actor;
+use simi_store::rusqlite::{self, OptionalExtension, Row, params};
+use simi_store::{Durability, Store, StoreError};
+use utoipa::ToSchema;
+
+pub use dxmodel::DxmodelContents;
+pub use error::ModelsError;
+pub use format::ModelFormat;
+pub use onnx::{OnnxMetadata, TensorInfo};
+
+pub const MIGRATIONS: simi_store::MigrationSet =
+    simi_store::migrations!("fleet_models", ["0001_models"]);
+
+pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// `var/model-artifacts/`.
+    pub artifacts: PathBuf,
+    pub max_upload_bytes: u64,
+}
+
+/// What the list shows from inside the file. Formats the GCS does not read
+/// have none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Metadata {
+    Onnx(OnnxMetadata),
+    Dxmodel(DxmodelContents),
+    /// The file could not be read. The model is kept all the same.
+    Unavailable {
+        reason: String,
+    },
+}
+
+/// What the uploader typed in the form. Every field may be empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub labels: Vec<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Model {
+    pub sha256: String,
+    pub format: ModelFormat,
+    /// The drone's runtime can run this format today.
+    pub drone_runtime_supported: bool,
+    pub size: u64,
+    /// The uploaded name, last path component, control characters dropped.
+    pub filename: String,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub labels: Vec<String>,
+    pub notes: Option<String>,
+    pub metadata: Option<Metadata>,
+    pub uploaded_by: String,
+    /// Unix milliseconds.
+    pub uploaded_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ModelList {
+    /// Newest first.
+    pub models: Vec<Model>,
+}
+
+/// An upload written to `tmp/` in full.
+struct Stored {
+    temp: PathBuf,
+    sha256: String,
+    size: u64,
+    format: ModelFormat,
+    filename: String,
+}
+
+#[derive(Clone)]
+pub struct FleetModels {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    store: Store,
+    config: Config,
+}
+
+const COLUMNS: &str = "sha256, format, size, filename, name, version, labels, notes, metadata, \
+                       uploaded_by, uploaded_at";
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn json_column<T: serde::de::DeserializeOwned>(at: usize, text: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(text).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, Box::new(error))
+    })
+}
+
+fn model_row(row: &Row<'_>) -> rusqlite::Result<Model> {
+    let format: String = row.get(1)?;
+    let format = ModelFormat::parse(&format).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            format!("unknown model format {format}").into(),
+        )
+    })?;
+    let metadata: Option<String> = row.get(8)?;
+    Ok(Model {
+        sha256: row.get(0)?,
+        format,
+        drone_runtime_supported: format.drone_runtime_supported(),
+        size: row.get::<_, i64>(2)?.cast_unsigned(),
+        filename: row.get(3)?,
+        name: row.get(4)?,
+        version: row.get(5)?,
+        labels: json_column(6, &row.get::<_, String>(6)?)?,
+        notes: row.get(7)?,
+        metadata: metadata.map(|text| json_column(8, &text)).transpose()?,
+        uploaded_by: row.get(9)?,
+        uploaded_at: row.get(10)?,
+    })
+}
+
+fn actor_name(actor: &Actor) -> String {
+    match actor {
+        Actor::User { username, .. } => format!("user:{username}"),
+        Actor::Service { name, .. } => format!("service:{name}"),
+    }
+}
+
+fn read_metadata(format: ModelFormat, path: &Path) -> Option<Metadata> {
+    let read = match format {
+        ModelFormat::Onnx => onnx::read(path).map(Metadata::Onnx),
+        ModelFormat::Dxmodel => dxmodel::read(path).map(Metadata::Dxmodel),
+        _ => return None,
+    };
+    Some(read.unwrap_or_else(|error| Metadata::Unavailable {
+        reason: error.to_string(),
+    }))
+}
+
+impl FleetModels {
+    /// Creates the artifact directories and drops whatever a stopped
+    /// upload left in `tmp/`.
+    pub async fn open(store: Store, config: Config) -> std::io::Result<FleetModels> {
+        let tmp = config.artifacts.join("tmp");
+        match tokio::fs::remove_dir_all(&tmp).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        tokio::fs::create_dir_all(&tmp).await?;
+        tokio::fs::create_dir_all(config.artifacts.join("blobs")).await?;
+        Ok(FleetModels {
+            inner: Arc::new(Inner { store, config }),
+        })
+    }
+
+    pub fn routes(&self) -> simi_http::Routes {
+        routes::routes(self.clone())
+    }
+
+    fn max_upload_bytes(&self) -> u64 {
+        self.inner.config.max_upload_bytes
+    }
+
+    fn temp_path(&self, id: &str) -> PathBuf {
+        self.inner.config.artifacts.join("tmp").join(id)
+    }
+
+    fn blob_path(&self, sha256: &str) -> PathBuf {
+        self.inner.config.artifacts.join("blobs").join(sha256)
+    }
+
+    pub async fn list(&self) -> Result<ModelList, ModelsError> {
+        let models = self
+            .inner
+            .store
+            .read(|conn| {
+                let mut statement = conn.prepare(&format!(
+                    "SELECT {COLUMNS} FROM models ORDER BY uploaded_at DESC, sha256"
+                ))?;
+                let models = statement
+                    .query_map([], model_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok::<_, StoreError>(models)
+            })
+            .await?;
+        Ok(ModelList { models })
+    }
+
+    pub async fn get(&self, sha256: &str) -> Result<Option<Model>, ModelsError> {
+        let sha256 = sha256.to_owned();
+        Ok(self
+            .inner
+            .store
+            .read(move |conn| {
+                Ok::<_, StoreError>(
+                    conn.query_row(
+                        &format!("SELECT {COLUMNS} FROM models WHERE sha256 = ?1"),
+                        [sha256],
+                        model_row,
+                    )
+                    .optional()?,
+                )
+            })
+            .await?)
+    }
+
+    /// Moves a stored upload into the blob store and records it. A file
+    /// already recorded answers its model and `false`.
+    async fn add(
+        &self,
+        stored: Stored,
+        info: ModelInfo,
+        actor: &Actor,
+    ) -> Result<(Model, bool), ModelsError> {
+        if let Some(model) = self.get(&stored.sha256).await? {
+            let _ = tokio::fs::remove_file(&stored.temp).await;
+            return Ok((model, false));
+        }
+        let blob = self.blob_path(&stored.sha256);
+        if tokio::fs::try_exists(&blob).await.unwrap_or(false) {
+            // Same name, same bytes: left by an upload that stopped before
+            // its row.
+            let _ = tokio::fs::remove_file(&stored.temp).await;
+        } else {
+            tokio::fs::rename(&stored.temp, &blob)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "placing a model blob failed");
+                    ModelsError::Storage
+                })?;
+        }
+        let metadata = {
+            let blob = blob.clone();
+            let format = stored.format;
+            tokio::task::spawn_blocking(move || read_metadata(format, &blob))
+                .await
+                .map_err(|_| ModelsError::Storage)?
+        };
+        let model = Model {
+            sha256: stored.sha256,
+            format: stored.format,
+            drone_runtime_supported: stored.format.drone_runtime_supported(),
+            size: stored.size,
+            filename: stored.filename,
+            name: info.name,
+            version: info.version,
+            labels: info.labels,
+            notes: info.notes,
+            metadata,
+            uploaded_by: actor_name(actor),
+            uploaded_at: now_ms(),
+        };
+        let row = model.clone();
+        let inserted = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                let changed = tx.execute(
+                    &format!(
+                        "INSERT INTO models ({COLUMNS}) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+                         ON CONFLICT (sha256) DO NOTHING"
+                    ),
+                    params![
+                        row.sha256,
+                        row.format.as_str(),
+                        row.size.cast_signed(),
+                        row.filename,
+                        row.name,
+                        row.version,
+                        serde_json::to_string(&row.labels).expect("labels serialize"),
+                        row.notes,
+                        row.metadata
+                            .as_ref()
+                            .map(|m| serde_json::to_string(m).expect("metadata serializes")),
+                        row.uploaded_by,
+                        row.uploaded_at,
+                    ],
+                )?;
+                Ok::<_, StoreError>(changed == 1)
+            })
+            .await?;
+        if inserted {
+            return Ok((model, true));
+        }
+        // Another upload of the same file committed first.
+        let existing = self.get(&model.sha256).await?.ok_or(ModelsError::Storage)?;
+        Ok((existing, false))
+    }
+}

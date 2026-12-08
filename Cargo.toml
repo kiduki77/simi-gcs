@@ -5,6 +5,7 @@ members = [
     "crates/accounts",
     "crates/catalog",
     "crates/catalog-api",
+    "crates/fleet-models",
     "crates/ops-api",
     "crates/ops-link",
     "crates/simi-http",
