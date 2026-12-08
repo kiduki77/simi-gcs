@@ -7,14 +7,18 @@ publish.workspace = true
 
 [dependencies]
 ops-api = { path = "../ops-api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 simi-mavlink = { path = "../simi-mavlink" }
+simi-store = { path = "../simi-store" }
 tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-serial = { version = "5.5.0", default-features = false }
 tracing = "0.1"
 
 [dev-dependencies]
 serde_json = "1"
-tokio = { version = "1.54.1", features = ["macros", "rt", "test-util", "time"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt", "rt-multi-thread", "test-util", "time"] }
 
 [lints]
 workspace = true

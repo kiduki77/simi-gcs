@@ -2,11 +2,15 @@
 //! snapshots, link control, and `ArmedGuard`, the one place that decides whether a maintenance or
 //! write operation may touch a vehicle (spec appendix B).
 
+pub mod command;
 pub mod guard;
 pub mod link;
 pub mod time;
 pub mod vehicle;
 
+pub use command::{
+    Availabilities, Availability, FenceName, FieldGroup, ParamFault, RejectReason, Verb,
+};
 pub use guard::{
     AI_PROFILE_LIVE_PREFIXES, ArmedGuard, BlockReason, Blocker, CONFIG_LIVE_PREFIXES, ConfigPath,
     GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite, SysidSet,
@@ -14,9 +18,9 @@ pub use guard::{
 pub use link::{
     Baud, BoardId, Host, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin,
     LinkPhase, LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable,
-    MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RouteSummary, SendError,
-    SerialDevice, SigningKey, SigningKeys, SigningStream, SigningTimestampStore, SigningTimestamps,
-    TargetComponent, VehicleResult, VersionedKey,
+    MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RadioStatus, RouteSummary,
+    SendError, SerialDevice, SigningKey, SigningKeys, SigningStream, SigningTimestampStore,
+    SigningTimestamps, TargetComponent, VehicleResult, VersionedKey,
 };
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{

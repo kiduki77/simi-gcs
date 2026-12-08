@@ -4,6 +4,7 @@ use std::sync::Arc;
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::watch;
 
+use crate::command::Availabilities;
 use crate::link::{BoardId, LinkId, LinkState};
 use crate::time::{Fresh, Stamp};
 
@@ -65,6 +66,19 @@ pub enum IdentityState {
         kept: BoardId,
         routable: Vec<LinkId>,
     },
+}
+
+impl IdentityState {
+    /// Whether the observations of this sysid describe one known board. Not in a conflict, and not
+    /// when the kept board is heard on no trusted link: its stored observations may be the dropped
+    /// board's. Every reader treats untrusted observations as unknown, never as a safe value.
+    pub fn observations_trusted(&self) -> bool {
+        match self {
+            Self::Ok => true,
+            Self::Conflict { .. } => false,
+            Self::Restricted { routable, .. } => !routable.is_empty(),
+        }
+    }
 }
 
 /// WGS84 degrees.
@@ -202,8 +216,8 @@ pub enum VehicleStatus {
 }
 
 /// One vehicle as the vehicle actor last published it. Immutable; the actor publishes a new one at
-/// the end of each reduce. Availability, breaches, mission, gimbal and pending state join with the
-/// PRs that compute them.
+/// the end of each reduce and whenever time alone changes a verdict. Breaches, mission, gimbal and
+/// pending state join with the PRs that compute them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSnapshot {
     pub sysid: Sysid,
@@ -222,16 +236,20 @@ pub struct VehicleSnapshot {
     pub gps: Fresh<GpsFix>,
     pub home: Option<Home>,
     pub status: VehicleStatus,
+    /// What `ops_vehicle::availability` computed from the rest of this snapshot, as of `updated`.
+    pub availability: Availabilities,
     pub updated: Stamp,
 }
 
 impl VehicleSnapshot {
-    /// A vehicle the core knows but has no observation of.
+    /// A vehicle the core knows but has no observation of. `availability` is the caller's, because
+    /// only `ops-vehicle` computes it.
     pub fn unobserved(
         sysid: Sysid,
         origin: VehicleOrigin,
         link: LinkState,
         identity: IdentityState,
+        availability: Availabilities,
         updated: Stamp,
     ) -> Self {
         Self {
@@ -254,6 +272,7 @@ impl VehicleSnapshot {
             gps: Fresh::unknown(),
             home: None,
             status: VehicleStatus::Unknown,
+            availability,
             updated,
         }
     }
