@@ -5,7 +5,6 @@ import { EmptyScreen } from './app/EmptyScreen'
 import { FIRST_SCREEN } from './app/nav'
 import { LazyMapScenePreview } from './dev/LazyMapScenePreview'
 import { LoginScreen } from './login/LoginScreen'
-import { VehiclesScreen } from './vehicles/VehiclesScreen'
 
 export const BASENAME = '/gcs'
 
@@ -16,7 +15,6 @@ export const routes: RouteObject[] = [
     element: <AppShell />,
     children: [
       { index: true, element: <Navigate to={FIRST_SCREEN} replace /> },
-      { path: 'vehicles', element: <VehiclesScreen /> },
       { path: 'ai/models', element: <ModelsScreen /> },
       { path: 'dev/map-scene', element: <LazyMapScenePreview /> },
       { path: '*', element: <EmptyScreen /> },
