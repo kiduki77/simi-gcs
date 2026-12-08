@@ -35,6 +35,119 @@
         ],
         "type": "object"
       },
+      "Airframe": {
+        "oneOf": [
+          {
+            "properties": {
+              "class": {
+                "enum": [
+                  "multicopter"
+                ],
+                "type": "string"
+              },
+              "layout": {
+                "$ref": "#/components/schemas/MultirotorLayout"
+              }
+            },
+            "required": [
+              "layout",
+              "class"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "DesignId": {
+        "description": "Studio's spec id. Every revision of one spec has the same id.",
+        "example": "x500-survey",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,99}$",
+        "type": "string"
+      },
+      "DesignImport": {
+        "properties": {
+          "created": {
+            "description": "False when the registry already had this file, and nothing was written.",
+            "type": "boolean"
+          },
+          "design": {
+            "$ref": "#/components/schemas/DesignInfo"
+          }
+        },
+        "required": [
+          "design",
+          "created"
+        ],
+        "type": "object"
+      },
+      "DesignInfo": {
+        "description": "What screens show of an imported design.",
+        "properties": {
+          "airframe": {
+            "$ref": "#/components/schemas/Airframe"
+          },
+          "imported_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reference": {
+            "$ref": "#/components/schemas/VehicleDesignRef"
+          },
+          "stations": {
+            "description": "Where payloads mount on a vehicle linked to this design, in design order.",
+            "items": {
+              "$ref": "#/components/schemas/Station"
+            },
+            "type": "array"
+          },
+          "takeoff_mass_kg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "reference",
+          "name",
+          "airframe",
+          "takeoff_mass_kg",
+          "stations",
+          "imported_at"
+        ],
+        "type": "object"
+      },
+      "DesignLinkRequest": {
+        "additionalProperties": false,
+        "description": "Which imported design a vehicle is built to.",
+        "properties": {
+          "content_hash": {
+            "description": "The design's digest, or null to unlink.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "DesignList": {
+        "properties": {
+          "designs": {
+            "description": "By design id and revision.",
+            "items": {
+              "$ref": "#/components/schemas/DesignInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "designs"
+        ],
+        "type": "object"
+      },
       "DxmodelContents": {
         "properties": {
           "labels": {
@@ -243,6 +356,15 @@
         ],
         "type": "object"
       },
+      "MultirotorLayout": {
+        "description": "PX4's reference airframes: quad 4001, hexa 6001, octo 8001.",
+        "enum": [
+          "quad_x",
+          "hexa_x",
+          "octo_x"
+        ],
+        "type": "string"
+      },
       "OnnxMetadata": {
         "properties": {
           "inputs": {
@@ -281,6 +403,48 @@
           "ir_version",
           "inputs",
           "outputs"
+        ],
+        "type": "object"
+      },
+      "PartId": {
+        "description": "1 to 100 characters of `a-z`, `0-9`, `-`, and `_`, starting with a\nletter or digit. A part shipped in the binary has its catalog key with\n`/` written as `__` (`sony/ilx-lr1` is `sony__ilx-lr1`), the same name\nits photo file has, so the id fits in one URL path segment.",
+        "example": "sony__ilx-lr1-sel35f28z",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,99}$",
+        "type": "string"
+      },
+      "PartRef": {
+        "description": "One revision of one part. Revisions count from 1.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/PartId"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "Position": {
+        "description": "WGS84 degrees.",
+        "properties": {
+          "lat_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon_deg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat_deg",
+          "lon_deg"
         ],
         "type": "object"
       },
@@ -494,6 +658,17 @@
           "color": {
             "$ref": "#/components/schemas/VehicleColor"
           },
+          "design": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VehicleDesignRef",
+                "description": "The design linked to the vehicle. Its stations are where payloads mount."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "$ref": "#/components/schemas/VehicleName"
           },
@@ -531,6 +706,44 @@
           "updated_at"
         ],
         "type": "object"
+      },
+      "Station": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/StationId"
+          },
+          "label": {
+            "description": "What screens call it.",
+            "type": "string"
+          },
+          "part": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PartRef",
+                "description": "The payload the design puts here: a camera, gimbal, gimbal camera, or misc payload\nline of `parts`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "$ref": "#/components/schemas/Position"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "position"
+        ],
+        "type": "object"
+      },
+      "StationId": {
+        "description": "Where on the airframe a payload mounts, such as `primary`. Mount records name it.",
+        "example": "primary",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+        "type": "string"
       },
       "TensorInfo": {
         "properties": {
@@ -611,6 +824,45 @@
         ],
         "type": "string"
       },
+      "VehicleDesignLink": {
+        "properties": {
+          "design": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DesignInfo",
+                "description": "Null when the vehicle has no design; then it offers no stations."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "VehicleDesignRef": {
+        "description": "Which design, at which revision, with which content. `content_hash` is the file's\n`digest`, the [`ContentHash`] of everything in the file but the digest.",
+        "properties": {
+          "content_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/DesignId"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "content_hash"
+        ],
+        "type": "object"
+      },
       "VehicleName": {
         "description": "What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is\nthe drone config's `vehicle.name` limit.",
         "type": "string"
@@ -634,6 +886,100 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/fleet/v1/designs": {
+      "get": {
+        "operationId": "list_designs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "import_design",
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "description": "A `.simidesign` file's bytes.",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "A .simidesign file",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignImport"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Imports a `.simidesign` file, the request body as is. A file the registry already has\nchanges nothing. A refused file stores nothing."
+      }
+    },
     "/api/fleet/v1/models": {
       "get": {
         "operationId": "list",
@@ -940,6 +1286,122 @@
           }
         ],
         "summary": "Changes a vehicle's name, color, visibility or notes. A sysid that is not registered yet is\nregistered by this call."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/design": {
+      "get": {
+        "operationId": "get_vehicle_design",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleDesignLink"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The design linked to a vehicle, with the stations a payload can mount on."
+      },
+      "put": {
+        "operationId": "put_vehicle_design",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesignLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryVehicle"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Links an imported design to a registered vehicle, or unlinks it."
       }
     }
   }

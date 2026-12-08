@@ -1,7 +1,9 @@
 //! The vehicle registry (spec FLT-05): the vehicles an admin registered, with the name and color
-//! every screen shows for them. The database is the record; a copy in memory follows each
-//! committed write, so the app stream and the link confirmations read names without a query.
+//! every screen shows for them and the design each is built to (FLT-16). The database is the
+//! record; a copy in memory follows each committed write, so the app stream and the link
+//! confirmations read names without a query.
 
+mod design_link;
 mod error;
 mod routes;
 mod vehicle;
@@ -10,6 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use design_api::{DesignId, VehicleDesignRef};
 use ops_api::Sysid;
 use serde_json::json;
 use simi_http::{Actor, EventKind, record_audit};
@@ -17,11 +20,14 @@ use simi_store::rusqlite::{self, Row, params};
 use simi_store::{Durability, Store, StoreError};
 use tokio::sync::{Mutex, watch};
 
+pub use design_link::{DesignImport, DesignInfo};
 pub use error::RegistryError;
 pub use vehicle::{MAX_NOTES_CHARS, RegistryPatch, RegistryVehicle, VehicleColor, VehicleName};
 
-pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("fleet_registry", ["0001_registry_vehicles"]);
+pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
+    "fleet_registry",
+    ["0001_registry_vehicles", "0002_vehicle_designs"]
+);
 
 const REGISTER: EventKind = EventKind::setting("fleet.registry.register");
 const UPDATE: EventKind = EventKind::setting("fleet.registry.update");
@@ -42,6 +48,8 @@ struct Inner {
 }
 
 const COLUMNS: &str = "sysid, name, color, visible, notes, registered_at, updated_at";
+/// `COLUMNS` and the linked design's reference.
+const VEHICLE_SELECT: &str = "SELECT v.sysid, v.name, v.color, v.visible, v.notes,      v.registered_at, v.updated_at, d.content_hash, d.design_id, d.revision      FROM registry_vehicles v LEFT JOIN vehicle_designs d ON d.content_hash = v.design_hash";
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -57,6 +65,19 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
     let sysid: u8 = row.get(0)?;
     let name: String = row.get(1)?;
     let color: String = row.get(2)?;
+    let design = match row.get::<_, Option<String>>(7)? {
+        None => None,
+        Some(hash) => {
+            let id: String = row.get(8)?;
+            Some(VehicleDesignRef {
+                content_hash: hash
+                    .parse()
+                    .map_err(|_| bad_column(7, format!("design hash {hash}")))?,
+                id: DesignId::parse(&id).map_err(|_| bad_column(8, format!("design id {id}")))?,
+                revision: row.get(9)?,
+            })
+        }
+    };
     Ok(RegistryVehicle {
         sysid: Sysid::new(sysid).ok_or_else(|| bad_column(0, format!("sysid {sysid}")))?,
         name: VehicleName::parse(&name).map_err(|_| bad_column(1, format!("name {name:?}")))?,
@@ -66,6 +87,7 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
         notes: row.get(4)?,
         registered_at: row.get(5)?,
         updated_at: row.get(6)?,
+        design,
     })
 }
 
@@ -74,8 +96,7 @@ impl Registry {
     pub async fn open(store: Store) -> Result<Registry, RegistryError> {
         let vehicles = store
             .read(|conn| {
-                let mut statement =
-                    conn.prepare(&format!("SELECT {COLUMNS} FROM registry_vehicles"))?;
+                let mut statement = conn.prepare(VEHICLE_SELECT)?;
                 let rows = statement
                     .query_map([], vehicle_row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -154,6 +175,7 @@ impl Registry {
                     notes: patch.notes.clone().unwrap_or_else(|| current.notes.clone()),
                     registered_at: current.registered_at,
                     updated_at: now,
+                    design: current.design.clone(),
                 };
                 (vehicle, UPDATE)
             }
@@ -168,6 +190,7 @@ impl Registry {
                     notes: patch.notes.clone().unwrap_or_default(),
                     registered_at: now,
                     updated_at: now,
+                    design: None,
                 };
                 (vehicle, REGISTER)
             }

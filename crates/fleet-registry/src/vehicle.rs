@@ -1,3 +1,4 @@
+use design_api::VehicleDesignRef;
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize, Serializer};
 use utoipa::ToSchema;
@@ -104,6 +105,8 @@ pub struct RegistryVehicle {
     pub registered_at: i64,
     /// Unix milliseconds.
     pub updated_at: i64,
+    /// The design linked to the vehicle. Its stations are where payloads mount.
+    pub design: Option<VehicleDesignRef>,
 }
 
 fn sysid_number<S: Serializer>(sysid: &Sysid, serializer: S) -> Result<S::Ok, S::Error> {

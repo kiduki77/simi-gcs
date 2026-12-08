@@ -157,19 +157,24 @@ design-api = { git = "https://github.com/kiduki77/simi-gcs", tag = "v0.8.3" }
 ### VehicleDesign (design-api, Studio가 만든다)
 
 ```rust
+// 정확한 정의는 simi-gcs crates/design-api/FORMAT.md다. 파일은 { format, version: 1, design, digest }
 struct VehicleDesign {
-    schema: DesignSchemaVersion,          // design-api가 정한 판
-    spec: SpecRef { spec_id, version },    // 어느 사양 버전의 문서인가
-    frame: FrameConfig,                   // Quad | Hexa | Octo, X형
-    values: Vec<SpecValue>,               // 값, 단위, 근거 등급(estimated, datasheet, log_calibrated, test_verified)
-    bom: Vec<BomLine>,                    // PartRef { part_id, version } + 그때 값 사본 + 장착 위치
-    rotors: Vec<RotorComputed>,           // 위치, 방향, 추력·모멘트 상수, 시정수, 동작점
-    summary: DesignSummary,               // 질량, 무게중심, 관성, 호버 전류, 비행시간
-    environment_baseline: EnvironmentConditions,
+    id: DesignId, revision: u32,          // 어느 사양의 어느 리비전 문서인가
+    name: String,
+    airframe: Airframe,                   // { class: multicopter, layout: quad_x | hexa_x | octo_x }
+    summary: DesignSummary,               // 이륙 질량, 무게중심, 관성, 호버 전류, 호버 시간
+    parts: Vec<BomLine>,                  // PartRef { id, revision } + 그때 값 사본(PartEntry) + 수량
+    rotors: Vec<Rotor>,                   // 위치, 방향, 모터·프로펠러 PartRef, 추력·모멘트 상수, 시정수, 호버 동작점
+    battery: Option<PartRef>,
+    stations: Vec<Station>,               // 탑재 자리. GCS 장착 위치 고르기가 쓴다
+    params: ParamBaseline,                // PX4·ArduPilot 파라미터 기준값
+    values: Map<String, { value, basis }>,  // 사양 값과 근거 등급(estimated, datasheet, log_calibrated, test_verified)
+    environment_baseline: Environment,    // 공기 밀도, 온도
     code: CodeVersion { crate_version, git_sha },
-    catalog: CatalogBundleId,             // 카탈로그 판 내용 해시
+    catalog: Option<ContentHash>,         // 카탈로그 판 내용 해시
 }
-type VehicleDesignId = ContentHash;       // 정규 JSON의 sha256. 불변
+type VehicleDesignId = ContentHash;       // 파일 digest. 정규 JSON의 sha256. 불변
+// GCS 실기체가 가진 참조: VehicleDesignRef { id, revision, content_hash }
 ```
 
 ### WorldPackage (world-api, Studio가 만든다)
