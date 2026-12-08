@@ -89,6 +89,87 @@ impl VehicleName {
 }
 
 pub const MAX_NOTES_CHARS: usize = 2000;
+/// The longest text a hardware field takes.
+pub const MAX_HARDWARE_TEXT_CHARS: usize = 100;
+
+/// What a vehicle is built from, as an admin enters it. One form for enrollment and for the
+/// vehicle's own page. Absent and `unknown` mean nobody said.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hardware {
+    #[serde(default)]
+    pub airframe: Option<AirframeKind>,
+    /// At most 100 characters, as every text field here.
+    #[serde(default)]
+    pub flight_controller: Option<String>,
+    #[serde(default)]
+    pub gps_module: Option<String>,
+    #[serde(default)]
+    pub rtk: Tristate,
+    #[serde(default)]
+    pub propeller: Option<String>,
+    /// Motor to motor across the frame.
+    #[serde(default)]
+    pub arm_span_mm: Option<u32>,
+    #[serde(default)]
+    pub link_transport: Option<LinkTransport>,
+    #[serde(default)]
+    pub lte_modem: Tristate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AirframeKind {
+    Quad,
+    Hexa,
+    Octo,
+    FixedWing,
+    Vtol,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Tristate {
+    #[default]
+    Unknown,
+    Yes,
+    No,
+}
+
+/// How the vehicle's MAVLink reaches the ground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkTransport {
+    Udp,
+    Tcp,
+    Serial,
+}
+
+impl Hardware {
+    /// Trims every text field, dropping the empty ones. Refuses text over
+    /// [`MAX_HARDWARE_TEXT_CHARS`] or with control characters.
+    pub fn normalized(mut self) -> Result<Hardware, RegistryError> {
+        for field in [
+            &mut self.flight_controller,
+            &mut self.gps_module,
+            &mut self.propeller,
+        ] {
+            *field = match field.take() {
+                None => None,
+                Some(text) => {
+                    let text = text.trim();
+                    if text.chars().count() > MAX_HARDWARE_TEXT_CHARS
+                        || text.chars().any(char::is_control)
+                    {
+                        return Err(RegistryError::InvalidHardware);
+                    }
+                    (!text.is_empty()).then(|| text.to_owned())
+                }
+            };
+        }
+        Ok(self)
+    }
+}
 
 /// One registered vehicle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -101,6 +182,7 @@ pub struct RegistryVehicle {
     /// Shown on the operations map.
     pub visible: bool,
     pub notes: String,
+    pub hardware: Hardware,
     /// Unix milliseconds.
     pub registered_at: i64,
     /// Unix milliseconds.
@@ -123,6 +205,8 @@ pub struct RegistryPatch {
     pub visible: Option<bool>,
     /// At most 2000 characters.
     pub notes: Option<String>,
+    /// Replaces the whole hardware form, so a field the admin cleared stays cleared.
+    pub hardware: Option<Hardware>,
 }
 
 #[cfg(test)]
@@ -152,5 +236,22 @@ mod tests {
         assert!(VehicleName::parse("a\u{7}b").is_err());
         assert!(VehicleName::parse(&"가".repeat(64)).is_ok());
         assert!(VehicleName::parse(&"가".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn hardware_text_is_trimmed_and_bounded() {
+        let entered = Hardware {
+            flight_controller: Some("  Pixhawk 6C ".to_owned()),
+            gps_module: Some("   ".to_owned()),
+            ..Hardware::default()
+        };
+        let normalized = entered.normalized().unwrap();
+        assert_eq!(normalized.flight_controller.as_deref(), Some("Pixhawk 6C"));
+        assert_eq!(normalized.gps_module, None);
+        let long = Hardware {
+            propeller: Some("x".repeat(101)),
+            ..Hardware::default()
+        };
+        assert_eq!(long.normalized(), Err(RegistryError::InvalidHardware));
     }
 }

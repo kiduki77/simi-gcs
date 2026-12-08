@@ -1,0 +1,812 @@
+//! Reading the audit log (spec PLT-25): filter by time, actor and kind, page newest first, and
+//! download as CSV.
+//!
+//! Pages use a keyset cursor on the row id, which only grows. A row written while an admin pages
+//! has a larger id than every row already shown, so it never pushes a row onto the next page
+//! twice or off it. The CSV export walks the same keyset in chunks and streams them, so a large
+//! range never sits in memory, and it stops at the newest row that existed when it began.
+
+use axum::Json;
+use axum::body::{Body, Bytes};
+use axum::extract::{Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use simi_http::{
+    ApiError, AssistantClass, Audit, Auth, DomainError, Params, Role, RouteSpec, Routes,
+};
+use simi_store::rusqlite::{self, Connection, OptionalExtension};
+use simi_store::{Store, StoreError};
+use utoipa::{IntoParams, ToSchema};
+
+const DEFAULT_LIMIT: u32 = 100;
+const MAX_LIMIT: u32 = 500;
+const CSV_CHUNK: u32 = 1000;
+const MAX_FILTER_LEN: usize = 256;
+
+pub fn routes(store: Store) -> Routes {
+    // Forbidden to the assistant: rows name the people who acted.
+    Routes::new()
+        .route(
+            simi_http::handler!(list_audit),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(audit_csv),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(store)
+}
+
+/// Filters for the audit page. Every filter is optional and they combine with AND.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AuditPageQuery {
+    /// Earliest time, inclusive, RFC 3339 (`2026-12-08T09:00:00+09:00`).
+    pub from: Option<String>,
+    /// Latest time, exclusive, RFC 3339.
+    pub to: Option<String>,
+    /// One actor exactly, as rows name it: `user:<name>`, `service:<name>`, `local`.
+    pub actor: Option<String>,
+    /// A kind, or a dotted prefix of kinds: `ops.link` matches `ops.link.add`.
+    pub kind: Option<String>,
+    /// The `next_cursor` of the previous page.
+    pub cursor: Option<String>,
+    /// Rows per page, 1 to 500. Default 100.
+    pub limit: Option<u32>,
+}
+
+/// Filters for the CSV download: the page filters without paging.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AuditCsvQuery {
+    /// Earliest time, inclusive, RFC 3339.
+    pub from: Option<String>,
+    /// Latest time, exclusive, RFC 3339.
+    pub to: Option<String>,
+    /// One actor exactly.
+    pub actor: Option<String>,
+    /// A kind, or a dotted prefix of kinds.
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditResult {
+    Accepted,
+    Rejected,
+    /// Nobody knows whether the change took effect: the process stopped, the client went away,
+    /// or the handler panicked while it ran.
+    ResultUnknown,
+}
+
+impl AuditResult {
+    fn parse(column: &str) -> Option<AuditResult> {
+        match column {
+            "accepted" => Some(AuditResult::Accepted),
+            "rejected" => Some(AuditResult::Rejected),
+            "result_unknown" => Some(AuditResult::ResultUnknown),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            AuditResult::Accepted => "accepted",
+            AuditResult::Rejected => "rejected",
+            AuditResult::ResultUnknown => "result_unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AuditEvent {
+    pub id: i64,
+    /// UTC, `2026-12-08T00:00:00.000Z`.
+    pub at: String,
+    pub actor: String,
+    pub kind: String,
+    /// The request path.
+    pub target: String,
+    pub result: AuditResult,
+    /// Path parameters, and a flight command's body. Never a password, token or settings body.
+    #[schema(value_type = Object)]
+    pub params: Value,
+}
+
+/// Newest first. `next_cursor` is absent on the last page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AuditPage {
+    pub events: Vec<AuditEvent>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuditError {
+    /// `field` names the query parameter.
+    InvalidQuery {
+        field: &'static str,
+    },
+    StoreUnavailable,
+}
+
+impl DomainError for AuditError {
+    fn code(&self) -> &'static str {
+        match self {
+            AuditError::InvalidQuery { .. } => "invalid_audit_query",
+            AuditError::StoreUnavailable => "store_unavailable",
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            AuditError::InvalidQuery { .. } => StatusCode::BAD_REQUEST,
+            AuditError::StoreUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    fn params(&self) -> Params {
+        let mut params = Params::new();
+        if let AuditError::InvalidQuery { field } = self {
+            params.insert("field".into(), (*field).into());
+        }
+        params
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &["audit_events_list_audit_events_storage_unavailable"]
+    }
+}
+
+impl From<StoreError> for AuditError {
+    fn from(error: StoreError) -> AuditError {
+        tracing::error!(%error, "audit log read failed");
+        AuditError::StoreUnavailable
+    }
+}
+
+impl From<rusqlite::Error> for AuditError {
+    fn from(error: rusqlite::Error) -> AuditError {
+        AuditError::from(StoreError::from(error))
+    }
+}
+
+/// A validated filter. Times are still as the admin wrote them; SQLite normalizes them to the
+/// `at` column's form inside the read.
+#[derive(Debug, Clone, Default)]
+struct Filter {
+    from: Option<String>,
+    to: Option<String>,
+    actor: Option<String>,
+    kind: Option<String>,
+}
+
+impl Filter {
+    fn parse(
+        from: Option<String>,
+        to: Option<String>,
+        actor: Option<String>,
+        kind: Option<String>,
+    ) -> Result<Filter, AuditError> {
+        let invalid = |field| AuditError::InvalidQuery { field };
+        if from.as_deref().is_some_and(|time| !is_rfc3339(time)) {
+            return Err(invalid("from"));
+        }
+        if to.as_deref().is_some_and(|time| !is_rfc3339(time)) {
+            return Err(invalid("to"));
+        }
+        if actor
+            .as_deref()
+            .is_some_and(|actor| actor.is_empty() || actor.len() > MAX_FILTER_LEN)
+        {
+            return Err(invalid("actor"));
+        }
+        if kind.as_deref().is_some_and(|kind| !is_kind(kind)) {
+            return Err(invalid("kind"));
+        }
+        Ok(Filter {
+            from,
+            to,
+            actor,
+            kind,
+        })
+    }
+}
+
+/// The shape of `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`. Whether the date exists is SQLite's call.
+fn is_rfc3339(time: &str) -> bool {
+    let bytes = time.as_bytes();
+    let digits = |range: std::ops::Range<usize>| {
+        bytes
+            .get(range)
+            .is_some_and(|part| part.iter().all(u8::is_ascii_digit))
+    };
+    let shaped = digits(0..4)
+        && bytes.get(4) == Some(&b'-')
+        && digits(5..7)
+        && bytes.get(7) == Some(&b'-')
+        && digits(8..10)
+        && bytes.get(10) == Some(&b'T')
+        && digits(11..13)
+        && bytes.get(13) == Some(&b':')
+        && digits(14..16)
+        && bytes.get(16) == Some(&b':')
+        && digits(17..19);
+    if !shaped {
+        return false;
+    }
+    let mut rest = &time[19..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let end = fraction
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(fraction.len());
+        if end == 0 {
+            return false;
+        }
+        rest = &fraction[end..];
+    }
+    match rest.as_bytes() {
+        [b'Z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => {
+            [h1, h2, m1, m2].iter().all(|digit| digit.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+/// Lowercase words joined by `.` or `_`, as every audit kind is.
+fn is_kind(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= MAX_FILTER_LEN
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+}
+
+fn parse_cursor(cursor: Option<&str>) -> Result<Option<i64>, AuditError> {
+    cursor
+        .map(|cursor| {
+            cursor
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0 && cursor.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or(AuditError::InvalidQuery { field: "cursor" })
+        })
+        .transpose()
+}
+
+/// Up to `limit` rows matching `filter` with an id below `before`, newest first.
+fn read_rows(
+    conn: &Connection,
+    filter: &Filter,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Vec<AuditEvent>, AuditError> {
+    let from = normalize(conn, filter.from.as_deref(), "from")?;
+    let to = normalize(conn, filter.to.as_deref(), "to")?;
+    let mut statement = conn.prepare_cached(
+        "SELECT id, at, actor, kind, target, result, params_json FROM audit_events
+         WHERE (?1 IS NULL OR at >= ?1)
+           AND (?2 IS NULL OR at < ?2)
+           AND (?3 IS NULL OR actor = ?3)
+           AND (?4 IS NULL OR kind = ?4 OR substr(kind, 1, length(?4) + 1) = ?4 || '.')
+           AND (?5 IS NULL OR id < ?5)
+         ORDER BY id DESC
+         LIMIT ?6",
+    )?;
+    let rows = statement.query_map(
+        (
+            from,
+            to,
+            filter.actor.as_deref(),
+            filter.kind.as_deref(),
+            before,
+            limit,
+        ),
+        |row| {
+            let result: String = row.get(5)?;
+            let params: String = row.get(6)?;
+            Ok(AuditEvent {
+                id: row.get(0)?,
+                at: row.get(1)?,
+                actor: row.get(2)?,
+                kind: row.get(3)?,
+                target: row.get(4)?,
+                result: AuditResult::parse(&result).unwrap_or(AuditResult::ResultUnknown),
+                params: serde_json::from_str(&params).unwrap_or(Value::Null),
+            })
+        },
+    )?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// `time` in the `at` column's form, UTC with milliseconds, or the field's error when no such
+/// time exists (month 13).
+fn normalize(
+    conn: &Connection,
+    time: Option<&str>,
+    field: &'static str,
+) -> Result<Option<String>, AuditError> {
+    let Some(time) = time else {
+        return Ok(None);
+    };
+    let normalized: Option<String> = conn
+        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1)", [time], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .flatten();
+    normalized
+        .map(Some)
+        .ok_or(AuditError::InvalidQuery { field })
+}
+
+#[utoipa::path(
+    get,
+    path = "/audit",
+    params(AuditPageQuery),
+    responses((status = 200, body = AuditPage)),
+)]
+async fn list_audit(
+    State(store): State<Store>,
+    Query(query): Query<AuditPageQuery>,
+) -> Result<Json<AuditPage>, ApiError> {
+    let filter = Filter::parse(query.from, query.to, query.actor, query.kind)?;
+    let before = parse_cursor(query.cursor.as_deref())?;
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err(AuditError::InvalidQuery { field: "limit" }.into());
+    }
+    // One row past the page says whether another page follows.
+    let mut events = store
+        .read(move |conn| read_rows(conn, &filter, before, limit + 1))
+        .await?;
+    let next_cursor = if events.len() > limit as usize {
+        events.truncate(limit as usize);
+        events.last().map(|event| event.id.to_string())
+    } else {
+        None
+    };
+    Ok(Json(AuditPage {
+        events,
+        next_cursor,
+    }))
+}
+
+/// Every row matching the filters, newest first, as CSV for a spreadsheet: UTF-8 with a byte
+/// order mark, every cell quoted, and a cell that a spreadsheet would run as a formula prefixed
+/// with `'`.
+#[utoipa::path(
+    get,
+    path = "/audit.csv",
+    params(AuditCsvQuery),
+    responses((status = 200, content_type = "text/csv", body = String)),
+)]
+async fn audit_csv(
+    State(store): State<Store>,
+    Query(query): Query<AuditCsvQuery>,
+) -> Result<Response, ApiError> {
+    let filter = Filter::parse(query.from, query.to, query.actor, query.kind)?;
+    // The first chunk is read before answering, so a bad filter or a down store is an error
+    // response and not a truncated file.
+    let first = {
+        let filter = filter.clone();
+        store
+            .read(move |conn| read_rows(conn, &filter, None, CSV_CHUNK))
+            .await?
+    };
+    let mut head = String::from("\u{feff}");
+    push_record(
+        &mut head,
+        &["id", "at", "actor", "kind", "target", "result", "params"],
+    );
+    let chunks = futures_util::stream::unfold(Chunks::First { head, rows: first }, move |state| {
+        next_chunk(store.clone(), filter.clone(), state)
+    });
+    let mut response = Body::from_stream(chunks).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"simi-audit.csv\""),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+enum Chunks {
+    First { head: String, rows: Vec<AuditEvent> },
+    After(i64),
+    Done,
+}
+
+async fn next_chunk(
+    store: Store,
+    filter: Filter,
+    state: Chunks,
+) -> Option<(Result<Bytes, std::io::Error>, Chunks)> {
+    let (mut text, rows) = match state {
+        Chunks::Done => return None,
+        Chunks::First { head, rows } => (head, rows),
+        Chunks::After(before) => {
+            let read = store
+                .read(move |conn| read_rows(conn, &filter, Some(before), CSV_CHUNK))
+                .await;
+            match read {
+                Ok(rows) => (String::new(), rows),
+                Err(_) => {
+                    // The response has started; ending it short is all that is left.
+                    let error = std::io::Error::other("audit log read failed mid-export");
+                    return Some((Err(error), Chunks::Done));
+                }
+            }
+        }
+    };
+    let next = match rows.last() {
+        Some(last) if rows.len() == CSV_CHUNK as usize => Chunks::After(last.id),
+        _ => Chunks::Done,
+    };
+    for row in &rows {
+        push_record(
+            &mut text,
+            &[
+                &row.id.to_string(),
+                &row.at,
+                &row.actor,
+                &row.kind,
+                &row.target,
+                row.result.as_str(),
+                &row.params.to_string(),
+            ],
+        );
+    }
+    Some((Ok(Bytes::from(text)), next))
+}
+
+fn push_record(out: &mut String, cells: &[&str]) {
+    for (i, cell) in cells.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_cell(out, cell);
+    }
+    out.push_str("\r\n");
+}
+
+/// One RFC 4180 cell, always quoted, so a comma or line break inside stays inside. A cell a
+/// spreadsheet would read as a formula (`=`, `+`, `-`, `@`, tab, carriage return first) gets a
+/// leading `'`, which makes it text (OWASP CSV injection).
+fn push_cell(out: &mut String, cell: &str) {
+    out.push('"');
+    if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        out.push('\'');
+    }
+    for c in cell.chars() {
+        if c == '"' {
+            out.push('"');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::body::to_bytes;
+    use axum::http::{HeaderMap, Request};
+    use simi_http::{Actor, Api, ApiContext, Authenticator, BoxFuture};
+    use simi_store::Durability;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    struct Admin;
+
+    impl Authenticator for Admin {
+        fn identify<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+        ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+            Box::pin(async {
+                Ok(Some(Actor::User {
+                    id: 1,
+                    username: "admin".into(),
+                    role: Role::Admin,
+                }))
+            })
+        }
+
+        fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    struct World {
+        store: Store,
+        router: Router,
+        _dir: tempfile::TempDir,
+    }
+
+    impl World {
+        async fn new() -> World {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+            store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+            let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Admin)))
+                .nest("/api/platform/v1", routes(store.clone()))
+                .into_parts();
+            World {
+                store,
+                router,
+                _dir: dir,
+            }
+        }
+
+        async fn insert(&self, rows: &[(&str, &str, &str, &str)]) {
+            let rows: Vec<(String, String, String, String)> = rows
+                .iter()
+                .map(|(at, actor, kind, target)| {
+                    (
+                        (*at).into(),
+                        (*actor).into(),
+                        (*kind).into(),
+                        (*target).into(),
+                    )
+                })
+                .collect();
+            self.store
+                .write(Durability::Normal, move |tx| {
+                    for (at, actor, kind, target) in rows {
+                        tx.execute(
+                            "INSERT INTO audit_events (at, actor, kind, target, params_json, result)
+                             VALUES (?1, ?2, ?3, ?4, '{\"note\":\"=1+1\"}', 'accepted')",
+                            (at, actor, kind, target),
+                        )?;
+                    }
+                    Ok::<_, StoreError>(())
+                })
+                .await
+                .unwrap();
+        }
+
+        async fn get(&self, uri: &str) -> (StatusCode, HeaderMap, Bytes) {
+            let request = Request::get(uri)
+                .header(header::HOST, "localhost")
+                .body(Body::empty())
+                .unwrap();
+            let response = self.router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let headers = response.headers().clone();
+            (
+                status,
+                headers,
+                to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+            )
+        }
+
+        async fn page(&self, uri: &str) -> AuditPage {
+            let (status, _, body) = self.get(uri).await;
+            assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+            serde_json::from_slice(&body).unwrap()
+        }
+    }
+
+    fn ids(page: &AuditPage) -> Vec<i64> {
+        page.events.iter().map(|event| event.id).collect()
+    }
+
+    #[tokio::test]
+    async fn audit_filters_by_time_actor_and_kind() {
+        let w = World::new().await;
+        w.insert(&[
+            (
+                "2026-12-08T00:00:00.000Z",
+                "user:alice",
+                "ops.link.add",
+                "/a",
+            ),
+            (
+                "2026-12-08T01:00:00.000Z",
+                "user:bob",
+                "ops.link.remove",
+                "/b",
+            ),
+            (
+                "2026-12-08T02:00:00.000Z",
+                "user:alice",
+                "ops.linkage",
+                "/c",
+            ),
+            (
+                "2026-12-08T03:00:00.000Z",
+                "local",
+                "accounts.cli_password_reset",
+                "/d",
+            ),
+        ])
+        .await;
+        let targets = |page: AuditPage| -> Vec<String> {
+            page.events.into_iter().map(|event| event.target).collect()
+        };
+        let base = "/api/platform/v1/audit";
+        assert_eq!(
+            targets(w.page(base).await),
+            ["/d", "/c", "/b", "/a"],
+            "newest first"
+        );
+        assert_eq!(
+            targets(w.page(&format!("{base}?actor=user:alice")).await),
+            ["/c", "/a"]
+        );
+        assert_eq!(
+            targets(w.page(&format!("{base}?kind=ops.link")).await),
+            ["/b", "/a"],
+            "a kind prefix matches whole dotted words only"
+        );
+        assert_eq!(
+            targets(w.page(&format!("{base}?kind=ops.link.add")).await),
+            ["/a"]
+        );
+        assert_eq!(
+            targets(
+                w.page(&format!(
+                    "{base}?from=2026-12-08T10:00:00%2B09:00&to=2026-12-08T03:00:00Z"
+                ))
+                .await
+            ),
+            ["/c", "/b"],
+            "from is inclusive, to exclusive, and an offset converts to UTC"
+        );
+
+        for (query, field) in [
+            ("from=yesterday", "from"),
+            ("to=2026-13-01T00:00:00Z", "to"),
+            ("kind=Ops", "kind"),
+            ("cursor=-1", "cursor"),
+            ("cursor=abc", "cursor"),
+            ("limit=0", "limit"),
+            ("limit=501", "limit"),
+        ] {
+            let (status, _, body) = w.get(&format!("{base}?{query}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], "invalid_audit_query", "{query}");
+            assert_eq!(body["params"]["field"], field, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn audit_pages_stay_stable_while_rows_are_written() {
+        let w = World::new().await;
+        let rows: Vec<(String, String)> = (0..5)
+            .map(|i| (format!("2026-12-08T00:00:0{i}.000Z"), format!("/{i}")))
+            .collect();
+        let rows: Vec<(&str, &str, &str, &str)> = rows
+            .iter()
+            .map(|(at, target)| (at.as_str(), "user:alice", "ops.link.add", target.as_str()))
+            .collect();
+        w.insert(&rows).await;
+
+        let first = w.page("/api/platform/v1/audit?limit=2").await;
+        assert_eq!(ids(&first), [5, 4]);
+        w.insert(&[(
+            "2026-12-08T00:00:09.000Z",
+            "user:bob",
+            "ops.link.add",
+            "/new",
+        )])
+        .await;
+        let cursor = first.next_cursor.unwrap();
+        let second = w
+            .page(&format!("/api/platform/v1/audit?limit=2&cursor={cursor}"))
+            .await;
+        assert_eq!(
+            ids(&second),
+            [3, 2],
+            "a new row shifts nothing onto this page"
+        );
+        let cursor = second.next_cursor.unwrap();
+        let last = w
+            .page(&format!("/api/platform/v1/audit?limit=2&cursor={cursor}"))
+            .await;
+        assert_eq!(ids(&last), [1]);
+        assert_eq!(last.next_cursor, None, "the last page says so");
+    }
+
+    #[tokio::test]
+    async fn audit_csv_escapes() {
+        let w = World::new().await;
+        w.insert(&[
+            (
+                "2026-12-08T00:00:00.000Z",
+                "user:=HYPERLINK(\"x\")",
+                "ops.link.add",
+                "/a,b",
+            ),
+            (
+                "2026-12-08T00:00:01.000Z",
+                "user:line\nbreak",
+                "ops.link.add",
+                "+cmd",
+            ),
+            ("2026-12-08T00:00:02.000Z", "@sum", "ops.link.add", "-2"),
+        ])
+        .await;
+        let (status, headers, body) = w.get("/api/platform/v1/audit.csv").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+        assert!(
+            headers[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .starts_with("attachment")
+        );
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        let text = text
+            .strip_prefix('\u{feff}')
+            .expect("a byte order mark for spreadsheets");
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert_eq!(
+            lines[0],
+            r#""id","at","actor","kind","target","result","params""#
+        );
+        assert_eq!(
+            lines[1],
+            r#""3","2026-12-08T00:00:02.000Z","'@sum","ops.link.add","'-2","accepted","{""note"":""=1+1""}""#
+        );
+        assert_eq!(
+            lines[2],
+            "\"2\",\"2026-12-08T00:00:01.000Z\",\"user:line\nbreak\",\"ops.link.add\",\"'+cmd\",\"accepted\",\"{\"\"note\"\":\"\"=1+1\"\"}\"",
+            "a line break stays inside its quoted cell"
+        );
+        assert_eq!(
+            lines[3],
+            r#""1","2026-12-08T00:00:00.000Z","user:=HYPERLINK(""x"")","ops.link.add","/a,b","accepted","{""note"":""=1+1""}""#
+        );
+        assert_eq!(lines[4], "", "the file ends with a line break");
+    }
+
+    #[tokio::test]
+    async fn audit_csv_streams_past_one_chunk_and_honours_filters() {
+        let w = World::new().await;
+        let count = CSV_CHUNK as usize * 2 + 7;
+        let rows: Vec<(&str, &str, &str, &str)> = (0..count)
+            .map(|i| {
+                let actor = if i % 2 == 0 { "user:alice" } else { "user:bob" };
+                ("2026-12-08T00:00:00.000Z", actor, "ops.link.add", "/x")
+            })
+            .collect();
+        w.insert(&rows).await;
+        let (status, _, body) = w.get("/api/platform/v1/audit.csv").await;
+        assert_eq!(status, StatusCode::OK);
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(
+            text.matches("\r\n").count(),
+            count + 1,
+            "every row and the header"
+        );
+
+        let (_, _, body) = w.get("/api/platform/v1/audit.csv?actor=user:bob").await;
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(text.matches("\r\n").count(), count / 2 + 1);
+        assert!(!text.contains("alice"));
+
+        let (status, _, _) = w.get("/api/platform/v1/audit.csv?from=soon").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
