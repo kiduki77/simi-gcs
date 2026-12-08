@@ -27,6 +27,13 @@ class NotRunCounter:
 
     def __init__(self) -> None:
         self.not_run: list[str] = []
+        self.deselected: list[str] = []
+
+    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        for item in items:
+            callspec = getattr(item, "callspec", None)
+            stack = callspec.params.get("name") if callspec else None
+            self.deselected.append(f"{item.nodeid} (stack {stack})" if stack else item.nodeid)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.skipped:
@@ -74,6 +81,10 @@ def main(argv: list[str] | None = None) -> int:
         plugins=[counter],
     )
     print(f"JUnit XML: {args.junit}")
+    if counter.deselected:
+        print("Deselected, did not run (SIMI_SITL_STACKS does not select their stack):")
+        for line in counter.deselected:
+            print(f"  {line}")
     if counter.not_run:
         print("Not run, counted as failure:")
         for line in counter.not_run:

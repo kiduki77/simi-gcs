@@ -1,0 +1,27 @@
+description = "dx-sky_drone companion agent alone, its TLS port published on 127.0.0.1:18765 (pairing, signed requests, pin TLS)"
+agent = "127.0.0.1:18765"
+
+# The agent service of docker-compose-sitl.yml without PX4 or the routers, which a handshake does not
+# need. Bridge networking with a published port instead of host networking, which Docker Desktop on
+# Windows does not give the host. The agent listens on every container address for the same reason.
+[services.agent]
+image = "drone"
+command = [
+  "/bin/sh", "-ec",
+  """python -m dxsky_setup.sitl_config --directory "$$DXSKY_CONFIG_DIR" --sysid "$$DXSKY_SYSID" --autopilot px4
+exec python -m dxsky_agent""",
+]
+ports = ["127.0.0.1:18765:8765"]
+tmpfs = ["/tmp:size=64m,mode=1777"]
+
+[services.agent.environment]
+DXSKY_AGENT_HOST = "0.0.0.0"
+DXSKY_AGENT_PORT = "8765"
+DXSKY_SYSID = "1"
+DXSKY_CONFIG_DIR = "/var/lib/dx-sky-drone/config"
+DXSKY_AGENT_CONFIG = "/var/lib/dx-sky-drone/config/agent.json"
+DXSKY_AGENT_STATE_DIR = "/var/lib/dx-sky-drone"
+DXSKY_HEALTH_DIR = "/run/dx-sky-drone"
+DXSKY_SORTIE_DIR = "/var/lib/dx-sky-drone/sorties"
+DXSKY_CAPTURE_DIR = "/var/lib/dx-sky-drone/captures"
+DXSKY_DISK_FLOOR_MB = "256"

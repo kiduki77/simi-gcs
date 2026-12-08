@@ -46,12 +46,34 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The part's product photo. Answers 304 when `If-None-Match` names the
-         *     photo's current ETag.
+         * The photo of one revision of a part. Answers 304 when `If-None-Match`
+         *     names the photo's ETag.
          */
         get: operations["part_photo"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/catalog/v1/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imports a `.simicatalog` file, the request body as is. A part new to the
+         *     catalog gets revision 1 and a part whose content differs from its latest
+         *     revision gets the next one. Earlier revisions never change. A refused
+         *     file imports nothing. One import runs at a time.
+         */
+        post: operations["import_snapshot"];
         delete?: never;
         options?: never;
         head?: never;
@@ -202,15 +224,41 @@ export interface components {
         };
         /** @description What a part list shows: the latest revision's name and specs. */
         PartSummary: {
-            /** @description Whether `GET /parts/{id}/photo` has a photo. */
+            /**
+             * @description Whether `GET /parts/{id}/photo?revision=` has a photo for this
+             *     revision.
+             */
             has_photo: boolean;
             model_name: string;
             part: components["schemas"]["PartRef"];
+            /**
+             * @description The binary ships content for this part that no revision has, held
+             *     back because the latest revision was imported. An admin import wins
+             *     over shipped data, so seeding never writes over it.
+             */
+            shipped_update_available: boolean;
             spec: components["schemas"]["PartSpec"];
             vendor: string;
         };
         /** @enum {string} */
         Shutter: "global" | "mechanical" | "rolling";
+        /** @description What one import wrote. */
+        SnapshotImport: {
+            /** @description Parts the catalog did not have, each at revision 1. */
+            added: components["schemas"]["PartRef"][];
+            /** @description The snapshot's digest, 64 lowercase hex digits. */
+            digest: string;
+            /**
+             * @description Parts whose content differed from their latest revision, each at
+             *     its new revision. Earlier revisions are untouched.
+             */
+            revised: components["schemas"]["PartRef"][];
+            /**
+             * Format: int32
+             * @description Parts whose latest revision already had this content.
+             */
+            unchanged: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -301,7 +349,13 @@ export interface operations {
     };
     part_photo: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The revision whose photo to send, so a `PartRef` shows the photo it
+                 *     was made with. The latest when absent.
+                 */
+                revision?: number;
+            };
             header?: never;
             path: {
                 id: components["schemas"]["PartId"];
@@ -325,6 +379,48 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_snapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A .simicatalog file */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotImport"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {
