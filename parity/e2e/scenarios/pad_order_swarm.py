@@ -43,6 +43,7 @@ ORDER_S = 180.0
 LANDED_S = 300.0
 UPLOADER_SYSID = 251
 REQUEST_S = 2.0
+DISARM_DELAY_S = 10
 SAMPLE_S = 0.2
 
 
@@ -141,6 +142,25 @@ class Recorder:
         return next((out for into, out in self.brakes(sysid) if into.alts[sysid] > alt_m and out), None)
 
 
+def _set_param(url: str, sysid: int, name: str, value: float) -> None:
+    conn = mavutil.mavlink_connection(url, source_system=UPLOADER_SYSID,
+                                      source_component=mavlink.MAV_COMP_ID_MISSIONPLANNER)
+    try:
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            conn.mav.param_set_send(sysid, mavlink.MAV_COMP_ID_AUTOPILOT1, name.encode(), float(value),
+                                    mavlink.MAV_PARAM_TYPE_INT16)
+            answered = time.monotonic() + REQUEST_S
+            while time.monotonic() < answered:
+                msg = conn.recv_match(type="PARAM_VALUE", blocking=True, timeout=0.5)
+                if (msg is not None and msg.get_srcSystem() == sysid and msg.param_id == name
+                        and msg.param_value == value):
+                    return
+        pytest.fail(f"sysid {sysid}: {name} not set to {value}", pytrace=False)
+    finally:
+        conn.close()
+
+
 def _pad_order(gcs: Gcs, sysid: int) -> dict | None:
     return _vehicle(gcs, sysid)["pending"]["pad_order"]
 
@@ -160,6 +180,8 @@ def test_pad_order_keeps_layers_apart(name, sitl, observer, gcs_exe, tmp_path): 
     for sysid, layer in LAYERS.items():
         home = obs.position(sysid)
         _upload(stack.observer, sysid, _mission(home.lat, home.lon, layer))
+        # Armed on the ground, ArduCopter disarms itself after DISARM_DELAY seconds.
+        _set_param(stack.observer, sysid, "DISARM_DELAY", 0)
 
     gcs = Gcs(gcs_exe, tmp_path)
     try:
@@ -181,12 +203,13 @@ def test_pad_order_keeps_layers_apart(name, sitl, observer, gcs_exe, tmp_path): 
         for sysid in LAYERS:
             _until(lambda sysid=sysid: _pad_order(gcs, sysid) is not None, 5.0, f"sysid {sysid} in the order")
 
-        # Arm and mission_start keep a vehicle in the order. The highest goes first: a vehicle still
-        # on the ground is not in anyone's way.
+        # Arm and mission_start keep a vehicle in the order. A vehicle still on the ground is in no
+        # one's way, so all three are armed before any starts; each may take minutes to arm.
+        for sysid in LAYERS:
+            _arm(gcs, obs, sysid, ardupilot=False)
+            _until(lambda sysid=sysid: not _shown_disarmed(gcs, sysid), 5.0, f"sysid {sysid} shown armed")
         with Recorder(obs, LAYERS, lambda: (obs.armed(13), _vehicle(gcs, 13)["mission"])) as recorder:
             for sysid in LAYERS:
-                _arm(gcs, obs, sysid, ardupilot=False)
-                _until(lambda sysid=sysid: not _shown_disarmed(gcs, sysid), 5.0, f"sysid {sysid} shown armed")
                 _accepted(gcs, sysid, {"verb": "mission_start"})
             for sysid in LAYERS:
                 assert _pad_order(gcs, sysid) is not None, f"sysid {sysid} left the order"
@@ -220,6 +243,8 @@ def test_pad_order_keeps_layers_apart(name, sitl, observer, gcs_exe, tmp_path): 
         for sysid in LAYERS:
             obs.wait_until(lambda sysid=sysid: not obs.armed(sysid), LANDED_S, f"sysid {sysid} landed and disarmed")
         _until(lambda: all(_pad_order(gcs, s) is None for s in LAYERS), 10.0, "the order finished")
+        for sysid in LAYERS:
+            _set_param(stack.observer, sysid, "DISARM_DELAY", DISARM_DELAY_S)
         status, _ = gcs.call("DELETE", f"/api/ops/v1/pad-orders/{order}")
         assert status in (204, 404)
     finally:
