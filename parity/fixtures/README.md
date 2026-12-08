@@ -13,6 +13,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/modes.json` | `backend.telemetry.mavlink_telemetry_decoder.decode`, `backend.contracts.mavlink_flight_modes.mode_category`, `backend.commands.dispatch._encode` | HEARTBEAT 모드 해석 1398건, set_mode 108건 | G2-05 |
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
+| `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 
 ## 돌리기
 
@@ -127,6 +128,16 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - `kind: "encode"`는 값 하나를 관례(`cast`, `bytewise`)와 타입별로 옛 인코더에 넣은 결과다. `wire_bits`는 float32 비트이고 거절이면 `null`이다. `decoded`는 그 wire를 다시 해석한 값이다.
 - 옛 인코더는 float64를 돌려주고 보낼 때 float32로 반올림된다. 덤프는 float32로 반올림한 wire를 해석한다. 그래서 `cast`의 큰 정수는 왕복하지 않는다.
 - `kind: "decode"`는 wire 비트 하나의 해석이다. `cast`의 `.5` 사례가 반올림 규칙(짝수 쪽)을 고정한다.
+
+## accounts 묶음
+
+### `scrypt.json`
+
+- 옛 `hash_password`가 만든 해시다. 사례 칸은 `algorithm`, `password`, `salt`, `hash`이고 `salt`와 `hash`는 16진 문자열이다. 이산값이라 허용오차가 없다.
+- `algorithm`은 옛 `ALGORITHM_ID`(`scrypt$n=16384,r=8,p=1,dklen=32`)다. 옛 스키마가 행마다 이 값을 두었으므로 사례마다 싣는다.
+- 옛 함수는 salt를 `secrets.token_hex`로 뽑는다. 덤프는 그 이름만 seed 2203의 난수로 바꾼다. 해시 계산은 옛 코드 그대로다.
+- 옛 `backend.accounts` 패키지 `__init__`은 계정 서비스와 저장소를 import한다. 덤프는 `password_hashing.py` 파일 하나만 불러 표준 라이브러리 말고는 필요 없게 한다.
+- 새 제품은 옛 해시를 옮기지 않는다(이관 없음). 이 묶음은 알고리즘과 파라미터를 고정하는 데만 쓴다.
 
 ## 새 묶음 더하기
 

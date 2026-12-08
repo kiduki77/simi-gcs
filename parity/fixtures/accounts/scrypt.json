@@ -1,0 +1,18 @@
+{
+"source":["backend.accounts.password_hashing.hash_password","backend.accounts.password_hashing.verify_password"],
+"commit":"5bd79025bcedf13f6cf532cebe77bb729cc9e802",
+"tolerance":"exact",
+"generated_by":{"script":"parity/fixtures/dump/accounts.py","seed":2203},
+"cases":[
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"b64453805c65c5eef0179496907d2d85652e122d1658474ba57bcbda7f45c2bd","password":"correct horse battery staple","salt":"3f723c89f596afc2144f0d85fb2783e2"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"3490048729d424822c93a79e0eade02f735ed3acb5399f71e41119ac8b0dc879","password":"12345678","salt":"d0a7aff208241be02aa4f74a93268ab9"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"5070cf9c826947485f4a73f695de20cd43d15f858d0c360daf7edbce839a2ead","password":"p@ss w0rd!","salt":"ee1a09660260470e45068fc751e9fbb8"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"f6ff7be42be469375dea8e16a249f6f93c4bd7ea7d0bdf53164f510f454ce387","password":"비밀번호는여덟자이상","salt":"1fa213e79c98c20f15b7918de52c61f6"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"8cce19f9d5097f6d1babd9753c9d1ba89951456a2e46f7f471636c55d05b4d1c","password":"pässwörd-ünïcode","salt":"89c5c527ada6531d11cf01609d8b479c"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"a8d5ec5d475323c99ba4c235e65e42c1e6bdbaab8ce36a8861e409964cd65322","password":"emoji 🚁 drone","salt":"64caba82b79e41cc18bb923cf5f442fe"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"4195be24c512045e76f4082a10ef7f2cf00e9b5ac52052e1cdc83be877a3fa77","password":" leading and trailing ","salt":"944b01c442de9c81b256edcbaa72ea5f"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"8c3f44e1340b3ecc7ab804c9b5305287e80ca0e9f69cb326c45ba6286335b6b7","password":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","salt":"129a921ffb897b6837d3c5584754924c"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"23f006b97305d9933b6171e09893d5dab01dbaa485e52bd926a7a7d28c041d40","password":"tab\tand\nnewline","salt":"71d7bb952e74330c4d81ac7a33e7b885"},
+{"algorithm":"scrypt$n=16384,r=8,p=1,dklen=32","hash":"d20b72fb694a9ec5394ded9a646b347ff121f80b6e33e77452519bceb7d0e608","password":"admin","salt":"55b875a040e5c56c815141afd508bc92"}
+]
+}
