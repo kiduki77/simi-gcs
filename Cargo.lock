@@ -1786,6 +1786,7 @@ dependencies = [
  "ops-vehicle",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "simi-http",
  "simi-mavlink",
  "simi-store",
