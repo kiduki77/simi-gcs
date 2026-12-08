@@ -1,0 +1,573 @@
+//! The app stream, `/api/gcs/v1/stream` (spec OPS-01). Every connection gets the same text
+//! frames: one task reads the fleet every [`FRAME_EVERY`], serializes the frame once, and
+//! publishes it. A connection always sends the newest frame, so a slow client skips frames
+//! instead of falling behind, and a client that reconnects gets the newest frame at once.
+//! `Socket::run` ends a client that takes no frame for two seconds.
+
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::extract::ws::{Message, Utf8Bytes};
+use axum::response::Response;
+use futures_util::{Stream, stream};
+use ops_api::{FleetSnapshot, VehicleStates};
+use ops_vehicle::http::{Moment, Reader, Vehicle};
+use serde::Serialize;
+use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
+use tokio::sync::watch;
+use tokio::time::MissedTickBehavior;
+use utoipa::ToSchema;
+
+/// 2 Hz, as the old stream.
+pub const FRAME_EVERY: Duration = Duration::from_millis(500);
+
+/// Every message the app stream sends, one JSON text frame each.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum GcsStreamMessage {
+    Snapshot(OpsFrame),
+}
+
+/// What the operations screens show, read at `server_time`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OpsFrame {
+    pub server_time: Moment,
+    pub vehicles: Vec<Vehicle>,
+}
+
+/// The newest serialized frame.
+#[derive(Clone)]
+struct Frames(watch::Receiver<Utf8Bytes>);
+
+/// The stream route, for `/api/gcs/v1`. Starts the frame task, which runs while the routes do.
+pub fn routes(states: &dyn VehicleStates, reader: Reader) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(stream_route),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(spawn_frames(states, reader))
+}
+
+/// Opens the app stream. Each text frame is one `GcsStreamMessage`. Closes with 4401 when the
+/// session ends.
+#[utoipa::path(
+    get,
+    path = "/stream",
+    responses((status = 101, description = "WebSocket of GcsStreamMessage text frames", body = GcsStreamMessage))
+)]
+async fn stream_route(State(frames): State<Frames>, ws: WsUpgrade) -> Response {
+    ws.on_upgrade(move |socket: Socket| socket.run(connection(frames.0)))
+}
+
+fn spawn_frames(states: &dyn VehicleStates, reader: Reader) -> Frames {
+    let fleet = states.subscribe();
+    let first = frame_text(&fleet.borrow().clone(), &reader);
+    let (tx, rx) = watch::channel(first);
+    let mut ticks =
+        tokio::time::interval_at(tokio::time::Instant::now() + FRAME_EVERY, FRAME_EVERY);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    tokio::spawn(async move {
+        loop {
+            ticks.tick().await;
+            let snapshot = fleet.borrow().clone();
+            if tx.send(frame_text(&snapshot, &reader)).is_err() {
+                return;
+            }
+        }
+    });
+    Frames(rx)
+}
+
+fn frame_text(fleet: &FleetSnapshot, reader: &Reader) -> Utf8Bytes {
+    let now = reader.now();
+    let message = GcsStreamMessage::Snapshot(OpsFrame {
+        server_time: reader.moment(now),
+        vehicles: reader.vehicles(fleet, now.mono),
+    });
+    serde_json::to_string(&message)
+        .expect("a frame serializes")
+        .into()
+}
+
+/// The newest frame now, then each newer one. Frames published while the client was busy are
+/// skipped.
+fn connection(mut frames: watch::Receiver<Utf8Bytes>) -> impl Stream<Item = Message> + Unpin {
+    frames.mark_changed();
+    Box::pin(stream::unfold(frames, |mut frames| async move {
+        frames.changed().await.ok()?;
+        let text = frames.borrow_and_update().clone();
+        Some((Message::Text(text), frames))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use accounts::Accounts;
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, StatusCode, header};
+    use catalog::Catalog;
+    use futures_util::StreamExt;
+    use ops_api::{
+        Altitude, Armed, ArmedBasis, Battery, Clock, FixType, Fresh, GpsFix, Heading,
+        IdentityState, LinkId, LinkState, Position, Priority, RouteSummary, Stamp, Sysid,
+        VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
+    };
+    use serde_json::Value;
+    use simi_store::Store;
+    use tokio_tungstenite::tungstenite::Message as Frame;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::assembly::{AllowedHosts, assemble};
+
+    /// The std clock as tokio's (paused) clock moves it.
+    struct TokioClock;
+
+    impl Clock for TokioClock {
+        fn now(&self) -> Stamp {
+            Stamp {
+                wall: std::time::SystemTime::now(),
+                mono: tokio::time::Instant::now().into_std(),
+            }
+        }
+    }
+
+    struct Fleet(watch::Sender<FleetSnapshot>);
+
+    impl VehicleStates for Fleet {
+        fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+            self.0.borrow().get(&sysid).cloned()
+        }
+
+        fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+            self.0.subscribe()
+        }
+    }
+
+    fn fleet_of(vehicles: impl IntoIterator<Item = VehicleSnapshot>) -> Fleet {
+        let map: BTreeMap<Sysid, Arc<VehicleSnapshot>> = vehicles
+            .into_iter()
+            .map(|vehicle| (vehicle.sysid, Arc::new(vehicle)))
+            .collect();
+        Fleet(watch::Sender::new(Arc::new(map)))
+    }
+
+    fn observed_vehicle(id: u8, at: Stamp) -> VehicleSnapshot {
+        let route = RouteSummary {
+            link: LinkId::new(1),
+            autopilot_component: 1,
+            priority: Priority(0),
+            signed: false,
+        };
+        let mut vehicle = VehicleSnapshot::unobserved(
+            Sysid::new(id).unwrap(),
+            VehicleOrigin::Real,
+            LinkState::Alive {
+                route,
+                last_heartbeat: at,
+            },
+            IdentityState::Ok,
+            at,
+        );
+        vehicle.armed = Fresh::observed((Armed::Armed, ArmedBasis::Telemetry), at);
+        vehicle.position = Fresh::observed(
+            Position {
+                lat_deg: 37.0 + f64::from(id) * 1e-4,
+                lon_deg: 127.0,
+            },
+            at,
+        );
+        vehicle.altitude = Fresh::observed(Altitude { above_home_m: 30.0 }, at);
+        vehicle.heading = Fresh::observed(Heading { deg: 90.0 }, at);
+        vehicle.velocity = Fresh::observed(
+            Velocity {
+                ground_mps: 5.0,
+                climb_mps: 0.0,
+            },
+            at,
+        );
+        vehicle.battery = Fresh::observed(
+            Battery {
+                voltage_v: Some(22.2),
+                remaining_pct: Some(80.0),
+                current_a: Some(12.0),
+            },
+            at,
+        );
+        vehicle.gps = Fresh::observed(
+            GpsFix {
+                fix: FixType::RtkFixed,
+                satellites: Some(18),
+            },
+            at,
+        );
+        vehicle.status = VehicleStatus::Flying;
+        vehicle
+    }
+
+    async fn next_text(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Utf8Bytes {
+        match connection.next().await {
+            Some(Message::Text(text)) => text,
+            other => panic!("expected a text frame, got {other:?}"),
+        }
+    }
+
+    fn parse(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stream_shares_one_serialization() {
+        let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
+        let frames = spawn_frames(&fleet, Reader::new(Arc::new(TokioClock)));
+        let mut first = connection(frames.0.clone());
+        let mut second = connection(frames.0.clone());
+
+        let a = next_text(&mut first).await;
+        let b = next_text(&mut second).await;
+        assert_eq!(
+            a.as_str().as_ptr(),
+            b.as_str().as_ptr(),
+            "one buffer for both"
+        );
+
+        tokio::time::advance(FRAME_EVERY).await;
+        let c = next_text(&mut first).await;
+        let d = next_text(&mut second).await;
+        assert_eq!(
+            c.as_str().as_ptr(),
+            d.as_str().as_ptr(),
+            "one buffer per tick"
+        );
+        assert_ne!(
+            a.as_str().as_ptr(),
+            c.as_str().as_ptr(),
+            "a new frame each tick"
+        );
+        let elapsed = parse(&c)["data"]["server_time"]["mono_ms"]
+            .as_i64()
+            .unwrap()
+            - parse(&a)["data"]["server_time"]["mono_ms"]
+                .as_i64()
+                .unwrap();
+        assert_eq!(elapsed, 500);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_or_new_connections_get_the_newest_frame_not_a_backlog() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(&fleet, Reader::new(Arc::new(TokioClock)));
+        let mut slow = connection(frames.0.clone());
+        let first = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
+            .as_i64()
+            .unwrap();
+
+        for _ in 0..4 {
+            tokio::time::advance(FRAME_EVERY).await;
+        }
+        let caught_up = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(caught_up - first, 2_000, "the newest frame, skipping three");
+
+        let mut reconnected = connection(frames.0.clone());
+        let at_once = parse(&next_text(&mut reconnected).await)["data"]["server_time"]["mono_ms"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(at_once, caught_up, "the newest frame at once");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_vehicle_that_goes_silent_turns_stale_in_later_frames() {
+        let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
+        let frames = spawn_frames(&fleet, Reader::new(Arc::new(TokioClock)));
+        let mut connection = connection(frames.0.clone());
+        let fresh = parse(&next_text(&mut connection).await);
+        assert_eq!(fresh["data"]["vehicles"][0]["position"]["state"], "fresh");
+
+        for _ in 0..6 {
+            tokio::time::advance(FRAME_EVERY).await;
+        }
+        let stale = parse(&next_text(&mut connection).await);
+        let position = &stale["data"]["vehicles"][0]["position"];
+        assert_eq!(position["state"], "stale", "3 s without a new observation");
+        assert_eq!(
+            position["at"],
+            fresh["data"]["vehicles"][0]["position"]["at"]
+        );
+    }
+
+    #[tokio::test]
+    async fn bench_frame_10_vehicles() {
+        let now = Stamp::now();
+        let fleet = fleet_of((1..=10).map(|id| observed_vehicle(id, now)));
+        let snapshot = fleet.subscribe().borrow().clone();
+        let reader = Reader::new(Arc::new(ops_api::SystemClock));
+        let rounds = 200;
+        let started = Instant::now();
+        let mut bytes = 0;
+        for _ in 0..rounds {
+            bytes += frame_text(&snapshot, &reader).len();
+        }
+        let per_frame = started.elapsed() / rounds;
+        println!("frame of 10 vehicles: {per_frame:?}, {} bytes", bytes / 200);
+        assert_eq!(
+            parse(&frame_text(&snapshot, &reader))["data"]["vehicles"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
+        assert!(
+            per_frame < Duration::from_millis(5),
+            "{per_frame:?} per frame"
+        );
+    }
+
+    const PASSWORD: &str = "correct horse battery";
+    const FROM: &str = "127.0.0.1:50000";
+
+    struct Served {
+        router: Router,
+        addr: SocketAddr,
+        _dir: tempfile::TempDir,
+    }
+
+    async fn serve(fleet: Fleet) -> Served {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[
+                simi_http::MIGRATIONS,
+                accounts::MIGRATIONS,
+                catalog::MIGRATIONS,
+                fleet_models::MIGRATIONS,
+            ])
+            .await
+            .unwrap();
+        let install_token = dir.path().join("install-token");
+        crate::install_token::ensure(&install_token).unwrap();
+        let accounts = Accounts::new(
+            store.clone(),
+            accounts::Config {
+                install_token: install_token.clone(),
+                secure_cookie: false,
+                resync_every: accounts::RESYNC_EVERY,
+            },
+        );
+        let models = fleet_models::FleetModels::open(
+            store.clone(),
+            fleet_models::Config {
+                artifacts: dir.path().join("model-artifacts"),
+                max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
+            },
+        )
+        .await
+        .unwrap();
+        let (router, _) = assemble(
+            store.clone(),
+            &accounts,
+            &Catalog::new(store),
+            &models,
+            Arc::new(fleet),
+            dir.path(),
+            AllowedHosts::new(&[]),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = router
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(axum::serve(listener, service).into_future());
+        let token = std::fs::read_to_string(&install_token).unwrap();
+        let created = call(
+            &router,
+            "POST",
+            "/api/auth/v1/first-admin",
+            None,
+            Some(serde_json::json!({
+                "username": "admin",
+                "password": PASSWORD,
+                "install_token": token.trim(),
+            })),
+        )
+        .await;
+        assert!(created.0.is_success(), "first admin: {}", created.0);
+        Served {
+            router,
+            addr,
+            _dir: dir,
+        }
+    }
+
+    async fn call(
+        router: &Router,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Option<String>, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "localhost")
+            .extension(ConnectInfo(FROM.parse::<SocketAddr>().unwrap()));
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let request = match body {
+            Some(body) => request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(str::to_owned);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, cookie, body)
+    }
+
+    async fn login(router: &Router) -> String {
+        let (status, cookie, _) = call(
+            router,
+            "POST",
+            "/api/auth/v1/login",
+            None,
+            Some(serde_json::json!({ "username": "admin", "password": PASSWORD })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        cookie.expect("a session cookie")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stream_closes_4401_on_logout() {
+        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
+        let cookie = login(&served.router).await;
+        let mut request = format!("ws://{}/api/gcs/v1/stream", served.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().unwrap());
+        request
+            .headers_mut()
+            .insert("origin", format!("http://{}", served.addr).parse().unwrap());
+        let mut client = tokio_tungstenite::connect_async(request).await.unwrap().0;
+
+        let mut snapshots = 0;
+        while snapshots < 2 {
+            let next = tokio::time::timeout(Duration::from_secs(2), client.next()).await;
+            let Ok(Some(Ok(Frame::Text(text)))) = next else {
+                panic!("expected a snapshot frame, got {next:?}");
+            };
+            let message = parse(&text);
+            assert_eq!(message["type"], "snapshot");
+            assert_eq!(message["data"]["vehicles"][0]["sysid"], 3);
+            snapshots += 1;
+        }
+
+        let (status, _, _) = call(
+            &served.router,
+            "POST",
+            "/api/auth/v1/logout",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(2), client.next())
+                .await
+                .expect("closed in time");
+            match next {
+                Some(Ok(Frame::Text(_))) => {}
+                Some(Ok(Frame::Close(Some(frame)))) => {
+                    assert_eq!(u16::from(frame.code), 4401);
+                    break;
+                }
+                other => panic!("expected a close frame, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vehicles_are_read_by_sysid_over_http() {
+        let served = serve(fleet_of([
+            observed_vehicle(3, Stamp::now()),
+            observed_vehicle(1, Stamp::now()),
+        ]))
+        .await;
+        let cookie = login(&served.router).await;
+
+        let (status, _, list) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/vehicles",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let sysids: Vec<&Value> = list["vehicles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|vehicle| &vehicle["sysid"])
+            .collect();
+        assert_eq!(sysids, [1, 3]);
+        assert!(list["server_time"]["wall_ms"].is_i64());
+
+        let (status, _, one) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/vehicles/3",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(one["vehicle"]["sysid"], 3);
+        assert_eq!(one["vehicle"]["gps"]["value"]["fix"], "rtk_fixed");
+        assert_eq!(one["vehicle"]["status"], "flying");
+
+        for missing in ["2", "0", "251"] {
+            let (status, _, error) = call(
+                &served.router,
+                "GET",
+                &format!("/api/ops/v1/vehicles/{missing}"),
+                Some(&cookie),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+            assert_eq!(error["code"], "unknown_vehicle");
+        }
+
+        let (status, _, _) = call(&served.router, "GET", "/api/ops/v1/vehicles", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}
