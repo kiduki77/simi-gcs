@@ -1,5 +1,5 @@
 //! Spec appendix A rules owned by `ops-link`. Time is tokio's paused clock, so every deadline is
-//! exact, except for the beacon port test, which needs real sockets.
+//! exact, except for the beacon port test, which needs real loopback sockets.
 
 mod support;
 
@@ -894,55 +894,56 @@ async fn a25_discovered_switch_needs_15s_silence_3_beacons() {
     );
 }
 
-/// This machine's address on its default route. Discovery refuses loopback beacons, so the beacon
-/// test sends from here. A UDP connect sends nothing.
-fn lan_address() -> Option<IpAddr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-}
-
+/// Every socket stays on loopback, so a test run never asks the OS firewall for an inbound rule.
+/// The manager refuses a loopback beacon, which `beacons_from_unusable_addresses_open_nothing`
+/// pins with synthetic sources; here the real beacon port must still report the source and send
+/// nothing back.
 #[tokio::test]
 async fn a25_beacon_port_never_sends() {
-    let Some(lan) = lan_address() else {
-        panic!("the beacon test needs an address other than loopback");
-    };
-    let free = |socket: std::net::UdpSocket| socket.local_addr().unwrap();
-    let beacon_bind = free(std::net::UdpSocket::bind((lan, 0)).unwrap());
-    let vehicle_link = UdpSocket::bind((lan, 0)).await.unwrap();
-    let link_port = vehicle_link.local_addr().unwrap().port();
-
+    let loopback = IpAddr::from([127, 0, 0, 1]);
+    let beacon_bind = std::net::UdpSocket::bind((loopback, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (heard_tx, mut heard) = mpsc::channel(16);
+    let _listener = listen_beacons(beacon_bind, heard_tx).await.unwrap();
     let (beacons, beacon_rx) = mpsc::channel(16);
-    let _listener = listen_beacons(beacon_bind, beacons).await.unwrap();
     let manager = LinkManager::spawn(ManagerConfig {
         stream_rates: ops_link::StreamRates::DEFAULT,
         discovery: Some(DiscoveryInput {
             beacons: beacon_rx,
-            link_port: port(link_port),
+            link_port: port(14550),
         }),
         signing_timestamps: std::sync::Arc::new(ops_link::MemorySigningTimestamps::default()),
     });
 
-    let vehicle_beacon = UdpSocket::bind((lan, 0)).await.unwrap();
+    let vehicle_beacon = UdpSocket::bind((loopback, 0)).await.unwrap();
     for _ in 0..5 {
         vehicle_beacon
             .send_to(&autopilot_heartbeat(11), beacon_bind)
             .await
             .unwrap();
+        let beacon = tokio::time::timeout(Duration::from_secs(3), heard.recv())
+            .await
+            .expect("the beacon port reports the beacon")
+            .unwrap();
+        assert_eq!(
+            beacon,
+            Beacon {
+                sysid: sysid(11),
+                host: loopback,
+            }
+        );
+        beacons.send(beacon).await.unwrap();
         tokio::time::sleep(Duration::from_millis(600)).await;
     }
 
     let mut buffer = [0u8; 512];
-    let heard = tokio::time::timeout(Duration::from_secs(3), vehicle_link.recv(&mut buffer)).await;
-    assert!(
-        heard.is_ok(),
-        "the discovered link talks to the vehicle's link port"
-    );
     let echoed =
         tokio::time::timeout(Duration::from_secs(2), vehicle_beacon.recv(&mut buffer)).await;
     assert!(echoed.is_err(), "nothing came back to the beacon's source");
-    let discovered = manager.link_statuses();
-    assert_eq!(discovered.len(), 1);
-    assert_eq!(discovered[0].origin, LinkOrigin::Discovered);
+    assert!(
+        manager.link_statuses().is_empty(),
+        "a loopback beacon opens no link"
+    );
 }
