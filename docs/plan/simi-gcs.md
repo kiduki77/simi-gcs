@@ -155,7 +155,7 @@ pub enum Command {
     Capture, Gimbal { pitch: Deg, yaw: Deg }, PointGimbalAt { lat: Lat, lon: Lon },
     PointGimbalClear, StopTracking,
     MotorTest { motor: MotorNo, throttle_pct: ThrottlePct /* ≤30 */, duration: TestSecs /* ≤3 */ },
-    MotorStop,
+    MotorStop { motor: Option<MotorNo> /* PX4는 필수. 상태 조건 없음(명세 A-10) */ },
 }
 pub enum CommandOutcome { Accepted { adjusted: Option<Clamp>, message: MessageCode } }
 pub enum CommandError {
@@ -256,6 +256,7 @@ pub enum GcsStreamMessage {
 ### 안전 불변식 시험
 
 - 명세 부록 A는 `crates/ops-vehicle/tests/appendix_a.rs`와 `crates/ops-link/tests/appendix_a.rs`에 둔다. 함수 이름이 규칙 번호로 시작한다.
+- 시험은 명세 부록의 **결정(2026-12-08)**을 고정한다. 옛 동작과 다른 곳은 A-3, A-6, A-10, A-15, A-17, A-22, A-24, A-25다.
 
 | 규칙 | 시험 이름 | PR |
 | --- | --- | --- |
@@ -264,7 +265,7 @@ pub enum GcsStreamMessage {
 | A-3 | `a03_airborne_only_verbs_rejected_on_ground` | G2-14 |
 | A-4 | `a04_observation_verbs_rejected_when_basis_stale` | G2-14 |
 | A-5 | `a05_land_here_rejects_stale_position`, `a05_land_here_arrival_3m_deadline`, `a05_land_here_cancelled_by_next_command` | G2-18 |
-| A-6 | `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m` | G2-16 |
+| A-6 | `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m`, `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward` | G2-16 |
 | A-7 | `a07_profile_unresolved_rejects_all_mode_verbs`, `a07_px4_goto_requires_home_amsl` | G2-14 |
 | A-8 | `a08_ardupilot_takeoff_guided_only`, `a08_takeoff_rejected_when_disarmed` | G2-14 |
 | A-9 | `a09_yaw_verbs_ardupilot_guided_only` | G2-14 |
@@ -281,33 +282,40 @@ pub enum GcsStreamMessage {
 | A-20 | `a20_link_death_by_silence_only`, `a20_route_expires_per_vehicle` | G2-07 |
 | A-21 | `a21_route_moves_only_dead_or_strictly_higher` | G2-08 |
 | A-22 | `a22_pad_order_held_rejects_mission_start`, `a22_operator_command_releases_hold` | G2-18 |
+| A-22 | `a22_client_cannot_set_source` | G2-15 |
 | A-23 | `a23_ardupilot_arm_waits_log_yield_2s_then_revalidates` | G2-15 |
 | A-24 | `a24_px4_codec_rejects_unverified`, `a24_ardupilot_codec_rejects_seq_gap_and_bad_home` | G2-10 |
-| A-25 | `a25_beacon_port_never_sends`, `a25_discovered_switch_needs_15s_silence_3_beacons` | G2-08 |
+| A-25 | `a25_beacon_port_never_sends`, `a25_discovered_switch_needs_15s_silence_3_beacons`, `a25_discovery_off_by_default`, `a25_first_add_needs_3_beacons` | G2-08 |
+| A-25 | `a25_signed_vehicle_unsigned_beacon_dropped` | G5-13 |
 | A-26 | `a26_emergency_verbs_never_blocked_airborne` | G2-14 |
 
 - 명세 부록 B 규칙 자체는 `crates/ops-api/tests/appendix_b.rs`(`b_armed_blocks`, `b_unknown_blocks`, `b_stale_blocks`, `b_link_lost_blocks`, `b_airborne_keys_exception`, `b_ground_retrieval_policy_table`)에 둔다.
 - 명세 부록 B 적용 위치는 `ops_api::GuardSite` enum 하나에 모두 적는다. `apps/simi-gcs/tests/appendix_b_sites.rs`가 enum의 모든 값에 시험이 하나씩 있는지와 실제 호출이 그 값을 넘기는지 본다(G5-30). 시험 이름은 `b_site_<site>`다.
+- G2-06 뒤 새 위치는 그 위치를 부르는 PR이 `crates/ops-api/src/guard.rs`의 `guard_sites!`에 한 줄을 더하고 자기 `b_site_*` 시험을 둔다. 아래 표의 PR이 그 PR이다. 그 PR은 `guard.rs`를 **만든다**에 적는다.
 
 | 위치(`GuardSite`) | 동작 | PR |
 | --- | --- | --- |
 | `FirstRunRestart`, `FirstRunReset`, `FixedEndpointRemove` | 거부 | G3-06 |
+| `ListenerLostHold` | 종료 보류 | G3-07 |
 | `LinkRemoveSoleRoute`, `OnboardFenceClear` | 읽기 전용, 경고와 재확인 | G2-09, G2-17 |
 | `Unpair`, `RegistryDelete` | 거부 | G5-07 |
 | `ConfigPush` | 거부, `ai.`·`payload.camera.` 예외 | G5-12 |
-| `ProfileFanOut`, `SigningStage`, `SigningEnforce` | 거부 | G5-13 |
+| `ProfileFanOut`, `SigningStage`, `SigningEnforce`, `SigningRelax`, `SigningRotate` | 거부 | G5-13 |
+| `SigningRotateResume` | 미룸 | G5-13 |
 | `CompanionProvisioning` | 거부 | G5-14 |
 | `ParamWrite`, `EscCalibration` | 거부 | G5-16 |
 | `CalibrationStart`, `CalibrationRcApply`, `AutopilotReboot` | 거부 | G5-17 |
-| `SetupWizardApply`, `SetupWizardReset`, `BaselineApply` | 거부 | G5-18 |
+| `SetupWizardApply`, `BaselineApply` | 거부 | G5-18 |
 | `AiProfileApply` | 거부, `ai.` 예외 | G5-25 |
-| `AiRollout` | 보류(`armed_state_unknown` 포함) | G5-26 |
+| `AiActivate` | 보류(`armed_state_unknown` 포함). 내려받기와 준비는 위치를 지나지 않는다 | G5-26 |
 | `Ota` | 거부, 다음 기체 차례마다 다시 판정 | G5-29 |
+| `BackgroundDefer` | 미룸 | G6-01 |
 | `FlightLogRetrieval` | `GroundRetrieval` 정책 | G6-02 |
 | `AssistantCardExecute` | 카드 안 각 요청의 위치를 그대로 지남 | G7-03 |
 | `BackupRun`, `RestoreRestart` | 미룸, 거부 | G8-01, G8-03 |
 | `ShellQuit`, `Upgrade` | 확인 받기, 거부 | G8-05, G8-06 |
 
+- `SetupWizardReset`은 맞는 명세 기능이 없어 G3-07이 `guard.rs`에서 지운다. G3-07이 맞는 기능을 찾으면 지우지 않고 명세 부록 B에 그 기능을 적는다. 그때는 G5-18이 끝점과 `b_site_setup_wizard_reset`을 만든다(명세 부록 B 결정 2).
 - 명세 부록 C는 `apps/simi-gcs/tests/appendix_c.rs`에 둔다. `c1_survey_camera_mismatch`, `c2_capture_unsupported`, `c3_capture_trigger_unreadable`, `c4_capture_trigger_unconfigured`, `c5_camera_unknown_does_not_block`(G5-30).
 
 ### 드론 계약 벡터
@@ -428,6 +436,7 @@ pub enum GcsStreamMessage {
   16. 고도 펜스(OPS-15의 P2 항목)와 기체별 다른 카메라 자동 측량(MIS-12의 P2 항목)은 명세가 미룬 하위 항목이라 만들지 않는다.
   17. SITL e2e는 Ubuntu에서만 돈다. Windows 고유 동작은 `windows-only` 작업과 G8 설치 확인이 맡는다.
   18. 옛 판 PG 스키마와 옛 저장 임무 2판 문서 들여오기는 만들지 않는다. 기존 사용자가 없다. 저장 임무 JSON v1 파일 가져오기(MIS-21)만 남긴다.
+  19. 명세 부록 A·B·C의 옛 동작과 계획이 다르던 14곳은 사용자가 맡겨 조정자가 안전을 먼저 두고 정했다(2026-12-08). 규칙은 각 부록의 **결정(2026-12-08)**에 있고 아래 PR 칸은 그 결정을 따른다.
 
 ## G0. 기반 도구
 
@@ -637,7 +646,7 @@ pub enum GcsStreamMessage {
 #### G2-08 링크 관리자, 경로, ACK 상관
 - **기능.** 없음(부록 B)
 - **의존.** G2-07
-- **만든다.** `ops-link/src/manager.rs`(actor 하나가 `sysid → Route` 표를 가진다. 우선순위 primary 10, secondary 50, recovery 90, 서명 −5. 현재 링크가 죽었거나 새 링크가 엄격히 높을 때만 옮긴다), `src/ack.rs`(상관 키 `(sysid, command, target_component)`. autopilot 0/1 허용은 autopilot에만. single flight `(sys, cmd, comp)`, `(sys, param)`, sysid별 임무 트랜잭션), `src/identity.rs`(한 sysid가 서로 다른 장치로 보이면 `IdentityState::Conflict`, 모든 송신 거부), `src/signing.rs`(서명 링크는 FC 시각을 알기 전 5 s까지 `link_signing_pending`), `src/beacon.rs`(14549. 절대 보내지 않는다. 발견 링크는 옛 링크 침묵 15 s와 일치 비컨 3번 뒤에만).
+- **만든다.** `ops-link/src/manager.rs`(actor 하나가 `sysid → Route` 표를 가진다. 우선순위 primary 10, secondary 50, recovery 90, 서명 −5. 현재 링크가 죽었거나 새 링크가 엄격히 높을 때만 옮긴다), `src/ack.rs`(상관 키 `(sysid, command, target_component)`. autopilot 0/1 허용은 autopilot에만. single flight `(sys, cmd, comp)`, `(sys, param)`은 `request_in_flight`, 파라미터 전체 받기는 sysid마다 하나로 `param_list_busy`, sysid별 임무 트랜잭션은 `mission_busy`), `src/identity.rs`(한 sysid가 서로 다른 장치로 보이면 `IdentityState::Conflict`. 그 sysid를 대상으로 하는 모든 프레임을 막는다. 운용자 명령, 파라미터·임무 요청, 링크 태스크의 주기 스트림 요청, 진행 중 트랜잭션의 재전송까지. 진행 중 트랜잭션과 대기 명령은 `identity_conflict`로 실패. broadcast GCS 하트비트는 계속), `src/signing.rs`(서명 링크는 FC 시각을 알기 전 5 s까지 `link_signing_pending`), `src/beacon.rs`(14549. 절대 보내지 않는다. 발견은 설정으로 켜고 기본은 끔. 켜면 처음 만드는 발견 링크도 같은 호스트의 일치 비컨 3번 뒤에만, 옮기는 것은 옛 링크 침묵 15 s와 일치 비컨 3번 뒤에만. 서명 기체 비컨 검증은 G5-13).
 - **검증.** 안전·계약. `a15_*`, `a16_*`, `a17_*`, `a18_*`, `a21_*`, `a25_*`. 독립 검토.
 - **끝.** `LinkControl` 구현이 완성되고 시험 이름 9개가 통과한다.
 
@@ -651,7 +660,7 @@ pub enum GcsStreamMessage {
 #### G2-10 임무·펜스 코덱과 트랜잭션
 - **기능.** 없음(부록 B)
 - **의존.** G2-08
-- **만든다.** `simi-mavlink/src/mission_codec.rs`(`OrderedMission ↔ Vec<MISSION_ITEM_INT>`. PX4는 확인된 항목만, ArduPilot은 seq 빈틈과 잘못된 home 항목을 거부. 실패는 닫힌다), `src/fence_codec.rs`(펜스 다각형 ↔ 펜스 항목), `ops-link/src/mission_tx.rs`(upload·download·clear 상태기계. 재시도와 기한. sysid별 single flight).
+- **만든다.** `simi-mavlink/src/mission_codec.rs`(`OrderedMission ↔ Vec<MISSION_ITEM_INT>`. PX4는 펌웨어 판이 지원 판 표에 있을 때만. 표는 `simi-mavlink` 프로필에 두고 SITL e2e가 도는 v1.18로 시작한다. 판은 그 판의 SITL 임무 시나리오가 통과하는 PR에서만 더한다. 표에 없거나 판을 모르면 임무·펜스 올리기를 `codec_unverified { version }`으로 거부하고 관리자 우회는 없다. ArduPilot은 seq 빈틈과 잘못된 home 항목을 거부. 실패는 닫힌다), `src/fence_codec.rs`(펜스 다각형 ↔ 펜스 항목), `ops-link/src/mission_tx.rs`(upload·download·clear 상태기계. 재시도와 기한. sysid별 single flight, 중복은 `mission_busy`. 펜스 트랜잭션도 같은 자리).
 - **검증.** 안전·계약. `a24_px4_codec_rejects_unverified`, `a24_ardupilot_codec_rejects_seq_gap_and_bad_home`, `mission_codec_matches_python`(옛 코덱 fixture 200건).
 - **끝.** SITL에 임무를 올리고 읽어 관찰자 값과 같다(`mission_roundtrip_wire.py` 옮김).
 
@@ -683,15 +692,15 @@ pub enum GcsStreamMessage {
 #### G2-14 명령 검증과 가능 여부
 - **기능.** OPS-07
 - **의존.** G2-11
-- **만든다.** `ops-vehicle/src/command/validate.rs`(`validate(&VehicleSnapshot, &Command, &dyn FenceCheck) -> Result<Validated, RejectReason>`. 순수 함수. `FenceCheck` trait는 여기서 정하고 실제 구현은 G2-16이 넣는다. 그때까지 기체 actor에는 `FencesNotLoaded`(이동 verb를 `geofence_unknown`으로 거부)를 넣는다. 허용하는 구현은 시험 코드에만 둔다), `src/command/availability.rs`(모든 `Verb`에 같은 함수를 돌려 스냅샷 `availability`를 채운다), `src/command/types.rs`(`Command` 판별 유니언과 범위 타입).
+- **만든다.** `ops-vehicle/src/command/validate.rs`(`validate(&VehicleSnapshot, &Command, &dyn FenceCheck) -> Result<Validated, RejectReason>`. 순수 함수. `FenceCheck` trait는 여기서 정하고 실제 구현은 G2-16이 넣는다. 그때까지 기체 actor에는 `FencesNotLoaded`(이동 verb를 `geofence_unknown`으로 거부)를 넣는다. 허용하는 구현은 시험 코드에만 둔다), `src/command/availability.rs`(모든 `Verb`에 같은 함수를 돌려 스냅샷 `availability`를 채운다), `src/command/types.rs`(`Command` 판별 유니언과 범위 타입). 비행 중 전용 verb는 armed를 모르면 고도와 상관없이 거부한다(명세 A-3 결정). `motor_stop`은 상태 조건 없이 펌웨어와 PX4 모터 번호만 본다(명세 A-10 결정).
 - **검증.** 안전·계약. `a01_*`, `a02_*`, `a03_*`, `a04_*`, `a07_*`, `a08_*`, `a09_*`, `a10_*`, `a11_*`, `a26_*`, `availability_equals_validate`(proptest. 모든 스냅샷·verb에서 미리보기와 발행 판정이 같다). 독립 검토.
 - **끝.** 화면이 판정 사본 없이 `availability`만 읽는다.
 
 #### G2-15 명령 발행과 ACK 처리
 - **기능.** OPS-06, OPS-10
 - **의존.** G2-14, G2-13
-- **만든다.** `ops-vehicle/src/command/issue.rs`(actor 안에서 `validate` → 인코드 → `LinkControl` 송신 → `oneshot` ACK. 3 s 기한. IN_PROGRESS는 accepted. 시동 ACK는 `armed: Armed, basis: CommandAck`), `src/command/gimbal.rs`(각도만, rate NaN. 추적·ROI는 보고된 추적 구성요소로만. 운용자 짐벌 명령은 `stop_tracking(source=operator_override)`을 먼저), `src/command/arm_yield.rs`(ArduPilot 시동은 동반 컴퓨터 로그 받기 양보를 2 s까지 기다리고 다시 검증. 그사이 새 명령이 오면 취소). `POST /api/ops/v1/vehicles/{sysid}/commands`(body `Command`, 응답 `CommandOutcome` 또는 `OpsError`). 짐벌 지향은 스트림 `GimbalPointing` 이벤트.
-- **검증.** 안전·계약. `a12_*`, `a13_*`, `a14_*`, `a19_*`, `a23_*`, 운용 시나리오 `command_basics.py`(arm → takeoff → RTL → land, ArduPilot·PX4). 독립 검토.
+- **만든다.** `ops-vehicle/src/command/issue.rs`(actor 안에서 `validate` → 인코드 → `LinkControl` 송신 → `oneshot` ACK. 3 s 기한. IN_PROGRESS는 accepted. 시동 ACK는 `armed: Armed, basis: CommandAck`), `src/command/gimbal.rs`(각도만, rate NaN. 추적·ROI는 보고된 추적 구성요소로만. 운용자 짐벌 명령은 `stop_tracking(source=operator_override)`을 먼저), `src/command/arm_yield.rs`(ArduPilot 시동은 동반 컴퓨터 로그 받기 양보를 2 s까지 기다리고 다시 검증. 그사이 새 명령이 오면 취소). `POST /api/ops/v1/vehicles/{sysid}/commands`(body `Command`, 응답 `CommandOutcome` 또는 `OpsError`). 명령 출처(`CommandSource`)는 서버만 붙인다. body에 출처 칸이 없고 모르는 칸(`source` 등)은 400으로 거부한다(명세 A-22 결정). 짐벌 지향은 스트림 `GimbalPointing` 이벤트.
+- **검증.** 안전·계약. `a12_*`, `a13_*`, `a14_*`, `a19_*`, `a23_*`, `a22_client_cannot_set_source`, 운용 시나리오 `command_basics.py`(arm → takeoff → RTL → land, ArduPilot·PX4). 독립 검토.
 - **끝.** SITL에서 arm·takeoff·RTL·land가 관찰자로 확인된다.
 
 #### G2-16 `simi-geo`, 펜스 등록부, 클램프, 침범 판정
@@ -699,9 +708,9 @@ pub enum GcsStreamMessage {
 - **의존.** G2-14, G0-05
 - **만든다.**
   - `crates/simi-geo/src/`(`tm.rs` Krüger 4326↔5179, `polygon.rs` `ValidPolygon::try_from(geojson)`(자기 교차·면적 0 거부), `geos` crate 감싸기), `datum.rs`(옛 `backend/contracts/geo.py`의 계약. `HorizontalCrs`, `VerticalDatum { EllipsoidalWgs84, OrthometricKngeoid18 }`, `AltitudeReference`. 고도 값은 이 셋을 싣지 않으면 만들 수 없다).
-  - `ops-vehicle/src/fence/`(표 `fences(name, kind, polygon_geojson, applies_to_json, revision, updated_by, updated_at)`. `clamp(target, fences) -> ClampResult`. 여유 5 m, 1 m 미만 이동이나 금지 목표는 `geofence_blocked`, 펜스 등록부를 아직 읽지 못했으면 `geofence_unknown`이다. 등록된 펜스가 하나도 없으면 목표를 그대로 통과시킨다(옛 동작, fixture `no_fence`). 이미 밖에 있는 펜스는 무시. 침범 판정 히스테리시스 3 m, `basis`와 GPS fix를 싣는다).
+  - `ops-vehicle/src/fence/`(표 `fences(name, kind, polygon_geojson, applies_to_json, revision, updated_by, updated_at)`. `clamp(target, fences) -> ClampResult`. 여유 5 m. 클램프가 1 m 미만으로 자른 이동, 금지 목표, 현재 위치에서 목표까지 직선이 금지 구역을 가로지르거나 허용 구역 밖으로 나가는 이동은 `geofence_blocked`다. 운용자가 일부러 보낸 짧은 이동은 보낸다. 펜스 등록부를 아직 읽지 못했으면 `geofence_unknown`이다. 등록된 펜스가 하나도 없으면 목표를 그대로 통과시킨다(옛 동작, fixture `no_fence`). 펜스는 건너뛰지 않는다. 여유 띠 안이나 경계 너머의 기체는 넘은 경계에서 멀어지는 목표로만 간다(명세 A-6 결정). 침범 판정 히스테리시스 3 m, `basis`와 GPS fix를 싣는다).
   - `/api/ops/v1/fences`(`GET`, `PUT /{name}`, `DELETE /{name}`), `POST /api/ops/v1/vehicles/{sysid}/clamp-preview`. 변경은 스트림 `FenceChanged`.
-- **검증.** 계산, 안전·계약. `tm_matches_python`(1 mm), `clamp_matches_python`(fixture), `a06_*` 5개.
+- **검증.** 계산, 안전·계약. `tm_matches_python`(1 mm), `clamp_matches_python`(fixture. 옛 코드가 펜스를 건너뛰었거나 가로지르는 경로를 잘라 보낸 건은 빼고 A-6 결정 시험이 맡는다), `a06_*` 7개.
 - **끝.** goto 목표가 펜스 안 5 m로 당겨지고 응답에 `adjusted`가 실린다.
 
 #### G2-17 온보드 펜스 올리기·확인·지우기
@@ -714,7 +723,7 @@ pub enum GcsStreamMessage {
 #### G2-18 지정 착륙과 패드 순서 시퀀서
 - **기능.** OPS-09, FLT-11
 - **의존.** G2-15, G2-16
-- **만든다.** `ops-vehicle/src/sequencer/land_here.rs`(상태 없음·stale 위치면 거부. 클램프한 점 3 m 안, 1 m/s 이하나 속도 모름이면 도착. 기한 60 s + 거리/2 m/s. 다음 명령이 취소), `src/sequencer/pad_order.rs`(다기체 이착륙 순서. 멈추면 `mission_start`를 `pad_order_held`로 거부. 중립이 아닌 운용자 명령이 그 기체를 순서에서 푼다. 대기 상태를 스냅샷 `pending`에 싣는다). 시퀀서는 `watch::changed()`로 기다린다. `POST /api/ops/v1/pad-orders`, `DELETE /api/ops/v1/pad-orders/{id}`.
+- **만든다.** `ops-vehicle/src/sequencer/land_here.rs`(상태 없음·stale 위치면 거부. 클램프한 점 3 m 안, 1 m/s 이하나 속도 모름이면 도착. 기한 60 s + 거리/2 m/s. 다음 명령이 취소), `src/sequencer/pad_order.rs`(다기체 이착륙 순서. 멈추면 `mission_start`를 `pad_order_held`로 거부. 중립이 아닌 운용자 명령이 그 기체를 순서에서 푼다. 대기 상태를 스냅샷 `pending`에 싣는다. 시퀀서와 지정 착륙의 명령은 서버 안에서 출처 `PadOrder`, `LandHere`를 붙여 발행한다. 클라이언트는 출처를 붙일 수 없다(명세 A-22 결정)). 시퀀서는 `watch::changed()`로 기다린다. `POST /api/ops/v1/pad-orders`, `DELETE /api/ops/v1/pad-orders/{id}`.
 - **검증.** 안전·계약. `a05_*` 3개, `a22_*` 2개, 운용 시나리오 `goto_loop.py`, `land_here_loop.py`(옮김), `pad_order_swarm.py`(swarm 스택 3대).
 - **끝.** SITL에서 지정 착륙이 도착 판정으로 끝나고 패드 순서가 3대를 차례로 이륙시킨다.
 
@@ -822,8 +831,8 @@ pub enum GcsStreamMessage {
 #### G3-07 GCS 상태, 지표, 감사 기록 조회
 - **기능.** PLT-25, PLT-26, PLT-27
 - **의존.** G3-04
-- **만든다.** `/api/platform/v1/health/live`, `/health/ready`(`ReadyState` 타입. 저장소, 링크 관리자, 기체 actor 수), `/health/detail`(관리자), `/metrics`(Prometheus 글. 이름은 `simi_` 접두사), `GET /api/platform/v1/audit?from=&to=&actor=&kind=&cursor=`, `GET /audit.csv`. 화면 머리 상태 점, 감사 기록 절.
-- **검증.** `ready_reports_store_down`, `audit_csv_escapes`.
+- **만든다.** `/api/platform/v1/health/live`, `/health/ready`(`ReadyState` 타입. 저장소, 링크 관리자, 기체 actor 수), `/health/detail`(관리자), `/metrics`(Prometheus 글. 이름은 `simi_` 접두사), `GET /api/platform/v1/audit?from=&to=&actor=&kind=&cursor=`, `GET /audit.csv`. 화면 머리 상태 점, 감사 기록 절. 주 API 리스너를 잃으면 `ArmedGuard(ListenerLostHold, AllVehicles)`가 막는 동안 종료를 보류하고 `ReadyState`에 보류를 싣는다. 통과하면 종료해 서비스가 다시 띄운다. `crates/ops-api/src/guard.rs`에 `ListenerLostHold`를 더하고 `SetupWizardReset`을 지운다(명세 부록 B 결정 2, 3).
+- **검증.** `ready_reports_store_down`, `audit_csv_escapes`, `b_site_listener_lost_hold`.
 - **끝.** 감사 절에서 G2·G3의 쓰기 기록을 거르고 CSV로 받는다.
 
 #### G3-08 알림함, 토스트, 알림 선호, 중복 창
@@ -1061,8 +1070,8 @@ pub enum GcsStreamMessage {
 #### G5-13 공용 실행 모델, 프로필 일괄 적용, MAVLink 서명
 - **기능.** FLT-20, FLT-23, FLT-24
 - **의존.** G5-12
-- **만든다.** `fleet-config/src/run.rs`(미리보기 → `plan_id` → 차례로 → 첫 실패에서 멈춤. 표 `runs`, `run_steps`. 스트림 `Fleet(Run)`), `src/fan_out.rs`, `src/signing.rs`(서명 단계 순수 함수 `next_stage(state) -> Stage`. 키링은 `simi-mavlink/src/keyring.rs`. 현장 단위 강제는 같은 실행 모델). `POST /api/fleet/v1/runs/preview`, `POST /runs`, `POST /runs/{id}/stop`, `GET /runs/{id}`.
-- **검증.** 안전·계약. `b_site_profile_fan_out`, `b_site_signing_stage`, `b_site_signing_enforce`, `run_stops_on_first_failure`, 운용 시나리오 `signing_enforce.py`(ArduPilot SITL).
+- **만든다.** `fleet-config/src/run.rs`(미리보기 → `plan_id` → 차례로 → 첫 실패에서 멈춤. 표 `runs`, `run_steps`. 스트림 `Fleet(Run)`), `src/fan_out.rs`, `src/signing.rs`(서명 단계 순수 함수 `next_stage(state) -> Stage`. 키링은 `simi-mavlink/src/keyring.rs`. 현장 단위 강제는 같은 실행 모델. 강제 풀기 `ArmedGuard(SigningRelax)`, 키 교체 `ArmedGuard(SigningRotate)`는 거부, 키 교체 자동 재개 `ArmedGuard(SigningRotateResume)`는 미룸), `ops-link/src/beacon.rs`의 서명 비컨 검증(현재·대기 키 HMAC, 마지막 수락보다 큰 타임스탬프, unsigned·bad_signature·replay 기록. 명세 A-25 결정), `crates/ops-api/src/guard.rs`에 `SigningRelax`, `SigningRotate`, `SigningRotateResume`. `POST /api/fleet/v1/runs/preview`, `POST /runs`, `POST /runs/{id}/stop`, `GET /runs/{id}`.
+- **검증.** 안전·계약. `b_site_profile_fan_out`, `b_site_signing_stage`, `b_site_signing_enforce`, `b_site_signing_relax`, `b_site_signing_rotate`, `b_site_signing_rotate_resume`, `a25_signed_vehicle_unsigned_beacon_dropped`, `run_stops_on_first_failure`, 운용 시나리오 `signing_enforce.py`(ArduPilot SITL).
 - **끝.** 현장 3대에 서명을 단계로 켜고 강제한 뒤 서명 없는 링크가 거부된다.
 
 #### G5-14 연결 설정 마법사와 동반 컴퓨터 프로비저닝
@@ -1096,8 +1105,8 @@ pub enum GcsStreamMessage {
 #### G5-18 설정 마법사, 기준 설정 복제, 설계 대비 비교
 - **기능.** FLT-34, FLT-35, FLT-36
 - **의존.** G5-16, G5-10
-- **만든다.** `fleet-setup/src/wizard.rs`(옛 두 마법사를 하나로. 미리보기 → 적용. 기준 기체 설정 20 KB를 바이너리에), `src/baseline.rs`, `src/compare.rs`(설계의 파라미터 기준값과 현재 값 차이), `src/proposal.rs`(`design-api::ParamProposal` 파일을 현재 FC 값과 나란히 보이고 고른 항목만 파라미터 쓰기 경로로 쓴다. 시동 차단은 G5-16과 같다). `POST /api/fleet/v1/vehicles/{sysid}/setup-wizard/preview`, `/apply`, `/reset`, `POST .../baseline/apply`, `GET .../param-compare`, `POST .../param-proposal/preview`, `/apply`. 화면 기체 설정 탭.
-- **검증.** 계산, 안전·계약. `wizard_matches_python`(fixture), `b_site_setup_wizard_apply`, `b_site_setup_wizard_reset`, `b_site_baseline_apply`, 운용 시나리오 `vehicle_setup.py`(옛 `test_vehicle_setup` 옮김).
+- **만든다.** `fleet-setup/src/wizard.rs`(옛 두 마법사를 하나로. 미리보기 → 적용. 기준 기체 설정 20 KB를 바이너리에), `src/baseline.rs`, `src/compare.rs`(설계의 파라미터 기준값과 현재 값 차이), `src/proposal.rs`(`design-api::ParamProposal` 파일을 현재 FC 값과 나란히 보이고 고른 항목만 파라미터 쓰기 경로로 쓴다. 시동 차단은 G5-16과 같다). `POST /api/fleet/v1/vehicles/{sysid}/setup-wizard/preview`, `/apply`, `POST .../baseline/apply`, `GET .../param-compare`, `POST .../param-proposal/preview`, `/apply`. 화면 기체 설정 탭.
+- **검증.** 계산, 안전·계약. `wizard_matches_python`(fixture), `b_site_setup_wizard_apply`, `b_site_baseline_apply`, 운용 시나리오 `vehicle_setup.py`(옛 `test_vehicle_setup` 옮김).
 - **끝.** 새 SITL 기체를 마법사만으로 비행 가능하게 맞춘다.
 
 #### G5-19 서비스 토큰과 Studio 짝짓기
@@ -1159,8 +1168,8 @@ pub enum GcsStreamMessage {
 #### G5-26 배포 마법사, 초안, AI 배포
 - **기능.** DEP-10, DEP-11
 - **의존.** G5-25, G5-22
-- **만든다.** `fleet-deploy/src/kinds/ai_model.rs`(`JobKindSpec`), 마법사 미리보기 `POST /api/fleet/v1/rollouts/preview`(거르기 순서는 옛 것), `POST /rollouts`, 초안 `/api/fleet/v1/drafts?kind=` CRUD. 시동 기체는 `HeldArmed`, 시동 모름은 `armed_state_unknown`으로 보류. 화면 `/gcs/ai/deploy`.
-- **검증.** 안전·계약. `b_site_ai_rollout`, 운용 시나리오 `ai_deploy.py`.
+- **만든다.** `fleet-deploy/src/kinds/ai_model.rs`(`JobKindSpec`), 마법사 미리보기 `POST /api/fleet/v1/rollouts/preview`(거르기 순서는 옛 것), `POST /rollouts`, 초안 `/api/fleet/v1/drafts?kind=` CRUD. 시동 기체도 모델을 내려받고 준비해 둔다. 돌고 있는 모델의 활성화·교체·되돌리기는 `ArmedGuard(AiActivate)`를 지나 시동 기체는 `HeldArmed`, 시동 모름은 `armed_state_unknown`으로 보류하고 착륙 뒤 활성화한다(명세 부록 B 결정 1). `crates/ops-api/src/guard.rs`에서 `AiRollout`을 `AiActivate`로 바꾼다. 화면 `/gcs/ai/deploy`.
+- **검증.** 안전·계약. `b_site_ai_activate`, 운용 시나리오 `ai_deploy.py`.
 - **끝.** 실제 컨테이너에 모델이 설치되어 `Committed`가 된다.
 
 #### G5-27 작업 목록, job 제어, 되돌리기, 상태 변경 구독
@@ -1187,7 +1196,7 @@ pub enum GcsStreamMessage {
 #### G5-30 명세 부록 B 전수 시험과 업로드 관문
 - **기능.** 없음(부록 B)
 - **의존.** G5-29, G5-18, G4-09
-- **만든다.** `apps/simi-gcs/tests/appendix_b_sites.rs`(`GuardSite`의 모든 값에 `b_site_*` 시험. 호출부 검사는 `xtask guard-sites`가 `ArmedGuard::check` 호출의 site 인자를 모아 enum과 맞춘다), `apps/simi-gcs/src/assembly/upload_gate.rs`(명세 부록 C. 측량 카메라와 장착 카메라 불일치, 촬영 미지원, PX4 `TRIG_MODE`·`TRIG_INTERFACE`를 실시간으로 읽어 읽지 못함·미설정. 카메라를 모르면 막지 않는다), `tests/appendix_c.rs`.
+- **만든다.** `apps/simi-gcs/tests/appendix_b_sites.rs`(`GuardSite`의 모든 값에 `b_site_*` 시험. 호출부 검사는 `xtask guard-sites`가 `ArmedGuard::check` 호출의 site 인자를 모아 enum과 맞춘다), `apps/simi-gcs/src/assembly/upload_gate.rs`(명세 부록 C. 측량 카메라와 장착 카메라 불일치, 촬영 미지원, PX4 `TRIG_MODE`·`TRIG_INTERFACE`를 실시간으로 읽어 읽지 못함·미설정. 동반 컴퓨터를 다시 묻지 못하면 묵은 관측으로 통과시키지 않고 `capture_capability_unknown`으로 거부(명세 C-2 결정). 카메라를 모르면 막지 않는다), `tests/appendix_c.rs`.
 - **검증.** 안전·계약. 시험 이름 전부. 독립 검토.
 - **끝.** 명세 부록 B·C 표의 모든 줄에 통과하는 시험이 있다.
 
@@ -1220,8 +1229,8 @@ pub enum GcsStreamMessage {
 #### G6-01 소티 색인, 파생 캐시, 기체 소티 목록
 - **기능.** REC-16
 - **의존.** G5-05, G1-03
-- **만든다.** `ops-records/src/index.rs`(표 `sorties`(핵심 데이터 모양의 `SortieIndexRow`), `sortie_files`), `src/cache.rs`(`var/sortie-cache.db`. 백업 제외. 아카이브에서 다시 만든다), 동반 목록 읽기는 `ops-records`의 `CompanionSortiesPort`를 조립 코드가 `fleet-agent`로 구현(오류 enum, 16 MiB 상한). `GET /api/ops/v1/vehicles/{sysid}/sorties`(받기 상태 포함).
-- **검증.** `listing_cap_enforced`, `cache_rebuildable_from_archive`.
+- **만든다.** `ops-records/src/index.rs`(표 `sorties`(핵심 데이터 모양의 `SortieIndexRow`), `sortie_files`), `src/cache.rs`(`var/sortie-cache.db`. 백업 제외. 아카이브에서 다시 만든다. 파생 데이터 채우기는 `ArmedGuard(BackgroundDefer, AllVehicles)`가 막는 동안 미룬다), `crates/ops-api/src/guard.rs`에 `BackgroundDefer`(명세 부록 B 결정 3), 동반 목록 읽기는 `ops-records`의 `CompanionSortiesPort`를 조립 코드가 `fleet-agent`로 구현(오류 enum, 16 MiB 상한). `GET /api/ops/v1/vehicles/{sysid}/sorties`(받기 상태 포함).
+- **검증.** `listing_cap_enforced`, `cache_rebuildable_from_archive`, `b_site_background_defer`.
 - **끝.** 실제 컨테이너의 소티 목록과 받기 상태를 본다.
 
 #### G6-02 받기 시작, 받기 작업, 보관소 용량
@@ -1276,7 +1285,7 @@ pub enum GcsStreamMessage {
 #### G6-09 촬영 판정, 여러 소티 판정, 재점검 임무
 - **기능.** REC-13, REC-14, REC-15
 - **의존.** G6-05, G4-02
-- **만든다.** `ops-records/src/judgment/`(rayon과 세마포어. 입력 지문을 키로 캐시. 받기 끝에 미리 계산하고 스트림 `Records(SortieJudgmentReady)`. 여러 소티는 거부 enum), `src/reinspect.rs`(판정의 미달 구간으로 임무를 바로 만들어 보관함에 저장. 도우미를 거치지 않는다). `GET /api/ops/v1/sorties/{key}/judgment`, `POST /sorties/judgments`(여러 건), `POST /sorties/{key}/reinspection-mission`.
+- **만든다.** `ops-records/src/judgment/`(rayon과 세마포어. 입력 지문을 키로 캐시. 받기 끝에 미리 계산하고 스트림 `Records(SortieJudgmentReady)`. 미리 계산은 `ArmedGuard(BackgroundDefer, AllVehicles)`가 막는 동안 미룬다. 여러 소티는 거부 enum), `src/reinspect.rs`(판정의 미달 구간으로 임무를 바로 만들어 보관함에 저장. 도우미를 거치지 않는다). `GET /api/ops/v1/sorties/{key}/judgment`, `POST /sorties/judgments`(여러 건), `POST /sorties/{key}/reinspection-mission`.
 - **검증.** 계산. `judgment_matches_python`(1e-6), `group_refusal_kinds`.
 - **끝.** 판정 미달 구간에서 만든 재점검 임무가 계획 화면에서 열린다.
 

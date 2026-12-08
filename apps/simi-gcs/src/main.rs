@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use accounts::Accounts;
+use catalog::Catalog;
 use simi_store::Store;
 
 use crate::assembly::AllowedHosts;
@@ -100,9 +101,12 @@ async fn serve(root: &Path) -> Result<(), Error> {
         .migrate(&[
             simi_http::MIGRATIONS,
             accounts::MIGRATIONS,
+            catalog::MIGRATIONS,
             fleet_models::MIGRATIONS,
         ])
         .await?;
+    let catalog = Catalog::new(store.clone());
+    catalog.seed_shipped().await?;
     let models = open_models(store.clone(), &var).await?;
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
@@ -120,6 +124,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let (router, _) = assembly::assemble(
         store,
         &accounts,
+        &catalog,
         &models,
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -168,11 +173,13 @@ async fn print_openapi() -> Result<(), Error> {
             resync_every: accounts::RESYNC_EVERY,
         },
     );
+    let catalog = Catalog::new(store.clone());
     store.migrate(&[fleet_models::MIGRATIONS]).await?;
     let models = open_models(store.clone(), dir.path()).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &accounts,
+        &catalog,
         &models,
         dir.path(),
         AllowedHosts::new(&[]),

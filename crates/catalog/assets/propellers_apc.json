@@ -1,0 +1,236 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "apc/5-1x4-5e",
+   "kind": "propeller",
+   "vendor": "APC",
+   "model_name": "5.1x4.5E",
+   "source_urls": [
+    "https://www.apcprop.com/product/5-1x4-5e/"
+   ],
+   "note": "제품 코드 LP05145E. 무게 0.18 oz는 페이지 값. 카탈로그에 이 프로펠러의 시험표가 없어 Ct·Cq는 지름·피치로 어림(propeller_coefficients)",
+   "items": {
+    "diameter_m": {
+     "value": 0.12954,
+     "basis": "datasheet"
+    },
+    "pitch_m": {
+     "value": 0.1143,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.0051,
+     "basis": "datasheet"
+    },
+    "thrust_coefficient": {
+     "value": 0.13531,
+     "basis": "estimated"
+    },
+    "torque_coefficient": {
+     "value": 0.008618,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/apc__5-1x4-5e.webp"
+  },
+  {
+   "catalog_key": "apc/7x4e",
+   "kind": "propeller",
+   "vendor": "APC",
+   "model_name": "7x4E",
+   "source_urls": [
+    "https://www.apcprop.com/product/7x4e/"
+   ],
+   "note": "제품 코드 LP07040E. 무게 0.28 oz는 페이지 값. 카탈로그에 이 프로펠러의 시험표가 없어 Ct·Cq는 지름·피치로 어림(propeller_coefficients)",
+   "items": {
+    "diameter_m": {
+     "value": 0.1778,
+     "basis": "datasheet"
+    },
+    "pitch_m": {
+     "value": 0.1016,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.00794,
+     "basis": "datasheet"
+    },
+    "thrust_coefficient": {
+     "value": 0.11355,
+     "basis": "estimated"
+    },
+    "torque_coefficient": {
+     "value": 0.006625,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/apc__7x4e.webp"
+  },
+  {
+   "catalog_key": "apc/8x3-8sf",
+   "kind": "propeller",
+   "vendor": "APC",
+   "model_name": "8x3.8SF",
+   "source_urls": [
+    "https://www.apcprop.com/product/8x3-8sf/"
+   ],
+   "note": "제품 코드 LP08038SF. 무게 0.25 oz는 페이지 값. Ct는 카탈로그의 SunnySky 시험표 «APC 8038»(X2212 KV980 14.8 V 9행)로 최소제곱 추정, Cq는 Ct에서 성능지수 0.65로 계산",
+   "items": {
+    "diameter_m": {
+     "value": 0.2032,
+     "basis": "datasheet"
+    },
+    "pitch_m": {
+     "value": 0.09652,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.00709,
+     "basis": "datasheet"
+    },
+    "thrust_coefficient": {
+     "value": 0.12343,
+     "basis": "estimated"
+    },
+    "torque_coefficient": {
+     "value": 0.007508,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/apc__8x3-8sf.webp"
+  },
+  {
+   "catalog_key": "apc/9x4-5e",
+   "kind": "propeller",
+   "vendor": "APC",
+   "model_name": "9x4.5E",
+   "source_urls": [
+    "https://www.apcprop.com/product/9x4-5e/"
+   ],
+   "note": "제품 코드 LP09045E. 무게 0.63 oz는 페이지 값. Ct는 카탈로그의 SunnySky 시험표 «APC 9045»(시험 3개 24행)로 최소제곱 추정, Cq는 Ct에서 성능지수 0.65로 계산",
+   "items": {
+    "diameter_m": {
+     "value": 0.2286,
+     "basis": "datasheet"
+    },
+    "pitch_m": {
+     "value": 0.1143,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.01786,
+     "basis": "datasheet"
+    },
+    "thrust_coefficient": {
+     "value": 0.09905,
+     "basis": "estimated"
+    },
+    "torque_coefficient": {
+     "value": 0.005397,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/apc__9x4-5e.webp"
+  },
+  {
+   "catalog_key": "apc/10x4-7sf",
+   "kind": "propeller",
+   "vendor": "APC",
+   "model_name": "10x4.7SF",
+   "source_urls": [
+    "https://www.apcprop.com/product/10x4-7sf/"
+   ],
+   "note": "제품 코드 LP10047SF. 무게 0.42 oz는 페이지 값. Ct는 카탈로그의 SunnySky 시험표 «APC 1047»(시험 4개 50행)로 최소제곱 추정, Cq는 Ct에서 성능지수 0.65로 계산",
+   "items": {
+    "diameter_m": {
+     "value": 0.254,
+     "basis": "datasheet"
+    },
+    "pitch_m": {
+     "value": 0.11938,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.01191,
+     "basis": "datasheet"
+    },
+    "thrust_coefficient": {
+     "value": 0.12591,
+     "basis": "estimated"
+    },
+    "torque_coefficient": {
+     "value": 0.007735,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/apc__10x4-7sf.webp"
+  },
+  {
+   "catalog_key": "apc/11x4-7sf",
+   "kind": "propeller",
+   "vendor": "APC",
+   "model_name": "11x4.7SF",
+   "source_urls": [
+    "https://www.apcprop.com/product/11x4-7sf/"
+   ],
+   "note": "제품 코드 LP11047SF. 무게 0.53 oz는 페이지 값. Ct는 카탈로그의 SunnySky 시험표 «APC 11x4.7»(X2216 KV880 11.1 V 11행)로 최소제곱 추정, Cq는 Ct에서 성능지수 0.65로 계산",
+   "items": {
+    "diameter_m": {
+     "value": 0.2794,
+     "basis": "datasheet"
+    },
+    "pitch_m": {
+     "value": 0.11938,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.01503,
+     "basis": "datasheet"
+    },
+    "thrust_coefficient": {
+     "value": 0.12117,
+     "basis": "estimated"
+    },
+    "torque_coefficient": {
+     "value": 0.007303,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/apc__11x4-7sf.webp"
+  },
+  {
+   "catalog_key": "apc/13x6-5e",
+   "kind": "propeller",
+   "vendor": "APC",
+   "model_name": "13x6.5E",
+   "source_urls": [
+    "https://www.apcprop.com/product/13x6-5e/"
+   ],
+   "note": "제품 코드 LP13065E. 무게 1.06 oz는 페이지 값. Ct는 카탈로그의 SunnySky 시험표 «APC 13x6.5»(X2814 KV900 11.1 V 7행)로 최소제곱 추정, Cq는 Ct에서 성능지수 0.65로 계산. 사진은 페이지가 쓰는 13x4E 사진(LP13040E)",
+   "items": {
+    "diameter_m": {
+     "value": 0.3302,
+     "basis": "datasheet"
+    },
+    "pitch_m": {
+     "value": 0.1651,
+     "basis": "datasheet"
+    },
+    "mass_kg": {
+     "value": 0.03005,
+     "basis": "datasheet"
+    },
+    "thrust_coefficient": {
+     "value": 0.08548,
+     "basis": "estimated"
+    },
+    "torque_coefficient": {
+     "value": 0.004327,
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/apc__13x6-5e.webp"
+  }
+ ]
+}

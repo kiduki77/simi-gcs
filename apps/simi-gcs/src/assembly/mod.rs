@@ -15,6 +15,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
+use catalog::Catalog;
 use serde_json::Value;
 use simi_http::{
     Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
@@ -26,6 +27,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use utoipa::openapi::{Info, OpenApi};
 
 pub const AUTH_API: &str = "/api/auth/v1";
+pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
 pub const FLEET_API: &str = "/api/fleet/v1";
 pub const APP: &str = "/gcs";
@@ -35,6 +37,7 @@ pub const APP: &str = "/gcs";
 pub fn assemble(
     store: Store,
     accounts: &Accounts,
+    catalog: &Catalog,
     models: &fleet_models::FleetModels,
     web_dir: &Path,
     hosts: AllowedHosts,
@@ -42,6 +45,7 @@ pub fn assemble(
     let document = Arc::new(OnceLock::new());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
+        .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
         .nest(FLEET_API, models.routes())
         .static_files(APP, app_files(web_dir));

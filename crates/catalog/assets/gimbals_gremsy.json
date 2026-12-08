@@ -1,0 +1,256 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "gremsy/pixy-u",
+   "kind": "gimbal",
+   "vendor": "Gremsy",
+   "model_name": "Pixy U",
+   "source_urls": [
+    "https://docs.gremsy.com/gimbals/pixy-u/general",
+    "https://www.manualslib.com/manual/3649417/Gremsy-Pixy-U.html",
+    "https://gremsy.com/products/pixy-u",
+    "https://ardupilot.org/copter/docs/common-gremsy-pixyu-gimbal.html"
+   ],
+   "note": "각도는 제어 가능 범위, 속도는 최대 100도/s. 팬은 +-330도라 항목 상한 +-180도로 자름(estimated). 무게 465 g은 짐벌 단독, 최대 탑재 465 g은 Gremsy 매뉴얼. 전력은 12 V x 동적 0.8 A, 대기 12 V x 0.4 A, 최대 12 V x 잠김 4.0 A 계산. 제어는 ArduPilot 문서의 MAVLink 연결을 따라 mavlink_gimbal_v2(estimated).",
+   "items": {
+    "roll_min_rad": {
+     "value": -0.7854,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.7854,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.7453,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "Gremsy Pixy U 공식 문서(general)",
+      "conditions": "제조사 사양"
+     }
+    },
+    "pitch_min_rad": {
+     "value": -0.7854,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 2.3562,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.7453,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "Gremsy Pixy U 공식 문서(general)",
+      "conditions": "제조사 사양"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.7453,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "Gremsy Pixy U 공식 문서(general)",
+      "conditions": "제조사 사양"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.000349,
+     "basis": "datasheet",
+     "evidence": {
+      "method": "manufacturer_manual",
+      "source": 0,
+      "document": "Gremsy Pixy U 공식 문서(general)",
+      "conditions": "제조사 사양"
+     }
+    },
+    "max_payload_mass_kg": {
+     "value": 0.465,
+     "basis": "datasheet"
+    },
+    "power_idle_w": {
+     "value": 4.8,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy Pixy U 공식 문서(general)",
+      "conditions": "12 V x 0.4 A(정적) = 4.8 W. 출처에는 전류만 있다"
+     }
+    },
+    "mass_kg": {
+     "value": 0.465,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.145,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.112,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.2,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 9.6,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy Pixy U 공식 문서(general)",
+      "conditions": "12 V x 0.8 A(동적) = 9.6 W. 출처에는 전류만 있다"
+     }
+    },
+    "power_max_w": {
+     "value": 48.0,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy Pixy U 공식 문서(general)",
+      "conditions": "12 V x 4 A(잠금 모터 최대) = 48 W. 출처에는 전류만 있다"
+     }
+    },
+    "control_protocol": {
+     "value": "mavlink_gimbal_v2",
+     "basis": "estimated",
+     "evidence": {
+      "method": "driver_assumption",
+      "source": 3,
+      "document": "ArduPilot Copter 문서: Gremsy Pixy U",
+      "firmware": "7.7.1 또는 7.7.2 (7.7.3은 ArduPilot에서 오동작)",
+      "conditions": "ArduPilot 연동 기준. Gremsy 공식 Pixy U 문서에는 MAVLink 언급이 없다. 공식 gSDK는 MAVLink Gimbal v1·v2를 모두 구현하고 예제 기본은 v1이다",
+      "applies_to": "ArduPilot 연동. SDK 지원과 제품 프로토콜 지원은 따로 확인해야 한다"
+     }
+    }
+   },
+   "photo": "photos/gremsy__pixy-u.webp"
+  },
+  {
+   "catalog_key": "gremsy/t7",
+   "kind": "gimbal",
+   "vendor": "Gremsy",
+   "model_name": "T7",
+   "source_urls": [
+    "https://docs.gremsy.com/gimbals/gremsy-t7/general",
+    "https://gremsy.com/products/gremsy-t7",
+    "https://ardupilot.org/copter/docs/common-gremsy-pixyu-gimbal.html"
+   ],
+   "note": "각도는 제어 가능 범위, 속도는 최대 180도/s. 팬은 +-300도라 항목 상한 +-180도로 자름(estimated). 무게 1.86 kg은 짐벌 단독, 최대 탑재 3175 g(7 lb). 전력은 14.5 V x 동적 0.6 A, 대기 14.5 V x 0.3 A, 최대 15.5 V x 잠김 4 A 계산. 제어는 Pixy U의 ArduPilot MAVLink 연결 문서를 따라 mavlink_gimbal_v2(estimated).",
+   "items": {
+    "roll_min_rad": {
+     "value": -0.7854,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.7854,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "datasheet"
+    },
+    "pitch_min_rad": {
+     "value": -2.0944,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 2.0944,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "datasheet"
+    },
+    "yaw_min_rad": {
+     "value": -3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.14159,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 3.1416,
+     "basis": "datasheet"
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.000349,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 3.175,
+     "basis": "datasheet"
+    },
+    "power_idle_w": {
+     "value": 4.35,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy T7 공식 문서(general)",
+      "conditions": "14.5 V x 0.3 A(정적) = 4.35 W. 출처에는 전류만 있다"
+     }
+    },
+    "mass_kg": {
+     "value": 1.86,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.253,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.26,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.345,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 8.7,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy T7 공식 문서(general)",
+      "conditions": "14.5 V x 0.6 A(동적) = 8.7 W. 출처에는 전류만 있다"
+     }
+    },
+    "power_max_w": {
+     "value": 62.0,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Gremsy T7 공식 문서(general)",
+      "conditions": "15.5 V x 4 A(잠금 모터 최대) = 62 W. 출처에는 전류만 있다"
+     }
+    },
+    "control_protocol": {
+     "value": "mavlink_gimbal_v2",
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/gremsy__t7.webp"
+  }
+ ]
+}

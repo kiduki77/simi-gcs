@@ -1,0 +1,150 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "gazebo/px4-gimbal-camera",
+   "kind": "gimbal_camera",
+   "vendor": "Gazebo",
+   "model_name": "PX4 시뮬 짐벌 카메라",
+   "source_urls": [
+    "https://github.com/PX4/PX4-gazebo-models/tree/main/models/gimbal"
+   ],
+   "note": "시뮬 전용. 수평 화각 2.0 rad, 1280x720 30 Hz, 롤 ±45도·피치 -135~45도(PX4 gimbal 모델), 질량 0.1 kg. 센서 폭은 화각이 맞게 정했고 초점거리=폭/(2 tan(화각/2)), 높이=폭x9/16. 조리개·속도·치수·전력은 실물이 없어 어림한 값.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0064,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.0036,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.002055,
+     "basis": "estimated"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 2.0,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 1280,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 720,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "global",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "roll_min_rad": {
+     "value": -0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 0.785398,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -2.35619,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 0.785398,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "yaw_min_rad": {
+     "value": -3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.0001,
+     "basis": "estimated"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.1,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 0.1,
+     "basis": "estimated"
+    },
+    "mass_kg": {
+     "value": 0.1,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.07,
+     "basis": "estimated"
+    },
+    "width_m": {
+     "value": 0.07,
+     "basis": "estimated"
+    },
+    "height_m": {
+     "value": 0.09,
+     "basis": "estimated"
+    },
+    "power_w": {
+     "value": 0.5,
+     "basis": "estimated"
+    },
+    "digital_zoom_max_ratio": {
+     "value": 1,
+     "basis": "datasheet"
+    },
+    "video_width_px": {
+     "value": 1280,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 720,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 2.8,
+     "basis": "estimated"
+    },
+    "power_max_w": {
+     "value": 0.5,
+     "basis": "estimated"
+    },
+    "control_protocol": {
+     "value": "mavlink_gimbal_v2",
+     "basis": "datasheet"
+    }
+   },
+   "photo": "photos/gazebo__px4-gimbal-camera.webp"
+  }
+ ]
+}
