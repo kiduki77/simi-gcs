@@ -45,6 +45,7 @@ impl Vehicles {
                     last_heartbeat: now,
                 },
                 IdentityState::Ok,
+                ops_api::Availabilities::from_fn(|_| ops_api::Availability::Allowed),
                 now,
             )
         };
