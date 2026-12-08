@@ -134,7 +134,7 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
         assert_eq!(duplicate.status, 409);
         assert_eq!(json(&duplicate)["code"], "duplicate_link");
 
-        let listen_outside = json!({ "endpoint": { "transport": "udp_listen", "address": "0.0.0.0", "port": 14550 } });
+        let listen_outside = json!({ "endpoint": { "transport": "udp_listen", "address": "127.0.0.1", "port": 14550 } });
         let refused = call(
             &server,
             "POST",
@@ -198,24 +198,35 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
             .any(|link| link["id"] == second_id && link["vehicles"] == json!([11]))
     });
 
+    let named = call(
+        &server,
+        "PATCH",
+        "/api/fleet/v1/vehicles/11",
+        Some(&cookie),
+        r#"{"name": "Alpha"}"#,
+    );
+    assert_eq!(named.status, 200, "{}", named.body);
     let path = format!("/api/ops/v1/links/{second_id}");
     let asked = call(&server, "DELETE", &path, Some(&cookie), "");
     assert_eq!(asked.status, 409, "{}", asked.body);
     let asked = json(&asked);
     assert_eq!(asked["code"], "confirm_required");
-    assert_eq!(asked["params"]["vehicle_name"], "11");
+    assert_eq!(
+        asked["params"]["vehicle_name"], "Alpha",
+        "the registry's name"
+    );
     let wrong = call(
         &server,
         "DELETE",
-        &format!("{path}?confirm=12"),
+        &format!("{path}?confirm=11"),
         Some(&cookie),
         "",
     );
-    assert_eq!(wrong.status, 409);
+    assert_eq!(wrong.status, 409, "the bare sysid no longer confirms");
     let removed = call(
         &server,
         "DELETE",
-        &format!("{path}?confirm=11"),
+        &format!("{path}?confirm=Alpha"),
         Some(&cookie),
         "",
     );
@@ -277,7 +288,7 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
     );
     assert_eq!(added["role"], "primary");
     let override_row: Value = serde_json::from_str(&audited[5].2).unwrap();
-    assert_eq!(override_row["vehicle_name"], "11");
+    assert_eq!(override_row["vehicle_name"], "Alpha");
     assert_eq!(override_row["guard_site"], "link_remove_sole_route");
 }
 
