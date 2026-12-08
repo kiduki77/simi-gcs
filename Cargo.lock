@@ -1994,6 +1994,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 
 [[package]]
+name = "sim-api"
+version = "0.0.0"
+dependencies = [
+ "design-api",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+]
+
+[[package]]
 name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2007,6 +2018,7 @@ dependencies = [
  "axum",
  "base64",
  "catalog",
+ "design-api",
  "fleet-agent",
  "fleet-config",
  "fleet-models",
@@ -2033,6 +2045,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2",
+ "sim-api",
  "simi-http",
  "simi-identity",
  "simi-mavlink",

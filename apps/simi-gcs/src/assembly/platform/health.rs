@@ -902,6 +902,7 @@ mod tests {
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
             Arc::new(|sysid: ops_api::Sysid| sysid.get().to_string()),
+            Arc::new(|_| ops_records::RecordOrigin::Real),
         )
         .await
         .unwrap();

@@ -653,3 +653,130 @@ async fn hidden_candidates_are_kept_across_restarts() {
         ["fleet.candidates.hide", "fleet.candidates.hide"]
     );
 }
+
+fn sim_request(device_id: &str, sysid: u8, name: &str) -> fleet_registry::EnrollRequest {
+    fleet_registry::EnrollRequest {
+        device_id: device_id.to_owned(),
+        address: "127.0.0.1:47101".to_owned(),
+        pairing_code: "ABCDE-FGHJK".to_owned(),
+        sysid: Some(sysid),
+        name: Some(name.to_owned()),
+        hardware: None,
+    }
+}
+
+fn studio() -> Actor {
+    Actor::Service {
+        name: "lab studio".to_owned(),
+        scope: simi_http::Scope::SimAttach,
+    }
+}
+
+async fn enroll_sim(
+    server: &Server,
+    device_id: &str,
+    sysid: u8,
+) -> Result<fleet_registry::Enrollment, RegistryError> {
+    server
+        .registry
+        .enroll_sim(
+            sim_request(device_id, sysid, &format!("sim {sysid}")),
+            "lab studio".to_owned(),
+            "run-1".to_owned(),
+            server.drones.as_ref(),
+            studio(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_sim_companion_enrolls_hidden_and_is_forgotten_without_trace() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, None));
+
+    let enrolled = enroll_sim(&server, ALPHA, 250).await.unwrap();
+    assert!(
+        !enrolled.vehicle.visible,
+        "hidden until the attachment shows it"
+    );
+    assert_eq!(
+        enrolled.vehicle.origin,
+        fleet_registry::RegistryOrigin::Sim {
+            studio: "lab studio".to_owned(),
+            run_id: "run-1".to_owned(),
+        }
+    );
+    let design = design_api::VehicleDesignRef {
+        id: design_api::DesignId::parse("quad-x").unwrap(),
+        revision: 1,
+        content_hash: "ab".repeat(32).parse().unwrap(),
+    };
+    let sysid = Sysid::new(250).unwrap();
+    assert!(!server.registry.show_sim(sysid, &design).await.unwrap());
+    assert!(server.registry.vehicles()[&sysid].visible);
+
+    assert!(server.registry.forget_sim(sysid).await.unwrap());
+    assert!(!server.registry.forget_sim(sysid).await.unwrap());
+    let server = server.reopened().await;
+    assert!(server.registry.vehicles().is_empty());
+    assert!(server.registry.devices().is_empty());
+}
+
+#[tokio::test]
+async fn a_sim_never_takes_a_real_vehicles_row_or_device() {
+    let server = server().await;
+    server.drones.set(BRAVO, claimed("b", 1, Some(8)));
+    let (status, _) = server.enroll(request(BRAVO, Some(8), Some("브라보"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = server
+        .call(
+            "PATCH",
+            "/vehicles/7",
+            "admin",
+            json!({ "name": "real seven" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    server.drones.set(ALPHA, claimed("a", 1, None));
+
+    assert_eq!(
+        enroll_sim(&server, ALPHA, 7).await.unwrap_err(),
+        RegistryError::SimSysidRegistered { sysid: 7 }
+    );
+    assert_eq!(
+        enroll_sim(&server, BRAVO, 9).await.unwrap_err(),
+        RegistryError::SimDeviceKnown {
+            device_id: BRAVO.to_owned()
+        }
+    );
+    assert_eq!(server.drones.claims(), 1, "refused before any sim claim");
+
+    let seven = Sysid::new(7).unwrap();
+    assert!(!server.registry.forget_sim(seven).await.unwrap());
+    assert!(
+        !server
+            .registry
+            .forget_sim(Sysid::new(8).unwrap())
+            .await
+            .unwrap()
+    );
+    assert_eq!(server.registry.vehicles().len(), 2);
+    assert_eq!(server.sysid_of(BRAVO), Some(8));
+}
+
+#[tokio::test]
+async fn a_starting_gcs_forgets_every_sim_vehicle() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, None));
+    server.drones.set(BRAVO, claimed("b", 1, Some(8)));
+    enroll_sim(&server, ALPHA, 250).await.unwrap();
+    let (status, _) = server.enroll(request(BRAVO, Some(8), Some("브라보"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let server = server.reopened().await;
+    assert_eq!(server.registry.forget_sim_vehicles().await.unwrap(), 1);
+    let left: Vec<u8> = server.registry.vehicles().keys().map(|s| s.get()).collect();
+    assert_eq!(left, [8]);
+    assert_eq!(server.sysid_of(ALPHA), None);
+    assert_eq!(server.sysid_of(BRAVO), Some(8));
+}

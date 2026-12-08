@@ -186,6 +186,10 @@ type Reply<T> = oneshot::Sender<T>;
 
 #[derive(Debug)]
 enum Request {
+    ForgetVehicle {
+        sysid: Sysid,
+        reply: Reply<bool>,
+    },
     AddLink {
         spec: LinkSpec,
         timestamps: SigningTimestamps,
@@ -319,6 +323,15 @@ impl LinkManager {
     /// start at these rates.
     pub async fn set_stream_rates(&self, rates: StreamRates) -> Result<(), LinkAdminError> {
         self.ask(|reply| Request::SetStreamRates { rates, reply })
+            .await
+            .ok_or(LinkAdminError::ManagerStopped)
+    }
+
+    /// Forgets `sysid`, which no link hears any more: its route, identity record and profile, so
+    /// it leaves the vehicle list. False, changing nothing, while a link still hears it. For a
+    /// detached sim vehicle, whose sysid was never a real vehicle's.
+    pub async fn forget_vehicle(&self, sysid: Sysid) -> Result<bool, LinkAdminError> {
+        self.ask(|reply| Request::ForgetVehicle { sysid, reply })
             .await
             .ok_or(LinkAdminError::ManagerStopped)
     }
@@ -725,6 +738,15 @@ where
                     Err(LinkAdminError::UnknownBoard)
                 };
                 let _ = reply.send(result);
+            }
+            Request::ForgetVehicle { sysid, reply } => {
+                let forgotten = self.routes.forget(sysid);
+                if forgotten {
+                    self.identities.forget(sysid);
+                    self.profiles.remove(&sysid);
+                    self.publish();
+                }
+                let _ = reply.send(forgotten);
             }
             Request::RemoveLink { link, reply } => match self.remove_link(link, at) {
                 Some(handle) => {
@@ -1212,23 +1234,67 @@ where
     }
 
     /// Whether the link may speak for `sysid`. A discovered link speaks only for the sysids that
-    /// beaconed for it and that no configured link ever heard.
+    /// beaconed for it and that no configured link ever heard. A sim link speaks only for its own
+    /// sysid, and only while no other link hears it.
     fn admits(&self, link: LinkId, sysid: Sysid) -> bool {
-        self.links.get(&link).is_some_and(|entry| {
-            entry.spec.origin != LinkOrigin::Discovered
-                || (self.discoveries.bound(link, sysid) && !self.routes.known_elsewhere(sysid))
-        })
+        self.links
+            .get(&link)
+            .is_some_and(|entry| match entry.spec.origin {
+                LinkOrigin::Discovered => {
+                    self.discoveries.bound(link, sysid) && !self.routes.known_elsewhere(sysid)
+                }
+                LinkOrigin::Sim { sysid: own } => {
+                    own == sysid
+                        && self
+                            .routes
+                            .candidates(sysid)
+                            .iter()
+                            .all(|route| route.link == link)
+                }
+                LinkOrigin::Fixed | LinkOrigin::Manual | LinkOrigin::Registry => true,
+            })
     }
 
     fn heard(&mut self, sysid: Sysid, route: Route) {
         if route.rank != Rank::Discovered {
             self.release_discovered(sysid, route.last_heartbeat);
         }
+        if !self.is_sim(route.link) {
+            self.release_sim(sysid, route.last_heartbeat);
+        }
         self.routes.heard(sysid, route);
         if self.routes.signed(sysid) {
             self.identities.signed_route(sysid);
         }
         self.publish();
+    }
+
+    fn is_sim(&self, link: LinkId) -> bool {
+        self.links
+            .get(&link)
+            .is_some_and(|entry| matches!(entry.spec.origin, LinkOrigin::Sim { .. }))
+    }
+
+    /// Another link hears `sysid`: a sim link that did gives the vehicle up, so commands for it
+    /// never go to the simulator.
+    fn release_sim(&mut self, sysid: Sysid, at: Stamp) {
+        let sims: Vec<LinkId> = self
+            .routes
+            .candidates(sysid)
+            .iter()
+            .map(|route| route.link)
+            .filter(|link| self.is_sim(*link))
+            .collect();
+        for link in sims {
+            tracing::error!(
+                sysid = sysid.get(),
+                link = link.get(),
+                "a sim link's sysid is heard on another link; the sim link gives it up"
+            );
+            self.end_missions(|open| open.sysid == sysid && open.link == link);
+            self.routes.lost(sysid, link, at);
+            self.identities.link_lost(sysid, link);
+        }
     }
 
     /// Acts on a frame. False when the frame must not reach anyone: a discovered link sent it

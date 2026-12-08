@@ -85,6 +85,7 @@ pub(crate) enum Input {
     },
     Pointing(GimbalPointing),
     TargetIntel(Option<TargetIntel>),
+    Origin(VehicleOrigin),
 }
 
 /// Spec OPS-03 reduce step 2, as one table: the groups the companion computer reports lead from
@@ -129,6 +130,7 @@ struct Vehicle {
     gps: Fresh<GpsFix>,
     home: Option<Home>,
     target_intel: Option<TargetIntel>,
+    origin: VehicleOrigin,
     pointing: GimbalPointing,
     status: VehicleStatus,
     /// The last position sample, for judging breaches again when the fences change.
@@ -159,6 +161,7 @@ impl Vehicle {
             gps: Fresh::unknown(),
             home: None,
             target_intel: None,
+            origin: VehicleOrigin::Real,
             pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,
             position_basis: None,
@@ -352,7 +355,7 @@ impl Vehicle {
     fn snapshot(&self, updated: Stamp) -> VehicleSnapshot {
         let mut snapshot = VehicleSnapshot {
             sysid: self.sysid,
-            origin: VehicleOrigin::Real,
+            origin: self.origin.clone(),
             profile: self.profile,
             link: self.link.link,
             identity: self.link.identity.clone(),
@@ -435,7 +438,12 @@ pub(crate) async fn run(
             .map(tokio::time::Instant::from_std);
         tokio::select! {
             input = inputs.recv() => match input {
-                None => return,
+                None => {
+                    outputs.fleet.send_modify(|fleet| {
+                        Arc::make_mut(fleet).remove(&sysid);
+                    });
+                    return;
+                }
                 Some(Input::Frame(frame)) => {
                     if let Some(tagged) = decode(&frame) {
                         vehicle.apply(tagged, now(), &mut events);
@@ -445,6 +453,7 @@ pub(crate) async fn run(
                 Some(Input::ArmAck { armed, at }) => vehicle.arm_ack(armed, at, &mut events),
                 Some(Input::Pointing(pointing)) => vehicle.point(pointing, &mut events),
                 Some(Input::TargetIntel(intel)) => vehicle.target_intel = intel,
+                Some(Input::Origin(origin)) => vehicle.origin = origin,
             },
             changed = views.changed(), if views_open => match changed {
                 Ok(()) => {

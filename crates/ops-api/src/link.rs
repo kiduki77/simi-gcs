@@ -124,7 +124,11 @@ pub enum LinkOrigin {
     Manual,
     Discovered,
     Registry,
-    Sim,
+    /// A Studio attached a sim vehicle on this link. The link speaks for `sysid` alone, and only
+    /// while no other link hears it, so a sim vehicle never stands in for a real one.
+    Sim {
+        sysid: Sysid,
+    },
 }
 
 /// MAVLink 2 signing secret. Never printed.

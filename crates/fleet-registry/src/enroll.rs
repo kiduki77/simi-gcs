@@ -26,7 +26,7 @@ use simi_store::{Durability, StoreError};
 use utoipa::ToSchema;
 
 use crate::error::ConflictField;
-use crate::vehicle::{Hardware, RegistryPatch, RegistryVehicle, VehicleName};
+use crate::vehicle::{Hardware, RegistryOrigin, RegistryPatch, RegistryVehicle, VehicleName};
 use crate::{Registry, RegistryError, bad_column, now_ms, patched, write_vehicle};
 
 const ENROLL: EventKind = EventKind::setting("fleet.enrollment.enroll");
@@ -265,6 +265,19 @@ impl Registry {
         pairing: &dyn DevicePairing,
         actor: Actor,
     ) -> Result<Enrollment, RegistryError> {
+        self.enroll_as(request, RegistryOrigin::Real, pairing, actor)
+            .await
+    }
+
+    /// Enrolls the device and registers its vehicle as from `origin`. A sim vehicle is registered
+    /// hidden, and only when both its sysid and its device are new to this GCS.
+    pub(crate) async fn enroll_as(
+        &self,
+        request: EnrollRequest,
+        origin: RegistryOrigin,
+        pairing: &dyn DevicePairing,
+        actor: Actor,
+    ) -> Result<Enrollment, RegistryError> {
         if !is_device_id(&request.device_id) {
             return Err(RegistryError::InvalidDeviceId);
         }
@@ -285,6 +298,9 @@ impl Registry {
             hardware: request.hardware.clone(),
             ..RegistryPatch::default()
         };
+        if origin != RegistryOrigin::Real {
+            self.refuse_sim(requested, &request.device_id)?;
+        }
         if let Some(sysid) = requested {
             if let Some(other) = holder(&self.devices(), sysid, &request.device_id) {
                 return Err(RegistryError::SysidTaken {
@@ -314,6 +330,7 @@ impl Registry {
                 &claimed,
                 fresh,
                 patch,
+                origin,
                 actor,
             )
             .await;
@@ -399,9 +416,13 @@ impl Registry {
         claimed: &ClaimedDevice,
         fresh: bool,
         patch: RegistryPatch,
+        origin: RegistryOrigin,
         actor: Actor,
     ) -> Result<Enrollment, RegistryError> {
         let _write = self.inner.writes.lock().await;
+        if origin != RegistryOrigin::Real {
+            self.refuse_sim(requested, device_id)?;
+        }
         let devices = self.devices();
         let declared = claimed
             .declared_sysid
@@ -474,7 +495,11 @@ impl Registry {
             released_at: None,
             key_change,
         };
-        let (vehicle, _) = patched(&self.vehicles(), sysid, &patch, now)?;
+        let (mut vehicle, _) = patched(&self.vehicles(), sysid, &patch, now)?;
+        if origin != RegistryOrigin::Real {
+            vehicle.visible = false;
+            vehicle.origin = origin;
+        }
 
         let (device_row, vehicle_row) = (device.clone(), vehicle.clone());
         let audited = json!({
@@ -485,6 +510,7 @@ impl Registry {
             "encryption_key_changed": key_changed,
             "name": vehicle.name.as_str(),
             "hardware": patch.hardware.as_ref().map(|_| &vehicle.hardware),
+            "origin": &vehicle.origin,
         });
         self.inner
             .store
@@ -514,6 +540,20 @@ impl Registry {
             declared_sysid: declared.map(Sysid::get),
             encryption_key_changed: key_changed,
         })
+    }
+
+    /// A sim enrollment names its sysid, and neither the sysid nor the device is known here.
+    fn refuse_sim(&self, sysid: Option<Sysid>, device_id: &str) -> Result<(), RegistryError> {
+        let sysid = sysid.ok_or(RegistryError::SysidRequired)?;
+        if self.vehicles().contains_key(&sysid) {
+            return Err(RegistryError::SimSysidRegistered { sysid: sysid.get() });
+        }
+        if self.devices().contains_key(device_id) {
+            return Err(RegistryError::SimDeviceKnown {
+                device_id: device_id.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Marks the recorded key change of the device paired for `sysid` seen by `by`. False when

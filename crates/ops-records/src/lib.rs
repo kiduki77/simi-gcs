@@ -14,11 +14,15 @@ use axum::response::{IntoResponse, Response};
 use simi_http::{ApiError, AssistantClass, Audit, Auth, DomainError, Role, RouteSpec, Routes};
 use simi_store::{Store, StoreError};
 
-pub use events::{EventKind, EventKindName, EventPage, GcsEvent, RecordedEvent, Recorder};
+pub use events::{
+    EventKind, EventKindName, EventPage, GcsEvent, RecordOrigin, RecordedEvent, Recorder,
+};
 pub use message_log::{MessagePage, Severity, StatusText, VehicleMessage};
 
-pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("ops_records", ["0001_gcs_events", "0002_message_log"]);
+pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
+    "ops_records",
+    ["0001_gcs_events", "0002_message_log", "0003_event_origin"]
+);
 
 /// `GET /vehicles/{sysid}/messages` and `GET /events`, to nest under `/api/ops/v1`.
 pub fn routes(store: Store) -> Routes {

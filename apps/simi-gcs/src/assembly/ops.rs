@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use ops_api::{ArmedGuard, SystemClock, VehicleStates};
+use ops_api::{ArmedGuard, Sysid, SystemClock, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
-use ops_records::{EventKind, GcsEvent, Recorder};
+use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::{
     Commander, Delivery, FenceRegistry, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind,
@@ -14,12 +14,28 @@ use simi_store::Store;
 
 use crate::config::PortRange;
 
+/// Whether the registry has `sysid` as a sim vehicle, for the records.
+pub type OriginOf = Arc<dyn Fn(Sysid) -> RecordOrigin + Send + Sync>;
+
+/// Recorded events mark the vehicles the registry has as sim vehicles.
+pub fn origins(registry: &fleet_registry::Registry) -> OriginOf {
+    let registry = registry.clone();
+    Arc::new(move |sysid| match registry.vehicles().get(&sysid) {
+        Some(vehicle) if matches!(vehicle.origin, fleet_registry::RegistryOrigin::Sim { .. }) => {
+            RecordOrigin::Sim
+        }
+        _ => RecordOrigin::Real,
+    })
+}
+
 #[derive(Clone)]
 pub struct Ops {
     pub manager: LinkManager,
     /// The fleet, the one source of vehicle state: the vehicle routes, the stream and the guard
     /// read it.
     pub vehicles: Arc<dyn VehicleStates>,
+    /// The same fleet, for marking and forgetting sim vehicles.
+    pub fleet: Fleet,
     /// Issues operator commands to the fleet's vehicles through the link manager.
     pub commander: Commander,
     /// Flush it before the store closes.
@@ -36,11 +52,12 @@ pub struct Ops {
 impl Ops {
     /// `store` must have `ops_link::MIGRATIONS`, `ops_records::MIGRATIONS` and
     /// `ops_vehicle::fence::MIGRATIONS` applied. Every saved link starts. `names` names vehicles in
-    /// link and onboard fence confirmations.
+    /// link and onboard fence confirmations; `origins` marks the recorded events of sim vehicles.
     pub async fn start(
         store: Store,
         udp_ports: PortRange,
         names: VehicleNamer,
+        origins: OriginOf,
     ) -> Result<Ops, ops_link::BookError> {
         let recorder = Recorder::spawn(store.clone());
         let fences = FenceRegistry::open(store.clone());
@@ -57,7 +74,7 @@ impl Ops {
             link_views,
             fences.subscribe(),
         );
-        tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
+        tokio::spawn(forward_events(fleet.clone(), recorder.clone(), origins));
         // The companion log download hook arrives with the fleet agent.
         let commander = Commander::new(
             fleet.clone(),
@@ -65,7 +82,7 @@ impl Ops {
             fences.subscribe(),
             None,
         );
-        let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet);
+        let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
         let onboard = OnboardFences::new(
             Arc::new(manager.clone()),
@@ -81,6 +98,7 @@ impl Ops {
         Ok(Ops {
             manager,
             vehicles,
+            fleet,
             commander,
             recorder,
             book: Arc::new(book),
@@ -104,7 +122,7 @@ fn link_views(links: &VehicleLinks) -> LinkViews {
         .collect()
 }
 
-async fn forward_events(fleet: Fleet, recorder: Recorder) {
+async fn forward_events(fleet: Fleet, recorder: Recorder, origins: OriginOf) {
     let mut events = fleet.events();
     drop(fleet);
     while let Some(delivery) = events.recv().await {
@@ -133,6 +151,7 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
         recorder.record(GcsEvent {
             at,
             sysid: Some(sysid),
+            origin: origins(sysid),
             kind,
         });
     }

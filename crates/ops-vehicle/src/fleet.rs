@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use ops_api::{
     FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid, TargetIntel,
-    VehicleSnapshot, VehicleStates,
+    VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -46,10 +46,16 @@ pub fn telemetry_counts(identity: &IdentityState, link: LinkId) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompanionQueueFull;
 
+#[derive(Debug)]
+enum RouterInput {
+    Vehicle(Sysid, Input),
+    Forget(Sysid),
+}
+
 /// The handle to every vehicle actor. Clones share the fleet; dropping the last one stops it.
 #[derive(Debug, Clone)]
 pub struct Fleet {
-    inputs: mpsc::Sender<(Sysid, Input)>,
+    inputs: mpsc::Sender<RouterInput>,
     snapshots: watch::Receiver<FleetSnapshot>,
     events: broadcast::Sender<VehicleEvent>,
 }
@@ -100,7 +106,7 @@ impl Fleet {
             telemetry,
         };
         self.inputs
-            .try_send((sysid, Input::Companion(tagged)))
+            .try_send(RouterInput::Vehicle(sysid, Input::Companion(tagged)))
             .map_err(|_| CompanionQueueFull)
     }
 
@@ -110,10 +116,21 @@ impl Fleet {
         self.input(sysid, Input::TargetIntel(intel)).await;
     }
 
+    /// Marks the vehicle a sim one a Studio attached, or real again.
+    pub async fn set_origin(&self, sysid: Sysid, origin: VehicleOrigin) {
+        self.input(sysid, Input::Origin(origin)).await;
+    }
+
+    /// Drops the vehicle from the fleet. Only for a vehicle the link manager no longer lists, such
+    /// as a detached sim vehicle; a listed one joins again at once.
+    pub async fn forget(&self, sysid: Sysid) {
+        let _ = self.inputs.send(RouterInput::Forget(sysid)).await;
+    }
+
     /// Waits for room rather than dropping: these inputs are not repeated by the next telemetry.
     pub(crate) async fn input(&self, sysid: Sysid, input: Input) {
         // A closed queue means the fleet stopped; nobody reads the state any more.
-        let _ = self.inputs.send((sysid, input)).await;
+        let _ = self.inputs.send(RouterInput::Vehicle(sysid, input)).await;
     }
 
     pub fn events(&self) -> VehicleEvents {
@@ -145,7 +162,7 @@ impl Router {
         mut frames: broadcast::Receiver<MavlinkFrame>,
         mut links: watch::Receiver<L>,
         view: fn(&L) -> LinkViews,
-        mut inputs: mpsc::Receiver<(Sysid, Input)>,
+        mut inputs: mpsc::Receiver<RouterInput>,
     ) where
         L: Send + Sync + 'static,
     {
@@ -173,7 +190,11 @@ impl Router {
                 },
                 input = inputs.recv() => match input {
                     None => return,
-                    Some((sysid, input)) => self.deliver(sysid, input),
+                    Some(RouterInput::Vehicle(sysid, input)) => self.deliver(sysid, input),
+                    // The actor drops its snapshot once its queue closes.
+                    Some(RouterInput::Forget(sysid)) => {
+                        self.actors.remove(&sysid);
+                    }
                 },
             }
         }

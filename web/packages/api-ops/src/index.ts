@@ -1197,6 +1197,11 @@ export interface components {
             set_hash: string;
             vertex_count: number;
         };
+        /**
+         * @description Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.
+         * @enum {string}
+         */
+        RecordOrigin: "real" | "sim";
         RecordedEvent: {
             /**
              * Format: int64
@@ -1211,6 +1216,7 @@ export interface components {
             /** Format: int64 */
             id: number;
             kind: components["schemas"]["EventKindName"];
+            origin: components["schemas"]["RecordOrigin"];
             /** @description Depends on `kind`. */
             params: Record<string, unknown>;
             /** Format: int32 */

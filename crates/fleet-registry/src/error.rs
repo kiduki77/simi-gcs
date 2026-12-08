@@ -91,6 +91,14 @@ pub enum RegistryError {
     EnrollmentConflict {
         fields: Vec<ConflictField>,
     },
+    /// A sim vehicle may not take a sysid that has a registry row.
+    SimSysidRegistered {
+        sysid: u8,
+    },
+    /// A sim companion may not be a device this GCS paired before.
+    SimDeviceKnown {
+        device_id: String,
+    },
     Storage,
 }
 
@@ -150,6 +158,8 @@ impl DomainError for RegistryError {
             RegistryError::SysidMismatch { .. } => "sysid_mismatch",
             RegistryError::SysidTaken { .. } => "sysid_taken",
             RegistryError::EnrollmentConflict { .. } => "enrollment_conflict",
+            RegistryError::SimSysidRegistered { .. } => "sim_sysid_registered",
+            RegistryError::SimDeviceKnown { .. } => "sim_device_known",
             RegistryError::Storage => "internal_error",
         }
     }
@@ -185,7 +195,9 @@ impl DomainError for RegistryError {
             | RegistryError::ClockSkew
             | RegistryError::SysidMismatch { .. }
             | RegistryError::SysidTaken { .. }
-            | RegistryError::EnrollmentConflict { .. } => StatusCode::CONFLICT,
+            | RegistryError::EnrollmentConflict { .. }
+            | RegistryError::SimSysidRegistered { .. }
+            | RegistryError::SimDeviceKnown { .. } => StatusCode::CONFLICT,
             RegistryError::PairingLocked { .. } => StatusCode::TOO_MANY_REQUESTS,
             RegistryError::AgentUnreachable
             | RegistryError::NotAnAgent
@@ -221,6 +233,10 @@ impl DomainError for RegistryError {
             }
             RegistryError::SysidTaken { sysid, device_id } => {
                 put("sysid", (*sysid).into());
+                put("device_id", device_id.as_str().into());
+            }
+            RegistryError::SimSysidRegistered { sysid } => put("sysid", (*sysid).into()),
+            RegistryError::SimDeviceKnown { device_id } => {
                 put("device_id", device_id.as_str().into());
             }
             RegistryError::EnrollmentConflict { fields } => put(
