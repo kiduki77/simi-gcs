@@ -738,7 +738,7 @@ pub enum GcsStreamMessage {
   - 판정은 1 s마다 한 번 계산해 REST와 앱 스트림(`readiness_changed`)이 같은 결과를 읽는다. 페일세이프 파라미터는 닿는 기체에서 60 s마다 읽어 두고 판정은 읽어 둔 값만 쓴다.
   - 닿지 않는 기체는 다른 검사가 실패여도 `Unknown`이다. 기체에서 읽는 검사는 모두 `unknown`/`unreachable`이 된다.
   - 온보드 펜스 `pass`는 마지막 검증의 폴리곤 항목 해시, FENCE_ACTION, FENCE_ENABLE이 지금 등록부와 맞는다는 뜻만이다. FENCE_TYPE의 고도·원형 비트, FENCE_MARGIN, PX4 GF_MAX_*는 보지 않는다.
-  - 신원 응답 인증(G5-05)의 경보와 준비 검사는 `AlertPort`, `ReadinessCheckPort` 자리만 있다. 조립에 더한 포트는 아직 없다.
+  - 장치 신원 경보(G5-05 `fleet_agent::identity_alert`)는 아직 이 경보 목록에 오지 않는다. 그 경보는 자체 확인 경로를 가진다. `AlertPort`(`device_identity`)와 `ReadinessCheckPort`로 조립에 더하는 일은 다음 작업이다.
 
 #### G2-20 로그인 화면, `@simi/auth`, 오류 표시, 앱 셸
 - **기능.** PLT-40
