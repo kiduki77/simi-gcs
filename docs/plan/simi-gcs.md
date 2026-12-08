@@ -405,7 +405,7 @@ pub enum GcsStreamMessage {
 | 카탈로그 스냅샷 형식 | `catalog-api::CatalogSnapshot`, GCS 들여오기 | G5-02 |
 | `VehicleDesign` 형식 | `design-api` 정의, GCS 들여오기·연결 | G5-10 |
 | 서비스 토큰 | 발급·폐기, `sim_attach` 범위 | G5-19 |
-| 두 PC 짝짓기 | 6자리 코드, mDNS 광고, 인증서 고정, 연결 점검(GCS PC 네트워크 프로필 보고 포함), 시계 왕복 | G5-19 |
+| 두 PC 짝짓기 | 10자 Crockford base32 코드, mDNS 광고, 인증서 고정, 연결 점검(GCS PC 네트워크 프로필 보고 포함), 시계 왕복 | G5-19 |
 | 시뮬 기체 붙이기 | `sim-api` 연산 전부(sysid, 링크, 동반 페어링, 시뮬 카메라, 영상 시작, relay 경로, 정리) | G5-20 |
 | 시뮬 영상 경로 | relay 경로를 MediaMTX에 반영 | G6-14 |
 | 비행 기록 | `record-api` 아카이브 형식, 내보내기 | G6-11 |
@@ -1113,10 +1113,10 @@ pub enum GcsStreamMessage {
 - **의존.** G2-03, G1-05
 - **만든다.**
   - `accounts/src/service_token.rs`(표 `service_tokens(id, name, hash, scope, expires_at, created_by, revoked_at)`. 범위는 `sim_attach` 하나. 해시만 저장. 감사 주체는 "서비스: <이름>").
-  - `apps/simi-gcs/src/assembly/studio_link.rs`. TLS 전용 리스너 8443(GCS 신원 인증서). 관리자가 `POST /api/platform/v1/studio-link/code`로 6자리 일회 코드(10분)를 띄운다. mDNS `_simi-gcs._tcp`로 광고(지문 TXT). Studio가 `POST /api/studio-link/v1/pair`(코드, Studio 인증서)를 부르면 서로 지문을 고정하고 서비스 토큰을 준다. 신원은 IP가 아니라 지문으로 저장. mDNS가 막히면 주소 직접 입력.
+  - `apps/simi-gcs/src/assembly/studio_link.rs`. TLS 전용 리스너 8443(GCS 신원 인증서). 관리자가 `POST /api/platform/v1/studio-link/code`로 일회 코드(10분)를 띄운다. 코드는 기체 짝짓기와 같은 10자 Crockford base32(50비트, `simi-identity` `PairingCode`)다. 화면에는 `XXXXX-XXXXX` 두 묶음으로 보이고, 입력은 대소문자와 구분선을 가리지 않으며 O는 0, I와 L은 1로 읽는다. 가로챈 증명으로 코드를 오프라인에서 찾는 공격은 코드 공간 2^50과 추측마다 드는 scrypt가 막는다. mDNS `_simi-gcs._tcp`로 광고(지문 TXT). Studio가 `POST /api/studio-link/v1/pair`(코드, Studio 인증서)를 부르면 서로 지문을 고정하고 서비스 토큰을 준다. 신원은 IP가 아니라 지문으로 저장. mDNS가 막히면 주소 직접 입력.
   - 연결 점검 `POST /api/studio-link/v1/check`(`{ slot }` → GCS가 47100+4n에서 HEARTBEAT를 받았는지, 동반 47101+4n 응답, 영상 47102+4n RTSP 응답. 결과 코드와 힌트 `client_isolation | windows_public_profile | firewall_rule_missing`, GCS PC의 현재 네트워크 프로필(공용·개인·도메인), 손실·지연·처리량 기준선). 시계 왕복 `GET /api/studio-link/v1/time`.
   - 화면 보안 절에 토큰 목록·폐기, 짝짓기 코드.
-- **검증.** 안전·계약. `token_scope_limits_routes`, `token_hash_only`, `pair_pins_both_sides`, `check_reports_heartbeat_port`(가짜 Studio).
+- **검증.** 안전·계약. `token_scope_limits_routes`, `token_hash_only`, `pair_pins_both_sides`, `check_reports_heartbeat_port`(가짜 Studio), `a_code_carries_at_least_50_bits`, `a_captured_proof_has_no_small_search_space`.
 - **끝.** 가짜 Studio가 코드로 짝짓고 토큰으로 점검을 부른다.
 
 #### G5-20 `sim-api`와 시뮬 기체 받아들이기

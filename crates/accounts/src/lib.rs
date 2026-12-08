@@ -8,9 +8,12 @@
 //! A session is one cookie, [`SESSION_COOKIE`](simi_http::SESSION_COOKIE),
 //! set `HttpOnly; SameSite=Strict; Path=/api` (and `Secure` when the server
 //! speaks TLS). The value is 32 random bytes in hex; only its SHA-256 is
-//! stored. A session ends after 8 h unused or 24 h after login. Service
-//! tokens (`Authorization: Bearer`) come with G5-19; until then a bearer
-//! header identifies no one.
+//! stored. A session ends after 8 h unused or 24 h after login.
+//!
+//! A request with an `Authorization` header is judged by its service token
+//! alone (see [`service_token`]) and any session cookie it also carries is
+//! ignored, so a token never yields a user and a cookie never yields a
+//! service. A service token cannot hold a WebSocket open.
 //!
 //! The request path never waits on the store writer. A known session is
 //! answered from memory, an unknown one from a reader connection. Every
@@ -35,6 +38,7 @@ mod error;
 mod local;
 mod password;
 mod routes;
+pub mod service_token;
 mod session;
 mod signup;
 mod throttle;
@@ -60,10 +64,15 @@ pub use users::{PasswordReset, PendingSignup, SignupNotice, User, UserDirectory,
 use session::{Lookup, SessionKey, SessionUser, Sessions, Token};
 use throttle::LoginThrottle;
 
-/// The `users`, `sessions`, and `signup_requests` tables.
+/// The `users`, `sessions`, `signup_requests`, and `service_tokens` tables.
 pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
     "accounts",
-    ["0001_users", "0002_sessions", "0003_signup_requests"]
+    [
+        "0001_users",
+        "0002_sessions",
+        "0003_signup_requests",
+        "0004_service_tokens"
+    ]
 );
 
 /// How often the server rereads the session rows in production.
@@ -162,13 +171,22 @@ impl Accounts {
         }
     }
 
-    fn identify_user<'a>(
+    /// A service token in `Authorization` names its actor, whatever the
+    /// route; the gate then refuses it where the route wants a user. Otherwise
+    /// the session cookie's user, admitted by `admit`.
+    fn identify_with<'a>(
         &'a self,
         headers: &HeaderMap,
         admit: fn(SessionUser) -> Result<Actor, AuthError>,
     ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let bearer = service_token::bearer(headers);
         let token = Token::from_headers(headers);
         Box::pin(async move {
+            match bearer {
+                Ok(Some(hash)) => return Ok(Some(self.token_actor(hash).await?)),
+                Ok(None) => {}
+                Err(error) => return Err(error.into()),
+            }
             let Some(token) = token else {
                 return Ok(None);
             };
@@ -205,8 +223,10 @@ impl Accounts {
 }
 
 impl Authenticator for Accounts {
-    /// No cookie: `Ok(None)`, which the gate answers with 401
-    /// `unauthorized`. A cookie naming no live session: 401
+    /// An `Authorization` header: the service token's actor, or 401
+    /// `service_token_invalid` for one that is malformed, unknown, revoked,
+    /// or expired. Otherwise no cookie: `Ok(None)`, which the gate answers
+    /// with 401 `unauthorized`. A cookie naming no live session: 401
     /// `session_expired`. Storage failure: 503 `storage_unavailable`.
     /// A user who must change their password: 403
     /// `password_change_required`.
@@ -214,7 +234,7 @@ impl Authenticator for Accounts {
         &'a self,
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
-        self.identify_user(headers, |user| {
+        self.identify_with(headers, |user| {
             if user.must_change {
                 Err(AuthError::PasswordChangeRequired)
             } else {
@@ -227,7 +247,7 @@ impl Authenticator for Accounts {
         &'a self,
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
-        self.identify_user(headers, |user| Ok(user.actor()))
+        self.identify_with(headers, |user| Ok(user.actor()))
     }
 
     /// Resolves when the session in the request's cookie ends: logout,

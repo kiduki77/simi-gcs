@@ -428,7 +428,7 @@ struct Job {
 
 ### Studio가 GCS를 찾고 짝짓는 법
 
-1. GCS 관리자가 GCS에서 "시뮬 PC 연결"을 누르면 6자리 일회용 코드가 뜬다.
+1. GCS 관리자가 GCS에서 "시뮬 PC 연결"을 누르면 10자 일회용 코드(`XXXXX-XXXXX`)가 뜬다.
 2. Studio Sim > 연결된 GCS 화면이 mDNS로 `_simi-gcs._tcp`를 찾아 목록을 보인다. 엔지니어가 고르고 코드를 넣는다. mDNS가 막힌 망은 주소를 직접 넣는다.
 3. Studio가 GCS의 제품 사이 TLS 리스너(8443)에 붙는다. 이 리스너는 시뮬 붙이기와 짝짓기 연산만 받는다(GCS 계획). 처음 연결은 인증서를 검증하지 않고 지문만 받는다. 코드로 양쪽 지문을 묶는 증명을 주고받는다(드론 페어링과 같은 scrypt 코드 증명). 맞으면 GCS가 서비스 토큰을 발급한다.
 4. Studio는 GCS 신원(인증서 지문), 토큰, 마지막 주소를 저장한다. 이후 연결은 지문 고정 TLS다. IP가 바뀌면 mDNS로 다시 찾는다.
@@ -854,7 +854,7 @@ struct Job {
 - **기능.** STU-49.
 - **의존.** S0-03. GCS 계획의 서비스 토큰, 짝짓기 코드 발급과 교환, mDNS 광고.
 - **만든다.**
-  - `crates/sim-host-http`. `GcsDirectory`(mDNS `_simi-gcs._tcp` 찾기, `mdns-sd`), `pair(address, code) -> PairedGcs { gcs_id: CertFingerprint, token, last_address }`. GCS의 제품 사이 TLS 리스너 8443에 붙는다. 처음 연결은 지문만 받고, 코드로 양쪽 지문을 묶는 scrypt 증명(`simi-identity` 페어링 함수)을 주고받는다. 맞으면 토큰을 받는다.
+  - `crates/sim-host-http`. `GcsDirectory`(mDNS `_simi-gcs._tcp` 찾기, `mdns-sd`), `pair(address, code) -> PairedGcs { gcs_id: CertFingerprint, token, last_address }`. GCS의 제품 사이 TLS 리스너 8443에 붙는다. 처음 연결은 지문만 받고, 코드로 양쪽 지문을 묶는 scrypt 증명(`simi-identity` 페어링 함수)을 주고받는다. 코드는 기체 짝짓기와 같은 10자 Crockford base32(50비트)다. 입력은 `simi-identity` `PairingCode::parse`로 읽는다. 대소문자와 구분선을 가리지 않고 O는 0, I와 L은 1로 읽는다. 맞으면 토큰을 받는다.
   - 저장 표 `paired_gcs`. 토큰은 Studio DB에 암호화해 둔다(`simi-identity` 봉투, 키는 `/var/lib/simi-studio/keys`).
   - 이후 연결은 지문 고정 TLS(`simi-identity` pin verifier). IP가 바뀌면 mDNS로 다시 찾는다.
   - Studio 광고 `_simi-studio._tcp`(GCS의 "Studio 열기"용).
@@ -1839,7 +1839,7 @@ struct Job {
 | GCS 계획: 시뮬 기체 붙이기(`sim-api` 연산 전부와 feature `client`. sysid 할당과 충돌 검사, 링크 열기·닫기, 동반 페어링, 시뮬 카메라 등록, 영상 시작, relay 경로, 정리) | `sim-host-http`가 호출한다 | S1-09 | G5-20 |
 | GCS 계획: 시뮬 영상 경로(relay 경로를 MediaMTX에 반영, 시뮬 PC 47102 + 4n에서 RTSP로 당김) | 영상 경로 등록 | S1-10 | G6-14 |
 | GCS 계획: 서비스 토큰(발급, 폐기, 시뮬 붙이기 범위, 감사 행위자) | 짝짓기 때 받는다 | S1-12 | G5-19 |
-| GCS 계획: 두 PC 짝짓기(6자리 코드, mDNS 광고 `_simi-gcs._tcp`, 인증서 고정, 제품 사이 TLS 리스너 8443) | `sim-host-http::pair` | S1-12 | G5-19 |
+| GCS 계획: 두 PC 짝짓기(10자 Crockford base32 코드, mDNS 광고 `_simi-gcs._tcp`, 인증서 고정, 제품 사이 TLS 리스너 8443) | `sim-host-http::pair` | S1-12 | G5-19 |
 | GCS 계획: 연결 점검 응답(HEARTBEAT·동반·RTSP 수신을 API로 되돌림, GCS PC의 Windows 네트워크 프로필 보고)과 시계 왕복 | `sim-host-http::check`, 원인 분류, 시계 차이 | S1-13 | G5-19 |
 | GCS 계획: 시뮬 기체 표시(OPS-28) | 붙인 기체에 시뮬 표시가 뜨는지 e2e가 본다 | S1-14 | G5-20 |
 | GCS 계획: `simi-geo`의 수직 datum 계약 타입(타원체고, KNGeoid18 정표고, 고도 기준) | 월드 모든 층과 원점이 싣는다 | S2-01 | G2-16 |

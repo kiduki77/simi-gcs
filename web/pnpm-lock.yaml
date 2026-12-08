@@ -38,6 +38,9 @@ importers:
       '@simi/api-gcs':
         specifier: workspace:*
         version: link:../../packages/api-gcs
+      '@simi/api-platform':
+        specifier: workspace:*
+        version: link:../../packages/api-platform
       '@simi/auth':
         specifier: workspace:*
         version: link:../../packages/auth
