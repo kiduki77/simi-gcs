@@ -57,6 +57,29 @@
         ],
         "type": "object"
       },
+      "BodyPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "down_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "forward_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "right_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "forward_m",
+          "right_m",
+          "down_m"
+        ],
+        "type": "object"
+      },
       "DesignId": {
         "description": "Studio's spec id. Every revision of one spec has the same id.",
         "example": "x500-survey",
@@ -866,24 +889,6 @@
         ],
         "type": "object"
       },
-      "Position": {
-        "description": "WGS84 degrees.",
-        "properties": {
-          "lat_deg": {
-            "format": "double",
-            "type": "number"
-          },
-          "lon_deg": {
-            "format": "double",
-            "type": "number"
-          }
-        },
-        "required": [
-          "lat_deg",
-          "lon_deg"
-        ],
-        "type": "object"
-      },
       "ProbeError": {
         "description": "Why the address did not answer as a drone agent this GCS can talk to.",
         "oneOf": [
@@ -1555,7 +1560,7 @@
             ]
           },
           "position": {
-            "$ref": "#/components/schemas/Position"
+            "$ref": "#/components/schemas/BodyPosition"
           }
         },
         "required": [

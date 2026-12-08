@@ -311,6 +311,14 @@ export interface components {
         CandidateVisibility: {
             hidden: boolean;
         };
+        BodyPosition: {
+            /** Format: double */
+            down_m: number;
+            /** Format: double */
+            forward_m: number;
+            /** Format: double */
+            right_m: number;
+        };
         /**
          * @description Studio's spec id. Every revision of one spec has the same id.
          * @example x500-survey
@@ -576,13 +584,6 @@ export interface components {
              */
             version: number;
         };
-        /** @description WGS84 degrees. */
-        Position: {
-            /** Format: double */
-            lat_deg: number;
-            /** Format: double */
-            lon_deg: number;
-        };
         /** @description Why the address did not answer as a drone agent this GCS can talk to. */
         ProbeError: {
             /** @enum {string} */
@@ -764,7 +765,7 @@ export interface components {
             /** @description What screens call it. */
             label: string;
             part?: components["schemas"]["PartRef"] | null;
-            position: components["schemas"]["Position"];
+            position: components["schemas"]["BodyPosition"];
         };
         /**
          * @description Where on the airframe a payload mounts, such as `primary`. Mount records name it.
