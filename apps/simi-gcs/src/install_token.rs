@@ -103,33 +103,38 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    /// `icacls` marks inherited entries `(I)`; a private file has none, and
-    /// no entry for Users (S-1-5-32-545), Authenticated Users (S-1-5-11), or
-    /// Everyone (S-1-1-0).
+    /// The DACL in SDDL, which names trustees by SID or alias whatever the
+    /// Windows language: protected (`P`, nothing inherited), with SYSTEM
+    /// (`SY`) and no entry for Users (`BU`), Authenticated Users (`AU`), or
+    /// Everyone (`WD`).
     #[cfg(windows)]
     fn assert_private(path: &Path) {
-        let output = std::process::Command::new("icacls")
+        let saved = path.with_extension("acl");
+        let status = std::process::Command::new("icacls")
             .arg(path)
-            .output()
+            .arg("/save")
+            .arg(&saved)
+            .status()
             .unwrap();
-        let acl = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{acl}");
-        assert!(!acl.contains("(I)"), "{acl}");
-        let sids = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "(Get-Acl -LiteralPath '{}').Access | ForEach-Object {{ $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }}",
-                    path.display()
-                ),
-            ])
-            .output()
-            .unwrap();
-        let sids = String::from_utf8_lossy(&sids.stdout);
-        for public in ["S-1-5-32-545", "S-1-5-11", "S-1-1-0"] {
-            assert!(!sids.lines().any(|sid| sid.trim() == public), "{sids}");
+        assert!(status.success());
+        let utf16: Vec<u16> = fs::read(&saved)
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        let sddl = String::from_utf16_lossy(&utf16);
+        let dacl = sddl.split("D:").nth(1).expect("a DACL");
+        let (flags, aces) = dacl.split_once('(').expect("an entry");
+        assert!(flags.contains('P'), "{sddl}");
+        let trustees: Vec<&str> = aces
+            .split('(')
+            .filter_map(|ace| ace.split(')').next()?.rsplit(';').next())
+            .collect();
+        assert!(trustees.contains(&"SY"), "{sddl}");
+        for public in ["BU", "AU", "WD"] {
+            assert!(!trustees.contains(&public), "{sddl}");
         }
-        assert!(sids.lines().any(|sid| sid.trim() == "S-1-5-18"), "{sids}");
     }
 }
