@@ -1,6 +1,7 @@
 //! The composition root. Every domain's routes come together here, under
 //! one gate, one OpenAPI document, and one `Host` check.
 
+mod fleet;
 mod links;
 pub mod ops;
 pub mod platform;
@@ -52,6 +53,7 @@ pub struct Domains<'a> {
     pub accounts: &'a Accounts,
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
+    pub profiles: &'a fleet_config::Profiles,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     pub ops: &'a Ops,
@@ -70,6 +72,7 @@ pub fn assemble(
         accounts,
         catalog,
         models,
+        profiles,
         registry,
         agent,
         ops,
@@ -96,6 +99,8 @@ pub fn assemble(
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
+        .nest(FLEET_API, profiles.routes())
+        .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(

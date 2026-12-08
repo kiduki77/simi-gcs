@@ -477,6 +477,7 @@ mod tests {
                 simi_http::MIGRATIONS,
                 accounts::MIGRATIONS,
                 catalog::MIGRATIONS,
+                fleet_config::MIGRATIONS,
                 fleet_models::MIGRATIONS,
                 fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
@@ -486,6 +487,10 @@ mod tests {
             .await
             .unwrap();
         let registry = fleet_registry::Registry::open(store.clone()).await.unwrap();
+        let profiles =
+            fleet_config::Profiles::open(store.clone(), dir.path().join("gcs-secrets.json"))
+                .await
+                .unwrap();
         let mut ops = crate::assembly::ops::Ops::start(
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
@@ -522,6 +527,7 @@ mod tests {
                 accounts: &accounts,
                 catalog: &Catalog::new(store),
                 models: &models,
+                profiles: &profiles,
                 registry: &registry,
                 agent: &FleetAgent::open(
                     &dir.path().join("gcs-identity.key"),
