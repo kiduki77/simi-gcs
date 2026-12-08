@@ -20,8 +20,9 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
 use serde::Deserialize;
 use serde_json::json;
-use simi_identity::pairing::{Claim, ClaimAck, PairingCode, PairingKey, PairingSalt};
-use simi_identity::{GcsIdentity, Pin, PinRefusal, PinVerifier};
+use simi_identity::first_contact::read_identity;
+use simi_identity::pairing::{Claim, ClaimAck, PairingCode, PairingKey};
+use simi_identity::{GcsIdentity, PinRefusal, PinVerifier};
 use simi_wire::signing::{
     DeviceKey, HEADER_DEVICE_SIGNATURE, Nonce, RequestToSign, verify_response,
 };
@@ -73,14 +74,6 @@ impl Args {
     }
 }
 
-/// `GET /api/v1/identity` as the agent answers it before pairing.
-#[derive(Deserialize)]
-struct Identity {
-    device_id: String,
-    public_key: String,
-    pairing_salt: Option<String>,
-}
-
 /// The fields of the `POST /api/v1/pairing/claim` answer that the acknowledgement covers.
 #[derive(Deserialize)]
 struct Ack {
@@ -97,28 +90,18 @@ fn run() -> Result<(), Failure> {
     let args = Args::parse()?;
     let (gcs, _) = GcsIdentity::load_or_create(&args.key)?;
 
-    let response = exchange(
-        args.agent,
-        Pin::FirstContact,
-        &Request::get("/api/v1/identity", Vec::new()),
-    )?;
-    let identity: Identity = serde_json::from_slice(&response.ok()?.body)?;
+    let first = read_identity(args.agent)?;
     println!(
-        "first contact: {} names key {} (TLS 1.3, no pin yet)",
-        identity.device_id, identity.public_key
+        "first contact: {} names key {} (TLS 1.3, the handshake proved that key, no pin yet)",
+        first.device.device_id(),
+        first.device.public_key()
     );
 
-    let salt = PairingSalt::parse(identity.pairing_salt.as_deref().ok_or(
+    let salt = first.pairing_salt.ok_or(
         "the agent has no open pairing offer; run `python -m dxsky_setup pair` in its container",
-    )?)?;
+    )?;
     let key = PairingKey::derive(&args.code, &salt);
-    let claim = Claim::new(
-        &gcs,
-        &key,
-        &identity.device_id,
-        Nonce::generate(),
-        unix_now(),
-    );
+    let claim = Claim::new(&gcs, &key, &first.device, Nonce::generate(), unix_now());
     let body = json!({
         "schema_version": CLAIM_SCHEMA_VERSION,
         "device_id": claim.device_id,
@@ -129,10 +112,9 @@ fn run() -> Result<(), Failure> {
         "gcs_pop": claim.gcs_pop,
         "proof": claim.proof,
     });
-    let claimed_key = DeviceKey::parse(&identity.public_key)?;
     let response = exchange(
         args.agent,
-        Pin::Paired(claimed_key),
+        first.device.clone(),
         &Request {
             method: "POST",
             path: "/api/v1/pairing/claim",
@@ -153,9 +135,11 @@ fn run() -> Result<(), Failure> {
             encryption_key_signature: &ack.encryption_key_signature,
         },
     )?;
+    // verify_ack refuses an acknowledgement carrying any key but the one first contact saw.
     println!(
-        "paired over TLS pinned to that key: {} accepted {}; ack MAC, ack signature and encryption key signature verified (epoch {})",
+        "paired over TLS pinned to that key: {} with key {} accepted {}; ack MAC, ack signature and encryption key signature verified (epoch {})",
         paired.device.device_id(),
+        paired.device.public_key(),
         gcs.gcs_id(),
         paired.encryption_key_epoch
     );
@@ -181,7 +165,7 @@ fn run() -> Result<(), Failure> {
             .collect();
         let response = exchange(
             args.agent,
-            Pin::Paired(paired.device.clone()),
+            paired.device.clone(),
             &Request::get(path, headers),
         )?;
         let signature = response.header(HEADER_DEVICE_SIGNATURE).map(str::to_owned);
@@ -208,11 +192,7 @@ fn run() -> Result<(), Failure> {
 
     // The GCS's own key is a valid Ed25519 key that is not the drone's.
     let wrong = DeviceKey::parse(gcs.public_key())?;
-    match exchange(
-        args.agent,
-        Pin::Paired(wrong),
-        &Request::get("/health", Vec::new()),
-    ) {
+    match exchange(args.agent, wrong, &Request::get("/health", Vec::new())) {
         Err(Exchange::Tls(error)) if PinRefusal::of(&error) == Some(PinRefusal::OtherKey) => {
             println!(
                 "wrong pin: refused during the TLS handshake, before any request ({})",
@@ -311,7 +291,7 @@ impl From<io::Error> for Exchange {
 
 /// One HTTP/1.1 request on its own TLS connection. The handshake, and with it the pin check, finishes
 /// before a byte of the request is written.
-fn exchange(agent: SocketAddr, pin: Pin, request: &Request) -> Result<Response, Exchange> {
+fn exchange(agent: SocketAddr, pin: DeviceKey, request: &Request) -> Result<Response, Exchange> {
     let config = Arc::new(PinVerifier::new(pin).client_config());
     let connection =
         ClientConnection::new(config, ServerName::from(agent.ip())).map_err(Exchange::Tls)?;

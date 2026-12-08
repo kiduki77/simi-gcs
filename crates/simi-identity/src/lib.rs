@@ -5,9 +5,10 @@
 mod acl;
 mod cert;
 pub mod envelope;
+pub mod first_contact;
 pub mod key;
 pub mod pairing;
 pub mod pin;
 
 pub use key::{GcsIdentity, IdentityError, KeyOrigin};
-pub use pin::{Pin, PinRefusal, PinVerifier};
+pub use pin::{PinRefusal, PinVerifier};

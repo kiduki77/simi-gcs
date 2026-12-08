@@ -169,16 +169,21 @@ pub struct Claim {
     pub gcs_pop: String,
     /// HMAC under the pairing key, proving the GCS saw the code.
     pub proof: String,
+    /// The key first contact saw. The acknowledgement must carry this key and no other.
+    device: DeviceKey,
 }
 
 impl Claim {
+    /// A claim to `device`, the key the drone proved at first contact
+    /// ([`crate::first_contact::DeviceIdentity::device`]).
     pub fn new(
         identity: &GcsIdentity,
         key: &PairingKey,
-        device_id: &str,
+        device: &DeviceKey,
         nonce: Nonce,
         timestamp: i64,
     ) -> Self {
+        let device_id = device.device_id();
         let pop = pop_message(device_id, identity.gcs_id(), nonce.as_str(), timestamp);
         let proof = proof_message(
             identity.gcs_id(),
@@ -195,12 +200,15 @@ impl Claim {
             proof: key.mac_hex(proof.as_bytes()),
             nonce,
             timestamp,
+            device: device.clone(),
         }
     }
 
-    /// Checks the drone's answer to this claim: its public key yields the claimed device id, the
-    /// acknowledgement MAC proves it saw the same code, and its signatures cover the acknowledgement
-    /// and its encryption key. Nothing from the answer may be stored unless this returns `Ok`.
+    /// Checks the drone's answer to this claim: it carries the key first contact saw and that key's
+    /// device id, the acknowledgement MAC proves it saw the same code, and its signatures cover the
+    /// acknowledgement and its encryption key. A relay that answered first contact with one key and
+    /// passes on another drone's acknowledgement fails here. Nothing from the answer may be stored
+    /// unless this returns `Ok`.
     pub fn verify_ack(
         &self,
         key: &PairingKey,
@@ -210,7 +218,10 @@ impl Claim {
             .map_err(|_| AckRejected::DeviceKey)?;
         let device = DeviceKey::from_bytes(&raw).map_err(|_| AckRejected::DeviceKey)?;
         let verifying = VerifyingKey::from_bytes(&raw).map_err(|_| AckRejected::DeviceKey)?;
-        if device.device_id() != ack.device_id || ack.device_id != self.device_id {
+        if device != self.device {
+            return Err(AckRejected::OtherDevice);
+        }
+        if ack.device_id != self.device_id {
             return Err(AckRejected::DeviceIdMismatch);
         }
         let encryption_key = EncryptionKey::parse(ack.encryption_key)
@@ -284,6 +295,7 @@ pub struct PairedDevice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AckRejected {
     DeviceKey,
+    OtherDevice,
     DeviceIdMismatch,
     EncryptionKey,
     AckMac,
@@ -295,6 +307,7 @@ impl fmt::Display for AckRejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::DeviceKey => "the device public key is not an Ed25519 key",
+            Self::OtherDevice => "the device public key is not the key first contact saw",
             Self::DeviceIdMismatch => "the device id does not match the device public key",
             Self::EncryptionKey => {
                 "the device encryption key is not an X25519 key or is a low-order point"
@@ -452,10 +465,12 @@ mod tests {
                 .map(|at| u8::from_str_radix(&salt_hex[at..at + 2], 16).expect("hex"))
                 .collect();
             let key = PairingKey::derive(&code, &PairingSalt(salt.try_into().expect("16 bytes")));
+            let device = DeviceKey::parse(text(&contract, "/identities/device_public_key"))
+                .expect("vector device key");
             let claim = Claim::new(
                 &identity,
                 &key,
-                text(&contract, "/identities/device_id"),
+                &device,
                 Nonce::parse(text(pairing, "/nonce")).expect("nonce"),
                 pairing["timestamp"].as_i64().expect("timestamp"),
             );
@@ -488,6 +503,7 @@ mod tests {
         key: SigningKey,
         public_key: String,
         device_id: String,
+        device: DeviceKey,
     }
 
     impl Drone {
@@ -497,6 +513,7 @@ mod tests {
             Self {
                 public_key: b64url_encode(&raw),
                 device_id: device_id_for(&raw),
+                device: DeviceKey::from_bytes(&raw).expect("key"),
                 key,
             }
         }
@@ -553,11 +570,11 @@ mod tests {
 
     const ENCRYPTION_KEY: &str = "9bLW5g-Ud-MQwpgtqqbJE2wQihd3xZR-RI-jfWgXRVc";
 
-    fn claim_to(fixture: &Fixture, device_id: &str) -> Claim {
+    fn claim_to(fixture: &Fixture, device: &DeviceKey) -> Claim {
         Claim::new(
             &fixture.identity,
             &fixture.key,
-            device_id,
+            device,
             Nonce::generate(),
             1_757_600_100,
         )
@@ -744,6 +761,15 @@ mod tests {
                     ..good
                 },
                 &fixture.key,
+                AckRejected::OtherDevice,
+            ),
+            (
+                "another device's id",
+                ClaimAck {
+                    device_id: "dx-0000000000000000",
+                    ..good
+                },
+                &fixture.key,
                 AckRejected::DeviceIdMismatch,
             ),
             (
@@ -778,12 +804,14 @@ mod tests {
         }
     }
 
+    /// A relay that answered first contact as `target` and passes on `other`'s acknowledgement, MAC
+    /// and signatures all valid, is caught by the key first contact saw.
     #[test]
     fn an_honest_answer_from_another_drone_is_rejected() {
         let fixture = Fixture::new();
         let target = Drone::new(3);
         let other = Drone::new(7);
-        let claim = claim_to(&fixture, &target.device_id);
+        let claim = claim_to(&fixture, &target.device);
         let honest = Answer::new(&claim, &fixture.key, &target, ENCRYPTION_KEY);
         claim
             .verify_ack(&fixture.key, &honest.ack())
@@ -791,7 +819,7 @@ mod tests {
         let answer = Answer::new(&claim, &fixture.key, &other, ENCRYPTION_KEY);
         assert_eq!(
             claim.verify_ack(&fixture.key, &answer.ack()),
-            Err(AckRejected::DeviceIdMismatch)
+            Err(AckRejected::OtherDevice)
         );
     }
 
@@ -799,8 +827,8 @@ mod tests {
     fn an_answer_to_another_claim_is_rejected() {
         let fixture = Fixture::new();
         let drone = Drone::new(3);
-        let first = claim_to(&fixture, &drone.device_id);
-        let second = claim_to(&fixture, &drone.device_id);
+        let first = claim_to(&fixture, &drone.device);
+        let second = claim_to(&fixture, &drone.device);
         let answer = Answer::new(&first, &fixture.key, &drone, ENCRYPTION_KEY);
         first
             .verify_ack(&fixture.key, &answer.ack())
@@ -815,7 +843,7 @@ mod tests {
     fn a_low_order_encryption_key_is_rejected() {
         let fixture = Fixture::new();
         let drone = Drone::new(3);
-        let claim = claim_to(&fixture, &drone.device_id);
+        let claim = claim_to(&fixture, &drone.device);
         let mut order_four = [0; KEY_BYTES];
         order_four[0] = 1;
         for point in [[0; KEY_BYTES], order_four] {
@@ -836,7 +864,8 @@ mod tests {
         let mut identity_point = [0; KEY_BYTES];
         identity_point[0] = 1;
         let device_id = device_id_for(&identity_point);
-        let claim = claim_to(&fixture, &device_id);
+        let weak = DeviceKey::from_bytes(&identity_point).expect("the identity point decodes");
+        let claim = claim_to(&fixture, &weak);
         let mut anything = [0; SIGNATURE_BYTES];
         anything[0] = 1;
         let anything = b64url_encode(&anything);

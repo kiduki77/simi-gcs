@@ -1,9 +1,9 @@
 """The GCS pairs with the real dx-sky_drone agent and talks to it over TLS pinned to the drone's key.
 
 The agent's own CLI opens a pairing offer. simi-identity's `handshake` example then pairs with that
-code, makes signed GET /health and GET /api/v1/health requests and checks the device's signature on
-each response, and shows that a connection pinned to another key is refused during the TLS
-handshake. Every connection is TLS 1.3 to the agent's self-signed certificate, with no CA.
+code, checks that the drone's acknowledgement carries the key first contact saw, makes signed
+GET /health and GET /api/v1/health requests and checks the device's signature on each response, and
+shows that a connection pinned to another key is refused during the TLS handshake. Every connection is TLS 1.3 to the agent's self-signed certificate, with no CA.
 
 A stack with an agent builds the companion image from SIMI_DRONE_REPO. Where no such stack is
 selected (SIMI_SITL_STACKS, as in CI), this test is deselected rather than skipped.
@@ -11,6 +11,7 @@ selected (SIMI_SITL_STACKS, as in CI), this test is deselected rather than skipp
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -47,3 +48,9 @@ def test_pairs_and_verifies_signed_health(name, sitl, tmp_path):
     for step in STEPS:
         assert any(line.startswith(step) for line in lines), f"no {step!r} line"
     assert f"first contact: {offer['device_id']} " in proc.stdout, "paired a drone other than the one that opened the code"
+    first_key = re.search(r"^first contact: \S+ names key (\S+) ", proc.stdout, re.M)
+    paired_key = re.search(r"^paired over TLS pinned to that key: \S+ with key (\S+) ", proc.stdout, re.M)
+    assert first_key and paired_key, "the handshake did not print both keys"
+    assert paired_key[1] == first_key[1], (
+        f"the acknowledged key {paired_key[1]} is not the key first contact saw {first_key[1]}; a relay answered first contact"
+    )

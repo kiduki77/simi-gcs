@@ -32,24 +32,35 @@ const ED25519_SPKI_PREFIX: [u8; 12] = [
     clippy::large_enum_variant,
     reason = "one per connection, moved once into its verifier"
 )]
-pub enum Pin {
+enum Pin {
     /// A paired drone: only its key.
     Paired(DeviceKey),
-    /// Before pairing, for `GET /api/v1/identity` alone: any Ed25519 key, still proven by
-    /// `CertificateVerify`. The claim that follows pins the key the identity document names, and the
-    /// pairing code proves that key belongs to the drone the operator is standing at.
+    /// Before pairing, for `GET /api/v1/identity` alone ([`crate::first_contact`]): any Ed25519 key,
+    /// still proven by `CertificateVerify`. The claim that follows pins the key first contact saw, and
+    /// the pairing code proves that key belongs to the drone the operator is standing at.
     FirstContact,
 }
 
-/// The rustls verifier for [`Pin`]. Build connections with [`PinVerifier::client_config`].
+/// The rustls verifier that accepts only the paired drone's key. Build connections with
+/// [`PinVerifier::client_config`].
 #[derive(Debug)]
 pub struct PinVerifier {
     pin: Pin,
 }
 
 impl PinVerifier {
-    pub fn new(pin: Pin) -> Self {
-        Self { pin }
+    pub fn new(paired: DeviceKey) -> Self {
+        Self {
+            pin: Pin::Paired(paired),
+        }
+    }
+
+    /// Private to the crate so that [`crate::first_contact::read_identity`] is the only request a
+    /// first-contact connection ever carries.
+    pub(crate) fn first_contact() -> Self {
+        Self {
+            pin: Pin::FirstContact,
+        }
     }
 
     /// TLS 1.3 only, no client certificate, and no SNI: the server name never decides anything, so it
@@ -64,6 +75,17 @@ impl PinVerifier {
         config.enable_sni = false;
         config
     }
+
+    /// The certificate's key, if this pin accepts it.
+    fn pinned_key(&self, certificate: &CertificateDer<'_>) -> Result<[u8; KEY_BYTES], Error> {
+        let key = certificate_key(certificate)?;
+        match &self.pin {
+            Pin::Paired(paired) if DeviceKey::from_bytes(&key).ok().as_ref() != Some(paired) => {
+                Err(refused(PinRefusal::OtherKey))
+            }
+            Pin::Paired(_) | Pin::FirstContact => Ok(key),
+        }
+    }
 }
 
 impl ServerCertVerifier for PinVerifier {
@@ -75,13 +97,8 @@ impl ServerCertVerifier for PinVerifier {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        let key = certificate_key(end_entity)?;
-        match &self.pin {
-            Pin::Paired(paired) if DeviceKey::from_bytes(&key).ok().as_ref() != Some(paired) => {
-                Err(refused(PinRefusal::OtherKey))
-            }
-            Pin::Paired(_) | Pin::FirstContact => Ok(ServerCertVerified::assertion()),
-        }
+        self.pinned_key(end_entity)
+            .map(|_| ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -93,13 +110,15 @@ impl ServerCertVerifier for PinVerifier {
         Err(PeerIncompatible::Tls12NotOffered.into())
     }
 
+    /// Checks the pin again on the certificate it is handed, so the signature can never be verified
+    /// against a key the pin did not accept.
     fn verify_tls13_signature(
         &self,
         message: &[u8],
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        let key = certificate_key(cert)?;
+        let key = self.pinned_key(cert)?;
         if dss.scheme != SignatureScheme::ED25519 {
             return Err(refused(PinRefusal::NotEd25519));
         }
@@ -177,20 +196,25 @@ pub(crate) fn protocol_versions() -> &'static [&'static SupportedProtocolVersion
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ed25519_dalek::SigningKey;
     use rustls::server::{ClientHello, ResolvesServerCert};
-    use rustls::sign::CertifiedKey;
-    use rustls::{ClientConnection, ProtocolVersion, ServerConfig, ServerConnection};
+    use rustls::sign::{self, CertifiedKey};
+    use rustls::{
+        AlertDescription, ClientConnection, ProtocolVersion, ServerConfig, ServerConnection,
+        SignatureAlgorithm,
+    };
+    use simi_wire::signing::SIGNATURE_BYTES;
 
     use super::*;
     use crate::cert::tests::{contract, identity_from_seed, seed};
     use crate::cert::{ALWAYS_VALID, pkcs8, self_signed};
 
     const DRONE_NAME: &str = "dx-PRQ8CZX2YCXFWRPN";
+    const ADDRESS: &str = "192.0.2.7";
     const EXPIRED_IN_2001: &[u8] = b"\x30\x1e\x17\x0d000101000000Z\x17\x0d010101000000Z";
 
-    fn keys() -> (SigningKey, SigningKey) {
+    pub(crate) fn keys() -> (SigningKey, SigningKey) {
         let contract = contract();
         (
             SigningKey::from_bytes(&seed(&contract, "device_ed25519")),
@@ -198,9 +222,25 @@ mod tests {
         )
     }
 
+    fn device(key: &SigningKey) -> DeviceKey {
+        DeviceKey::from_bytes(key.verifying_key().as_bytes()).expect("key")
+    }
+
     fn pinned(key: &SigningKey) -> ClientConfig {
-        let device = DeviceKey::from_bytes(key.verifying_key().as_bytes()).expect("key");
-        PinVerifier::new(Pin::Paired(device)).client_config()
+        PinVerifier::new(device(key)).client_config()
+    }
+
+    /// A client trusting `verifier` that offers `versions`.
+    fn client_with(
+        verifier: impl ServerCertVerifier + 'static,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> ClientConfig {
+        ClientConfig::builder_with_provider(crypto_provider())
+            .with_protocol_versions(versions)
+            .expect("versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth()
     }
 
     #[derive(Debug)]
@@ -212,32 +252,79 @@ mod tests {
         }
     }
 
-    /// A server presenting `certificate` and signing its handshake with `signer`, which need not be
-    /// the certificate's key.
-    fn server(
-        certificate: Vec<u8>,
-        signer: &SigningKey,
+    /// A server presenting `chain` and signing its handshake with `signing`, which need not hold the
+    /// key of any certificate in it.
+    fn server_with(
+        chain: Vec<Vec<u8>>,
+        signing: Arc<dyn sign::SigningKey>,
         versions: &[&'static SupportedProtocolVersion],
     ) -> ServerConfig {
-        let provider = crypto_provider();
-        let signing = provider
-            .key_provider
-            .load_private_key(pkcs8(signer))
-            .expect("an Ed25519 key");
-        let presented = CertifiedKey::new(vec![CertificateDer::from(certificate)], signing);
-        ServerConfig::builder_with_provider(provider)
+        let presented = CertifiedKey::new(
+            chain.into_iter().map(CertificateDer::from).collect(),
+            signing,
+        );
+        ServerConfig::builder_with_provider(crypto_provider())
             .with_protocol_versions(versions)
             .expect("versions")
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(Presents(Arc::new(presented))))
     }
 
-    fn drone(key: &SigningKey) -> ServerConfig {
+    fn loaded(key: &SigningKey) -> Arc<dyn sign::SigningKey> {
+        crypto_provider()
+            .key_provider
+            .load_private_key(pkcs8(key))
+            .expect("an Ed25519 key")
+    }
+
+    fn server(
+        certificate: Vec<u8>,
+        signer: &SigningKey,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> ServerConfig {
+        server_with(vec![certificate], loaded(signer), versions)
+    }
+
+    pub(crate) fn drone(key: &SigningKey) -> ServerConfig {
         server(
             self_signed(key, DRONE_NAME, ALWAYS_VALID),
             key,
             protocol_versions(),
         )
+    }
+
+    fn tls12_drone(key: &SigningKey) -> ServerConfig {
+        server(
+            self_signed(key, DRONE_NAME, ALWAYS_VALID),
+            key,
+            &[&rustls::version::TLS12],
+        )
+    }
+
+    /// A server key whose handshake signature is the same bytes whatever it is asked to sign.
+    #[derive(Debug, Clone)]
+    struct FixedSignature(Vec<u8>);
+
+    impl sign::SigningKey for FixedSignature {
+        fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn sign::Signer>> {
+            offered
+                .contains(&SignatureScheme::ED25519)
+                .then(|| Box::new(self.clone()) as Box<dyn sign::Signer>)
+        }
+
+        fn algorithm(&self) -> SignatureAlgorithm {
+            SignatureAlgorithm::ED25519
+        }
+    }
+
+    impl sign::Signer for FixedSignature {
+        fn sign(&self, _message: &[u8]) -> Result<Vec<u8>, Error> {
+            Ok(self.0.clone())
+        }
+
+        fn scheme(&self) -> SignatureScheme {
+            SignatureScheme::ED25519
+        }
     }
 
     /// Runs a handshake in memory. Returns both ends, or the first error the client saw.
@@ -271,16 +358,16 @@ mod tests {
     #[test]
     fn pin_accepts_paired_key_over_tls13() {
         let (drone_key, _) = keys();
-        let (client, _) = handshake(pinned(&drone_key), drone(&drone_key), "192.0.2.7")
-            .expect("the paired drone");
+        let (client, _) =
+            handshake(pinned(&drone_key), drone(&drone_key), ADDRESS).expect("the paired drone");
         assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
     }
 
     #[test]
     fn pin_rejects_other_cert() {
         let (drone_key, other_key) = keys();
-        let error = handshake(pinned(&drone_key), drone(&other_key), "192.0.2.7")
-            .expect_err("another drone");
+        let error =
+            handshake(pinned(&drone_key), drone(&other_key), ADDRESS).expect_err("another drone");
         assert_eq!(
             PinRefusal::of(&error),
             Some(PinRefusal::OtherKey),
@@ -294,15 +381,138 @@ mod tests {
         let copied = self_signed(&drone_key, DRONE_NAME, ALWAYS_VALID);
         for client in [
             pinned(&drone_key),
-            PinVerifier::new(Pin::FirstContact).client_config(),
+            PinVerifier::first_contact().client_config(),
         ] {
             let impostor = server(copied.clone(), &other_key, protocol_versions());
-            let error = handshake(client, impostor, "192.0.2.7").expect_err("an impostor");
+            let error = handshake(client, impostor, ADDRESS).expect_err("an impostor");
             assert_eq!(
                 error,
                 Error::InvalidCertificate(CertificateError::BadSignature)
             );
         }
+    }
+
+    /// The pin reads the end-entity certificate alone. The paired certificate anywhere else in the
+    /// chain lends the attacker's key nothing.
+    #[test]
+    fn extra_certificates_do_not_help() {
+        let (drone_key, other_key) = keys();
+        let paired = self_signed(&drone_key, DRONE_NAME, ALWAYS_VALID);
+        let attacker = self_signed(&other_key, DRONE_NAME, ALWAYS_VALID);
+        for (chain, refusal) in [
+            (
+                vec![attacker.clone(), paired.clone()],
+                refused(PinRefusal::OtherKey),
+            ),
+            (
+                vec![paired.clone(), attacker.clone()],
+                Error::InvalidCertificate(CertificateError::BadSignature),
+            ),
+        ] {
+            let signed_by_attacker = server_with(chain, loaded(&other_key), protocol_versions());
+            let error = handshake(pinned(&drone_key), signed_by_attacker, ADDRESS)
+                .expect_err("the attacker's key signs");
+            assert_eq!(error.to_string(), refusal.to_string());
+        }
+
+        let error = PinVerifier::new(device(&drone_key))
+            .verify_server_cert(
+                &CertificateDer::from(attacker),
+                &[CertificateDer::from(paired)],
+                &ServerName::try_from(ADDRESS).expect("server name"),
+                &[],
+                UnixTime::now(),
+            )
+            .expect_err("the attacker's leaf");
+        assert_eq!(PinRefusal::of(&error), Some(PinRefusal::OtherKey));
+    }
+
+    /// The identity point as a key, with R the identity and s zero, verifies every message under
+    /// cofactorless `verify`. Only `verify_strict` refuses it.
+    #[test]
+    fn small_order_key_with_trivial_signature_is_refused() {
+        let (drone_key, _) = keys();
+        let mut identity_point = [0u8; KEY_BYTES];
+        identity_point[0] = 1;
+        let mut certificate = self_signed(&drone_key, DRONE_NAME, ALWAYS_VALID);
+        let at = certificate
+            .windows(ED25519_SPKI_PREFIX.len())
+            .position(|window| window == ED25519_SPKI_PREFIX)
+            .expect("an Ed25519 SubjectPublicKeyInfo")
+            + ED25519_SPKI_PREFIX.len();
+        certificate[at..at + KEY_BYTES].copy_from_slice(&identity_point);
+        let mut trivial = vec![0u8; SIGNATURE_BYTES];
+        trivial[0] = 1;
+        let weak = DeviceKey::from_bytes(&identity_point).expect("the identity point decodes");
+        for client in [
+            PinVerifier::first_contact().client_config(),
+            PinVerifier::new(weak).client_config(),
+        ] {
+            let forger = server_with(
+                vec![certificate.clone()],
+                Arc::new(FixedSignature(trivial.clone())),
+                protocol_versions(),
+            );
+            let error = handshake(client, forger, ADDRESS).expect_err("a small-order key");
+            assert_eq!(
+                error,
+                Error::InvalidCertificate(CertificateError::BadSignature)
+            );
+        }
+    }
+
+    /// With the certificate check waved through, the signature check alone still holds the pin.
+    #[test]
+    fn signature_check_refuses_an_unpinned_certificate() {
+        #[derive(Debug)]
+        struct SignatureOnly(PinVerifier);
+
+        impl ServerCertVerifier for SignatureOnly {
+            fn verify_server_cert(
+                &self,
+                _end_entity: &CertificateDer<'_>,
+                _intermediates: &[CertificateDer<'_>],
+                _server_name: &ServerName<'_>,
+                _ocsp_response: &[u8],
+                _now: UnixTime,
+            ) -> Result<ServerCertVerified, Error> {
+                Ok(ServerCertVerified::assertion())
+            }
+
+            fn verify_tls12_signature(
+                &self,
+                message: &[u8],
+                cert: &CertificateDer<'_>,
+                dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, Error> {
+                self.0.verify_tls12_signature(message, cert, dss)
+            }
+
+            fn verify_tls13_signature(
+                &self,
+                message: &[u8],
+                cert: &CertificateDer<'_>,
+                dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, Error> {
+                self.0.verify_tls13_signature(message, cert, dss)
+            }
+
+            fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+                self.0.supported_verify_schemes()
+            }
+        }
+
+        let (drone_key, other_key) = keys();
+        let client = client_with(
+            SignatureOnly(PinVerifier::new(device(&drone_key))),
+            protocol_versions(),
+        );
+        let error = handshake(client, drone(&other_key), ADDRESS).expect_err("another drone");
+        assert_eq!(
+            PinRefusal::of(&error),
+            Some(PinRefusal::OtherKey),
+            "{error}"
+        );
     }
 
     #[test]
@@ -312,7 +522,7 @@ mod tests {
         handshake(
             pinned(&drone_key),
             server(expired, &drone_key, protocol_versions()),
-            "192.0.2.7",
+            ADDRESS,
         )
         .expect("the key is the identity, whatever the certificate says around it");
     }
@@ -320,7 +530,7 @@ mod tests {
     #[test]
     fn sni_is_irrelevant() {
         let (drone_key, other_key) = keys();
-        for name in ["unrelated.example", "192.0.2.7", "localhost"] {
+        for name in ["unrelated.example", ADDRESS, "localhost"] {
             let (_, server) =
                 handshake(pinned(&drone_key), drone(&drone_key), name).expect("any name");
             assert_eq!(server.server_name(), None, "{name} went on the wire");
@@ -330,18 +540,30 @@ mod tests {
         }
     }
 
+    /// The client offers TLS 1.3 alone, so a TLS 1.2 server finds no version in common.
     #[test]
-    fn tls12_server_refused() {
+    fn tls12_is_never_offered() {
         let (drone_key, _) = keys();
-        let tls12 = server(
-            self_signed(&drone_key, DRONE_NAME, ALWAYS_VALID),
-            &drone_key,
-            &[&rustls::version::TLS12],
+        let error =
+            handshake(pinned(&drone_key), tls12_drone(&drone_key), ADDRESS).expect_err("TLS 1.2");
+        assert_eq!(
+            error,
+            Error::AlertReceived(AlertDescription::ProtocolVersion)
         );
-        let error = handshake(pinned(&drone_key), tls12, "192.0.2.7").expect_err("TLS 1.2");
-        assert!(
-            matches!(error, Error::PeerIncompatible(_) | Error::AlertReceived(_)),
-            "{error:?}"
+    }
+
+    /// Even a client that offers TLS 1.2 gets no TLS 1.2 handshake past the pin.
+    #[test]
+    fn tls12_signature_is_refused_when_offered() {
+        let (drone_key, _) = keys();
+        let offers_tls12 = client_with(
+            PinVerifier::new(device(&drone_key)),
+            &[&rustls::version::TLS12, &rustls::version::TLS13],
+        );
+        let error = handshake(offers_tls12, tls12_drone(&drone_key), ADDRESS).expect_err("TLS 1.2");
+        assert_eq!(
+            error,
+            Error::PeerIncompatible(PeerIncompatible::Tls12NotOffered)
         );
     }
 
@@ -350,9 +572,9 @@ mod tests {
         let (drone_key, other_key) = keys();
         for key in [drone_key, other_key] {
             handshake(
-                PinVerifier::new(Pin::FirstContact).client_config(),
+                PinVerifier::first_contact().client_config(),
                 drone(&key),
-                "192.0.2.7",
+                ADDRESS,
             )
             .expect("before pairing");
         }
@@ -364,9 +586,9 @@ mod tests {
         let (identity, _directory) = identity_from_seed(&seed(&contract, "gcs_ed25519"));
         let device = DeviceKey::parse(identity.public_key()).expect("key");
         let (client, _) = handshake(
-            PinVerifier::new(Pin::Paired(device)).client_config(),
+            PinVerifier::new(device).client_config(),
             identity.tls_server_config(),
-            "192.0.2.7",
+            ADDRESS,
         )
         .expect("a drone pinning this GCS");
         let presented = client.peer_certificates().expect("a certificate");

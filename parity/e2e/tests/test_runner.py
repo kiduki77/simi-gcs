@@ -37,6 +37,7 @@ def test_runner_deselects_tests_of_unselected_stacks(tmp_path):
     proc = _run(["harness_smoke", "g1_handshake"], junit, DOCKER_HOST="tcp://127.0.0.1:1",
                 SIMI_SITL_STACKS="ardupilot")
     assert "1 deselected" in proc.stdout, proc.stdout + proc.stderr
+    assert "g1_handshake.py::test_pairs_and_verifies_signed_health[agent] (stack agent)" in proc.stdout, proc.stdout
     assert "Not run, counted as failure:" not in proc.stdout
     assert _totals(junit)["tests"] == 1
 
