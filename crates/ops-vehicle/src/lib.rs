@@ -2,16 +2,19 @@
 //! says how fresh each value is (spec OPS-03).
 
 mod actor;
+pub mod alerts;
 pub mod command;
 pub mod decode;
 pub mod fence;
 mod fleet;
 pub mod fresh;
 pub mod http;
+pub mod readiness;
 pub mod sequencer;
 pub mod status;
 
 pub use actor::{Delivery, VehicleEvent, VehicleEventKind, VehicleEvents};
+pub use alerts::{Alert, AlertId, AlertKind, AlertPort, Alerts, Condition, Severity};
 pub use command::arm_yield::{LOG_YIELD_WAIT, LogYield};
 pub use command::availability::availability;
 pub use command::issue::{
@@ -25,5 +28,9 @@ pub use command::validate::{FenceCheck, MoveCheck, MoveRefusal, Validated, valid
 pub use decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 pub use fence::{FenceRefusal, FenceRegistry, Fences};
 pub use fleet::{CompanionQueueFull, Fleet, LinkView, LinkViews, telemetry_counts};
+pub use readiness::{
+    Check, Outcome, Readiness, ReadinessCheckPort, ReadinessJudge, ReadinessStatus, Thresholds,
+    UnknownCause,
+};
 pub use sequencer::pad_order::Layer;
 pub use status::derive_status;

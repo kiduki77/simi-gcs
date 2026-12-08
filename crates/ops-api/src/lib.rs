@@ -17,7 +17,8 @@ pub use command::{
 pub use fence::{Breach, ClearReason, FenceBlock, FenceKind, PositionBasis};
 pub use guard::{
     AI_PROFILE_LIVE_PREFIXES, ArmedGuard, BlockReason, Blocker, CONFIG_LIVE_PREFIXES, ConfigPath,
-    GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite, SysidSet,
+    Confirmation, GROUND_RETRIEVAL_TRUST, GuardDecision, GuardPolicy, GuardScope, GuardSite,
+    SysidSet,
 };
 pub use link::{
     Baud, BoardId, Host, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin,
@@ -33,9 +34,9 @@ pub use pending::{
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Altitude, Armed, ArmedBasis, Battery, ComponentAddress, FixType, FleetSnapshot,
-    GimbalPointing, GpsFix, Heading, Home, IdentityState, MissionCurrent, Position, Source,
-    SourceSwitch, SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin,
-    VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
+    GimbalPointing, GpsFix, Hdop, Heading, Home, IdentityState, LinkEpoch, MissionCurrent,
+    Position, SensorHealth, SensorState, Source, SourceSwitch, SwitchReason, Sysid, TargetIntel,
+    TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
 };
 
 pub use simi_mavlink::{Firmware, Mode, Profile, VehicleClass};

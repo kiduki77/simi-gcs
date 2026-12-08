@@ -871,3 +871,141 @@ fn the_planned_hash_equals_the_hash_of_the_items_read_back() {
     read[3].param1 = 4.0;
     assert_ne!(SetHash::planned(&planned), SetHash::stored(&read));
 }
+
+mod readiness {
+    use ops_vehicle::readiness::Sources;
+    use ops_vehicle::{
+        Check, Outcome, ReadinessCheckPort, ReadinessJudge, Thresholds, UnknownCause,
+    };
+
+    use super::*;
+
+    impl Gcs {
+        fn judge(&self) -> ReadinessJudge {
+            self.judge_with(Vec::new())
+        }
+
+        fn judge_with(&self, ports: Vec<Arc<dyn ReadinessCheckPort>>) -> ReadinessJudge {
+            ReadinessJudge::spawn(Sources {
+                states: Arc::new(self.rig.fleet.clone()),
+                link: Arc::new(self.vehicle.clone()),
+                onboard: self.onboard.clone(),
+                fences: self.fences.subscribe(),
+                ports,
+                clock: Arc::new(SystemClock),
+                thresholds: Thresholds::default(),
+            })
+        }
+
+        async fn link_lost(&self) {
+            self.rig.lost(1);
+            settle().await;
+        }
+    }
+
+    async fn fence_outcome(judge: &ReadinessJudge) -> Outcome {
+        let readiness = judge.of(sysid(1)).await.expect("the fleet knows sysid 1");
+        readiness
+            .checks
+            .iter()
+            .find(|check| check.id == "onboard_fence")
+            .expect("an onboard fence check")
+            .outcome
+    }
+
+    #[tokio::test]
+    async fn the_onboard_fence_pass_ends_with_the_link_epoch_it_was_verified_in() {
+        let gcs = gcs().await;
+        gcs.vehicle_seen(false).await;
+        gcs.upload(&["field"], BreachAction::Rtl, None)
+            .await
+            .unwrap();
+        let judge = gcs.judge();
+        assert_eq!(fence_outcome(&judge).await, Outcome::Pass);
+
+        gcs.link_lost().await;
+        assert_eq!(
+            fence_outcome(&judge).await,
+            Outcome::Unknown {
+                cause: UnknownCause::Unreachable,
+                reason: "vehicle_unreachable"
+            }
+        );
+
+        gcs.vehicle.set_param("FENCE_ENABLE", 0);
+        gcs.vehicle_seen(false).await;
+        assert_eq!(
+            fence_outcome(&judge).await,
+            Outcome::Unknown {
+                cause: UnknownCause::Unreadable,
+                reason: "fence_unverified_since_reconnect"
+            },
+            "a vehicle with its fence off answers on the same sysid"
+        );
+
+        let verified = gcs.onboard.verify(sysid(1), admin()).await.unwrap();
+        assert!(!verified.verified);
+        assert_eq!(
+            fence_outcome(&judge).await,
+            Outcome::Fail {
+                reason: "onboard_fence_not_verified"
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_verify_after_a_reconnect_restores_the_pass() {
+        let gcs = gcs().await;
+        gcs.vehicle_seen(false).await;
+        gcs.upload(&["field"], BreachAction::Rtl, None)
+            .await
+            .unwrap();
+        let judge = gcs.judge();
+        gcs.link_lost().await;
+        gcs.vehicle_seen(false).await;
+        assert_ne!(fence_outcome(&judge).await, Outcome::Pass);
+
+        assert!(
+            gcs.onboard
+                .verify(sysid(1), admin())
+                .await
+                .unwrap()
+                .verified
+        );
+        assert_eq!(fence_outcome(&judge).await, Outcome::Pass);
+    }
+
+    /// A port that never answers.
+    struct Hung;
+
+    impl ReadinessCheckPort for Hung {
+        fn ids(&self) -> &'static [&'static str] {
+            &["payload_power", "payload_link"]
+        }
+
+        fn checks(&self, _: Sysid) -> BoxFuture<'_, Vec<Check>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_port_that_does_not_answer_leaves_its_checks_unknown() {
+        let gcs = gcs().await;
+        gcs.vehicle_seen(false).await;
+        let judge = gcs.judge_with(vec![Arc::new(Hung)]);
+        let readiness = tokio::time::timeout(Duration::from_secs(2), judge.of(sysid(1)))
+            .await
+            .expect("the judge does not wait on the port")
+            .unwrap();
+        for id in Hung.ids() {
+            let check = readiness.checks.iter().find(|c| c.id == *id).unwrap();
+            assert_eq!(
+                check.outcome,
+                Outcome::Unknown {
+                    cause: UnknownCause::Unreadable,
+                    reason: "check_timed_out"
+                }
+            );
+        }
+    }
+}

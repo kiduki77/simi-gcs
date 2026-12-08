@@ -297,7 +297,7 @@ pub enum GcsStreamMessage {
 | `FirstRunRestart`, `FirstRunReset`, `FixedEndpointRemove` | 거부 | G3-06 |
 | `ListenerLostHold` | 종료 보류 | G3-07 |
 | `LinkRemoveSoleRoute`, `OnboardFenceClear` | 읽기 전용, 경고와 재확인 | G2-09, G2-17 |
-| `Unpair`, `RegistryDelete` | 거부 | G5-07 |
+| `Unpair`, `RegistryDelete` | 거부, 링크 끊김·본 적 없음은 확인 받기 | G5-07 |
 | `ConfigPush` | 거부, `ai.`·`payload.camera.` 예외 | G5-12 |
 | `ProfileFanOut`, `SigningStage`, `SigningEnforce`, `SigningRelax`, `SigningRotate` | 거부 | G5-13 |
 | `SigningRotateResume` | 미룸 | G5-13 |
@@ -732,6 +732,14 @@ pub enum GcsStreamMessage {
 - **만든다.** `ops-vehicle/src/alerts.rs`(`Alert { sysid, kind, severity, detail_code, params, raised_at, raised_mono }`. 서버가 `link_loss`, `identity_conflict`, 원천 전환을 올린다. 저전압과 GPS는 히스테리시스), `src/readiness.rs`(`Readiness { status, checks: Vec<Check { id, outcome: Pass | Fail | Unknown, reason_code, hint_code }> }`. 배터리, GPS, EKF, 온보드 펜스 확인, 페일세이프 파라미터. 읽지 못하면 `Unknown { unreachable | unreadable | not_configured }`. 다른 영역 검사는 `ReadinessCheckPort`로 조립 코드가 더한다). `GET /api/ops/v1/vehicles/{sysid}/readiness`, `POST /api/ops/v1/alerts/{id}/ack`.
 - **검증.** `low_battery_hysteresis`, `readiness_unknown_not_pass`, `readiness_matches_python`(fixture).
 - **끝.** 링크를 끊으면 경보가 뜨고 준비 상태가 `Unknown`으로 바뀐다.
+- **결정.**
+  - 저전압은 20% 미만에 서고 25% 이상에서 풀린다. GPS 상실은 3D 미만에 서고 3D가 5 s 이어지면 풀린다. 모르거나 낡은 값은 경보를 세우지도 풀지도 않는다. 확인은 경보를 지우지 않는다. 조건이 풀려야 사라진다.
+  - 준비 상태 기준(배터리 90%, 위성 12개, HDOP 1.2)은 옛 비행 전 점검표 값을 상수로 둔다. 사이트 프로필에 기준 칸이 생기면 옮긴다.
+  - 판정은 1 s마다 한 번 계산해 REST와 앱 스트림(`readiness_changed`)이 같은 결과를 읽는다. 페일세이프 파라미터는 닿는 기체에서 60 s마다 읽어 두고 판정은 읽어 둔 값만 쓴다.
+  - 닿지 않는 기체는 다른 검사가 실패여도 `Unknown`이다. 기체에서 읽는 검사는 모두 `unknown`/`unreachable`이 된다.
+  - 온보드 펜스 `pass`는 마지막 검증의 폴리곤 항목 해시, FENCE_ACTION, FENCE_ENABLE이 지금 등록부와 맞는다는 뜻만이다. FENCE_TYPE의 고도·원형 비트, FENCE_MARGIN, PX4 GF_MAX_*는 보지 않는다.
+  - 링크가 끊기거나 신원 신뢰가 깨지면 새 링크 에포크가 시작된다. 온보드 펜스 `pass`와 페일세이프 판독값은 읽은 에포크 안에서만 쓴다. 다시 연결되면 같은 sysid에 다른 기체가 답할 수 있으므로, 새로 검증하기 전까지 펜스는 `unknown`(`fence_unverified_since_reconnect`)이다.
+  - 장치 신원 경보(G5-05 `fleet_agent::identity_alert`)는 아직 이 경보 목록에 오지 않는다. 그 경보는 자체 확인 경로를 가진다. `AlertPort`(`device_identity`)와 `ReadinessCheckPort`로 조립에 더하는 일은 다음 작업이다.
 
 #### G2-20 로그인 화면, `@simi/auth`, 오류 표시, 앱 셸
 - **기능.** PLT-40
@@ -1028,8 +1036,8 @@ pub enum GcsStreamMessage {
 - **기능.** FLT-04, FLT-06
 - **의존.** G5-05
 - **만든다.** `DELETE /api/fleet/v1/devices/{id}/pairing`, `DELETE /api/fleet/v1/vehicles/{sysid}`. 둘 다 `ArmedGuard`(`Unpair`, `RegistryDelete`)와 한 트랜잭션(장치, 링크 origin, 장착 기록 닫기, 감사).
-- **검증.** `b_site_unpair`, `b_site_registry_delete`, `delete_is_atomic`(중간 실패 주입).
-- **끝.** 시동 기체는 해제·삭제가 거부되고 지상 기체는 흔적 없이 지워진다.
+- **검증.** `b_site_unpair`, `b_site_registry_delete`, `delete_is_atomic`(중간 실패 주입). 링크 끊김·본 적 없음은 `confirm_required` 뒤 기체 이름으로 진행하고, 시동·stale은 재확인으로도 거부된다(명세 부록 B 결정(2026-12-09 둘째)).
+- **끝.** 시동 기체는 해제·삭제가 거부되고 지상 기체는 흔적 없이 지워진다. 꺼진 기체와 한 번도 켜지 않은 기체는 기체 이름을 쳐서 지울 수 있다.
 
 #### G5-08 탑재 장비, 장착·탈거, 장착 이력, 기체 이력
 - **기능.** FLT-13, FLT-14, FLT-15, FLT-37

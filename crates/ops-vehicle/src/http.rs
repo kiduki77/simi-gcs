@@ -120,10 +120,7 @@ impl Reader {
                     remaining_pct: battery.remaining_pct,
                     current_a: battery.current_a,
                 }),
-            gps: self.observed(snapshot.gps.as_of(now)).map(|gps| GpsFix {
-                fix: FixType::from(gps.fix),
-                satellites: gps.satellites,
-            }),
+            gps: self.observed(snapshot.gps.as_of(now)).map(GpsFix::from),
             home: snapshot.home.map(|home| Home {
                 position: Position::from(home.position),
                 amsl_m: home.amsl_m,
@@ -160,10 +157,7 @@ impl Reader {
                 position: Position::from(basis.position),
                 at: self.moment(basis.at),
                 source: SourceKind::from(basis.source),
-                gps: basis.gps.map(|gps| GpsFix {
-                    fix: FixType::from(gps.fix),
-                    satellites: gps.satellites,
-                }),
+                gps: basis.gps.map(GpsFix::from),
             },
             distance_m: breach.distance_m,
         }
@@ -776,10 +770,22 @@ pub struct Battery {
     pub current_a: Option<f64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
 pub struct GpsFix {
     pub fix: FixType,
     pub satellites: Option<u8>,
+    /// Horizontal dilution of precision. `null` when the receiver did not report it.
+    pub hdop: Option<f64>,
+}
+
+impl From<api::GpsFix> for GpsFix {
+    fn from(gps: api::GpsFix) -> Self {
+        Self {
+            fix: FixType::from(gps.fix),
+            satellites: gps.satellites,
+            hdop: gps.hdop.map(api::Hdop::value),
+        }
+    }
 }
 
 /// MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list.

@@ -15,14 +15,15 @@
 //! vertex count in param1, and latitude and longitude as int32 degrees × 1e7, in item order.
 //! The other MISSION_ITEM_INT fields carry nothing a fence vertex means, and PX4 rewrites the frame.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ops_api::{
-    ArmedGuard, BlockReason, Clock, FenceKind, FenceName, Firmware, Freshness, GuardDecision,
-    GuardScope, GuardSite, LinkControl, MissionError, MissionTransfer, Onboard, ParamError,
-    ParamName, ParamReading, Profile, Sysid, SysidSet, VehicleClass, VehicleStates,
+    ArmedGuard, BlockReason, Clock, Confirmation, FenceKind, FenceName, Firmware, Freshness,
+    GuardDecision, GuardScope, GuardSite, LinkControl, LinkEpoch, MissionError, MissionTransfer,
+    Onboard, ParamError, ParamName, ParamReading, Profile, Sysid, SysidSet, VehicleClass,
+    VehicleStates,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -198,13 +199,6 @@ pub enum BreachRisk {
     PositionUnknown,
 }
 
-/// The operator named a vehicle the guard blocked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Confirmed {
-    vehicle_name: String,
-    reason: BlockReason,
-}
-
 /// The parameter step that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParamStep {
@@ -326,6 +320,9 @@ struct Inner {
     store: Store,
     names: VehicleNames,
     busy: Mutex<BTreeSet<Sysid>>,
+    /// The link epoch in which each vehicle's record was last read back. Kept in memory only: after
+    /// a restart nothing says the board answering now is the one that was read.
+    read_back_in: Mutex<BTreeMap<Sysid, LinkEpoch>>,
 }
 
 /// Holds a vehicle's turn until dropped.
@@ -340,8 +337,8 @@ impl Drop for Turn<'_> {
     }
 }
 
-fn lock(busy: &Mutex<BTreeSet<Sysid>>) -> std::sync::MutexGuard<'_, BTreeSet<Sysid>> {
-    busy.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl OnboardFences {
@@ -369,6 +366,7 @@ impl OnboardFences {
                 store,
                 names,
                 busy: Mutex::default(),
+                read_back_in: Mutex::default(),
             }),
         }
     }
@@ -376,6 +374,20 @@ impl OnboardFences {
     /// The vehicle's record, if the GCS verified what it holds.
     pub async fn record(&self, sysid: Sysid) -> Result<Option<OnboardRecord>, OnboardError> {
         Ok(load(&self.inner.store, sysid).await?)
+    }
+
+    /// The link epoch in which the vehicle's record was last read back, if this server run read it.
+    /// A record read back in an earlier epoch may describe another board.
+    pub fn read_back_in(&self, sysid: Sysid) -> Option<LinkEpoch> {
+        lock(&self.inner.read_back_in).get(&sysid).copied()
+    }
+
+    /// Whether the registry would upload exactly what `record` verified: the same fences, still
+    /// applying to the vehicle, hashing the same. `None` while the registry is unread.
+    pub fn registry_matches(&self, record: &OnboardRecord) -> Option<bool> {
+        self.inner
+            .registry_hash(record.sysid, &record.fences)
+            .map(|hash| hash == Some(record.set_hash))
     }
 
     /// Uploads the named fences with `action`, turns the fence on, reads it all back, and records
@@ -441,6 +453,7 @@ impl Inner {
         actor: Actor,
     ) -> Result<Uploaded, OnboardError> {
         let firmware = self.firmware(sysid)?;
+        let epoch = self.link_epoch(sysid)?;
         if names.is_empty() {
             return Err(OnboardError::NoFences);
         }
@@ -494,6 +507,7 @@ impl Inner {
             record_audit(tx, &actor, UPLOAD, &target, &audited)
         })
         .await?;
+        lock(&self.read_back_in).insert(sysid, epoch);
         Ok(Uploaded {
             record,
             vertices: planned.len(),
@@ -544,6 +558,7 @@ impl Inner {
 
     async fn verify(&self, sysid: Sysid, actor: Actor) -> Result<Verification, OnboardError> {
         let firmware = self.firmware(sysid)?;
+        let epoch = self.link_epoch(sysid)?;
         let _turn = self.turn(sysid)?;
         let readback = self.read_back(firmware, sysid).await?;
         let record = load(&self.store, sysid).await?;
@@ -571,6 +586,7 @@ impl Inner {
                 ..record.clone()
             };
             save(&self.store, refreshed, audit).await?;
+            lock(&self.read_back_in).insert(sysid, epoch);
         } else {
             forget(&self.store, sysid, audit).await?;
         }
@@ -639,6 +655,15 @@ impl Inner {
         Ok(())
     }
 
+    /// Taken before the vehicle is read, so a reconnect during the read leaves the result in the
+    /// earlier epoch.
+    fn link_epoch(&self, sysid: Sysid) -> Result<LinkEpoch, OnboardError> {
+        self.states
+            .snapshot(sysid)
+            .map(|snapshot| snapshot.link_epoch)
+            .ok_or(OnboardError::UnknownVehicle)
+    }
+
     fn firmware(&self, sysid: Sysid) -> Result<Firmware, OnboardError> {
         let snapshot = self
             .states
@@ -667,18 +692,17 @@ impl Inner {
         sysid: Sysid,
         reason: BlockReason,
         confirm: Option<&str>,
-    ) -> Result<Confirmed, OnboardError> {
-        let vehicle_name = (self.names)(sysid);
-        if confirm != Some(vehicle_name.as_str()) {
-            return Err(OnboardError::ConfirmRequired {
-                vehicle_name,
-                reason,
-            });
-        }
-        Ok(Confirmed {
-            vehicle_name,
+    ) -> Result<Confirmation, OnboardError> {
+        let asked = Confirmation {
+            vehicle_name: (self.names)(sysid),
             reason,
-        })
+        };
+        asked
+            .given(confirm)
+            .map_err(|asked| OnboardError::ConfirmRequired {
+                vehicle_name: asked.vehicle_name,
+                reason: asked.reason,
+            })
     }
 
     /// A fresh disarmed vehicle passes. Any other must be clear of `fences` at a fresh position,
@@ -688,7 +712,7 @@ impl Inner {
         sysid: Sysid,
         fences: &[Arc<Fence>],
         confirm: Option<&str>,
-    ) -> Result<Option<Confirmed>, OnboardError> {
+    ) -> Result<Option<Confirmation>, OnboardError> {
         let Some(reason) = self.blocked(GuardSite::OnboardFenceUpload, sysid) else {
             return Ok(None);
         };
@@ -881,12 +905,12 @@ fn polygon(fence: &Fence) -> FencePolygon {
 }
 
 /// The confirmation, if any, in an audit row.
-fn confirmation(audited: &mut Value, site: &str, confirmed: Option<&Confirmed>) {
+fn confirmation(audited: &mut Value, site: &str, confirmed: Option<&Confirmation>) {
     audited["confirmed"] = confirmed.is_some().into();
     if let Some(confirmed) = confirmed {
         audited["guard_site"] = site.into();
         audited["vehicle_name"] = confirmed.vehicle_name.as_str().into();
-        audited["reason"] = block_reason_name(confirmed.reason).into();
+        audited["reason"] = confirmed.reason.as_str().into();
     }
 }
 
@@ -923,15 +947,6 @@ pub(crate) fn onboard_name(onboard: Onboard) -> &'static str {
     match onboard {
         Onboard::Untouched => "untouched",
         Onboard::Unknown => "unknown",
-    }
-}
-
-pub(crate) fn block_reason_name(reason: BlockReason) -> &'static str {
-    match reason {
-        BlockReason::Armed => "armed",
-        BlockReason::ArmedUnknown => "armed_unknown",
-        BlockReason::Stale => "stale",
-        BlockReason::LinkLost => "link_lost",
     }
 }
 
