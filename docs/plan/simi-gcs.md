@@ -297,7 +297,7 @@ pub enum GcsStreamMessage {
 | `FirstRunRestart`, `FirstRunReset`, `FixedEndpointRemove` | 거부 | G3-06 |
 | `ListenerLostHold` | 종료 보류 | G3-07 |
 | `LinkRemoveSoleRoute`, `OnboardFenceClear` | 읽기 전용, 경고와 재확인 | G2-09, G2-17 |
-| `Unpair`, `RegistryDelete` | 거부 | G5-07 |
+| `Unpair`, `RegistryDelete` | 거부, 링크 끊김·본 적 없음은 확인 받기 | G5-07 |
 | `ConfigPush` | 거부, `ai.`·`payload.camera.` 예외 | G5-12 |
 | `ProfileFanOut`, `SigningStage`, `SigningEnforce`, `SigningRelax`, `SigningRotate` | 거부 | G5-13 |
 | `SigningRotateResume` | 미룸 | G5-13 |
@@ -1028,8 +1028,8 @@ pub enum GcsStreamMessage {
 - **기능.** FLT-04, FLT-06
 - **의존.** G5-05
 - **만든다.** `DELETE /api/fleet/v1/devices/{id}/pairing`, `DELETE /api/fleet/v1/vehicles/{sysid}`. 둘 다 `ArmedGuard`(`Unpair`, `RegistryDelete`)와 한 트랜잭션(장치, 링크 origin, 장착 기록 닫기, 감사).
-- **검증.** `b_site_unpair`, `b_site_registry_delete`, `delete_is_atomic`(중간 실패 주입).
-- **끝.** 시동 기체는 해제·삭제가 거부되고 지상 기체는 흔적 없이 지워진다.
+- **검증.** `b_site_unpair`, `b_site_registry_delete`, `delete_is_atomic`(중간 실패 주입). 링크 끊김·본 적 없음은 `confirm_required` 뒤 기체 이름으로 진행하고, 시동·stale은 재확인으로도 거부된다(명세 부록 B 결정(2026-12-09 둘째)).
+- **끝.** 시동 기체는 해제·삭제가 거부되고 지상 기체는 흔적 없이 지워진다. 꺼진 기체와 한 번도 켜지 않은 기체는 기체 이름을 쳐서 지울 수 있다.
 
 #### G5-08 탑재 장비, 장착·탈거, 장착 이력, 기체 이력
 - **기능.** FLT-13, FLT-14, FLT-15, FLT-37

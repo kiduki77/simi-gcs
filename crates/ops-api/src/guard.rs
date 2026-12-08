@@ -144,6 +144,38 @@ pub enum BlockReason {
     LinkLost,
 }
 
+impl BlockReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlockReason::Armed => "armed",
+            BlockReason::ArmedUnknown => "armed_unknown",
+            BlockReason::Stale => "stale",
+            BlockReason::LinkLost => "link_lost",
+        }
+    }
+}
+
+/// A blocked vehicle a site lets the operator act on by typing its name. It is what a 409
+/// `confirm_required { vehicle_name, reason }` asks for, and what the audit row of the confirmed
+/// operation records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirmation {
+    pub vehicle_name: String,
+    pub reason: BlockReason,
+}
+
+impl Confirmation {
+    /// `Ok` when `confirm` is exactly the vehicle's name; otherwise `Err` with the confirmation to
+    /// ask for.
+    pub fn given(self, confirm: Option<&str>) -> Result<Confirmation, Confirmation> {
+        if confirm == Some(self.vehicle_name.as_str()) {
+            Ok(self)
+        } else {
+            Err(self)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Blocker {
     pub sysid: Sysid,
