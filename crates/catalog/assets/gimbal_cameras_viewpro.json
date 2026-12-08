@@ -1,0 +1,343 @@
+{
+ "catalog_format": 1,
+ "parts": [
+  {
+   "catalog_key": "viewpro/q10f",
+   "kind": "gimbal_camera",
+   "vendor": "Viewpro",
+   "model_name": "Q10F",
+   "source_urls": [
+    "https://viewprouav.com/product/q10f-10x-zoom-camera.html"
+   ],
+   "note": "센서 1/3인치 4MP, 광학 10배(4.9~49 mm), 정지 사진 1920x1080. 센서 가로 4.8 mm는 1/3인치 표준(f와 수평화각 53.2도로 구한 4.91 mm와 2% 차이), 세로는 가로x1080/1920. 조리개는 저조도 사양의 F1.6을 씀. 요 +-290도는 +-pi로 줄임. 전력은 동작 전류 180~500 mA x 16 V에서 구한 값(정지 2.88 W, 평균은 중간 5.44 W, 최대 8 W). 회전 속도는 출처에 없어 90 deg/s로 둠.",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0048,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.0027,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.0049,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 10,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 0.928515,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 1920,
+     "basis": "datasheet"
+    },
+    "image_height_px": {
+     "value": 1080,
+     "basis": "datasheet"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -0.785398,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 1.570796,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "conditions": "출처에 회전 속도가 없어 90°/s로 둔 값"
+     }
+    },
+    "yaw_min_rad": {
+     "value": -3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "conditions": "출처에 회전 속도가 없어 90°/s로 둔 값"
+     }
+    },
+    "roll_min_rad": {
+     "value": -1.22173,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 1.22173,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated",
+     "evidence": {
+      "method": "research_estimate",
+      "conditions": "출처에 회전 속도가 없어 90°/s로 둔 값"
+     }
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.000175,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.437,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 2.88,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Viewpro Q10F 제품 페이지",
+      "conditions": "16 V x 0.18 A = 2.88 W. 동작 전류 180~500 mA, 평균은 중간값. 출처에는 전류만 있다"
+     }
+    },
+    "mass_kg": {
+     "value": 0.437,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.108,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.0862,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.1406,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 5.44,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Viewpro Q10F 제품 페이지",
+      "conditions": "16 V x 0.34 A = 5.44 W. 동작 전류 180~500 mA, 평균은 중간값. 출처에는 전류만 있다"
+     }
+    },
+    "digital_zoom_max_ratio": {
+     "value": 10,
+     "basis": "estimated"
+    },
+    "video_width_px": {
+     "value": 1920,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 1080,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 1.6,
+     "basis": "estimated"
+    },
+    "power_max_w": {
+     "value": 8.0,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Viewpro Q10F 제품 페이지",
+      "conditions": "16 V x 0.5 A = 8 W. 동작 전류 180~500 mA, 평균은 중간값. 출처에는 전류만 있다"
+     }
+    },
+    "control_protocol": {
+     "value": "viewpro_sdk",
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/viewpro__q10f.webp"
+  },
+  {
+   "catalog_key": "viewpro/z40k",
+   "kind": "gimbal_camera",
+   "vendor": "Viewpro",
+   "model_name": "Z40K",
+   "source_urls": [
+    "https://viewprouav.com/product/z40k-single-4k-hd-25-times-zoom-gimbal-camera-3-axis-gimbal-uav-aerial-photography-cartography-and-patrol-inspection.html"
+   ],
+   "note": "센서 1/2.3인치(Panasonic), 광학 20배(4.08~81.6 mm), iA 줌 포함 40배(FHD). 센서 가로는 f와 수평화각 62.95도로 구한 값, 세로는 가로x2160/3840. 사진 6784x3816은 이 폭에서 화소 피치가 0.74 um라 4K 영상 판독 3840x2160으로 둠. 요 +-290도는 +-pi로 줄임. 전력은 동작 전류 450~1500 mA x 12 V에서 구함(정지 5.4 W, 평균 중간 11.7 W, 최대 18 W).",
+   "items": {
+    "sensor_width_m": {
+     "value": 0.0049956,
+     "basis": "estimated"
+    },
+    "sensor_height_m": {
+     "value": 0.00281,
+     "basis": "estimated"
+    },
+    "focal_length_m": {
+     "value": 0.00408,
+     "basis": "datasheet"
+    },
+    "optical_zoom_max_ratio": {
+     "value": 20,
+     "basis": "datasheet"
+    },
+    "hfov_rad": {
+     "value": 1.098685,
+     "basis": "datasheet"
+    },
+    "image_width_px": {
+     "value": 3840,
+     "basis": "estimated"
+    },
+    "image_height_px": {
+     "value": 2160,
+     "basis": "estimated"
+    },
+    "shutter": {
+     "value": "rolling",
+     "basis": "estimated"
+    },
+    "min_capture_interval_s": {
+     "value": 1.0,
+     "basis": "estimated"
+    },
+    "pitch_min_rad": {
+     "value": -0.785398,
+     "basis": "datasheet"
+    },
+    "pitch_max_rad": {
+     "value": 1.570796,
+     "basis": "datasheet"
+    },
+    "pitch_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated"
+    },
+    "yaw_min_rad": {
+     "value": -3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rad": {
+     "value": 3.141593,
+     "basis": "estimated"
+    },
+    "yaw_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated"
+    },
+    "roll_min_rad": {
+     "value": -1.22173,
+     "basis": "datasheet"
+    },
+    "roll_max_rad": {
+     "value": 1.22173,
+     "basis": "datasheet"
+    },
+    "roll_max_rate_rad_s": {
+     "value": 1.570796,
+     "basis": "estimated"
+    },
+    "stabilization_accuracy_rad": {
+     "value": 0.000175,
+     "basis": "datasheet"
+    },
+    "max_payload_mass_kg": {
+     "value": 0.595,
+     "basis": "estimated"
+    },
+    "power_idle_w": {
+     "value": 5.4,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Viewpro Z40K 제품 페이지",
+      "conditions": "12 V x 0.45 A = 5.4 W. 동작 전류 450~1500 mA, 평균은 중간값. 출처에는 전류만 있다"
+     }
+    },
+    "mass_kg": {
+     "value": 0.595,
+     "basis": "datasheet"
+    },
+    "length_m": {
+     "value": 0.153,
+     "basis": "datasheet"
+    },
+    "width_m": {
+     "value": 0.0953,
+     "basis": "datasheet"
+    },
+    "height_m": {
+     "value": 0.1664,
+     "basis": "datasheet"
+    },
+    "power_w": {
+     "value": 11.7,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Viewpro Z40K 제품 페이지",
+      "conditions": "12 V x 0.975 A = 11.7 W. 동작 전류 450~1500 mA, 평균은 중간값. 출처에는 전류만 있다"
+     }
+    },
+    "digital_zoom_max_ratio": {
+     "value": 40,
+     "basis": "datasheet"
+    },
+    "video_width_px": {
+     "value": 3840,
+     "basis": "datasheet"
+    },
+    "video_height_px": {
+     "value": 2160,
+     "basis": "datasheet"
+    },
+    "video_frame_rate_hz": {
+     "value": 30,
+     "basis": "datasheet"
+    },
+    "f_number": {
+     "value": 1.8,
+     "basis": "datasheet"
+    },
+    "power_max_w": {
+     "value": 18.0,
+     "basis": "estimated",
+     "evidence": {
+      "method": "formula",
+      "source": 0,
+      "document": "Viewpro Z40K 제품 페이지",
+      "conditions": "12 V x 1.5 A = 18 W. 동작 전류 450~1500 mA, 평균은 중간값. 출처에는 전류만 있다"
+     }
+    },
+    "control_protocol": {
+     "value": "viewpro_sdk",
+     "basis": "estimated"
+    }
+   },
+   "photo": "photos/viewpro__z40k.webp"
+  }
+ ]
+}

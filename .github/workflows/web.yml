@@ -40,6 +40,5 @@ jobs:
       - run: pnpm build
 
   windows:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'windows')
     runs-on: windows-latest
     steps: *web-steps

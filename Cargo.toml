@@ -1,10 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/simi-gcs",
     "crates/accounts",
+    "crates/catalog",
+    "crates/catalog-api",
     "crates/ops-api",
     "crates/ops-link",
     "crates/simi-http",
+    "crates/simi-identity",
     "crates/simi-mavlink",
     "crates/simi-store",
     "crates/simi-wire",

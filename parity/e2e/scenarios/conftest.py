@@ -20,7 +20,20 @@ from collections.abc import Callable, Iterator
 import pytest
 
 from parity.observer.observer import Observer
-from parity.sitl.cli import HarnessError, Stack, down, load_stack, up
+from parity.sitl.cli import HarnessError, Stack, down, load_stack, selected_stack_names, stack_names, up
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """A test parametrized by stack `name` runs only for the stacks SIMI_SITL_STACKS selects. The rest
+    are deselected, which pytest reports, rather than skipped, which the runner counts as failure."""
+    unselected = set(stack_names()) - set(selected_stack_names())
+    keep, drop = [], []
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        (drop if callspec and callspec.params.get("name") in unselected else keep).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
 
 
 @pytest.fixture(scope="session")
