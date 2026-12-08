@@ -29,6 +29,9 @@ use identity_alert::{Acknowledgement, ResponseAuthentication};
 use pairing::{PairError, Paired};
 pub use routes::{FleetAgentError, ProbeReport, ProbeRequest, ProbeResult};
 
+/// Where a paired agent forgets its GCS. Signed, like every request but the claim.
+pub const UNPAIR_PATH: &str = "/api/v1/pairing";
+
 /// The paired devices as the registry keeps them. The assembly answers from the registry.
 pub trait PairedAgents: Send + Sync + 'static {
     /// The device paired for `sysid`.
@@ -118,6 +121,30 @@ impl FleetAgent {
             && answer.json::<Identity>().is_ok_and(|identity| {
                 identity.paired && identity.paired_gcs_id.as_deref() == Some(self.gcs.gcs_id())
             })
+    }
+
+    /// Asks the paired agent to forget this GCS (`DELETE /api/v1/pairing`) and answers whether it
+    /// was still paired. Only a `200` the device signed counts as done. Gives up after [`TIMEOUT`].
+    pub async fn unpair(&self, agent: PairedAgent) -> Result<bool, AgentError> {
+        #[derive(Deserialize)]
+        struct Unpaired {
+            unpaired: bool,
+            was_paired: bool,
+        }
+        let answer = self.client(agent).delete(UNPAIR_PATH).await?;
+        if answer.status() != 200 {
+            return Err(AgentError::Protocol(format!(
+                "unpair answered {}",
+                answer.status()
+            )));
+        }
+        match answer.json::<Unpaired>() {
+            Ok(Unpaired {
+                unpaired: true,
+                was_paired,
+            }) => Ok(was_paired),
+            _ => Err(AgentError::Protocol("unpair answer unreadable".to_owned())),
+        }
     }
 
     /// The routes to nest under `/api/fleet/v1`.

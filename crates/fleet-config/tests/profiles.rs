@@ -10,7 +10,7 @@ use fleet_config::Profiles;
 use serde_json::{Value, json};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
 use simi_secrets::Secrets;
-use simi_store::Store;
+use simi_store::{Durability, Store, StoreError};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -454,4 +454,42 @@ async fn opening_drops_passwords_of_profiles_that_are_gone() {
     let secrets = std::fs::read_to_string(server.secrets()).unwrap();
     assert!(!secrets.contains("left over"), "{secrets}");
     assert!(secrets.contains("kept"), "{secrets}");
+}
+
+#[tokio::test]
+async fn releasing_a_deleted_vehicle_drops_only_its_site() {
+    let server = server().await;
+    let (_, pier) = server
+        .admin("POST", "/site-profiles", Some(json!({ "name": "Pier" })))
+        .await;
+    let pier_id = pier["id"].as_str().unwrap().to_owned();
+    for sysid in [3, 7] {
+        server
+            .admin(
+                "PUT",
+                &format!("/vehicles/{sysid}/site-profile"),
+                Some(json!({ "site_profile": pier_id })),
+            )
+            .await;
+    }
+    let release = |sysid: u8| {
+        server.store.write(Durability::Normal, move |tx| {
+            let sysid = ops_api::Sysid::new(sysid).unwrap();
+            Ok::<_, StoreError>(fleet_config::release_vehicle(tx, sysid)?)
+        })
+    };
+    let released = release(3).await.unwrap();
+    assert_eq!(
+        released.as_ref().map(fleet_config::SiteProfileId::as_str),
+        Some(pier_id.as_str())
+    );
+    assert_eq!(
+        release(3).await.unwrap(),
+        None,
+        "a vehicle at no site releases nothing"
+    );
+    let (_, read) = server
+        .admin("GET", &format!("/site-profiles/{pier_id}"), None)
+        .await;
+    assert_eq!(read["vehicles"], json!([7]));
 }
