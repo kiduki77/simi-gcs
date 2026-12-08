@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ops_api::{
-    Availability, ClearReason, FenceBlock, FenceKind, FenceName, FixType, Position, RejectReason,
-    Sysid, VehicleSnapshot, Verb,
+    Availability, ClearReason, FenceBlock, FenceKind, FenceName, FieldGroup, FixType, Position,
+    RejectReason, Sysid, VehicleSnapshot, Verb,
 };
 use ops_vehicle::fence::{AppliesTo, Fence, FenceSet, Fences};
 use ops_vehicle::{AltM, Command, Delivery, Lat, Lon, VehicleEventKind, availability, validate};
@@ -18,8 +18,7 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
 
 use super::snapshot_builder::{Age, Snap};
 
-#[path = "../support/mod.rs"]
-mod support;
+use super::support;
 
 fn origin() -> Utmk {
     to_utmk(LonLat {
@@ -239,24 +238,85 @@ fn a06_outside_fence_ignored() {
         goto_outcome(&vehicle, &loaded([school()]), 0.0, 150.0),
         Ok(None)
     );
+}
 
-    // Without a fresh position no path is drawn: only the target counts.
-    let p = at(0.0, 0.0);
-    let stale = Snap::flying()
-        .position_at(p.lat_deg, p.lon_deg, Age::Stale)
-        .build();
+/// Decision 2026-12-09. Without a fresh position the path cannot be drawn, and a target judged
+/// alone may lie beyond a keep-out the straight line crosses. So when a fence applies, a goto or
+/// land_here without a fresh position is refused and nothing is sent.
+#[test]
+fn a06_goto_refused_without_fresh_position() {
+    // From the origin straight east through the school to a clear point 200 m out.
+    let beyond_school = goto(at(200.0, 0.0));
+    let fences = loaded([school()]);
+    let fresh = flying_at(0.0, 0.0);
     assert_eq!(
-        goto_outcome(&stale, &loaded([school()]), 200.0, 0.0),
-        Ok(None)
+        validate(&fresh, &beyond_school, &fences, fresh.updated.mono).map(drop),
+        Err(blocked("school", FenceBlock::PathCrosses)),
+        "with a fresh position the crossing is seen"
+    );
+
+    let four_s_later = fresh.updated.mono + Duration::from_secs(4);
+    assert_eq!(
+        validate(&fresh, &beyond_school, &fences, four_s_later).map(drop),
+        Err(RejectReason::Stale(FieldGroup::Position)),
+        "stale for 4 s"
+    );
+    let never_seen = Snap::flying().position_unknown().build();
+    assert_eq!(
+        validate(
+            &never_seen,
+            &beyond_school,
+            &fences,
+            never_seen.updated.mono
+        )
+        .map(drop),
+        Err(RejectReason::Unknown(FieldGroup::Position)),
+        "never seen"
+    );
+    for (vehicle, now) in [
+        (&fresh, four_s_later),
+        (&never_seen, never_seen.updated.mono),
+    ] {
+        assert!(matches!(
+            availability(vehicle, &fences, now).get(Verb::Goto),
+            Availability::Blocked(RejectReason::Stale(_) | RejectReason::Unknown(_))
+        ));
+        for verb in [Verb::Rtl, Verb::Land, Verb::ChangeSpeed] {
+            assert_eq!(
+                availability(vehicle, &fences, now).get(verb),
+                &Availability::Allowed,
+                "A-26 {verb:?} is untouched"
+            );
+        }
+    }
+
+    // A fence for another vehicle applies to nothing here, so the target goes as is.
+    let elsewhere = fence(
+        "elsewhere",
+        FenceKind::KeepOut,
+        &rect(100.0, -20.0, 140.0, 20.0),
+        AppliesTo::only(BTreeSet::from([Sysid::new(2).unwrap()])).unwrap(),
     );
     assert_eq!(
-        goto_outcome(&stale, &loaded([school()]), 97.0, 0.0),
-        Err(blocked("school", FenceBlock::Target)),
-        "3 m from the school is inside its 5 m band"
+        validate(
+            &never_seen,
+            &beyond_school,
+            &loaded([elsewhere]),
+            never_seen.updated.mono
+        )
+        .map(drop),
+        Ok(())
     );
     assert_eq!(
-        goto_outcome(&stale, &loaded([field()]), 196.0, 0.0),
-        Err(blocked("field", FenceBlock::Target))
+        validate(
+            &never_seen,
+            &beyond_school,
+            &loaded([]),
+            never_seen.updated.mono
+        )
+        .map(drop),
+        Ok(()),
+        "no fence registered"
     );
 }
 
@@ -288,17 +348,12 @@ fn a06_outside_the_utmk_area_refused() {
         "without fences there is nothing to judge"
     );
 
-    // A position that cannot be a fix is no position: the target alone is judged.
+    // A position that cannot be a fix is no position, and a fenced move needs one.
     for (lat, lon) in [(0.0, 0.0), (91.0, 127.0), (37.5, 181.0)] {
         let no_fix = Snap::flying().position_at(lat, lon, Age::Fresh).build();
         assert_eq!(
             goto_outcome(&no_fix, &fences, 0.0, 0.0),
-            Ok(None),
-            "{lat} {lon}"
-        );
-        assert_eq!(
-            goto_outcome(&no_fix, &fences, 300.0, 0.0),
-            Err(blocked("field", FenceBlock::Target)),
+            Err(RejectReason::Unknown(FieldGroup::Position)),
             "{lat} {lon}"
         );
     }
@@ -444,6 +499,12 @@ fn a06_breached_vehicle_moves_only_outward() {
     // A partial retreat goes: nearer the boundary, still on the wrong side or in the band.
     assert_eq!(goto_outcome(&out, &field, 203.0, 0.0), Ok(None), "3 m out");
     assert_eq!(goto_outcome(&out, &field, 198.0, 0.0), Ok(None), "2 m in");
+    assert_eq!(
+        goto_outcome(&out, &field, 209.995, 0.0),
+        field_toward,
+        "5 mm nearer is rounding, not a retreat"
+    );
+    assert_eq!(goto_outcome(&out, &field, 209.98, 0.0), Ok(None), "2 cm is");
     let deep_in_school = flying_at(110.0, 0.0);
     assert_eq!(
         goto_outcome(&deep_in_school, &school, 104.0, 0.0),

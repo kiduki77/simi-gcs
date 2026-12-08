@@ -8,9 +8,9 @@ use std::time::{Instant, SystemTime};
 use ops_api::{
     Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, Breach, ClearReason,
     FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
-    IdentityState, LinkState, MavlinkFrame, Position, PositionBasis, Source, SourceSwitch, Stamp,
-    SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin, VehicleSnapshot,
-    VehicleStatus, Velocity,
+    IdentityState, LandHereWait, LinkState, MavlinkFrame, MissionCurrent, PadOrderWait, Pending,
+    Position, PositionBasis, Source, SourceSwitch, Stamp, SwitchReason, Sysid, TargetIntel,
+    TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
 };
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -86,13 +86,19 @@ pub(crate) enum Input {
     Pointing(GimbalPointing),
     TargetIntel(Option<TargetIntel>),
     Origin(VehicleOrigin),
+    /// A land_here wait started (`Some`) or ended.
+    LandHere(Option<LandHereWait>),
+    /// The vehicle's place in a pad order changed, or it left the order (`None`).
+    PadOrder(Option<PadOrderWait>),
 }
 
 /// Spec OPS-03 reduce step 2, as one table: the groups the companion computer reports lead from
 /// the companion while it is heard. The rest always come from MAVLink.
 fn companion_reports(telemetry: &DecodedTelemetry) -> bool {
     match telemetry {
-        DecodedTelemetry::Profile(_) | DecodedTelemetry::Home(_) => false,
+        DecodedTelemetry::Profile(_) | DecodedTelemetry::Home(_) | DecodedTelemetry::Mission(_) => {
+            false
+        }
         DecodedTelemetry::Armed(_)
         | DecodedTelemetry::Mode(_)
         | DecodedTelemetry::CompanionMode(_)
@@ -129,10 +135,12 @@ struct Vehicle {
     battery: Fresh<Battery>,
     gps: Fresh<GpsFix>,
     home: Option<Home>,
+    mission: Fresh<MissionCurrent>,
     target_intel: Option<TargetIntel>,
     origin: VehicleOrigin,
     pointing: GimbalPointing,
     status: VehicleStatus,
+    pending: Pending,
     /// The last position sample, for judging breaches again when the fences change.
     position_basis: Option<PositionBasis>,
     fences: Fences,
@@ -160,10 +168,12 @@ impl Vehicle {
             battery: Fresh::unknown(),
             gps: Fresh::unknown(),
             home: None,
+            mission: Fresh::unknown(),
             target_intel: None,
             origin: VehicleOrigin::Real,
             pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,
+            pending: Pending::default(),
             position_basis: None,
             fences,
             breaches: BreachWatch::default(),
@@ -236,6 +246,7 @@ impl Vehicle {
             DecodedTelemetry::Battery(battery) => self.battery = Fresh::observed(battery, at),
             DecodedTelemetry::Gps(gps) => self.gps = Fresh::observed(gps, at),
             DecodedTelemetry::Home(home) => self.home = Some(home),
+            DecodedTelemetry::Mission(mission) => self.mission = Fresh::observed(mission, at),
         }
     }
 
@@ -369,9 +380,11 @@ impl Vehicle {
             battery: self.battery,
             gps: self.gps,
             home: self.home,
+            mission: self.mission,
             target_intel: self.target_intel,
             pointing: self.pointing,
             status: self.status,
+            pending: self.pending,
             breaches: self.breaches.breaches(),
             availability: Availabilities::from_fn(|_| Availability::Allowed),
             updated,
@@ -454,6 +467,8 @@ pub(crate) async fn run(
                 Some(Input::Pointing(pointing)) => vehicle.point(pointing, &mut events),
                 Some(Input::TargetIntel(intel)) => vehicle.target_intel = intel,
                 Some(Input::Origin(origin)) => vehicle.origin = origin,
+                Some(Input::LandHere(wait)) => vehicle.pending.land_here = wait,
+                Some(Input::PadOrder(wait)) => vehicle.pending.pad_order = wait,
             },
             changed = views.changed(), if views_open => match changed {
                 Ok(()) => {

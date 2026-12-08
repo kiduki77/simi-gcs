@@ -136,6 +136,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/pad-orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Registers vehicles that share a pad. Higher layers leave first and lower layers land first:
+         *     the server pauses a vehicle until its turn and resumes it then. It never starts one; the
+         *     operator arms and starts each mission. A vehicle already in another order moves to this one.
+         *     Any flight command other than arm, camera, gimbal, speed and motor commands takes the vehicle
+         *     out of the order, and a mission_start to a vehicle it holds is refused as `pad_order_held`.
+         */
+        post: operations["register_pad_order"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/pad-orders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Ends a pad order. A vehicle it holds stays held until the operator commands it. */
+        delete: operations["delete_pad_order"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/stream-rates": {
         parameters: {
             query?: never;
@@ -198,7 +238,8 @@ export interface paths {
         put?: never;
         /**
          * What a goto of this vehicle to the point would do now: go as is, be pulled back to `applied`,
-         *     or be refused. Uses the vehicle's position only while it is fresh.
+         *     or be refused. Uses the vehicle's position only while it is fresh; without one, any fence
+         *     that applies refuses.
          */
         post: operations["clamp_preview"];
         delete?: never;
@@ -219,7 +260,8 @@ export interface paths {
         /**
          * Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency
          *     command its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,
-         *     where the vehicle may or may not have acted.
+         *     where the vehicle may or may not have acted. Any request to the vehicle, even one that does
+         *     not parse, first ends its land_here wait (spec A-5).
          */
         post: operations["issue_command"];
         delete?: never;
@@ -427,6 +469,9 @@ export interface components {
         } | {
             /** @enum {string} */
             outcome: "unknown";
+        } | {
+            /** @enum {string} */
+            outcome: "no_fresh_position";
         };
         ClampPreviewBody: {
             /** Format: double */
@@ -646,7 +691,7 @@ export interface components {
             next_before?: number | null;
         };
         /** @enum {string} */
-        FenceBlockName: "target" | "path_crosses" | "short_move" | "toward_breach" | "outside_area";
+        FenceBlockName: "path_crosses" | "short_move" | "toward_breach" | "outside_area";
         /**
          * @description The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,
          *     cleared 3 m back inside the legal side (spec A-6).
@@ -763,6 +808,15 @@ export interface components {
             device_id: string;
             /** Format: int32 */
             sysid: number;
+        };
+        /**
+         * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
+         *     less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
+         *     Any command to the vehicle ends the wait.
+         */
+        LandHereWait: {
+            deadline: components["schemas"]["Moment"];
+            target: components["schemas"]["Position"];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -1067,6 +1121,37 @@ export interface components {
             };
         };
         /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_MissionCurrent: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            value: {
+                /** Format: int32 */
+                seq: number;
+                /**
+                 * Format: int32
+                 * @description Items on the vehicle; `null` when it did not say.
+                 */
+                total?: number | null;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            value: {
+                /** Format: int32 */
+                seq: number;
+                /**
+                 * Format: int32
+                 * @description Items on the vehicle; `null` when it did not say.
+                 */
+                total?: number | null;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
         Observed_Position: {
             /** @enum {string} */
             state: "unknown";
@@ -1151,6 +1236,42 @@ export interface components {
             verified_at_ms: number;
             verified_by: string;
         };
+        PadBlocker: {
+            reason: components["schemas"]["WaitReason"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        PadHold: "pausing" | "held";
+        PadOrderCreated: {
+            /** Format: int64 */
+            id: number;
+        };
+        /** @description The vehicle's place in a pad order (spec FLT-11). */
+        PadOrderWait: {
+            hold?: components["schemas"]["PadHold"] | null;
+            /** Format: double */
+            layer_m: number;
+            /** Format: int64 */
+            order: number;
+            phase: components["schemas"]["PadPhase"];
+            waiting_for?: components["schemas"]["PadBlocker"] | null;
+        };
+        /** @enum {string} */
+        PadPhase: "climb" | "landing";
+        PadVehicle: {
+            /**
+             * Format: double
+             * @description The layer it climbs and descends in over its pad, metres above home.
+             */
+            layer_m: number;
+            /** Format: int32 */
+            sysid: number;
+        };
+        Pending: {
+            land_here?: components["schemas"]["LandHereWait"] | null;
+            pad_order?: components["schemas"]["PadOrderWait"] | null;
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -1221,6 +1342,16 @@ export interface components {
             params: Record<string, unknown>;
             /** Format: int32 */
             sysid?: number | null;
+        };
+        RegisterPadOrder: {
+            /** @description 2 to 16 vehicles, each once. */
+            vehicles: components["schemas"]["PadVehicle"][];
+            /**
+             * Format: double
+             * @description How far above a vehicle's layer every higher vehicle must be before it leaves its layer.
+             *     15 when left out.
+             */
+            vertical_minimum_m?: number | null;
         };
         SerialPortView: {
             description?: string | null;
@@ -1307,8 +1438,18 @@ export interface components {
             home?: components["schemas"]["Home"] | null;
             identity: components["schemas"]["VehicleIdentity"];
             link: components["schemas"]["VehicleLink"];
+            /**
+             * @description The mission item flown now. Always sent; optional in the schema only until the web
+             *     fixtures carry it.
+             */
+            mission?: components["schemas"]["Observed_MissionCurrent"];
             mode: components["schemas"]["Observed_FlightMode"];
             origin: components["schemas"]["VehicleOrigin"];
+            /**
+             * @description What the server's land_here and pad order sequencers wait to do for this vehicle. Always
+             *     sent; optional in the schema only until the web fixtures carry it.
+             */
+            pending?: components["schemas"]["Pending"];
             position: components["schemas"]["Observed_Position"];
             profile: components["schemas"]["VehicleProfile"];
             source: components["schemas"]["TelemetrySource"];
@@ -1445,6 +1586,12 @@ export interface components {
          * @enum {string}
          */
         VerbName: "arm" | "disarm" | "takeoff" | "land" | "rtl" | "set_mode" | "change_speed" | "pause" | "continue" | "mission_start" | "set_current" | "goto" | "land_here" | "change_altitude" | "set_yaw" | "hold_yaw" | "capture" | "gimbal" | "point_gimbal_at" | "point_gimbal_clear" | "stop_tracking" | "motor_test" | "motor_stop";
+        /**
+         * @description `peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any
+         *     flight command releases this vehicle from the order.
+         * @enum {string}
+         */
+        WaitReason: "peer_in_the_way" | "peer_unknown";
     };
     responses: never;
     parameters: never;
@@ -1784,6 +1931,84 @@ export interface operations {
             path: {
                 id: number;
                 version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    register_pad_order: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterPadOrder"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PadOrderCreated"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_pad_order: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
             };
             cookie?: never;
         };

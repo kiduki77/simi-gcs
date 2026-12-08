@@ -128,7 +128,14 @@ impl Reader {
                 position: Position::from(home.position),
                 amsl_m: home.amsl_m,
             }),
+            mission: self
+                .observed(snapshot.mission.as_of(now))
+                .map(|mission| MissionCurrent {
+                    seq: mission.seq,
+                    total: mission.total,
+                }),
             status: VehicleStatus::from(snapshot.status),
+            pending: self.pending(&snapshot.pending),
             breaches: snapshot
                 .breaches
                 .iter()
@@ -159,6 +166,34 @@ impl Reader {
                 }),
             },
             distance_m: breach.distance_m,
+        }
+    }
+
+    fn pending(&self, pending: &api::Pending) -> Pending {
+        Pending {
+            land_here: pending.land_here.map(|wait| LandHereWait {
+                target: Position::from(wait.target),
+                deadline: self.moment(wait.deadline),
+            }),
+            pad_order: pending.pad_order.map(|wait| PadOrderWait {
+                order: wait.order.0,
+                layer_m: wait.layer_m,
+                phase: match wait.phase {
+                    api::PadPhase::Climb => PadPhase::Climb,
+                    api::PadPhase::Landing => PadPhase::Landing,
+                },
+                hold: wait.hold.map(|hold| match hold {
+                    api::PadHold::Pausing => PadHold::Pausing,
+                    api::PadHold::Held => PadHold::Held,
+                }),
+                waiting_for: wait.waiting_for.map(|blocker| PadBlocker {
+                    sysid: blocker.sysid.get(),
+                    reason: match blocker.reason {
+                        api::WaitReason::PeerInTheWay => WaitReason::PeerInTheWay,
+                        api::WaitReason::PeerUnknown => WaitReason::PeerUnknown,
+                    },
+                }),
+            }),
         }
     }
 
@@ -228,7 +263,15 @@ pub struct Vehicle {
     pub battery: Observed<Battery>,
     pub gps: Observed<GpsFix>,
     pub home: Option<Home>,
+    /// The mission item flown now. Always sent; optional in the schema only until the web
+    /// fixtures carry it.
+    #[schema(required = false)]
+    pub mission: Observed<MissionCurrent>,
     pub status: VehicleStatus,
+    /// What the server's land_here and pad order sequencers wait to do for this vehicle. Always
+    /// sent; optional in the schema only until the web fixtures carry it.
+    #[schema(required = false)]
+    pub pending: Pending,
     /// Open geofence breaches, by fence name. A breach stays open while the position is unknown
     /// or stale. Always sent; optional in the schema only until the web fixtures carry it.
     #[schema(required = false)]
@@ -240,6 +283,69 @@ pub struct Vehicle {
     pub gimbal_pointing: GimbalPointing,
     /// When the vehicle actor last published this vehicle.
     pub updated: Moment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct MissionCurrent {
+    pub seq: u16,
+    /// Items on the vehicle; `null` when it did not say.
+    pub total: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct Pending {
+    pub land_here: Option<LandHereWait>,
+    pub pad_order: Option<PadOrderWait>,
+}
+
+/// The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
+/// less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
+/// Any command to the vehicle ends the wait.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct LandHereWait {
+    pub target: Position,
+    pub deadline: Moment,
+}
+
+/// The vehicle's place in a pad order (spec FLT-11).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct PadOrderWait {
+    pub order: u64,
+    pub layer_m: f64,
+    pub phase: PadPhase,
+    /// Set while the order holds the vehicle; a mission_start is then refused as
+    /// `pad_order_held`.
+    pub hold: Option<PadHold>,
+    pub waiting_for: Option<PadBlocker>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadPhase {
+    Climb,
+    Landing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadHold {
+    Pausing,
+    Held,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PadBlocker {
+    pub sysid: u8,
+    pub reason: WaitReason,
+}
+
+/// `peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any
+/// flight command releases this vehicle from the order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitReason {
+    PeerInTheWay,
+    PeerUnknown,
 }
 
 /// The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,

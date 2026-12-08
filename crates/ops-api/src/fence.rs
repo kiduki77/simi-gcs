@@ -15,9 +15,6 @@ pub enum FenceKind {
 /// Why a fenced move (goto, land_here) is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FenceBlock {
-    /// With no fresh position, only the target is judged, and it lies in the fence's 5 m band or
-    /// beyond.
-    Target,
     /// The straight path enters the fence's band and leaves it again: it crosses a keep-out zone
     /// or leaves a keep-in zone on the way.
     PathCrosses,

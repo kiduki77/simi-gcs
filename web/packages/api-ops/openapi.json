@@ -183,6 +183,21 @@
               "outcome"
             ],
             "type": "object"
+          },
+          {
+            "description": "A fence applies and the vehicle's position is unknown or stale, so the path cannot be\ndrawn. A goto is refused as `observation_unknown` or `observation_stale`.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "no_fresh_position"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -928,7 +943,6 @@
       },
       "FenceBlockName": {
         "enum": [
-          "target",
           "path_crosses",
           "short_move",
           "toward_breach",
@@ -1358,6 +1372,22 @@
           "sysid",
           "device_id",
           "alerts"
+        ],
+        "type": "object"
+      },
+      "LandHereWait": {
+        "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
+        "properties": {
+          "deadline": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Position"
+          }
+        },
+        "required": [
+          "target",
+          "deadline"
         ],
         "type": "object"
       },
@@ -2438,6 +2468,107 @@
           }
         ]
       },
+      "Observed_MissionCurrent": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "seq": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "total": {
+                    "description": "Items on the vehicle; `null` when it did not say.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "seq"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "seq": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "total": {
+                    "description": "Items on the vehicle; `null` when it did not say.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "seq"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Observed_Position": {
         "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
         "oneOf": [
@@ -2708,6 +2839,142 @@
         ],
         "type": "object"
       },
+      "PadBlocker": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/WaitReason"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "PadHold": {
+        "enum": [
+          "pausing",
+          "held"
+        ],
+        "type": "string"
+      },
+      "PadOrderCreated": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "PadOrderWait": {
+        "description": "The vehicle's place in a pad order (spec FLT-11).",
+        "properties": {
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PadHold",
+                "description": "Set while the order holds the vehicle; a mission_start is then refused as\n`pad_order_held`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layer_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "order": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/PadPhase"
+          },
+          "waiting_for": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PadBlocker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "order",
+          "layer_m",
+          "phase"
+        ],
+        "type": "object"
+      },
+      "PadPhase": {
+        "enum": [
+          "climb",
+          "landing"
+        ],
+        "type": "string"
+      },
+      "PadVehicle": {
+        "additionalProperties": false,
+        "properties": {
+          "layer_m": {
+            "description": "The layer it climbs and descends in over its pad, metres above home.",
+            "exclusiveMinimum": 0,
+            "format": "double",
+            "maximum": 10000,
+            "type": "number"
+          },
+          "sysid": {
+            "format": "int32",
+            "maximum": 250,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "layer_m"
+        ],
+        "type": "object"
+      },
+      "Pending": {
+        "properties": {
+          "land_here": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LandHereWait"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pad_order": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PadOrderWait"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Position": {
         "description": "WGS84 degrees.",
         "properties": {
@@ -2952,6 +3219,32 @@
           "origin",
           "kind",
           "params"
+        ],
+        "type": "object"
+      },
+      "RegisterPadOrder": {
+        "additionalProperties": false,
+        "properties": {
+          "vehicles": {
+            "description": "2 to 16 vehicles, each once.",
+            "items": {
+              "$ref": "#/components/schemas/PadVehicle"
+            },
+            "type": "array"
+          },
+          "vertical_minimum_m": {
+            "description": "How far above a vehicle's layer every higher vehicle must be before it leaves its layer.\n15 when left out.",
+            "exclusiveMinimum": 0,
+            "format": "double",
+            "maximum": 10000,
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "vehicles"
         ],
         "type": "object"
       },
@@ -3208,11 +3501,19 @@
           "link": {
             "$ref": "#/components/schemas/VehicleLink"
           },
+          "mission": {
+            "$ref": "#/components/schemas/Observed_MissionCurrent",
+            "description": "The mission item flown now. Always sent; optional in the schema only until the web\nfixtures carry it."
+          },
           "mode": {
             "$ref": "#/components/schemas/Observed_FlightMode"
           },
           "origin": {
             "$ref": "#/components/schemas/VehicleOrigin"
+          },
+          "pending": {
+            "$ref": "#/components/schemas/Pending",
+            "description": "What the server's land_here and pad order sequencers wait to do for this vehicle. Always\nsent; optional in the schema only until the web fixtures carry it."
           },
           "position": {
             "$ref": "#/components/schemas/Observed_Position"
@@ -3773,6 +4074,14 @@
           "motor_stop"
         ],
         "type": "string"
+      },
+      "WaitReason": {
+        "description": "`peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any\nflight command releases this vehicle from the order.",
+        "enum": [
+          "peer_in_the_way",
+          "peer_unknown"
+        ],
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -4303,6 +4612,104 @@
         "summary": "Stops accepting and using the link's retired signing key if its version is `version` or\nolder. Retire it once `signing.behind` is empty."
       }
     },
+    "/api/ops/v1/pad-orders": {
+      "post": {
+        "operationId": "register_pad_order",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterPadOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PadOrderCreated"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Registers vehicles that share a pad. Higher layers leave first and lower layers land first:\nthe server pauses a vehicle until its turn and resumes it then. It never starts one; the\noperator arms and starts each mission. A vehicle already in another order moves to this one.\nAny flight command other than arm, camera, gimbal, speed and motor commands takes the vehicle\nout of the order, and a mission_start to a vehicle it holds is refused as `pad_order_held`."
+      }
+    },
+    "/api/ops/v1/pad-orders/{id}": {
+      "delete": {
+        "operationId": "delete_pad_order",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ends a pad order. A vehicle it holds stays held until the operator commands it."
+      }
+    },
     "/api/ops/v1/stream-rates": {
       "get": {
         "operationId": "get_stream_rates",
@@ -4553,7 +4960,7 @@
             "session": []
           }
         ],
-        "summary": "What a goto of this vehicle to the point would do now: go as is, be pulled back to `applied`,\nor be refused. Uses the vehicle's position only while it is fresh."
+        "summary": "What a goto of this vehicle to the point would do now: go as is, be pulled back to `applied`,\nor be refused. Uses the vehicle's position only while it is fresh; without one, any fence\nthat applies refuses."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/commands": {
@@ -4618,7 +5025,7 @@
             "session": []
           }
         ],
-        "summary": "Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency\ncommand its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,\nwhere the vehicle may or may not have acted."
+        "summary": "Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency\ncommand its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,\nwhere the vehicle may or may not have acted. Any request to the vehicle, even one that does\nnot parse, first ends its land_here wait (spec A-5)."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/diagnostics": {

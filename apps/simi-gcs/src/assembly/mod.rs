@@ -151,6 +151,10 @@ pub fn assemble(
             OPS_API,
             ops_vehicle::command::http::routes(ops.commander.clone()),
         )
+        .nest(
+            OPS_API,
+            ops_vehicle::sequencer::http::routes(ops.commander.clone()),
+        )
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
         .nest(PLATFORM_API, platform::settings::routes(settings))
