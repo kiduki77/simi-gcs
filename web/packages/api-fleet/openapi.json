@@ -36,6 +36,28 @@
         "type": "object"
       },
       "Airframe": {
+        "oneOf": [
+          {
+            "properties": {
+              "class": {
+                "enum": [
+                  "multicopter"
+                ],
+                "type": "string"
+              },
+              "layout": {
+                "$ref": "#/components/schemas/MultirotorLayout"
+              }
+            },
+            "required": [
+              "layout",
+              "class"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AirframeKind": {
         "enum": [
           "quad",
           "hexa",
@@ -44,18 +66,6 @@
           "vtol"
         ],
         "type": "string"
-      },
-      "CandidateVisibility": {
-        "additionalProperties": false,
-        "properties": {
-          "hidden": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "hidden"
-        ],
-        "type": "object"
       },
       "BodyPosition": {
         "additionalProperties": false,
@@ -77,6 +87,18 @@
           "forward_m",
           "right_m",
           "down_m"
+        ],
+        "type": "object"
+      },
+      "CandidateVisibility": {
+        "additionalProperties": false,
+        "properties": {
+          "hidden": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hidden"
         ],
         "type": "object"
       },
@@ -367,7 +389,7 @@
           "airframe": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/Airframe"
+                "$ref": "#/components/schemas/AirframeKind"
               },
               {
                 "type": "null"
@@ -631,6 +653,15 @@
           "models"
         ],
         "type": "object"
+      },
+      "MultirotorLayout": {
+        "description": "PX4's reference airframes: quad 4001, hexa 6001, octo 8001.",
+        "enum": [
+          "quad_x",
+          "hexa_x",
+          "octo_x"
+        ],
+        "type": "string"
       },
       "NtripOutcome": {
         "description": "What the admin does next follows from the outcome.",

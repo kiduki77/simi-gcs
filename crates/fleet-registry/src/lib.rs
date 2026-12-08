@@ -25,7 +25,7 @@ pub use design_link::{DesignImport, DesignInfo};
 pub use enroll::{ClaimedDevice, Device, DevicePairing, EnrollRequest, Enrollment, KeyChange};
 pub use error::RegistryError;
 pub use vehicle::{
-    Airframe, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
+    AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
     RegistryVehicle, Tristate, VehicleColor, VehicleName,
 };
 

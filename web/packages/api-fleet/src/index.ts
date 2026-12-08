@@ -306,11 +306,13 @@ export interface components {
             /** @description The Ed25519 key its TLS handshake proved, in base64url. Pairing pins this key. */
             public_key: string;
         };
-        /** @enum {string} */
-        Airframe: "quad" | "hexa" | "octo" | "fixed_wing" | "vtol";
-        CandidateVisibility: {
-            hidden: boolean;
+        Airframe: {
+            /** @enum {string} */
+            class: "multicopter";
+            layout: components["schemas"]["MultirotorLayout"];
         };
+        /** @enum {string} */
+        AirframeKind: "quad" | "hexa" | "octo" | "fixed_wing" | "vtol";
         BodyPosition: {
             /** Format: double */
             down_m: number;
@@ -318,6 +320,9 @@ export interface components {
             forward_m: number;
             /** Format: double */
             right_m: number;
+        };
+        CandidateVisibility: {
+            hidden: boolean;
         };
         /**
          * @description Studio's spec id. Every revision of one spec has the same id.
@@ -424,7 +429,7 @@ export interface components {
          *     vehicle's own page. Absent and `unknown` mean nobody said.
          */
         Hardware: {
-            airframe?: components["schemas"]["Airframe"] | null;
+            airframe?: components["schemas"]["AirframeKind"] | null;
             /**
              * Format: int32
              * @description Motor to motor across the frame.
@@ -501,6 +506,11 @@ export interface components {
             /** @description Newest first. */
             models: components["schemas"]["Model"][];
         };
+        /**
+         * @description PX4's reference airframes: quad 4001, hexa 6001, octo 8001.
+         * @enum {string}
+         */
+        MultirotorLayout: "quad_x" | "hexa_x" | "octo_x";
         /** @description What the admin does next follows from the outcome. */
         NtripOutcome: {
             /** @enum {string} */

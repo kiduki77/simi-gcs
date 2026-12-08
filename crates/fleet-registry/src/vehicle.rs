@@ -98,7 +98,7 @@ pub const MAX_HARDWARE_TEXT_CHARS: usize = 100;
 #[serde(deny_unknown_fields)]
 pub struct Hardware {
     #[serde(default)]
-    pub airframe: Option<Airframe>,
+    pub airframe: Option<AirframeKind>,
     /// At most 100 characters, as every text field here.
     #[serde(default)]
     pub flight_controller: Option<String>,
@@ -119,7 +119,7 @@ pub struct Hardware {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Airframe {
+pub enum AirframeKind {
     Quad,
     Hexa,
     Octo,
