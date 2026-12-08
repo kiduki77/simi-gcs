@@ -487,10 +487,10 @@ mod tests {
             .await
             .unwrap();
         let registry = fleet_registry::Registry::open(store.clone()).await.unwrap();
-        let profiles =
-            fleet_config::Profiles::open(store.clone(), dir.path().join("gcs-secrets.json"))
-                .await
-                .unwrap();
+        let secrets = simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+        let profiles = fleet_config::Profiles::open(store.clone(), secrets.clone())
+            .await
+            .unwrap();
         let mut ops = crate::assembly::ops::Ops::start(
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
@@ -525,7 +525,7 @@ mod tests {
             store.clone(),
             &Domains {
                 accounts: &accounts,
-                catalog: &Catalog::new(store),
+                catalog: &Catalog::new(store.clone()),
                 models: &models,
                 profiles: &profiles,
                 registry: &registry,
@@ -538,6 +538,12 @@ mod tests {
                 studio_link: &super::super::studio_link::StudioLink::new(
                     &identity,
                     accounts.clone(),
+                ),
+                host: &super::super::platform::Host::new(
+                    store.clone(),
+                    dir.path(),
+                    Vec::new(),
+                    secrets,
                 ),
             },
             dir.path(),

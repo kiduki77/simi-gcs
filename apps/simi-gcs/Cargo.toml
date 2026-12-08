@@ -14,10 +14,16 @@ fleet-config = { path = "../../crates/fleet-config" }
 fleet-models = { path = "../../crates/fleet-models" }
 fleet-registry = { path = "../../crates/fleet-registry" }
 fleet-setup = { path = "../../crates/fleet-setup" }
+fs4 = { version = "1.1.1", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
 hmac = "0.13"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", default-features = false }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "native-tokio", "http1", "tls12"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
+if-addrs = "0.15.0"
 mdns-sd = "0.22.1"
 ops-api = { path = "../../crates/ops-api" }
 ops-link = { path = "../../crates/ops-link" }
@@ -31,6 +37,7 @@ serde_path_to_error = "0.1.20"
 sha2 = "0.11"
 simi-http = { path = "../../crates/simi-http" }
 simi-identity = { path = "../../crates/simi-identity" }
+simi-secrets = { path = "../../crates/simi-secrets" }
 simi-store = { path = "../../crates/simi-store" }
 subtle = "2.6.1"
 tempfile = "3.27.0"

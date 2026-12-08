@@ -625,26 +625,6 @@
         ],
         "type": "object"
       },
-      "PasswordInfo": {
-        "description": "What a response may say about a stored password: that it exists, which change it is, and\nwhen it was set.",
-        "properties": {
-          "updated_at": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "version": {
-            "description": "1 for the first password, one more for each change.",
-            "format": "int32",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "version",
-          "updated_at"
-        ],
-        "type": "object"
-      },
       "ProbeError": {
         "description": "Why the address did not answer as a drone agent this GCS can talk to.",
         "oneOf": [
@@ -995,7 +975,7 @@
           "password": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/PasswordInfo",
+                "$ref": "#/components/schemas/SecretInfo",
                 "description": "Whether a password is stored, never the password."
               },
               {
@@ -1094,6 +1074,27 @@
         "required": [
           "profiles",
           "can_edit"
+        ],
+        "type": "object"
+      },
+      "SecretInfo": {
+        "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
+        "properties": {
+          "updated_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "description": "1 for the first value, one more for each change.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "updated_at"
         ],
         "type": "object"
       },
