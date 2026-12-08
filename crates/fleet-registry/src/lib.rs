@@ -1,39 +1,55 @@
-//! The vehicle registry (spec FLT-05): the vehicles an admin registered, with the name and color
-//! every screen shows for them and the design each is built to (FLT-16). The database is the
-//! record; a copy in memory follows each committed write, so the app stream and the link
-//! confirmations read names without a query.
+//! The vehicle registry (spec FLT-05) and the companion devices paired to it (FLT-03): the
+//! vehicles an admin registered, with the name and color every screen shows for them and the
+//! design each is built to (FLT-16), and which device flies as which sysid. The database is the record; a copy in memory follows each
+//! committed write, so the app stream and the link confirmations read names without a query.
 
 mod design_link;
+mod enroll;
 mod error;
 mod routes;
 mod vehicle;
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use design_api::{DesignId, VehicleDesignRef};
 use ops_api::Sysid;
 use serde_json::json;
 use simi_http::{Actor, EventKind, record_audit};
-use simi_store::rusqlite::{self, Row, params};
+use simi_store::rusqlite::{self, Row, Transaction, params};
 use simi_store::{Durability, Store, StoreError};
 use tokio::sync::{Mutex, watch};
 
 pub use design_link::{DesignImport, DesignInfo};
-pub use error::RegistryError;
-pub use vehicle::{MAX_NOTES_CHARS, RegistryPatch, RegistryVehicle, VehicleColor, VehicleName};
+pub use enroll::{
+    ClaimedDevice, Device, DevicePairing, EnrollRequest, Enrollment, KeyChange, PENDING_TTL,
+};
+pub use error::{ConflictField, RegistryError};
+pub use vehicle::{
+    AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
+    RegistryVehicle, Tristate, VehicleColor, VehicleName,
+};
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "fleet_registry",
-    ["0001_registry_vehicles", "0002_vehicle_designs"]
+    [
+        "0001_registry_vehicles",
+        "0002_vehicle_designs",
+        "0003_devices"
+    ]
 );
 
 const REGISTER: EventKind = EventKind::setting("fleet.registry.register");
 const UPDATE: EventKind = EventKind::setting("fleet.registry.update");
+const HIDE_CANDIDATE: EventKind = EventKind::setting("fleet.candidates.hide");
 
 /// Every registered vehicle by sysid.
 pub type RegisteredVehicles = Arc<BTreeMap<Sysid, RegistryVehicle>>;
+/// Every device this GCS ever paired, released ones included, by device id.
+pub type Devices = Arc<BTreeMap<String, Device>>;
+/// The device ids of the enrollment candidates an admin hid.
+pub type HiddenCandidates = Arc<BTreeSet<String>>;
 
 #[derive(Clone)]
 pub struct Registry {
@@ -43,13 +59,18 @@ pub struct Registry {
 struct Inner {
     store: Store,
     vehicles: watch::Sender<RegisteredVehicles>,
-    /// One write at a time, so the copy in memory takes the writes in commit order.
+    devices: watch::Sender<Devices>,
+    hidden: watch::Sender<HiddenCandidates>,
+    /// One write at a time, so the copies in memory take the writes in commit order.
     writes: Mutex<()>,
+    /// Claims the drone accepted whose enrollment did not commit, by device id. The claim cannot be
+    /// undone, so the same request sent again finishes the enrollment with it.
+    pending: SyncMutex<BTreeMap<String, enroll::Pending>>,
 }
 
-const COLUMNS: &str = "sysid, name, color, visible, notes, registered_at, updated_at";
+const COLUMNS: &str = "sysid, name, color, visible, notes, hardware, registered_at, updated_at";
 /// `COLUMNS` and the linked design's reference.
-const VEHICLE_SELECT: &str = "SELECT v.sysid, v.name, v.color, v.visible, v.notes,      v.registered_at, v.updated_at, d.content_hash, d.design_id, d.revision      FROM registry_vehicles v LEFT JOIN vehicle_designs d ON d.content_hash = v.design_hash";
+const VEHICLE_SELECT: &str = "SELECT v.sysid, v.name, v.color, v.visible, v.notes, v.hardware,      v.registered_at, v.updated_at, d.content_hash, d.design_id, d.revision      FROM registry_vehicles v LEFT JOIN vehicle_designs d ON d.content_hash = v.design_hash";
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -65,16 +86,17 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
     let sysid: u8 = row.get(0)?;
     let name: String = row.get(1)?;
     let color: String = row.get(2)?;
-    let design = match row.get::<_, Option<String>>(7)? {
+    let hardware: String = row.get(5)?;
+    let design = match row.get::<_, Option<String>>(8)? {
         None => None,
         Some(hash) => {
-            let id: String = row.get(8)?;
+            let id: String = row.get(9)?;
             Some(VehicleDesignRef {
                 content_hash: hash
                     .parse()
-                    .map_err(|_| bad_column(7, format!("design hash {hash}")))?,
-                id: DesignId::parse(&id).map_err(|_| bad_column(8, format!("design id {id}")))?,
-                revision: row.get(9)?,
+                    .map_err(|_| bad_column(8, format!("design hash {hash}")))?,
+                id: DesignId::parse(&id).map_err(|_| bad_column(9, format!("design id {id}")))?,
+                revision: row.get(10)?,
             })
         }
     };
@@ -85,39 +107,146 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
             .ok_or_else(|| bad_column(2, format!("color {color}")))?,
         visible: row.get(3)?,
         notes: row.get(4)?,
-        registered_at: row.get(5)?,
-        updated_at: row.get(6)?,
+        hardware: serde_json::from_str(&hardware)
+            .map_err(|error| bad_column(5, format!("hardware: {error}")))?,
+        registered_at: row.get(6)?,
+        updated_at: row.get(7)?,
         design,
+    })
+}
+
+fn write_vehicle(tx: &Transaction<'_>, row: &RegistryVehicle) -> rusqlite::Result<()> {
+    let hardware = serde_json::to_string(&row.hardware).expect("hardware serializes");
+    tx.execute(
+        &format!(
+            "INSERT INTO registry_vehicles ({COLUMNS}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             ON CONFLICT (sysid) DO UPDATE SET name = excluded.name, \
+             color = excluded.color, visible = excluded.visible, \
+             notes = excluded.notes, hardware = excluded.hardware, \
+             updated_at = excluded.updated_at"
+        ),
+        params![
+            row.sysid.get(),
+            row.name.as_str(),
+            row.color.as_str(),
+            row.visible,
+            row.notes,
+            hardware,
+            row.registered_at,
+            row.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// The vehicle `patch` makes of `sysid` among `registered`, and whether it registers it.
+fn patched(
+    registered: &RegisteredVehicles,
+    sysid: Sysid,
+    patch: &RegistryPatch,
+    now: i64,
+) -> Result<(RegistryVehicle, EventKind), RegistryError> {
+    let name = patch.name.as_deref().map(VehicleName::parse).transpose()?;
+    if patch
+        .notes
+        .as_ref()
+        .is_some_and(|notes| notes.chars().count() > MAX_NOTES_CHARS)
+    {
+        return Err(RegistryError::NotesTooLong);
+    }
+    let hardware = patch
+        .hardware
+        .clone()
+        .map(Hardware::normalized)
+        .transpose()?;
+    if let Some(name) = &name {
+        let taken = registered.values().any(|other| {
+            other.sysid != sysid && other.name.as_str().eq_ignore_ascii_case(name.as_str())
+        });
+        if taken {
+            return Err(RegistryError::NameTaken);
+        }
+    }
+    Ok(match registered.get(&sysid) {
+        Some(current) => {
+            let vehicle = RegistryVehicle {
+                sysid,
+                name: name.unwrap_or_else(|| current.name.clone()),
+                color: patch.color.unwrap_or(current.color),
+                visible: patch.visible.unwrap_or(current.visible),
+                notes: patch.notes.clone().unwrap_or_else(|| current.notes.clone()),
+                hardware: hardware.unwrap_or_else(|| current.hardware.clone()),
+                registered_at: current.registered_at,
+                updated_at: now,
+                design: current.design.clone(),
+            };
+            (vehicle, UPDATE)
+        }
+        None => {
+            let vehicle = RegistryVehicle {
+                sysid,
+                name: name.ok_or(RegistryError::NameRequired)?,
+                color: patch.color.unwrap_or_else(|| {
+                    VehicleColor::first_free(registered.values().map(|other| other.color))
+                }),
+                visible: patch.visible.unwrap_or(true),
+                notes: patch.notes.clone().unwrap_or_default(),
+                hardware: hardware.unwrap_or_default(),
+                registered_at: now,
+                updated_at: now,
+                design: None,
+            };
+            (vehicle, REGISTER)
+        }
     })
 }
 
 impl Registry {
     /// `store` must have `MIGRATIONS` and `simi_http::MIGRATIONS` applied.
     pub async fn open(store: Store) -> Result<Registry, RegistryError> {
-        let vehicles = store
+        let (vehicles, devices, hidden) = store
             .read(|conn| {
                 let mut statement = conn.prepare(VEHICLE_SELECT)?;
-                let rows = statement
+                let vehicles = statement
                     .query_map([], vehicle_row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok::<_, StoreError>(rows)
+                let devices = enroll::load_devices(conn)?;
+                let mut statement = conn.prepare("SELECT device_id FROM hidden_candidates")?;
+                let hidden = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+                Ok::<_, StoreError>((vehicles, devices, hidden))
             })
             .await?;
         let vehicles = vehicles
             .into_iter()
             .map(|vehicle| (vehicle.sysid, vehicle))
             .collect();
+        let devices = devices
+            .into_iter()
+            .map(|device| (device.device_id.clone(), device))
+            .collect();
         Ok(Registry {
             inner: Arc::new(Inner {
                 store,
                 vehicles: watch::Sender::new(Arc::new(vehicles)),
+                devices: watch::Sender::new(Arc::new(devices)),
+                hidden: watch::Sender::new(Arc::new(hidden)),
                 writes: Mutex::new(()),
+                pending: SyncMutex::new(BTreeMap::new()),
             }),
         })
     }
 
+    /// The vehicle and candidate routes, for `/api/fleet/v1`.
     pub fn routes(&self) -> simi_http::Routes {
         routes::routes(self.clone())
+    }
+
+    /// `POST /enrollments`, for `/api/fleet/v1`. `pairing` reaches the drones.
+    pub fn enrollment_routes(&self, pairing: Arc<dyn DevicePairing>) -> simi_http::Routes {
+        routes::enrollment_routes(self.clone(), pairing)
     }
 
     /// The registered vehicles now, then after every committed change.
@@ -127,6 +256,30 @@ impl Registry {
 
     pub fn vehicles(&self) -> RegisteredVehicles {
         self.inner.vehicles.borrow().clone()
+    }
+
+    /// The paired devices now, then after every committed change.
+    pub fn subscribe_devices(&self) -> watch::Receiver<Devices> {
+        self.inner.devices.subscribe()
+    }
+
+    pub fn devices(&self) -> Devices {
+        self.inner.devices.borrow().clone()
+    }
+
+    /// The device paired for `sysid` now. A released device is paired to nothing.
+    pub fn paired_device(&self, sysid: Sysid) -> Option<Device> {
+        self.inner
+            .devices
+            .borrow()
+            .values()
+            .find(|device| device.released_at.is_none() && device.sysid == sysid)
+            .cloned()
+    }
+
+    /// The hidden candidates now, then after every committed change.
+    pub fn subscribe_hidden_candidates(&self) -> watch::Receiver<HiddenCandidates> {
+        self.inner.hidden.subscribe()
     }
 
     /// What screens and confirmations call `sysid`: its registered name, or its number when it
@@ -146,93 +299,83 @@ impl Registry {
         patch: RegistryPatch,
         actor: Actor,
     ) -> Result<RegistryVehicle, RegistryError> {
-        let name = patch.name.as_deref().map(VehicleName::parse).transpose()?;
-        if patch
-            .notes
-            .as_ref()
-            .is_some_and(|notes| notes.chars().count() > MAX_NOTES_CHARS)
-        {
-            return Err(RegistryError::NotesTooLong);
-        }
         let _write = self.inner.writes.lock().await;
-        let registered = self.vehicles();
-        if let Some(name) = &name {
-            let taken = registered.values().any(|other| {
-                other.sysid != sysid && other.name.as_str().eq_ignore_ascii_case(name.as_str())
-            });
-            if taken {
-                return Err(RegistryError::NameTaken);
-            }
-        }
-        let now = now_ms();
-        let (vehicle, kind) = match registered.get(&sysid) {
-            Some(current) => {
-                let vehicle = RegistryVehicle {
-                    sysid,
-                    name: name.unwrap_or_else(|| current.name.clone()),
-                    color: patch.color.unwrap_or(current.color),
-                    visible: patch.visible.unwrap_or(current.visible),
-                    notes: patch.notes.clone().unwrap_or_else(|| current.notes.clone()),
-                    registered_at: current.registered_at,
-                    updated_at: now,
-                    design: current.design.clone(),
-                };
-                (vehicle, UPDATE)
-            }
-            None => {
-                let vehicle = RegistryVehicle {
-                    sysid,
-                    name: name.ok_or(RegistryError::NameRequired)?,
-                    color: patch.color.unwrap_or_else(|| {
-                        VehicleColor::first_free(registered.values().map(|other| other.color))
-                    }),
-                    visible: patch.visible.unwrap_or(true),
-                    notes: patch.notes.clone().unwrap_or_default(),
-                    registered_at: now,
-                    updated_at: now,
-                    design: None,
-                };
-                (vehicle, REGISTER)
-            }
-        };
+        let (vehicle, kind) = patched(&self.vehicles(), sysid, &patch, now_ms())?;
         let row = vehicle.clone();
         let audited = json!({
             "name": patch.name.as_ref().map(|_| row.name.as_str()),
             "color": patch.color.map(VehicleColor::as_str),
             "visible": patch.visible,
             "notes": patch.notes,
+            "hardware": patch.hardware.as_ref().map(|_| &row.hardware),
             "picked_color": (kind == REGISTER && patch.color.is_none()).then(|| row.color.as_str()),
         });
         self.inner
             .store
             .write(Durability::Normal, move |tx| {
-                tx.execute(
-                    &format!(
-                        "INSERT INTO registry_vehicles ({COLUMNS}) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-                         ON CONFLICT (sysid) DO UPDATE SET name = excluded.name, \
-                         color = excluded.color, visible = excluded.visible, \
-                         notes = excluded.notes, updated_at = excluded.updated_at"
-                    ),
-                    params![
-                        row.sysid.get(),
-                        row.name.as_str(),
-                        row.color.as_str(),
-                        row.visible,
-                        row.notes,
-                        row.registered_at,
-                        row.updated_at,
-                    ],
-                )?;
+                write_vehicle(tx, &row)?;
                 let target = format!("/api/fleet/v1/vehicles/{}", row.sysid.get());
                 record_audit(tx, &actor, kind, &target, &audited)?;
                 Ok::<_, StoreError>(())
             })
             .await?;
-        let stored = vehicle.clone();
-        self.inner.vehicles.send_modify(|vehicles| {
-            Arc::make_mut(vehicles).insert(sysid, stored);
-        });
+        self.commit_vehicle(vehicle.clone());
         Ok(vehicle)
+    }
+
+    /// Hides or shows an enrollment candidate, audited in the same transaction.
+    pub async fn set_candidate_hidden(
+        &self,
+        device_id: &str,
+        hidden: bool,
+        actor: Actor,
+    ) -> Result<(), RegistryError> {
+        if !enroll::is_device_id(device_id) {
+            return Err(RegistryError::InvalidDeviceId);
+        }
+        let _write = self.inner.writes.lock().await;
+        let device = device_id.to_owned();
+        let now = now_ms();
+        self.inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                if hidden {
+                    tx.execute(
+                        "INSERT INTO hidden_candidates (device_id, hidden_at) VALUES (?1, ?2) \
+                         ON CONFLICT (device_id) DO NOTHING",
+                        params![device, now],
+                    )?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM hidden_candidates WHERE device_id = ?1",
+                        params![device],
+                    )?;
+                }
+                let target = format!("/api/fleet/v1/candidates/{device}/hidden");
+                record_audit(
+                    tx,
+                    &actor,
+                    HIDE_CANDIDATE,
+                    &target,
+                    &json!({ "hidden": hidden }),
+                )?;
+                Ok::<_, StoreError>(())
+            })
+            .await?;
+        self.inner.hidden.send_modify(|set| {
+            let set = Arc::make_mut(set);
+            if hidden {
+                set.insert(device_id.to_owned());
+            } else {
+                set.remove(device_id);
+            }
+        });
+        Ok(())
+    }
+
+    fn commit_vehicle(&self, vehicle: RegistryVehicle) {
+        self.inner.vehicles.send_modify(|vehicles| {
+            Arc::make_mut(vehicles).insert(vehicle.sysid, vehicle);
+        });
     }
 }

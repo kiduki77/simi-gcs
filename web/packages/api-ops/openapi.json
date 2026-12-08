@@ -1,6 +1,36 @@
 {
   "components": {
     "schemas": {
+      "AcknowledgeAlert": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/AlertCode"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
+      "Acknowledgement": {
+        "properties": {
+          "at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "by": {
+            "description": "The account that acknowledged.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at"
+        ],
+        "type": "object"
+      },
       "AcknowledgementView": {
         "properties": {
           "at": {
@@ -68,6 +98,13 @@
           "services"
         ],
         "type": "object"
+      },
+      "AlertCode": {
+        "enum": [
+          "response_authentication_failed",
+          "encryption_key_changed"
+        ],
+        "type": "string"
       },
       "AlertKindName": {
         "enum": [
@@ -1385,6 +1422,73 @@
         "required": [
           "position",
           "amsl_m"
+        ],
+        "type": "object"
+      },
+      "IdentityAlert": {
+        "properties": {
+          "acknowledged": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Acknowledgement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code": {
+            "$ref": "#/components/schemas/AlertCode"
+          },
+          "epoch": {
+            "description": "The new key's epoch, for `encryption_key_changed`.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "first_seen_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_seen_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "first_seen_at",
+          "last_seen_at"
+        ],
+        "type": "object"
+      },
+      "IdentityAlerts": {
+        "description": "The identity alerts of the device paired for a sysid. Empty when its identity holds.",
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/IdentityAlert"
+            },
+            "type": "array"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "device_id",
+          "alerts"
         ],
         "type": "object"
       },
@@ -4923,6 +5027,126 @@
           }
         ],
         "summary": "The paired companion agent's health as it observes it, apart from what it declares it can do."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/identity-alert": {
+      "get": {
+        "operationId": "identity_alert",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityAlerts"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What makes the paired device's identity doubtful now: a response signature that failed, or an\nencryption key a re-pairing replaced. An empty list means neither."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/identity-alert/ack": {
+      "post": {
+        "operationId": "acknowledge_identity_alert",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcknowledgeAlert"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityAlerts"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Records that an admin saw the alert. The alert stays until its cause goes away, and nothing about\nauthentication changes: no key is pinned and no unverified response is trusted."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
