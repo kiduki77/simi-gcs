@@ -20,9 +20,7 @@ use std::time::{Duration, Instant};
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 use simi_http::{Actor, BoxFuture, EventKind, record_audit};
-use simi_identity::pairing::PairingCode;
 use simi_store::rusqlite::{self, Connection, Row, Transaction, params};
 use simi_store::{Durability, StoreError};
 use utoipa::ToSchema;
@@ -82,6 +80,10 @@ pub struct ClaimedDevice {
 
 /// The drones, as enrollment reaches them. The assembly answers through `fleet-agent`.
 pub trait DevicePairing: Send + Sync + 'static {
+    /// A digest of `code` in its one normalized spelling, so two spellings of one code match.
+    /// `None` when `code` cannot be a pairing code.
+    fn code_digest(&self, code: &str) -> Option<[u8; 32]>;
+
     /// Claims the agent at `address`, which must be `device_id`, with `code`. The errors are the
     /// pairing ones of [`RegistryError`].
     fn pair<'a>(
@@ -136,10 +138,6 @@ pub(crate) struct Pending {
     code: [u8; 32],
     address: SocketAddr,
     claimed_at: Instant,
-}
-
-fn code_digest(code: &PairingCode) -> [u8; 32] {
-    Sha256::digest(code.as_str().as_bytes()).into()
 }
 
 /// `dx-` and 16 Crockford base32 digits, as `simi_wire::signing::device_id_for` writes them. Looser
@@ -270,8 +268,9 @@ impl Registry {
         if !is_device_id(&request.device_id) {
             return Err(RegistryError::InvalidDeviceId);
         }
-        let code = PairingCode::parse(&request.pairing_code)
-            .map_err(|_| RegistryError::PairingCodeInvalid)?;
+        let code = pairing
+            .code_digest(&request.pairing_code)
+            .ok_or(RegistryError::PairingCodeInvalid)?;
         let address: SocketAddr = request
             .address
             .trim()
@@ -305,7 +304,7 @@ impl Registry {
         }
 
         let (claimed, fresh) = self
-            .claim(&request, address, &code, pairing, Instant::now())
+            .claim(&request, address, code, pairing, Instant::now())
             .await?;
         let committed = self
             .commit_enrollment(
@@ -333,12 +332,11 @@ impl Registry {
         &self,
         request: &EnrollRequest,
         address: SocketAddr,
-        code: &PairingCode,
+        code: [u8; 32],
         pairing: &dyn DevicePairing,
         now: Instant,
     ) -> Result<(ClaimedDevice, bool), RegistryError> {
         let device_id = &request.device_id;
-        let digest = code_digest(code);
         let pending = {
             let mut pending = self.inner.pending.lock().expect("pending lock");
             pending
@@ -347,7 +345,7 @@ impl Registry {
         };
         if let Some(pending) = pending {
             let mut fields = Vec::new();
-            if pending.code != digest {
+            if pending.code != code {
                 fields.push(ConflictField::PairingCode);
             }
             if pending.address != address {
@@ -374,12 +372,14 @@ impl Registry {
             };
             return Ok((claimed, false));
         }
-        let claimed = pairing.pair(address, device_id, code.as_str()).await?;
+        let claimed = pairing
+            .pair(address, device_id, &request.pairing_code)
+            .await?;
         self.inner.pending.lock().expect("pending lock").insert(
             device_id.clone(),
             Pending {
                 claimed: claimed.clone(),
-                code: digest,
+                code,
                 address,
                 claimed_at: now,
             },

@@ -72,6 +72,21 @@ impl Drones {
 }
 
 impl DevicePairing for Drones {
+    /// A stand-in for the pairing code rule: case and dashes and spaces aside, 10 letters or digits.
+    fn code_digest(&self, code: &str) -> Option<[u8; 32]> {
+        let code: Vec<u8> = code
+            .bytes()
+            .filter(|byte| !matches!(byte, b'-' | b' '))
+            .map(|byte| byte.to_ascii_uppercase())
+            .collect();
+        if code.len() != 10 || !code.iter().all(u8::is_ascii_alphanumeric) {
+            return None;
+        }
+        let mut digest = [0; 32];
+        digest[..10].copy_from_slice(&code);
+        Some(digest)
+    }
+
     fn pair<'a>(
         &'a self,
         _: SocketAddr,

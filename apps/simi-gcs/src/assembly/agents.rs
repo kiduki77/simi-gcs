@@ -10,7 +10,9 @@ use fleet_agent::{
 };
 use fleet_registry::{ClaimedDevice, Device, DevicePairing, Registry, RegistryError};
 use ops_api::Sysid;
+use sha2::{Digest as _, Sha256};
 use simi_http::BoxFuture;
+use simi_identity::pairing::PairingCode;
 
 /// The registry as `fleet-agent` asks it.
 pub struct RegistryAgents(pub Registry);
@@ -55,6 +57,10 @@ fn paired(device: Device) -> Option<PairedDevice> {
 pub struct AgentPairing(pub FleetAgent);
 
 impl DevicePairing for AgentPairing {
+    fn code_digest(&self, code: &str) -> Option<[u8; 32]> {
+        code_digest(code)
+    }
+
     fn pair<'a>(
         &'a self,
         address: SocketAddr,
@@ -90,6 +96,11 @@ impl DevicePairing for AgentPairing {
     }
 }
 
+fn code_digest(code: &str) -> Option<[u8; 32]> {
+    let code = PairingCode::parse(code).ok()?;
+    Some(Sha256::digest(code.as_str().as_bytes()).into())
+}
+
 fn registry_error(error: PairError) -> RegistryError {
     match error {
         PairError::InvalidCode => RegistryError::PairingCodeInvalid,
@@ -114,5 +125,21 @@ fn registry_error(error: PairError) -> RegistryError {
             ClaimRefusal::ClockSkew => RegistryError::ClockSkew,
             ClaimRefusal::Other { status } => RegistryError::PairingRefused { status },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_digest;
+
+    #[test]
+    fn a_code_matches_however_it_is_typed_and_garbage_is_no_code() {
+        let code = code_digest("ABCDE-FGHJK").unwrap();
+        assert_eq!(code_digest("abcde fghjk"), Some(code));
+        assert_eq!(code_digest("ABCDE\u{2013}FGHJK"), Some(code));
+        assert_ne!(code_digest("ABCDE-FGHJM"), Some(code));
+        for garbage in ["garbage", "", "ABCDE-FGHJKX", "ABCDE-FGHJU"] {
+            assert_eq!(code_digest(garbage), None, "{garbage:?}");
+        }
     }
 }
