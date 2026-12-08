@@ -26,6 +26,8 @@ export function liveVehicle(sysid: number, atMs: number, overrides: Partial<Vehi
     mode: { state: 'fresh', at, value: { name: 'LOITER', category: 'position_hold', custom_mode: 5 } },
     gps: { state: 'fresh', at, value: { fix: 'fix3d', satellites: 14 } },
     home: null,
+    gimbal_pointing: { state: 'unknown' },
+    availability: [],
     ...overrides,
   }
 }
