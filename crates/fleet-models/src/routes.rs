@@ -257,4 +257,14 @@ mod tests {
         assert_eq!(format_of("yolo.onnx"), Some(SourceFormat::Onnx));
         assert_eq!(format_of("model.zip"), None);
     }
+
+    #[test]
+    fn stored_names_are_safe_to_show() {
+        assert_eq!(display_name("C:\\Users\\a\\det.onnx"), "det.onnx");
+        assert_eq!(display_name("../../etc/det.dxmodel"), "det.dxmodel");
+        assert_eq!(display_name("de\u{7}t\u{202e}xnno.onnx"), "detxnno.onnx");
+        assert_eq!(display_name("dir/"), "upload");
+        let long = format!("{}.onnx", "a".repeat(400));
+        assert_eq!(display_name(&long).chars().count(), MAX_FILENAME_CHARS);
+    }
 }

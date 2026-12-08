@@ -126,7 +126,10 @@ async fn stdout_over_the_cap_fails() {
     let flooded = sandbox()
         .run("child_floods", &libtest_args(), limits(512, 30))
         .await;
-    assert!(matches!(flooded, Err(Failure::StdoutTooLarge)), "{flooded:?}");
+    assert!(
+        matches!(flooded, Err(Failure::StdoutTooLarge)),
+        "{flooded:?}"
+    );
 }
 
 /// The Job Object holds one process: the child cannot start another.
