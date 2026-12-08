@@ -4,6 +4,7 @@
 pub mod agents;
 mod fleet;
 mod links;
+mod missions;
 pub mod ops;
 pub mod platform;
 mod stream;
@@ -145,6 +146,7 @@ pub fn assemble(
             OPS_API,
             ops_vehicle::fence::onboard_http::routes(ops.onboard.clone()),
         )
+        .nest(OPS_API, missions::routes(ops.fences.clone()))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(
             OPS_API,

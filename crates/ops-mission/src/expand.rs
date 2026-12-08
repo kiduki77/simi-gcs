@@ -1,0 +1,400 @@
+//! A plan lane to the ordered items one vehicle stores (spec MIS-01). Upload and QGC export call
+//! this one function. The items are logical: the firmware's codec (`simi_mavlink::MissionCodec`)
+//! adds ArduPilot's home item and PX4's frame forms on the way out.
+//!
+//! Values match the old GCS wire output: the plan screen's expansion (`plan_upload.ts`) followed by
+//! the backend serializer (`mavlink_mission_item_serializer.py`).
+
+use simi_mavlink::mavlink::dialects::ardupilotmega::{MavCmd, MavFrame};
+use simi_mavlink::{Firmware, WireItem};
+
+use crate::plan::{
+    AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanAltitude, PlanPoint,
+    PlanStep, SpeedType, StepRef, SurveyBasis, SurveyIntent, YawDirection,
+};
+use crate::validate::{self, Checks, PlanIssue};
+
+/// The radius sent with loiters whose radius the plan does not set. Multicopters ignore it.
+const LOITER_RADIUS_M: f32 = 50.0;
+/// NAV_TAKEOFF pitch. Multicopters ignore it; PX4 stores 0.
+const TAKEOFF_PITCH_DEG: f32 = 15.0;
+/// DO_MOUNT_CONTROL param7: MAV_MOUNT_MODE_MAVLINK_TARGETING. 0 is RETRACT, and a retracted gimbal
+/// ignores the angles (PX4 SITL).
+const MOUNT_MODE_TARGETING: f32 = 2.0;
+/// How far a survey's capture and gimbal may be from its basis for the basis to still describe
+/// the flight.
+const TRIGGER_TOLERANCE_M: f64 = 0.02;
+const PITCH_TOLERANCE_DEG: f64 = 0.5;
+
+/// What one vehicle receives for one lane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderedMission {
+    pub firmware: Firmware,
+    pub lane: Option<String>,
+    pub items: Vec<Expanded>,
+    /// The basis of the lane's one survey, when the flight still matches it. Upload checks the
+    /// vehicle's camera against it (spec appendix C).
+    pub survey: Option<SurveyBasis>,
+}
+
+/// One logical item and the step it came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expanded {
+    pub item: WireItem,
+    pub from: StepRef,
+}
+
+impl OrderedMission {
+    pub fn wire_items(&self) -> Vec<WireItem> {
+        self.items.iter().map(|expanded| expanded.item).collect()
+    }
+}
+
+/// Expands the plan for a vehicle given `lane` (`None` for a plan without lanes) that will take
+/// off from `launch`. Refused with the lane's issues, fences aside, when the plan check finds any.
+pub fn expand(
+    plan: &MissionPlan,
+    firmware: Firmware,
+    lane: Option<&str>,
+    launch: PlanPoint,
+) -> Result<OrderedMission, Vec<PlanIssue>> {
+    let checks = Checks {
+        firmware: Some(firmware),
+        launch: Some(launch),
+        fences: None,
+    };
+    let issues = validate::for_lane(plan, lane, &checks);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    let lane = lane.and_then(|id| plan.lane(id));
+    let order = plan.flight_order(lane);
+    Ok(OrderedMission {
+        firmware,
+        lane: lane.map(|lane| lane.id.clone()),
+        items: expand_order(&order, Some(launch)),
+        survey: survey_basis(&order),
+    })
+}
+
+/// The items a flight order becomes. Never fails: a step the check refuses (no position, a jump
+/// to nowhere) still yields its items with zeros, so the check can count and judge them.
+pub(crate) fn expand_order(
+    order: &[(StepRef, &PlanStep)],
+    launch: Option<PlanPoint>,
+) -> Vec<Expanded> {
+    let groups: Vec<Vec<WireItem>> = {
+        let mut last: Option<(PlanPoint, PlanAltitude)> = None;
+        order
+            .iter()
+            .map(|(_, step)| step_items(&step.item, launch, &mut last))
+            .collect()
+    };
+    let first_item: Vec<usize> = groups
+        .iter()
+        .scan(0, |next, group| {
+            let first = *next;
+            *next += group.len();
+            Some(first)
+        })
+        .collect();
+    let mut items = Vec::new();
+    for ((from, step), group) in order.iter().zip(groups) {
+        for mut item in group {
+            if let MissionItem::Jump { target, .. } = &step.item {
+                let target = order
+                    .iter()
+                    .position(|(_, candidate)| &candidate.id == target)
+                    .map_or(0, |at| first_item[at]);
+                item.params[0] = target as f32;
+            }
+            items.push(Expanded {
+                item,
+                from: from.clone(),
+            });
+        }
+    }
+    items
+}
+
+#[expect(
+    deprecated,
+    reason = "DO_SET_ROI and DO_MOUNT_CONTROL are what the old GCS verified on SITL"
+)]
+fn step_items(
+    item: &MissionItem,
+    launch: Option<PlanPoint>,
+    last: &mut Option<(PlanPoint, PlanAltitude)>,
+) -> Vec<WireItem> {
+    let mut nav = |command, at: Option<PlanPoint>, alt: PlanAltitude, params| {
+        let point = at.unwrap_or(PlanPoint {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+        });
+        *last = Some((point, alt));
+        positioned(command, point, alt, params)
+    };
+    let radius = LOITER_RADIUS_M;
+    match item {
+        MissionItem::Takeoff { alt } => vec![nav(
+            MavCmd::MAV_CMD_NAV_TAKEOFF,
+            launch,
+            *alt,
+            [TAKEOFF_PITCH_DEG, 0.0, 0.0, 0.0],
+        )],
+        MissionItem::Waypoint {
+            at,
+            alt,
+            hold_s,
+            accept_radius_m,
+        } => vec![nav(
+            MavCmd::MAV_CMD_NAV_WAYPOINT,
+            *at,
+            *alt,
+            // NaN heading follows the path; 0 would turn a PX4 vehicle north.
+            [*hold_s as f32, *accept_radius_m as f32, 0.0, f32::NAN],
+        )],
+        MissionItem::LoiterTime { at, alt, time_s } => vec![nav(
+            MavCmd::MAV_CMD_NAV_LOITER_TIME,
+            *at,
+            *alt,
+            [*time_s as f32, 0.0, radius, 0.0],
+        )],
+        MissionItem::LoiterTurns {
+            at,
+            alt,
+            turns,
+            radius_m,
+        } => vec![nav(
+            MavCmd::MAV_CMD_NAV_LOITER_TURNS,
+            *at,
+            *alt,
+            [*turns as f32, 0.0, *radius_m as f32, 0.0],
+        )],
+        MissionItem::LoiterUnlimited { at, alt } => vec![nav(
+            MavCmd::MAV_CMD_NAV_LOITER_UNLIM,
+            *at,
+            *alt,
+            [0.0, 0.0, radius, 0.0],
+        )],
+        MissionItem::LoiterToAlt {
+            at,
+            alt,
+            heading_required,
+        } => vec![nav(
+            MavCmd::MAV_CMD_NAV_LOITER_TO_ALT,
+            *at,
+            *alt,
+            [f32::from(u8::from(*heading_required)), radius, 0.0, 0.0],
+        )],
+        MissionItem::Land => {
+            let (point, alt) = last.unwrap_or((
+                PlanPoint {
+                    lat_deg: 0.0,
+                    lon_deg: 0.0,
+                },
+                PlanAltitude {
+                    m: 0.0,
+                    frame: AltitudeFrame::Relative,
+                },
+            ));
+            vec![positioned(MavCmd::MAV_CMD_NAV_LAND, point, alt, [0.0; 4])]
+        }
+        MissionItem::Rtl => vec![command(MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, [0.0; 4])],
+        MissionItem::Delay { delay_s } => vec![command(
+            MavCmd::MAV_CMD_NAV_DELAY,
+            [*delay_s as f32, -1.0, -1.0, -1.0],
+        )],
+        MissionItem::ChangeSpeed {
+            speed_type,
+            speed_mps,
+        } => {
+            let kind = match speed_type {
+                SpeedType::Airspeed => 0.0,
+                SpeedType::Groundspeed => 1.0,
+            };
+            // param3 -1 leaves the throttle unchanged.
+            vec![command(
+                MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+                [kind, *speed_mps as f32, -1.0, 0.0],
+            )]
+        }
+        MissionItem::ConditionYaw {
+            angle_deg,
+            rate_deg_s,
+            direction,
+            relative,
+        } => {
+            let direction = match direction {
+                YawDirection::CounterClockwise => -1.0,
+                YawDirection::Shortest => 0.0,
+                YawDirection::Clockwise => 1.0,
+            };
+            vec![command(
+                MavCmd::MAV_CMD_CONDITION_YAW,
+                [
+                    *angle_deg as f32,
+                    *rate_deg_s as f32,
+                    direction,
+                    f32::from(u8::from(*relative)),
+                ],
+            )]
+        }
+        MissionItem::SetRoi { at, alt } => {
+            let point = at.unwrap_or(PlanPoint {
+                lat_deg: 0.0,
+                lon_deg: 0.0,
+            });
+            // MAV_ROI_LOCATION, in the mission frame as the old GCS sent it (SITL-verified).
+            vec![WireItem {
+                x: degrees_e7(point.lat_deg),
+                y: degrees_e7(point.lon_deg),
+                z: alt.m as f32,
+                ..command(MavCmd::MAV_CMD_DO_SET_ROI, [3.0, 0.0, 0.0, 0.0])
+            }]
+        }
+        MissionItem::ClearRoi => vec![command(MavCmd::MAV_CMD_DO_SET_ROI, [0.0; 4])],
+        MissionItem::Jump { repeat, .. } => vec![command(
+            MavCmd::MAV_CMD_DO_JUMP,
+            [0.0, *repeat as f32, 0.0, 0.0],
+        )],
+        MissionItem::Gimbal { pitch_deg, yaw_deg } => vec![WireItem {
+            z: MOUNT_MODE_TARGETING,
+            ..command(
+                MavCmd::MAV_CMD_DO_MOUNT_CONTROL,
+                [*pitch_deg as f32, 0.0, *yaw_deg as f32, 0.0],
+            )
+        }],
+        MissionItem::Intent {
+            intent: MissionIntent::Survey(survey),
+        } => survey_items(survey, &mut nav),
+    }
+}
+
+/// The survey's waypoints, with capture switched on after the first and off after the last
+/// (PX4 SITL: a trigger before the first waypoint fires on the way there).
+fn survey_items(
+    survey: &SurveyIntent,
+    nav: &mut impl FnMut(MavCmd, Option<PlanPoint>, PlanAltitude, [f32; 4]) -> WireItem,
+) -> Vec<WireItem> {
+    let alt = survey.geometry.alt;
+    let waypoints: Vec<WireItem> = survey
+        .current_path()
+        .unwrap_or_default()
+        .iter()
+        .map(|point| {
+            nav(
+                MavCmd::MAV_CMD_NAV_WAYPOINT,
+                Some(*point),
+                alt,
+                [0.0, 0.0, 0.0, f32::NAN],
+            )
+        })
+        .collect();
+    let photo = match survey.capture.photo {
+        PhotoTrigger::Off => None,
+        PhotoTrigger::Distance { m } => Some(m as f32),
+    };
+    let video = survey.capture.video;
+    let Some((first, rest)) = waypoints.split_first() else {
+        return waypoints;
+    };
+    if photo.is_none() && !video {
+        return waypoints;
+    }
+    let trigger = |m: f32| command(MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST, [m, 0.0, 0.0, 0.0]);
+    let mut items = vec![*first];
+    items.extend(photo.map(trigger));
+    if video {
+        items.push(command(MavCmd::MAV_CMD_VIDEO_START_CAPTURE, [0.0; 4]));
+    }
+    items.extend_from_slice(rest);
+    items.extend(photo.map(|_| trigger(0.0)));
+    if video {
+        items.push(command(MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE, [0.0; 4]));
+    }
+    items
+}
+
+/// The survey basis travels with the mission only when the lane flies exactly one survey, flown
+/// as planned: its path is current, it photographs at the basis's trigger distance, and every
+/// gimbal pitch from the one it starts with on matches the basis's pitch.
+fn survey_basis(order: &[(StepRef, &PlanStep)]) -> Option<SurveyBasis> {
+    let mut surveys = order
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (_, step))| match &step.item {
+            MissionItem::Intent {
+                intent: MissionIntent::Survey(survey),
+            } => Some((at, survey)),
+            _ => None,
+        });
+    let (survey_at, survey) = surveys.next()?;
+    if surveys.next().is_some() {
+        return None;
+    }
+    let basis = survey.basis.as_ref()?;
+    survey.current_path()?;
+    let PhotoTrigger::Distance { m } = survey.capture.photo else {
+        return None;
+    };
+    if (m - basis.trigger_distance_m).abs() > TRIGGER_TOLERANCE_M {
+        return None;
+    }
+    let pitches: Vec<(usize, f64)> = order
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (_, step))| match step.item {
+            MissionItem::Gimbal { pitch_deg, .. } => Some((at, pitch_deg)),
+            _ => None,
+        })
+        .collect();
+    let matches = |pitch: f64| (pitch - basis.gimbal_pitch_deg).abs() <= PITCH_TOLERANCE_DEG;
+    let at_start = pitches.iter().rev().find(|(at, _)| *at < survey_at)?;
+    let later_match = pitches
+        .iter()
+        .filter(|(at, _)| *at > survey_at)
+        .all(|(_, pitch)| matches(*pitch));
+    (matches(at_start.1) && later_match).then(|| basis.clone())
+}
+
+fn positioned(command: MavCmd, at: PlanPoint, alt: PlanAltitude, params: [f32; 4]) -> WireItem {
+    WireItem {
+        frame: frame_of(alt.frame),
+        command,
+        current: 0,
+        autocontinue: 1,
+        params,
+        x: degrees_e7(at.lat_deg),
+        y: degrees_e7(at.lon_deg),
+        z: alt.m as f32,
+    }
+}
+
+fn command(command: MavCmd, params: [f32; 4]) -> WireItem {
+    WireItem {
+        frame: MavFrame::MAV_FRAME_MISSION,
+        command,
+        current: 0,
+        autocontinue: 1,
+        params,
+        x: 0,
+        y: 0,
+        z: 0.0,
+    }
+}
+
+/// The frame an altitude goes out in. Only [`AltitudeFrame::Relative`] passes the plan check
+/// today; the others are mapped so turning them on is a change to the check alone.
+pub(crate) fn frame_of(frame: AltitudeFrame) -> MavFrame {
+    match frame {
+        AltitudeFrame::Relative => MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT,
+        AltitudeFrame::Amsl => MavFrame::MAV_FRAME_GLOBAL,
+        AltitudeFrame::Terrain => MavFrame::MAV_FRAME_GLOBAL_TERRAIN_ALT,
+    }
+}
+
+/// Degrees × 1e7, rounded half to even as the old serializer did.
+fn degrees_e7(deg: f64) -> i32 {
+    (deg * 1e7).round_ties_even() as i32
+}

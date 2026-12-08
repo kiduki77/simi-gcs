@@ -27,6 +27,7 @@ if-addrs = "0.15.0"
 mdns-sd = "0.22.1"
 ops-api = { path = "../../crates/ops-api" }
 ops-link = { path = "../../crates/ops-link" }
+ops-mission = { path = "../../crates/ops-mission" }
 ops-records = { path = "../../crates/ops-records" }
 ops-vehicle = { path = "../../crates/ops-vehicle" }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
