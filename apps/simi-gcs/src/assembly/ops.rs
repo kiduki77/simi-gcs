@@ -25,6 +25,8 @@ pub struct Ops {
     /// Flush it before the store closes.
     pub recorder: Recorder,
     pub book: Arc<LinkBook>,
+    /// Appendix B, over the fleet.
+    pub guard: ArmedGuard,
     /// The geofence registry the fleet judges moves and breaches by.
     pub fences: FenceRegistry,
     /// Uploads, verifies and clears each vehicle's onboard fence.
@@ -77,13 +79,14 @@ impl Ops {
             store,
             Arc::clone(&names),
         );
-        let book = LinkBook::open(manager.clone(), links, guard, names).await?;
+        let book = LinkBook::open(manager.clone(), links, guard.clone(), names).await?;
         Ok(Ops {
             manager,
             vehicles,
             commander,
             recorder,
             book: Arc::new(book),
+            guard,
             fences,
             onboard,
             udp_ports,
