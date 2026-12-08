@@ -60,9 +60,20 @@ pub fn assemble(
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
-        .nest(GCS_API, stream::routes(vehicles.as_ref(), reader.clone()))
+        .nest(
+            GCS_API,
+            stream::routes(vehicles.as_ref(), reader.clone(), ops.fences.subscribe()),
+        )
         .nest(FLEET_API, models.routes())
         .nest(OPS_API, links::routes(ops))
+        .nest(
+            OPS_API,
+            ops_vehicle::fence::http::routes(
+                ops.fences.clone(),
+                Arc::clone(&vehicles),
+                reader.clone(),
+            ),
+        )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(OPS_API, records)
         .static_files(APP, app_files(web_dir));

@@ -23,8 +23,8 @@ pub const MIN_CLEARANCE_M: f64 = 1.0;
 pub const MAX_VERTICES: usize = 1_000;
 /// Lengths below this along a segment are points, not stretches.
 pub const TOUCH_M: f64 = 1e-6;
-/// The inscribed radius is found to this precision.
-const INSCRIBED_PRECISION_M: f64 = 1e-3;
+/// Cells [`ValidPolygon::deeper_than`] may split before it gives up.
+const DEPTH_SEARCH_CELLS: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PolygonError {
@@ -272,9 +272,11 @@ impl ValidPolygon {
             .fold(Spans::empty(), |all, one| all.union(&one))
     }
 
-    /// The radius of the largest circle inside the polygon, to a millimetre below the true value
-    /// (Mapbox polylabel).
-    pub fn max_inscribed_radius(&self) -> f64 {
+    /// Whether some point inside lies deeper than `r` metres from the boundary: `Some(true)` with a
+    /// point found, `Some(false)` when none can be (a best-first cell search after Mapbox
+    /// polylabel), `None` when the search ran out of cells first, which happens only when the
+    /// deepest point is within a hair of `r`.
+    pub fn deeper_than(&self, r: f64) -> Option<bool> {
         let (mut min_x, mut min_y, mut max_x, mut max_y) = (
             f64::INFINITY,
             f64::INFINITY,
@@ -300,21 +302,24 @@ impl ValidPolygon {
             }
             x += size;
         }
-        let mut best = cell((min_x + max_x) / 2.0, (min_y + max_y) / 2.0, 0.0);
+        let mut budget = DEPTH_SEARCH_CELLS;
         while let Some(c) = queue.pop() {
-            if c.potential - best.depth.max(c.depth) <= INSCRIBED_PRECISION_M {
-                best = if c.depth > best.depth { c } else { best };
-                break;
+            if c.depth > r {
+                return Some(true);
             }
+            if c.potential <= r {
+                return Some(false);
+            }
+            if budget == 0 {
+                return None;
+            }
+            budget -= 1;
             let h = c.half / 2.0;
             for (dx, dy) in [(-h, -h), (h, -h), (-h, h), (h, h)] {
                 queue.push(cell(c.centre.x + dx, c.centre.y + dy, h));
             }
-            if c.depth > best.depth {
-                best = c;
-            }
         }
-        best.depth.max(0.0)
+        Some(false)
     }
 
     fn self_intersects(&self) -> bool {
@@ -624,9 +629,10 @@ mod tests {
     }
 
     #[test]
-    fn inscribed_radius_of_a_rectangle_is_its_half_width() {
-        let r = rect(100.0, 4.0);
-        let radius = r.max_inscribed_radius();
-        assert!(radius <= 4.0 + 1e-6 && radius > 4.0 - 2e-3, "{radius}");
+    fn depth_search_decides_either_side_of_the_half_width() {
+        let r = rect(800.0, 4.0);
+        assert_eq!(r.deeper_than(3.9), Some(true));
+        assert_eq!(r.deeper_than(4.5), Some(false));
+        assert_eq!(rect(800.0, 80.0).deeper_than(5.0), Some(true));
     }
 }

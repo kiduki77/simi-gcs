@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::actor::{self, Input, Outputs, VehicleEvent, VehicleEvents};
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged};
+use crate::fence::Fences;
 
 const VEHICLE_QUEUE: usize = 1_024;
 const COMPANION_QUEUE: usize = 1_024;
@@ -56,11 +57,13 @@ pub struct Fleet {
 impl Fleet {
     /// Starts the fleet on the current tokio runtime. `links` is the link manager's per-vehicle
     /// watch and `view` reads it; a vehicle joins the fleet once the manager lists it. Frames for
-    /// a sysid the manager does not list feed nothing.
+    /// a sysid the manager does not list feed nothing. `fences` is the fence registry's watch
+    /// (`FenceRegistry::subscribe`).
     pub fn spawn<L>(
         frames: broadcast::Receiver<MavlinkFrame>,
         links: watch::Receiver<L>,
         view: fn(&L) -> LinkViews,
+        fences: watch::Receiver<Fences>,
     ) -> Self
     where
         L: Send + Sync + 'static,
@@ -74,6 +77,7 @@ impl Fleet {
             views,
             fleet: Arc::new(snapshots_tx),
             events: events.clone(),
+            fences,
         };
         tokio::spawn(router.run(frames, links, view, companion_rx));
         Self {
@@ -120,6 +124,7 @@ struct Router {
     views: watch::Sender<Arc<LinkViews>>,
     fleet: Arc<watch::Sender<FleetSnapshot>>,
     events: broadcast::Sender<VehicleEvent>,
+    fences: watch::Receiver<Fences>,
 }
 
 impl Router {
@@ -203,7 +208,13 @@ impl Router {
                 fleet: self.fleet.clone(),
                 events: self.events.clone(),
             };
-            tokio::spawn(actor::run(sysid, rx, self.views.subscribe(), outputs));
+            tokio::spawn(actor::run(
+                sysid,
+                rx,
+                self.views.subscribe(),
+                self.fences.clone(),
+                outputs,
+            ));
             tx
         })
     }

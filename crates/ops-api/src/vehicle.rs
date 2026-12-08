@@ -5,6 +5,7 @@ use simi_mavlink::{Mode, Profile};
 use tokio::sync::watch;
 
 use crate::command::Availabilities;
+use crate::fence::Breach;
 use crate::link::{BoardId, LinkId, LinkState};
 use crate::time::{Fresh, Stamp};
 
@@ -216,8 +217,8 @@ pub enum VehicleStatus {
 }
 
 /// One vehicle as the vehicle actor last published it. Immutable; the actor publishes a new one at
-/// the end of each reduce and whenever time alone changes a verdict. Breaches, mission, gimbal and
-/// pending state join with the PRs that compute them.
+/// the end of each reduce and whenever time alone changes a verdict. Mission, gimbal and pending
+/// state join with the PRs that compute them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSnapshot {
     pub sysid: Sysid,
@@ -236,6 +237,9 @@ pub struct VehicleSnapshot {
     pub gps: Fresh<GpsFix>,
     pub home: Option<Home>,
     pub status: VehicleStatus,
+    /// Open geofence breaches, by fence name. A breach stays open while the position is unknown
+    /// or stale: an unknown position is never taken as back inside.
+    pub breaches: Vec<Breach>,
     /// What `ops_vehicle::availability` computed from the rest of this snapshot, as of `updated`.
     pub availability: Availabilities,
     pub updated: Stamp,
@@ -272,6 +276,7 @@ impl VehicleSnapshot {
             gps: Fresh::unknown(),
             home: None,
             status: VehicleStatus::Unknown,
+            breaches: Vec::new(),
             availability,
             updated,
         }

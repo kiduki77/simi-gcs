@@ -79,6 +79,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             fleet_models::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_records::MIGRATIONS,
+            ops_vehicle::fence::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
@@ -157,7 +158,11 @@ async fn print_openapi() -> Result<(), Error> {
     )
     .await?;
     store
-        .migrate(&[ops_link::MIGRATIONS, ops_records::MIGRATIONS])
+        .migrate(&[
+            ops_link::MIGRATIONS,
+            ops_records::MIGRATIONS,
+            ops_vehicle::fence::MIGRATIONS,
+        ])
         .await?;
     let ops = Ops::start(store.clone(), GcsConfig::default().mavlink_ports).await?;
     let (router, openapi) = assembly::assemble(

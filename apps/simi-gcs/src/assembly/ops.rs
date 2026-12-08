@@ -6,7 +6,9 @@ use std::sync::Arc;
 use ops_api::{ArmedGuard, SystemClock, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks};
 use ops_records::{EventKind, GcsEvent, Recorder};
-use ops_vehicle::{Delivery, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind};
+use ops_vehicle::{
+    Delivery, FenceRegistry, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind,
+};
 use simi_store::Store;
 
 use crate::config::PortRange;
@@ -20,15 +22,18 @@ pub struct Ops {
     /// Flush it before the store closes.
     pub recorder: Recorder,
     pub book: Arc<LinkBook>,
+    /// The geofence registry the fleet judges moves and breaches by.
+    pub fences: FenceRegistry,
     /// UDP ports a listening link may bind: the ones the installer opens in the firewall.
     pub udp_ports: PortRange,
 }
 
 impl Ops {
-    /// `store` must have `ops_link::MIGRATIONS` and `ops_records::MIGRATIONS` applied. Every saved
-    /// link starts.
+    /// `store` must have `ops_link::MIGRATIONS`, `ops_records::MIGRATIONS` and
+    /// `ops_vehicle::fence::MIGRATIONS` applied. Every saved link starts.
     pub async fn start(store: Store, udp_ports: PortRange) -> Result<Ops, ops_link::BookError> {
         let recorder = Recorder::spawn(store.clone());
+        let fences = FenceRegistry::open(store.clone());
         let links = LinkStore::new(store);
         let manager = LinkManager::spawn(ManagerConfig {
             stream_rates: links.stream_rates().await?,
@@ -40,6 +45,7 @@ impl Ops {
             manager.subscribe_frames(),
             manager.vehicle_links(),
             link_views,
+            fences.subscribe(),
         );
         tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet);
@@ -50,6 +56,7 @@ impl Ops {
             vehicles,
             recorder,
             book: Arc::new(book),
+            fences,
             udp_ports,
         })
     }
@@ -86,6 +93,11 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
                 EventKind::SourceSwitched { to, reason }
             }
             VehicleEventKind::StatusChanged { from, to } => EventKind::StatusChanged { from, to },
+            VehicleEventKind::GeofenceBreached(breach) => EventKind::GeofenceBreached(breach),
+            VehicleEventKind::GeofenceCleared { fence, reason } => EventKind::GeofenceCleared {
+                fence: fence.as_str().to_owned(),
+                reason,
+            },
         };
         recorder.record(GcsEvent {
             at,

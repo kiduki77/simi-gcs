@@ -6,18 +6,19 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use ops_api::{
-    Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, FleetSnapshot, Fresh,
-    GpsFix, Heading, Home, IdentityState, LinkState, MavlinkFrame, Position, Source, SourceSwitch,
-    Stamp, SwitchReason, Sysid, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus,
-    Velocity,
+    Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, Breach, ClearReason,
+    FenceName, FleetSnapshot, Fresh, Freshness, GpsFix, Heading, Home, IdentityState, LinkState,
+    MavlinkFrame, Position, PositionBasis, Source, SourceSwitch, Stamp, SwitchReason, Sysid,
+    TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
 };
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::sleep_until;
 
 use crate::command::availability::availability;
-use crate::command::validate::FencesNotLoaded;
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
+use crate::fence::Fences;
+use crate::fence::breach::{BreachEvent, BreachWatch};
 use crate::fleet::{LinkView, LinkViews};
 use crate::fresh::{COMPANION_SILENCE, OFFLINE_AFTER, STALE_AFTER, companion_silent, crossing};
 use crate::status::derive_status;
@@ -41,6 +42,11 @@ pub enum VehicleEventKind {
     StatusChanged {
         from: VehicleStatus,
         to: VehicleStatus,
+    },
+    GeofenceBreached(Breach),
+    GeofenceCleared {
+        fence: FenceName,
+        reason: ClearReason,
     },
 }
 
@@ -113,10 +119,14 @@ struct Vehicle {
     gps: Fresh<GpsFix>,
     home: Option<Home>,
     status: VehicleStatus,
+    /// The last position sample, for judging breaches again when the fences change.
+    position_basis: Option<PositionBasis>,
+    fences: Fences,
+    breaches: BreachWatch,
 }
 
 impl Vehicle {
-    fn new(sysid: Sysid, link: LinkView) -> Self {
+    fn new(sysid: Sysid, link: LinkView, fences: Fences) -> Self {
         Self {
             sysid,
             link,
@@ -137,6 +147,9 @@ impl Vehicle {
             gps: Fresh::unknown(),
             home: None,
             status: VehicleStatus::Unknown,
+            position_basis: None,
+            fences,
+            breaches: BreachWatch::default(),
         }
     }
 
@@ -154,11 +167,15 @@ impl Vehicle {
         }
         let mavlink_yields = matches!(tagged.source, SourceTag::Mavlink(_))
             && self.source.current == Source::Companion;
+        let source = match tagged.source {
+            SourceTag::Companion => Source::Companion,
+            SourceTag::Mavlink(_) => Source::Mavlink,
+        };
         for telemetry in tagged.telemetry {
             if mavlink_yields && companion_reports(&telemetry) {
                 continue;
             }
-            self.observe(telemetry, at, events);
+            self.observe(telemetry, at, source, events);
         }
     }
 
@@ -166,6 +183,7 @@ impl Vehicle {
         &mut self,
         telemetry: DecodedTelemetry,
         at: Stamp,
+        source: Source,
         events: &mut Vec<VehicleEventKind>,
     ) {
         match telemetry {
@@ -180,13 +198,50 @@ impl Vehicle {
             DecodedTelemetry::CompanionMode(name) => {
                 self.observe_mode(companion_mode(&name, self.profile), at, events);
             }
-            DecodedTelemetry::Position(position) => self.position = Fresh::observed(position, at),
+            DecodedTelemetry::Position(position) => {
+                self.position = Fresh::observed(position, at);
+                let gps = match self.gps.as_of(at.mono) {
+                    Freshness::Fresh { value, .. } => Some(*value),
+                    Freshness::Stale { .. } | Freshness::Unknown => None,
+                };
+                let basis = PositionBasis {
+                    position,
+                    at,
+                    source,
+                    gps,
+                };
+                self.position_basis = Some(basis);
+                self.judge_breaches(basis, events);
+            }
             DecodedTelemetry::Altitude(altitude) => self.altitude = Fresh::observed(altitude, at),
             DecodedTelemetry::Heading(heading) => self.heading = Fresh::observed(heading, at),
             DecodedTelemetry::Velocity(velocity) => self.velocity = Fresh::observed(velocity, at),
             DecodedTelemetry::Battery(battery) => self.battery = Fresh::observed(battery, at),
             DecodedTelemetry::Gps(gps) => self.gps = Fresh::observed(gps, at),
             DecodedTelemetry::Home(home) => self.home = Some(home),
+        }
+    }
+
+    fn judge_breaches(&mut self, basis: PositionBasis, events: &mut Vec<VehicleEventKind>) {
+        let mut breach_events = Vec::new();
+        self.breaches
+            .observe(self.sysid, basis, &self.fences, &mut breach_events);
+        events.extend(breach_events.into_iter().map(VehicleEventKind::from));
+    }
+
+    /// The registry changed: breaches of fences that went away clear, and the last position, if
+    /// still fresh, is judged against the new fences.
+    fn set_fences(&mut self, fences: Fences, now: Stamp, events: &mut Vec<VehicleEventKind>) {
+        self.fences = fences;
+        let mut breach_events = Vec::new();
+        self.breaches
+            .fences_changed(self.sysid, &self.fences, &mut breach_events);
+        events.extend(breach_events.into_iter().map(VehicleEventKind::from));
+        let fresh = self
+            .position_basis
+            .filter(|basis| now.mono.saturating_duration_since(basis.at.mono) < STALE_AFTER);
+        if let Some(basis) = fresh {
+            self.judge_breaches(basis, events);
         }
     }
 
@@ -279,10 +334,11 @@ impl Vehicle {
             gps: self.gps,
             home: self.home,
             status: self.status,
+            breaches: self.breaches.breaches(),
             availability: Availabilities::from_fn(|_| Availability::Allowed),
             updated,
         };
-        snapshot.availability = availability(&snapshot, &FencesNotLoaded, updated.mono);
+        snapshot.availability = availability(&snapshot, &self.fences, updated.mono);
         snapshot
     }
 }
@@ -297,6 +353,15 @@ const NEVER_SEEN: LinkView = LinkView {
     identity: IdentityState::Ok,
 };
 
+impl From<BreachEvent> for VehicleEventKind {
+    fn from(event: BreachEvent) -> Self {
+        match event {
+            BreachEvent::Breached(breach) => Self::GeofenceBreached(breach),
+            BreachEvent::Cleared { fence, reason } => Self::GeofenceCleared { fence, reason },
+        }
+    }
+}
+
 pub(crate) struct Outputs {
     pub fleet: Arc<watch::Sender<FleetSnapshot>>,
     pub events: broadcast::Sender<VehicleEvent>,
@@ -306,11 +371,13 @@ pub(crate) async fn run(
     sysid: Sysid,
     mut inputs: mpsc::Receiver<Input>,
     mut views: watch::Receiver<Arc<LinkViews>>,
+    mut fences: watch::Receiver<Fences>,
     outputs: Outputs,
 ) {
     let initial = view_of(&views.borrow_and_update(), sysid).unwrap_or(NEVER_SEEN);
-    let mut vehicle = Vehicle::new(sysid, initial);
+    let mut vehicle = Vehicle::new(sysid, initial, fences.borrow_and_update().clone());
     let mut views_open = true;
+    let mut fences_open = true;
     let mut events = Vec::new();
     loop {
         let stamp = now();
@@ -348,6 +415,13 @@ pub(crate) async fn run(
                     }
                 }
                 Err(_) => views_open = false,
+            },
+            changed = fences.changed(), if fences_open => match changed {
+                Ok(()) => {
+                    let next = fences.borrow_and_update().clone();
+                    vehicle.set_fences(next, now(), &mut events);
+                }
+                Err(_) => fences_open = false,
             },
             () = sleep_until(wake.unwrap_or_else(tokio::time::Instant::now)), if wake.is_some() => {}
         }

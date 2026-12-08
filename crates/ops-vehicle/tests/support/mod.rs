@@ -7,7 +7,7 @@ use ops_api::{
     IdentityState, LinkId, LinkState, MavlinkFrame, Priority, RouteSummary, Stamp, Sysid,
     VehicleSnapshot, VehicleStates,
 };
-use ops_vehicle::{Fleet, LinkView, LinkViews};
+use ops_vehicle::{Fences, Fleet, LinkView, LinkViews};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavMessage,
@@ -34,6 +34,7 @@ pub fn now() -> Stamp {
 pub struct Rig {
     pub frames: broadcast::Sender<MavlinkFrame>,
     pub links: watch::Sender<LinkViews>,
+    pub fences: watch::Sender<Fences>,
     pub fleet: Fleet,
 }
 
@@ -41,10 +42,12 @@ impl Rig {
     pub fn new() -> Self {
         let (frames, frames_rx) = broadcast::channel(4_096);
         let (links, links_rx) = watch::channel(LinkViews::new());
-        let fleet = Fleet::spawn(frames_rx, links_rx, LinkViews::clone);
+        let (fences, fences_rx) = watch::channel(Fences::NotLoaded);
+        let fleet = Fleet::spawn(frames_rx, links_rx, LinkViews::clone, fences_rx);
         Self {
             frames,
             links,
+            fences,
             fleet,
         }
     }

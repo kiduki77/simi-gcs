@@ -21,6 +21,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/fences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every fence, by name. */
+        get: operations["list_fences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/fences/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Creates or replaces a fence. A polygon that crosses itself, has holes, or is under 1 m2 or
+         *     1 m in clearance is refused as `invalid_fence`.
+         */
+        put: operations["put_fence"];
+        post?: never;
+        /** Deletes a fence. */
+        delete: operations["delete_fence"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/links": {
         parameters: {
             query?: never;
@@ -148,6 +186,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/clamp-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a goto of this vehicle to the point would do now: go as is, be pulled back to `applied`,
+         *     or be refused. Uses the vehicle's position only while it is fresh.
+         */
+        post: operations["clamp_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
         parameters: {
             query?: never;
@@ -194,6 +252,30 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        /** @description What a goto to the point would do now. */
+        ClampPreview: {
+            /** @enum {string} */
+            outcome: "unchanged";
+        } | {
+            applied: components["schemas"]["Position"];
+            fence: string;
+            /** @enum {string} */
+            outcome: "clamped";
+        } | {
+            fence: string;
+            /** @enum {string} */
+            outcome: "blocked";
+            why: components["schemas"]["FenceBlockName"];
+        } | {
+            /** @enum {string} */
+            outcome: "unknown";
+        };
+        ClampPreviewBody: {
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -205,7 +287,7 @@ export interface components {
          * @description The `kind` column and the `kind` filter.
          * @enum {string}
          */
-        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "events_dropped" | "messages_dropped";
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped";
         EventPage: {
             /** @description Newest first. */
             events: components["schemas"]["RecordedEvent"][];
@@ -216,11 +298,64 @@ export interface components {
             next_before?: number | null;
         };
         /** @enum {string} */
+        FenceBlockName: "target" | "path_crosses" | "short_move" | "toward_breach";
+        /**
+         * @description The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,
+         *     cleared 3 m back inside the legal side (spec A-6).
+         */
+        FenceBreach: {
+            /** @description The position sample that raised it. */
+            basis: components["schemas"]["PositionBasis"];
+            /**
+             * Format: double
+             * @description From the boundary, at `basis`.
+             */
+            distance_m: number;
+            fence: string;
+            kind: components["schemas"]["FenceKindName"];
+        };
+        /** @enum {string} */
+        FenceKindName: "keep_in" | "keep_out";
+        /**
+         * @description The registry. `not_loaded` until the table was read: every fenced move is then refused as
+         *     `geofence_unknown`, which is not the same as no fences.
+         */
+        FenceRegistryView: {
+            /** @enum {string} */
+            state: "not_loaded";
+        } | {
+            fences: components["schemas"]["FenceView"][];
+            /** @enum {string} */
+            state: "loaded";
+        };
+        /** @description One registered fence. */
+        FenceView: {
+            /** @description `null` for every vehicle. */
+            applies_to?: number[] | null;
+            kind: components["schemas"]["FenceKindName"];
+            name: string;
+            /** @description A GeoJSON Polygon geometry, one ring of `[lon, lat]`. */
+            polygon: Record<string, unknown>;
+            /** Format: int64 */
+            revision: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at_ms: number;
+            updated_by: string;
+        };
+        /** @enum {string} */
         Firmware: "px4" | "ardupilot";
         /** @description MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list. */
         FixType: "no_gps" | "no_fix" | "fix2d" | "fix3d" | "dgps" | "rtk_float" | "rtk_fixed" | "static" | "ppp" | {
             /** Format: int32 */
             other: number;
+        };
+        GpsFix: {
+            fix: components["schemas"]["FixType"];
+            /** Format: int32 */
+            satellites?: number | null;
         };
         /** @description The altitude is above mean sea level. */
         Home: {
@@ -591,6 +726,19 @@ export interface components {
             /** Format: double */
             lon_deg: number;
         };
+        PositionBasis: {
+            at: components["schemas"]["Moment"];
+            gps?: components["schemas"]["GpsFix"] | null;
+            position: components["schemas"]["Position"];
+            source: components["schemas"]["SourceKind"];
+        };
+        PutFence: {
+            /** @description `null` or left out for every vehicle; otherwise a non-empty list of sysids. */
+            applies_to?: number[] | null;
+            kind: components["schemas"]["FenceKindName"];
+            /** @description A GeoJSON Polygon geometry, one ring of `[lon, lat]`, closed. */
+            polygon: Record<string, unknown>;
+        };
         RecordedEvent: {
             /**
              * Format: int64
@@ -654,6 +802,11 @@ export interface components {
             altitude: components["schemas"]["Observed_Altitude"];
             armed: components["schemas"]["Observed_ArmedState"];
             battery: components["schemas"]["Observed_Battery"];
+            /**
+             * @description Open geofence breaches, by fence name. A breach stays open while the position is unknown
+             *     or stale. Always sent; optional in the schema only until the web fixtures carry it.
+             */
+            breaches?: components["schemas"]["FenceBreach"][];
             gps: components["schemas"]["Observed_GpsFix"];
             heading: components["schemas"]["Observed_Heading"];
             home?: components["schemas"]["Home"] | null;
@@ -801,7 +954,7 @@ export interface operations {
                 from?: number;
                 /** @description Unix milliseconds, exclusive. */
                 to?: number;
-                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "events_dropped" | "messages_dropped";
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped";
                 sysid?: number;
                 /** @description Only events older than this id. */
                 before?: number;
@@ -821,6 +974,123 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EventPage"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_fences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FenceRegistryView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_fence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutFence"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FenceView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_fence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -1170,6 +1440,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VehicleReading"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clamp_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClampPreviewBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClampPreview"];
                 };
             };
             /** @description ErrorEnvelope */

@@ -2,6 +2,8 @@
 //! why not. `ops-vehicle` computes it with the same function that validates a command at issue
 //! time (spec OPS-07, appendix A), so the screen reads a verdict instead of judging again.
 
+use crate::fence::FenceBlock;
+
 macro_rules! verbs {
     ($($verb:ident,)+) => {
         /// Every command an operator can issue, without its parameters.
@@ -106,6 +108,7 @@ pub enum RejectReason {
     /// A-6. The move ends in or crosses a fence.
     GeofenceBlocked {
         fence: FenceName,
+        why: FenceBlock,
     },
     /// A-6. The fence registry has not been read, which is not the same as no fences.
     GeofenceUnknown,
