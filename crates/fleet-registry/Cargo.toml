@@ -6,8 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
+catalog-api = { path = "../catalog-api" }
 design-api = { path = "../design-api" }
+getrandom = "0.4.4"
+hex = "0.4.3"
 ops-api = { path = "../ops-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
