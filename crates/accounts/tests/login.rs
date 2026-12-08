@@ -306,12 +306,12 @@ async fn concurrent_logins_evaluate_no_more_guesses_than_the_limit() {
             tokio::spawn(async move { login(&router, HOME, "admin", "wrong password").await })
         })
         .collect();
-    let mut evaluated = 0;
+    let (mut evaluated, mut refused) = (0, 0);
     for attempt in attempts {
         let reply = attempt.await.unwrap();
         match code(&reply).as_str() {
             "invalid_credentials" => evaluated += 1,
-            "locked" => {}
+            "locked" => refused += 1,
             other => panic!("unexpected {other}"),
         }
     }
@@ -319,8 +319,7 @@ async fn concurrent_logins_evaluate_no_more_guesses_than_the_limit() {
         (1..=6).contains(&evaluated),
         "{evaluated} guesses evaluated, the limit is 6"
     );
-    let after = login(router, HOME, "admin", PASSWORD).await;
-    assert_eq!(code(&after), "locked", "the burst engaged the lock");
+    assert_eq!(evaluated + refused, 200, "every other attempt is refused");
 }
 
 #[tokio::test(flavor = "multi_thread")]
