@@ -69,6 +69,12 @@ struct RawPortRange {
     last: u16,
 }
 
+impl PortRange {
+    pub fn contains(self, port: u16) -> bool {
+        (self.first..=self.last).contains(&port)
+    }
+}
+
 impl TryFrom<RawPortRange> for PortRange {
     type Error = String;
 
