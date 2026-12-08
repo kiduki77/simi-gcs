@@ -1,0 +1,208 @@
+//! MAVLink frames and companion samples into one firmware-neutral vocabulary. Each observation
+//! is one field group, so the merge can pick a source per group.
+
+use ops_api::{
+    Altitude, Armed, Battery, FixType, GpsFix, Heading, Home, LinkId, MavlinkFrame, Position,
+    Stamp, Velocity,
+};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{MavAutopilot, MavMessage, MavModeFlag};
+use simi_mavlink::{Firmware, Mode, Profile};
+
+/// Vehicle state comes only from the autopilot component, as in the old GCS.
+const AUTOPILOT_COMPONENT: u8 = 1;
+const HEADING_UNKNOWN: u16 = u16::MAX;
+const VOLTAGE_UNKNOWN: u16 = u16::MAX;
+const CURRENT_UNKNOWN: i16 = -1;
+const REMAINING_UNKNOWN: i8 = -1;
+const SATELLITES_UNKNOWN: u8 = u8::MAX;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceTag {
+    Mavlink(LinkId),
+    Companion,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecodedTelemetry {
+    /// From the autopilot HEARTBEAT only. The companion computer does not report it.
+    Profile(Profile),
+    Armed(Armed),
+    Mode(Mode),
+    /// A companion computer's normalized mode name. The actor resolves it with the vehicle's
+    /// profile through [`companion_mode`].
+    CompanionMode(String),
+    Position(Position),
+    Altitude(Altitude),
+    Heading(Heading),
+    Velocity(Velocity),
+    Battery(Battery),
+    Gps(GpsFix),
+    Home(Home),
+}
+
+/// Observations that arrived together, with where and when they were received.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tagged {
+    pub source: SourceTag,
+    pub at: Stamp,
+    pub telemetry: Vec<DecodedTelemetry>,
+}
+
+/// `None` for a frame that carries no vehicle state: another component, a message the GCS does
+/// not read, or a HEARTBEAT from something that is not an autopilot.
+pub fn decode(frame: &MavlinkFrame) -> Option<Tagged> {
+    if frame.header.component_id != AUTOPILOT_COMPONENT {
+        return None;
+    }
+    let telemetry = match &frame.message {
+        MavMessage::HEARTBEAT(heartbeat) => {
+            if heartbeat.autopilot == MavAutopilot::MAV_AUTOPILOT_INVALID {
+                return None;
+            }
+            let profile = Profile::from_heartbeat(heartbeat);
+            let mode = profile.mode_table().map_or(
+                Mode::Unknown {
+                    custom_mode: heartbeat
+                        .base_mode
+                        .contains(MavModeFlag::MAV_MODE_FLAG_CUSTOM_MODE_ENABLED)
+                        .then_some(heartbeat.custom_mode),
+                },
+                |table| table.decode(heartbeat.base_mode, heartbeat.custom_mode),
+            );
+            let armed = if heartbeat
+                .base_mode
+                .contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED)
+            {
+                Armed::Armed
+            } else {
+                Armed::Disarmed
+            };
+            vec![
+                DecodedTelemetry::Profile(profile),
+                DecodedTelemetry::Armed(armed),
+                DecodedTelemetry::Mode(mode),
+            ]
+        }
+        MavMessage::GLOBAL_POSITION_INT(position) => {
+            let mut telemetry = vec![
+                DecodedTelemetry::Position(Position {
+                    lat_deg: f64::from(position.lat) / 1e7,
+                    lon_deg: f64::from(position.lon) / 1e7,
+                }),
+                DecodedTelemetry::Altitude(Altitude {
+                    above_home_m: f64::from(position.relative_alt) / 1000.0,
+                }),
+                DecodedTelemetry::Velocity(Velocity {
+                    ground_mps: f64::from(position.vx).hypot(f64::from(position.vy)) / 100.0,
+                    // NED: vz is positive down.
+                    climb_mps: -f64::from(position.vz) / 100.0,
+                }),
+            ];
+            if position.hdg != HEADING_UNKNOWN {
+                telemetry.push(DecodedTelemetry::Heading(Heading {
+                    deg: f64::from(position.hdg) / 100.0,
+                }));
+            }
+            telemetry
+        }
+        MavMessage::SYS_STATUS(status) => vec![DecodedTelemetry::Battery(Battery {
+            voltage_v: (status.voltage_battery != VOLTAGE_UNKNOWN)
+                .then(|| f64::from(status.voltage_battery) / 1000.0),
+            remaining_pct: (status.battery_remaining != REMAINING_UNKNOWN)
+                .then(|| f64::from(status.battery_remaining)),
+            current_a: (status.current_battery != CURRENT_UNKNOWN)
+                .then(|| f64::from(status.current_battery) / 100.0),
+        })],
+        MavMessage::GPS_RAW_INT(gps) => vec![DecodedTelemetry::Gps(GpsFix {
+            fix: FixType::from_mavlink(gps.fix_type as u8),
+            satellites: (gps.satellites_visible != SATELLITES_UNKNOWN)
+                .then_some(gps.satellites_visible),
+        })],
+        MavMessage::HOME_POSITION(home) => vec![DecodedTelemetry::Home(Home {
+            position: Position {
+                lat_deg: f64::from(home.latitude) / 1e7,
+                lon_deg: f64::from(home.longitude) / 1e7,
+            },
+            amsl_m: f64::from(home.altitude) / 1000.0,
+        })],
+        _ => return None,
+    };
+    Some(Tagged {
+        source: SourceTag::Mavlink(frame.link),
+        at: frame.received,
+        telemetry,
+    })
+}
+
+/// The firmware mode a companion computer means by its normalized name. Unknown until the
+/// vehicle's HEARTBEAT has told the firmware, and for a name the firmware's table lacks.
+pub fn companion_mode(name: &str, profile: Profile) -> Mode {
+    const UNKNOWN: Mode = Mode::Unknown { custom_mode: None };
+    let (Profile::Resolved { firmware, .. }, Some(table)) = (profile, profile.mode_table()) else {
+        return UNKNOWN;
+    };
+    if name == "unknown" {
+        return UNKNOWN;
+    }
+    let upper;
+    let firmware_name = match firmware {
+        Firmware::ArduPilot => match name {
+            "stabilize" => "STABILIZE",
+            "altitude_hold" => "ALT_HOLD",
+            "position_hold" => "POSHOLD",
+            "auto_mission" => "AUTO",
+            "manual" => "MANUAL",
+            other => {
+                upper = other.to_ascii_uppercase();
+                &upper
+            }
+        },
+        Firmware::Px4 => match name {
+            "manual" => "MANUAL",
+            "altitude_hold" => "ALTCTL",
+            "position_hold" => "POSCTL",
+            "acro" => "ACRO",
+            "offboard" => "OFFBOARD",
+            "stabilize" => "STABILIZED",
+            "rattitude" => "RATTITUDE",
+            "takeoff" => "TAKEOFF",
+            "loiter" => "LOITER",
+            "auto_mission" => "MISSION",
+            "rtl" => "RTL",
+            "land" => "LAND",
+            "rtgs" => "RTGS",
+            "follow" => "FOLLOWME",
+            "ready" => "READY",
+            _ => return UNKNOWN,
+        },
+    };
+    table.by_name(firmware_name).map_or(UNKNOWN, Mode::Known)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use simi_mavlink::VehicleClass;
+
+    const COPTER: Profile = Profile::Resolved {
+        firmware: Firmware::ArduPilot,
+        class: VehicleClass::Multicopter,
+    };
+    const PX4_COPTER: Profile = Profile::Resolved {
+        firmware: Firmware::Px4,
+        class: VehicleClass::Multicopter,
+    };
+
+    #[test]
+    fn companion_mode_names_map_per_firmware() {
+        assert_eq!(companion_mode("guided", COPTER).name(), Some("GUIDED"));
+        assert_eq!(companion_mode("auto_mission", COPTER).name(), Some("AUTO"));
+        assert_eq!(
+            companion_mode("auto_mission", PX4_COPTER).name(),
+            Some("MISSION")
+        );
+        assert_eq!(companion_mode("guided", PX4_COPTER).name(), None);
+        assert_eq!(companion_mode("rtl", Profile::Unresolved).name(), None);
+        assert_eq!(companion_mode("unknown", COPTER).name(), None);
+    }
+}

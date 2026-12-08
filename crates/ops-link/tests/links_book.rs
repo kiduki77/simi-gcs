@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use ops_api::{
     Armed, ArmedBasis, ArmedGuard, FleetSnapshot, Fresh, IdentityState, LinkAdminError,
-    LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkState, Profile, RouteSummary,
-    Stamp, Sysid, SystemClock, VehicleOrigin, VehicleSnapshot, VehicleStates,
+    LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkState, RouteSummary, Stamp, Sysid,
+    SystemClock, VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use ops_link::{
     BookError, LinkBook, LinkManager, LinkStore, ManagerConfig, StreamRate, StreamRates,
@@ -36,17 +36,17 @@ impl Vehicles {
             signed: false,
         };
         let vehicle = VehicleSnapshot {
-            sysid: sysid(id),
-            origin: VehicleOrigin::Real,
-            profile: Profile::Unresolved,
-            link: LinkState::Alive {
-                route,
-                last_heartbeat: now,
-            },
-            identity: IdentityState::Ok,
             armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
-            mode: Fresh::unknown(),
-            updated: now,
+            ..VehicleSnapshot::unobserved(
+                sysid(id),
+                VehicleOrigin::Real,
+                LinkState::Alive {
+                    route,
+                    last_heartbeat: now,
+                },
+                IdentityState::Ok,
+                now,
+            )
         };
         self.0.send_modify(|fleet| {
             let mut next: BTreeMap<_, _> = (**fleet).clone();

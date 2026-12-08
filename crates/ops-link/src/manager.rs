@@ -29,7 +29,7 @@ use ops_api::{
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavMessage, PARAM_SET_DATA, RADIO_STATUS_DATA,
 };
-use simi_mavlink::{CommandLong, ParamConvention, ParamType, Profile, Target};
+use simi_mavlink::{CommandLong, FirmwareVersion, ParamConvention, ParamType, Profile, Target};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::sleep_until;
 
@@ -93,7 +93,14 @@ pub type VehicleLinks = Arc<BTreeMap<Sysid, VehicleLink>>;
 pub struct MissionTransaction {
     sysid: Sysid,
     link: LinkId,
-    ended: watch::Receiver<Option<SendError>>,
+    /// The route's autopilot component when the exchange began.
+    pub(crate) component: u8,
+    /// The profile and firmware version the pinned link last reported for the vehicle. Another
+    /// link may hear another board as the same sysid.
+    pub(crate) profile: Profile,
+    pub(crate) version: Option<FirmwareVersion>,
+    pub(crate) ended: watch::Receiver<Option<SendError>>,
+    requests: mpsc::Sender<Request>,
     _flight: Flight,
 }
 
@@ -110,6 +117,21 @@ impl MissionTransaction {
     /// it may go on.
     pub fn ended(&self) -> Option<SendError> {
         *self.ended.borrow()
+    }
+
+    /// Queues `message` on the pinned link, unless the exchange ended or the link is gone.
+    pub(crate) async fn send(&self, message: MavMessage) -> Result<(), SendError> {
+        let (reply, answer) = oneshot::channel();
+        let request = Request::MissionSend {
+            sysid: self.sysid,
+            link: self.link,
+            message,
+            reply,
+        };
+        if self.requests.send(request).await.is_err() {
+            return Err(STOPPED);
+        }
+        answer.await.unwrap_or(Err(STOPPED))
     }
 }
 
@@ -218,6 +240,12 @@ enum Request {
         sysid: Sysid,
         reply: Reply<Result<MissionTransaction, SendError>>,
     },
+    MissionSend {
+        sysid: Sysid,
+        link: LinkId,
+        message: MavMessage,
+        reply: Reply<Result<(), SendError>>,
+    },
 }
 
 impl LinkManager {
@@ -259,6 +287,7 @@ impl LinkManager {
             commands: CommandWaits::default(),
             params: ParamWaits::default(),
             missions: Vec::new(),
+            requests: requests.downgrade(),
             discoveries: Discoveries::default(),
             link_port,
             muted: Arc::default(),
@@ -466,6 +495,10 @@ struct LinkEntry {
     /// When each vehicle's autopilot HEARTBEAT was last heard on this link.
     last_heard: BTreeMap<Sysid, Instant>,
     radio: Option<RadioStatus>,
+    /// What each vehicle last reported on this link: its HEARTBEAT profile and its
+    /// AUTOPILOT_VERSION firmware version.
+    profiles: BTreeMap<Sysid, Profile>,
+    versions: BTreeMap<Sysid, FirmwareVersion>,
 }
 
 impl LinkEntry {
@@ -522,6 +555,9 @@ struct Actor<F> {
     commands: CommandWaits,
     params: ParamWaits,
     missions: Vec<OpenMission>,
+    /// For mission transactions to send through; weak, so the manager still stops when the last
+    /// handle drops.
+    requests: mpsc::WeakSender<Request>,
     discoveries: Discoveries,
     link_port: Option<NonZeroU16>,
     muted: Arc<BTreeSet<Sysid>>,
@@ -779,6 +815,7 @@ where
             },
             Request::BeginMission { sysid, reply } => {
                 let result = self.ready_route(sysid, now).and_then(|route| {
+                    let requests = self.requests.upgrade().ok_or(STOPPED)?;
                     let flight = self.flights.claim(FlightKey::Mission(sysid))?;
                     let (end, ended) = watch::channel(None);
                     self.missions.retain(|open| !open.end.is_closed());
@@ -787,13 +824,37 @@ where
                         link: route.link,
                         end,
                     });
+                    let pinned = self.links.get(&route.link);
                     Ok(MissionTransaction {
                         sysid,
                         link: route.link,
+                        component: route.autopilot_component,
+                        profile: pinned
+                            .and_then(|entry| entry.profiles.get(&sysid).copied())
+                            .unwrap_or(Profile::Unresolved),
+                        version: pinned.and_then(|entry| entry.versions.get(&sysid).copied()),
                         ended,
+                        requests,
                         _flight: flight,
                     })
                 });
+                let _ = reply.send(result);
+            }
+            Request::MissionSend {
+                sysid,
+                link,
+                message,
+                reply,
+            } => {
+                let open = self
+                    .missions
+                    .iter()
+                    .find(|open| open.sysid == sysid && open.link == link);
+                let result = match open.map(|open| *open.end.borrow()) {
+                    None => Err(STOPPED),
+                    Some(Some(ended)) => Err(ended),
+                    Some(None) => self.send(link, message),
+                };
                 let _ = reply.send(result);
             }
         }
@@ -843,6 +904,8 @@ where
                 keys: None,
                 last_heard: BTreeMap::new(),
                 radio: None,
+                profiles: BTreeMap::new(),
+                versions: BTreeMap::new(),
             },
         );
         self.publish();
@@ -860,6 +923,7 @@ where
 
     /// Every vehicle the link heard loses it, and the identity evidence it carried.
     fn link_gone(&mut self, link: LinkId, at: Stamp) {
+        self.end_missions(|open| open.link == link);
         for sysid in self.routes.link_gone(link, at) {
             self.identities.link_lost(sysid, link);
         }
@@ -1122,6 +1186,11 @@ where
                     wall: last_heartbeat.wall + HEARTBEAT_TIMEOUT,
                     mono: last_heartbeat.mono + HEARTBEAT_TIMEOUT,
                 };
+                if let Some(entry) = self.links.get_mut(&link) {
+                    entry.profiles.remove(&sysid);
+                    entry.versions.remove(&sysid);
+                }
+                self.end_missions(|open| open.sysid == sysid && open.link == link);
                 self.routes.lost(sysid, link, since);
                 self.identities.link_lost(sysid, link);
                 self.forget_unheard();
@@ -1186,11 +1255,12 @@ where
                 if autopilot_heartbeat(&frame.header, &frame.message).is_none() {
                     return true;
                 }
+                let profile = Profile::from_heartbeat(heartbeat);
                 if let Some(entry) = self.links.get_mut(&frame.link) {
                     entry.last_heard.insert(sysid, frame.received.mono);
+                    entry.profiles.insert(sysid, profile);
                 }
-                self.profiles
-                    .insert(sysid, Profile::from_heartbeat(heartbeat));
+                self.profiles.insert(sysid, profile);
                 if let Some(candidate) = self.routes.candidate(sysid, frame.link) {
                     let route = Route {
                         signed: frame.signed,
@@ -1214,6 +1284,12 @@ where
                 self.params.on_value(frame.link, sysid, value);
             }
             MavMessage::AUTOPILOT_VERSION(version) if from_autopilot => {
+                if let (Some(entry), Some(firmware)) = (
+                    self.links.get_mut(&frame.link),
+                    FirmwareVersion::from_autopilot_version(version),
+                ) {
+                    entry.versions.insert(sysid, firmware);
+                }
                 let evidence_link = self.routes.candidate(sysid, frame.link).is_some()
                     && self
                         .links
@@ -1344,6 +1420,17 @@ where
     fn forget_unheard(&mut self) {
         let routes = &self.routes;
         self.identities.retain(|sysid| !routes.unheard(sysid));
+    }
+
+    /// Ends the mission exchanges whose link stopped hearing their vehicle. Whatever answers there
+    /// next may be another board.
+    fn end_missions(&mut self, lost: impl Fn(&OpenMission) -> bool) {
+        self.missions.retain(|open| {
+            if lost(open) {
+                open.end.send_replace(Some(STOPPED));
+            }
+            !lost(open) && !open.end.is_closed()
+        });
     }
 
     /// Ends the parameter and mission exchanges pinned to a link the identity gate no longer

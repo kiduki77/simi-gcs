@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ops_api::{
-    ArmedGuard, FleetSnapshot, Fresh, Profile, Stamp, Sysid, SystemClock, VehicleOrigin,
-    VehicleSnapshot, VehicleStates,
+    ArmedGuard, FleetSnapshot, Stamp, Sysid, SystemClock, VehicleOrigin, VehicleSnapshot,
+    VehicleStates,
 };
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks};
 use simi_store::Store;
@@ -70,16 +70,13 @@ fn fleet_of(links: &VehicleLinks) -> FleetSnapshot {
     let vehicles: BTreeMap<Sysid, Arc<VehicleSnapshot>> = links
         .iter()
         .map(|(sysid, link)| {
-            let vehicle = VehicleSnapshot {
-                sysid: *sysid,
-                origin: VehicleOrigin::Real,
-                profile: Profile::Unresolved,
-                link: link.link,
-                identity: link.identity.clone(),
-                armed: Fresh::unknown(),
-                mode: Fresh::unknown(),
-                updated: now,
-            };
+            let vehicle = VehicleSnapshot::unobserved(
+                *sysid,
+                VehicleOrigin::Real,
+                link.link,
+                link.identity.clone(),
+                now,
+            );
             (*sysid, Arc::new(vehicle))
         })
         .collect();

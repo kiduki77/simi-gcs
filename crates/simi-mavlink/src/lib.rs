@@ -1,8 +1,10 @@
 //! Firmware-neutral MAVLink vocabulary on the `mavlink` crate's ardupilotmega dialect: which
-//! firmware a vehicle runs, its mode table, the commands the GCS sends, and parameter wire
-//! values. No I/O.
+//! firmware a vehicle runs, its mode table, the commands the GCS sends, parameter wire values,
+//! and mission and fence items. No I/O.
 
 pub mod encode;
+pub mod fence_codec;
+pub mod mission_codec;
 pub mod modes;
 pub mod param;
 pub mod profile;
@@ -14,9 +16,13 @@ pub use encode::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, HomeUnknown, MotorTest, Target,
     Unsupported, Yaw,
 };
+pub use fence_codec::{FenceKind, FencePolygon, Vertex};
+pub use mission_codec::{CodecError, MissionCodec, MissionKind, WireItem};
 pub use modes::{FlightMode, Mode, ModeCategory, ModeTable, SettableMode, mode_table};
 pub use param::{IntType, ParamConvention, ParamEncodeError, ParamType, ParamValue};
-pub use profile::{Firmware, Profile, VehicleClass};
+pub use profile::{
+    Firmware, FirmwareVersion, PX4_VERIFIED_RELEASES, Profile, VehicleClass, px4_release_verified,
+};
 
 /// The GCS identity on every link. Gimbal manager commands carry these values as parameters, and
 /// PX4 takes component 0 as primary control.

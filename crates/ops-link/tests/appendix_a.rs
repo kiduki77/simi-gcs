@@ -668,8 +668,7 @@ async fn a15_identity_conflict_blocks_all_sends() {
     settle_all().await;
     for (fake, mark) in fakes.iter().zip(marks) {
         let sent = sent_to(fake, 11, mark);
-        #[expect(deprecated, reason = "the probe is sent the way both firmwares answer")]
-        let probe = MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES;
+        let probe = MavCmd::MAV_CMD_REQUEST_MESSAGE;
         let probes = sent
             .iter()
             .filter(|(header, message)| {

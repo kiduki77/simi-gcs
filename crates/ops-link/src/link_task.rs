@@ -25,8 +25,9 @@ use ops_api::{
     LinkId, LinkPhase, LinkSigning, MavlinkFrame, SigningKeys, SigningTimestamps, Stamp, Sysid,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    CAMERA_TRIGGER_DATA, COMMAND_LONG_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot,
-    MavCmd, MavMessage, MavModeFlag, MavState, MavType, SYSTEM_TIME_DATA,
+    AUTOPILOT_VERSION_DATA, CAMERA_TRIGGER_DATA, COMMAND_LONG_DATA, HEARTBEAT_DATA,
+    HOME_POSITION_DATA, MavAutopilot, MavCmd, MavMessage, MavModeFlag, MavState, MavType,
+    SYSTEM_TIME_DATA,
 };
 use simi_mavlink::mavlink::{MavHeader, Message, MessageData};
 use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
@@ -56,13 +57,9 @@ pub const LINK_TASK_COMPONENT_ID: u8 = 25;
 
 /// The commands the link task sends on its own. A COMMAND_ACK for one of these that does not say
 /// who asked cannot be told apart from the link task's, so it never confirms an operator command.
-#[expect(
-    deprecated,
-    reason = "the capability request is how both firmwares are asked"
-)]
 pub const LINK_TASK_COMMANDS: [MavCmd; 2] = [
     MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
-    MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
+    MavCmd::MAV_CMD_REQUEST_MESSAGE,
 ];
 
 /// The component every autopilot is addressed at. An autopilot that sends from component 0 is
@@ -846,10 +843,7 @@ fn gcs_heartbeat() -> MavMessage {
 /// and SYSTEM_TIME are not in MAV_DATA_STREAM_ALL, and PX4 does not send CAMERA_TRIGGER on the GCS
 /// instance unless asked. AUTOPILOT_VERSION is asked again to catch a firmware change behind a
 /// link that stayed up, and it carries the board id the identity check reads.
-#[expect(
-    deprecated,
-    reason = "ArduPilot streams only on REQUEST_DATA_STREAM; capabilities are asked the way both firmwares answer"
-)]
+#[expect(deprecated, reason = "ArduPilot streams only on REQUEST_DATA_STREAM")]
 fn stream_requests(system: u8, component: u8, rate: StreamRate) -> [MavMessage; 5] {
     use simi_mavlink::mavlink::dialects::ardupilotmega::{MavDataStream, REQUEST_DATA_STREAM_DATA};
 
@@ -872,26 +866,23 @@ fn stream_requests(system: u8, component: u8, rate: StreamRate) -> [MavMessage; 
         interval(HOME_POSITION_DATA::ID, 1_000_000.0),
         interval(SYSTEM_TIME_DATA::ID, 1_000_000.0),
         interval(CAMERA_TRIGGER_DATA::ID, 100_000.0),
-        command_long(
-            system,
-            component,
-            MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
-            [1.0, 0.0],
-        ),
+        version_request(system, component),
     ]
 }
 
 /// The request the link task sends for AUTOPILOT_VERSION, for the manager to send the same way.
-#[expect(
-    deprecated,
-    reason = "the capability request is how both firmwares are asked"
-)]
 pub(crate) fn autopilot_version_request(system: u8) -> MavMessage {
+    version_request(system, AUTOPILOT_COMPONENT)
+}
+
+/// REQUEST_MESSAGE, not REQUEST_AUTOPILOT_CAPABILITIES: PX4 1.18 answers the capability request
+/// UNSUPPORTED and sends nothing (measured on the pinned SITL image).
+fn version_request(system: u8, component: u8) -> MavMessage {
     command_long(
         system,
-        AUTOPILOT_COMPONENT,
-        MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
-        [1.0, 0.0],
+        component,
+        MavCmd::MAV_CMD_REQUEST_MESSAGE,
+        [AUTOPILOT_VERSION_DATA::ID as f32, 0.0],
     )
 }
 

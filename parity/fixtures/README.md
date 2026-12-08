@@ -14,7 +14,9 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/modes.json` | `backend.telemetry.mavlink_telemetry_decoder.decode`, `backend.contracts.mavlink_flight_modes.mode_category`, `backend.commands.dispatch._encode` | HEARTBEAT 모드 해석 1398건, set_mode 108건 | G2-05 |
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
+| `mavlink/mission_codec.json` | `backend.comms.mission_protocol.mavlink_mission_codec.ArduPilotMissionCodec`, `PX4MissionCodec`, `backend.missions.mission_serialization.fence_mission_item_serializer.fence_polygons_to_items` | 임무 코덱 170건, 펜스 항목 32건 | G2-10 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
+| `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 
 ## 돌리기
 
@@ -137,6 +139,15 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 옛 인코더는 float64를 돌려주고 보낼 때 float32로 반올림된다. 덤프는 float32로 반올림한 wire를 해석한다. 그래서 `cast`의 큰 정수는 왕복하지 않는다.
 - `kind: "decode"`는 wire 비트 하나의 해석이다. `cast`의 `.5` 사례가 반올림 규칙(짝수 쪽)을 고정한다.
 
+### `mission_codec.json`
+
+- `fn`이 `encode`, `decode`인 사례는 `firmware`(`ardupilot`, `px4`)와 `verified`, 항목 목록 `input`, 결과 `result`다. 항목 칸은 MISSION_ITEM_INT와 같다(`seq`, `frame`, `command`, `current`, `autocontinue`, `params`, `x`, `y`, `z`, `mission_type`). `x`, `y`는 도×1e7 정수이고 실수는 float32로 반올림한 값이다.
+- `result`는 `items`(옛 코덱 출력) 아니면 `error`(옛 오류 코드)다. Rust는 출력 항목의 비트가 같고 `seq`가 0부터 이어져야 한다.
+- `verified: false`는 옛 `PX4MissionCodec(verified=False)`다. Rust는 지원 판 표에 없는 PX4 판(1.15)으로 코덱을 고르고 `codec_unverified`를 내야 한다. `verified: true`인 PX4는 표에 있는 판(1.18)이다.
+- ArduPilot 인코딩 사례는 범위 안 DO_JUMP 34건과 범위 밖일 수 있는 DO_JUMP 15건이다. 목표의 10%는 `.5`를 붙여 반올림 규칙(짝수 쪽)을 고정한다.
+- ArduPilot 디코딩 사례는 온전한 목록 21건과 깨뜨린 목록 29건이다. 깨는 방법은 seq 빈틈, 중복, 순서 바꿈, 1부터 시작, 홈 명령, 홈 좌표 기준, 범위 밖 DO_JUMP다.
+- `fn: "fence"`는 펜스 다각형 목록(`inclusion`, 꼭짓점 `x`, `y`)을 옛 직렬화기에 넣은 결과다. 옛 코드가 `ValueError`로 거절하면 `fence_invalid_polygon`이다.
+
 ## accounts 묶음
 
 ### `scrypt.json`
@@ -146,6 +157,21 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 옛 함수는 salt를 `secrets.token_hex`로 뽑는다. 덤프는 그 이름만 seed 2203의 난수로 바꾼다. 해시 계산은 옛 코드 그대로다.
 - 옛 `backend.accounts` 패키지 `__init__`은 계정 서비스와 저장소를 import한다. 덤프는 `password_hashing.py` 파일 하나만 불러 표준 라이브러리 말고는 필요 없게 한다.
 - 새 제품은 옛 해시를 옮기지 않는다(이관 없음). 이 묶음은 알고리즘과 파라미터를 고정하는 데만 쓴다.
+
+## telemetry 묶음
+
+### `merge.json`
+
+- 사례 하나는 짧은 단계 목록이다. 덤프는 옛 앱이 연결한 그대로 단계를 옛 코드에 넣는다. `expected`는 마지막 단계 뒤 옛 `TelemetryStore`가 가진 상태와 거기에 `derive_status`를 부른 값이다. 옛 저장소에 상태가 없던 기체는 `null`이다.
+- `kind: "mavlink"` 단계는 pymavlink가 만든 MAVLink 2 바이트(`bytes`, 16진)다. 옛 디코더는 이 바이트를 다시 해석한 메시지를 받는다. Rust 시험은 같은 바이트를 `mavlink` crate로 읽어 기체 actor에 넣는다.
+- `kind: "companion"` 단계는 동반 컴퓨터 표본이다. `v`는 드론이 보낸 값, `decoded`는 옛 `collect_samples_to_events`가 그 값으로 만든 필드다. 새 병합의 입력은 `decoded`다. `mode`만은 드론이 보낸 정규화 이름 그대로 두어 모드 이름 해석도 비교에 든다.
+- `served`의 기체는 동반 스트림이 맡은 기체다. 옛 코드처럼 그 기체의 MAVLink 출력은 `mavlink_only_part`를 먼저 지난다.
+- 단계 사이는 0.05 s다. 사례 하나가 3 s 안에 끝나므로 새 코드의 신선도 판정이 옛 결과를 바꾸지 않는다.
+- 위치는 도 단위 `1e-9`, 길이·속도·전압은 `1e-6`, 모드·시동·상태·GPS 값은 그대로 같아야 한다.
+- 옛 동작과 다른 점이 둘 있다. 덤프는 이 차이가 나지 않는 사례만 싣고, 새 동작은 `crates/ops-vehicle/tests/fleet.rs`가 고정한다.
+  - 옛 코드는 동반 스트림이 맡은 기체의 MAVLink 값을 처음부터 끝까지 버린다. 새 기체 actor는 동반 표본을 받은 뒤부터 동반 컴퓨터를 앞세우고, 3 s 조용하면 MAVLink로 돌아간다. 그래서 `served` 사례는 동반 표본으로 시작한다.
+  - 옛 `derive_status`는 신선도를 보지 않는다. 새 판정은 3 s 넘은 시동·모드·고도를 모름으로 보고, 10 s 동안 아무것도 듣지 못하면 `Offline`이다.
+- 옛 `tests/telemetry/test_telemetry.py` 125건 가운데 이 묶음은 디코드, 부분 병합, 다기체, 상태 판정을 덮는다. 나머지는 그 값을 쓰는 PR이 덮는다. 짐벌은 G2-15, STATUSTEXT 조각과 메시지 로그는 G2-12, 센서 상태·프리암 사유와 신원 충돌 경보는 G2-19, 링크 품질(RADIO_STATUS)은 G2-09, 임무 진행은 G4-16이다. 시각 기준점(SYSTEM_TIME)은 아직 맡은 PR이 없다.
 
 ## 새 묶음 더하기
 
