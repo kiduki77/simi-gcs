@@ -11,14 +11,17 @@
 
 use std::time::Duration;
 
-use ops_api::{LinkUnavailable, MavlinkFrame, SendError, Sysid};
+use ops_api::link::BoxFuture;
+use ops_api::{
+    Downloaded, LinkUnavailable, MavlinkFrame, MissionError, MissionTransfer, Onboard, SendError,
+    Sysid,
+};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MISSION_ACK_DATA, MISSION_CLEAR_ALL_DATA, MISSION_COUNT_DATA, MISSION_ITEM_INT_DATA,
     MISSION_REQUEST_INT_DATA, MISSION_REQUEST_LIST_DATA, MavMessage, MavMissionResult,
 };
 use simi_mavlink::{
-    CodecError, FencePolygon, GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, WireItem,
-    fence_codec,
+    FencePolygon, GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, WireItem, fence_codec,
 };
 use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep_until};
@@ -31,46 +34,6 @@ pub const MISSION_RETRY: Duration = Duration::from_secs(1);
 pub const MISSION_RETRIES: u32 = 5;
 /// The longest a transfer waits for progress, even while the vehicle keeps talking (spec A-17).
 pub const MISSION_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// What the vehicle holds after a failed transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Onboard {
-    /// Nothing that changes the vehicle's items was sent.
-    Untouched,
-    /// An upload or clear began. The vehicle may hold its old items, part of the new ones, or
-    /// none; read them back before relying on them.
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MissionError {
-    /// No link may carry the transfer, or the one it began on stopped carrying it.
-    LinkUnavailable {
-        reason: LinkUnavailable,
-        onboard: Onboard,
-    },
-    /// Another mission or fence transfer with this vehicle is running (`mission_busy`).
-    Busy,
-    /// The items cannot be encoded for this vehicle. Nothing was sent.
-    Codec(CodecError),
-    /// The vehicle stopped answering.
-    NoResponse { onboard: Onboard },
-    /// The vehicle refused the transfer.
-    Rejected {
-        result: MavMissionResult,
-        onboard: Onboard,
-    },
-    /// The vehicle reported the upload accepted before it asked for every item.
-    IncompleteAck { onboard: Onboard },
-}
-
-/// What a download read: the items as the vehicle sent them, and those items decoded. A decode
-/// failure does not fail the download (spec A-24).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Downloaded<T> {
-    pub wire: Vec<MISSION_ITEM_INT_DATA>,
-    pub decoded: Result<T, CodecError>,
-}
 
 impl LinkManager {
     /// Replaces the vehicle's mission with `items`, encoded for its firmware.
@@ -142,6 +105,27 @@ impl LinkManager {
                 },
             })?;
         Ok((tx, frames))
+    }
+}
+
+impl MissionTransfer for LinkManager {
+    fn upload_fence(
+        &self,
+        sysid: Sysid,
+        polygons: Vec<FencePolygon>,
+    ) -> BoxFuture<'_, Result<(), MissionError>> {
+        Box::pin(async move { LinkManager::upload_fence(self, sysid, &polygons).await })
+    }
+
+    fn download_fence(
+        &self,
+        sysid: Sysid,
+    ) -> BoxFuture<'_, Result<Downloaded<Vec<FencePolygon>>, MissionError>> {
+        Box::pin(LinkManager::download_fence(self, sysid))
+    }
+
+    fn clear_fence(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
+        Box::pin(self.clear_mission(sysid, MissionKind::Fence))
     }
 }
 

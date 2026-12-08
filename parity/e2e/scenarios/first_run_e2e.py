@@ -53,7 +53,8 @@ def test_wizard_alone_brings_up_a_sitl_vehicle(name, sitl, observer, gcs_exe, tm
         assert status == 200, admin
         assert admin["admin_needed"] is True, admin
         token_file = tmp_path / "var" / "install-token"
-        assert admin["install_token"]["path"].endswith("install-token"), admin
+        assert admin["install_token"]["path"] == "var/install-token", admin
+        assert "exposed_to" not in admin["install_token"], admin
         assert token_file.read_text(encoding="utf-8").strip() not in str(admin)
         gcs.first_admin()
         status, admin = gcs.call("GET", f"{FIRST_RUN}/admin")

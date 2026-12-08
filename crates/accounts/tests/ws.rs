@@ -171,16 +171,18 @@ async fn the_absolute_lifetime_closes_an_open_stream_within_one_sweep() {
         Duration::from_secs(24 * 3600) - left,
         Duration::ZERO,
     );
-    let opened = tokio::time::Instant::now();
     let mut client = open_stream(addr, &cookie).await;
+    server.clock.advance(left - Duration::from_millis(1));
+    let quiet = tokio::time::timeout(RESYNC * 3, client.next()).await;
+    assert!(
+        quiet.is_err(),
+        "the stream stays open until the deadline, got {quiet:?}"
+    );
+    server.clock.advance(Duration::from_millis(1));
     assert_eq!(
-        closes_with(&mut client, left + RESYNC * 5).await,
+        closes_with(&mut client, Duration::from_secs(5)).await,
         4401,
         "the sweep after the deadline closes the stream"
-    );
-    assert!(
-        opened.elapsed() >= left - Duration::from_millis(100),
-        "closed by the lifetime, not at once"
     );
 }
 

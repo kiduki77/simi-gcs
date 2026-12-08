@@ -34,11 +34,13 @@ fn an_admin_walks_the_wizard_from_an_empty_install_and_restarts_it() {
     let view = json(&before);
     assert_eq!(view["admin_needed"], true);
     assert_eq!(view["install_token"]["state"], "private", "{view}");
+    assert_eq!(
+        view["install_token"]["path"], "var/install-token",
+        "relative to the root, so no account name goes out"
+    );
     assert!(
-        view["install_token"]["path"]
-            .as_str()
-            .unwrap()
-            .ends_with("install-token")
+        view["install_token"].get("exposed_to").is_none(),
+        "readers are listed only when the token is exposed: {view}"
     );
     assert!(
         !before.body.contains(token.trim()),

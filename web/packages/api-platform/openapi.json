@@ -31,6 +31,74 @@
         ],
         "type": "object"
       },
+      "AuditEvent": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "at": {
+            "description": "UTC, `2026-12-08T00:00:00.000Z`.",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "params": {
+            "description": "Path parameters, and a flight command's body. Never a password, token or settings body.",
+            "type": "object"
+          },
+          "result": {
+            "$ref": "#/components/schemas/AuditResult"
+          },
+          "target": {
+            "description": "The request path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "actor",
+          "kind",
+          "target",
+          "result",
+          "params"
+        ],
+        "type": "object"
+      },
+      "AuditPage": {
+        "description": "Newest first. `next_cursor` is absent on the last page.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "AuditResult": {
+        "enum": [
+          "accepted",
+          "rejected",
+          "result_unknown"
+        ],
+        "type": "string"
+      },
       "CheckCode": {
         "description": "What a check found. Each code has one sentence in each screen catalog.",
         "enum": [
@@ -119,7 +187,7 @@
           "install_token": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/InstallTokenReport",
+                "$ref": "#/components/schemas/PublicInstallToken",
                 "description": "Where the install token is and who can read it, never its value. `null` once an admin\nexists."
               },
               {
@@ -203,6 +271,87 @@
           "gcs_name"
         ],
         "type": "object"
+      },
+      "HealthDetail": {
+        "description": "The admin's view: readiness, and what is behind it.",
+        "properties": {
+          "db_bytes": {
+            "description": "Size of `gcs.db` without its WAL. Absent when the store is down.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hold_blockers": {
+            "description": "The vehicles holding the shutdown, in sysid order.",
+            "items": {
+              "$ref": "#/components/schemas/HoldBlocker"
+            },
+            "type": "array"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/LinkHealth"
+            },
+            "type": "array"
+          },
+          "ready": {
+            "$ref": "#/components/schemas/ReadyState"
+          },
+          "uptime_s": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "uptime_s",
+          "ready",
+          "links",
+          "hold_blockers"
+        ],
+        "type": "object"
+      },
+      "HealthLinkPhase": {
+        "enum": [
+          "opening",
+          "alive",
+          "dead"
+        ],
+        "type": "string"
+      },
+      "HoldBlocker": {
+        "description": "One vehicle holding the shutdown, and why.",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/HoldReason"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "HoldReason": {
+        "enum": [
+          "armed",
+          "armed_unknown",
+          "stale",
+          "link_lost"
+        ],
+        "type": "string"
       },
       "InstallTokenReport": {
         "properties": {
@@ -354,6 +503,34 @@
           }
         ]
       },
+      "LinkHealth": {
+        "properties": {
+          "id": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/HealthLinkPhase"
+          },
+          "signed": {
+            "type": "boolean"
+          },
+          "vehicles": {
+            "description": "Vehicles heard on the link.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "phase",
+          "vehicles",
+          "signed"
+        ],
+        "type": "object"
+      },
       "LinkStep": {
         "additionalProperties": false,
         "properties": {
@@ -367,6 +544,27 @@
         },
         "required": [
           "endpoints"
+        ],
+        "type": "object"
+      },
+      "ListenerView": {
+        "enum": [
+          "serving",
+          "holding_for_flight",
+          "holding_for_links",
+          "stopping"
+        ],
+        "type": "string"
+      },
+      "Liveness": {
+        "description": "The process answers.",
+        "properties": {
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
         ],
         "type": "object"
       },
@@ -503,6 +701,83 @@
           "code",
           "expires_in_s",
           "gcs_fingerprint"
+        ],
+        "type": "object"
+      },
+      "PartState": {
+        "enum": [
+          "up",
+          "down"
+        ],
+        "type": "string"
+      },
+      "PublicInstallToken": {
+        "description": "The install token as anyone may see it before the first admin exists. The path is relative\nto the GCS root, so it does not carry the Windows account name.",
+        "properties": {
+          "exposed_to": {
+            "description": "Who else can read it. Present only when `state` is `exposed`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "`var/install-token`.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InstallTokenState"
+          }
+        },
+        "required": [
+          "path",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ReadyState": {
+        "description": "What readiness checks. `ready` is true only when every part is up and the listener serves.",
+        "properties": {
+          "fleet": {
+            "$ref": "#/components/schemas/PartState"
+          },
+          "hold_vehicles": {
+            "description": "How many vehicles hold the shutdown. 0 unless the listener is `holding_for_flight`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "link_manager": {
+            "$ref": "#/components/schemas/PartState"
+          },
+          "listener": {
+            "$ref": "#/components/schemas/ListenerView"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "store": {
+            "$ref": "#/components/schemas/PartState",
+            "description": "A read and a write transaction both completed within 2 s."
+          },
+          "vehicle_actors": {
+            "description": "Vehicles the fleet holds an actor for.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ready",
+          "store",
+          "link_manager",
+          "fleet",
+          "vehicle_actors",
+          "listener",
+          "hold_vehicles"
         ],
         "type": "object"
       },
@@ -1029,6 +1304,185 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/platform/v1/audit": {
+      "get": {
+        "operationId": "list_audit",
+        "parameters": [
+          {
+            "description": "Earliest time, inclusive, RFC 3339 (`2026-12-08T09:00:00+09:00`).",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Latest time, exclusive, RFC 3339.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "One actor exactly, as rows name it: `user:<name>`, `service:<name>`, `local`.",
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A kind, or a dotted prefix of kinds: `ops.link` matches `ops.link.add`.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The `next_cursor` of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows per page, 1 to 500. Default 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/platform/v1/audit.csv": {
+      "get": {
+        "operationId": "audit_csv",
+        "parameters": [
+          {
+            "description": "Earliest time, inclusive, RFC 3339.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Latest time, exclusive, RFC 3339.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "One actor exactly.",
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A kind, or a dotted prefix of kinds.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every row matching the filters, newest first, as CSV for a spreadsheet: UTF-8 with a byte\norder mark, every cell quoted, and a cell that a spreadsheet would run as a formula prefixed\nwith `'`."
+      }
+    },
     "/api/platform/v1/first-run": {
       "get": {
         "operationId": "get_first_run",
@@ -1528,6 +1982,121 @@
         "summary": "Saves the video settings section. Nothing holds a copy from start, so it applies at once."
       }
     },
+    "/api/platform/v1/health/detail": {
+      "get": {
+        "operationId": "detail",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthDetail"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/platform/v1/health/live": {
+      "get": {
+        "operationId": "live",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Liveness"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Liveness: the process answers. It says nothing about the store."
+      }
+    },
+    "/api/platform/v1/health/ready": {
+      "get": {
+        "operationId": "ready",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyState"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Readiness. 503 `gcs_not_ready` carries the same fields in `params`."
+      }
+    },
     "/api/platform/v1/install-token": {
       "get": {
         "operationId": "get_install_token",
@@ -1568,6 +2137,43 @@
           }
         ],
         "summary": "Where the install token is and who can read it. Never its value."
+      }
+    },
+    "/api/platform/v1/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Prometheus text, every name prefixed `simi_`. Labels carry sysids, link ids, HTTP methods and\nroute templates; never a user, vehicle or link name. Send an admin session, or the token in\n`var/metrics-token` as `Authorization: Bearer`. The server writes a new token at every start."
       }
     },
     "/api/platform/v1/network-adapters": {

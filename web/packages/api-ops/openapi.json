@@ -62,6 +62,15 @@
         ],
         "type": "string"
       },
+      "BreachActionName": {
+        "enum": [
+          "report",
+          "rtl",
+          "land",
+          "brake"
+        ],
+        "type": "string"
+      },
       "ClampPreview": {
         "description": "What a goto to the point would do now.",
         "oneOf": [
@@ -2511,6 +2520,90 @@
           }
         ]
       },
+      "OnboardFenceUploaded": {
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/OnboardRecordView"
+          },
+          "vertex_count": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "record",
+          "vertex_count"
+        ],
+        "type": "object"
+      },
+      "OnboardFenceVerification": {
+        "properties": {
+          "readback": {
+            "$ref": "#/components/schemas/ReadbackView"
+          },
+          "record": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OnboardRecordView",
+                "description": "The record compared with, as it was before this check. `null` when there was none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "registry_changed": {
+            "description": "The record's fences in the registry now differ from what was uploaded, or some are gone.\n`null` without a record or while the registry is unread.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "verified": {
+            "description": "The vehicle holds what the record says, and the record was refreshed. When false, any\nrecord is gone.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "readback",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "OnboardRecordView": {
+        "description": "What the GCS last verified the vehicle holds.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/BreachActionName"
+          },
+          "fences": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "set_hash": {
+            "description": "SHA-256 of the fence items as the flight controller stores them, hex.",
+            "type": "string"
+          },
+          "verified_at_ms": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "verified_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "fences",
+          "set_hash",
+          "action",
+          "verified_at_ms",
+          "verified_by"
+        ],
+        "type": "object"
+      },
       "Position": {
         "description": "WGS84 degrees.",
         "properties": {
@@ -2672,6 +2765,38 @@
             "type": "object"
           }
         ]
+      },
+      "ReadbackView": {
+        "description": "The fence and its parameters as read from the vehicle.",
+        "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BreachActionName",
+                "description": "`null` when the parameter holds a value no action here sets."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "set_hash": {
+            "type": "string"
+          },
+          "vertex_count": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "set_hash",
+          "vertex_count",
+          "enabled"
+        ],
+        "type": "object"
       },
       "RecordedEvent": {
         "properties": {
@@ -2891,6 +3016,27 @@
         },
         "required": [
           "current"
+        ],
+        "type": "object"
+      },
+      "UploadBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/BreachActionName",
+            "description": "What the flight controller does on a breach. There is no default."
+          },
+          "fences": {
+            "description": "Registered fence names, each applying to this vehicle. Order does not matter.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "fences",
+          "action"
         ],
         "type": "object"
       },
@@ -4541,6 +4687,189 @@
           }
         ],
         "summary": "A vehicle's STATUSTEXT lines, newest first."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/onboard-fence": {
+      "delete": {
+        "operationId": "clear_onboard_fence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `vehicle_name` a `confirm_required` answer named, to upload to or clear the fence of a\nvehicle that is armed or whose armed state is unknown.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Turns the onboard fence off and clears its items. While the vehicle is armed or its armed\nstate is unknown, the first call answers 409 `confirm_required` with `vehicle_name`, and a\nsecond call with `?confirm=<vehicle_name>` clears it."
+      },
+      "post": {
+        "operationId": "upload_onboard_fence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `vehicle_name` a `confirm_required` answer named, to upload to or clear the fence of a\nvehicle that is armed or whose armed state is unknown.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardFenceUploaded"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Uploads the named fences to the vehicle with the breach action, turns the onboard fence on,\nreads everything back, and records it only when the read-back hash and parameters match.\nMulticopters on ArduPilot or PX4 only. While the vehicle is armed or its armed state is\nunknown, the first call answers 409 `confirm_required` with `vehicle_name`, and a second call\nwith `?confirm=<vehicle_name>` uploads. A vehicle whose fresh position would breach one of the\nfences, or whose position is not known then, gets 409 `vehicle_would_breach` either way."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/onboard-fence/verify": {
+      "post": {
+        "operationId": "verify_onboard_fence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardFenceVerification"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Reads the fence and its parameters back from the vehicle and compares them with the record.\nA match refreshes the record; a mismatch removes it."
       }
     }
   }

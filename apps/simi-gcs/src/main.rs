@@ -23,6 +23,8 @@ use crate::assembly::platform::Host;
 use crate::assembly::platform::first_run::{
     FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
 };
+use crate::assembly::platform::health::{Health, ScrapeToken};
+use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
 use crate::assembly::studio_link::{self, StudioLink};
 use crate::assembly::{AllowedHosts, Domains, NoRegistry};
@@ -131,6 +133,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let registry = Registry::open(store.clone()).await?;
     let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
     let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
+    let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
@@ -151,6 +154,21 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let link = StudioLink::new(&identity, accounts.clone());
+    let (listener_state, listener_seen) = watch::channel(ListenerState::Serving);
+    let scrape_token = match ScrapeToken::write(&var.join("metrics-token")) {
+        Ok(token) => Some(token),
+        Err(error) => {
+            tracing::warn!(%error, "var/metrics-token not written; only admins can read metrics");
+            None
+        }
+    };
+    let health = Health::new(
+        store.clone(),
+        &ops,
+        listener_seen,
+        Arc::new(accounts.clone()),
+        scrape_token,
+    );
     let host = Host::new(store.clone(), &var, watched_ports(&config), secrets);
     let (restart, restart_requested) = RestartRequest::new();
     let first_run = FirstRun::new(
@@ -176,6 +194,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             agent: &agent,
             ops: &ops,
             studio_link: &link,
+            health: &health,
             host: &host,
             first_run: &first_run,
         },
@@ -193,6 +212,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let addr = SocketAddr::new(config.listen, config.http_port);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "serving");
+    let (listener, listener_lost) = WatchedListener::new(listener, listener::MAX_CONNECTIONS);
     let (stop, stopped) = watch::channel(false);
     let link_task = serve_studio_link(
         &config,
@@ -201,32 +221,46 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         stopped.clone(),
     )
     .await;
-    let http = axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(until_stopped(stopped));
-    let signal = async move {
+    let http = listener::serve(listener, router, until_stopped(stopped));
+    let guard = ops.guard.clone();
+    let restart_seen = restart_requested.clone();
+    let supervisor = async move {
         let mut restart_requested = restart_requested;
-        let restarting = tokio::select! {
-            _ = tokio::signal::ctrl_c() => false,
-            _ = restart_requested.wait_for(|requested| *requested) => true,
+        let signal = async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = restart_requested.wait_for(|requested| *requested) => {}
+            }
         };
+        let reason = listener::supervise(
+            signal,
+            listener_lost,
+            &guard,
+            &links,
+            &listener_state,
+            listener::HOLD_RECHECK,
+        )
+        .await;
         let _ = stop.send(true);
-        restarting
+        reason
     };
-    let (served, restarting) = tokio::join!(http.into_future(), signal);
-    served?;
+    let ((), reason) = tokio::join!(http, supervisor);
     if let Some(task) = link_task {
         let _ = task.await;
     }
     ops.recorder.flush().await;
-    if restarting {
-        tracing::info!("stopped to restart");
-        return Ok(Stopped::ForRestart);
+    match reason {
+        Stop::Signal if *restart_seen.borrow() => {
+            tracing::info!("stopped to restart");
+            Ok(Stopped::ForRestart)
+        }
+        Stop::Signal => {
+            tracing::info!("stopped");
+            Ok(Stopped::Done)
+        }
+        // A failure exit, so the service starts the GCS again.
+        Stop::ListenerLost => Err("main API listener lost".into()),
     }
-    tracing::info!("stopped");
-    Ok(Stopped::Done)
 }
 
 async fn until_stopped(mut stopped: watch::Receiver<bool>) {
@@ -385,6 +419,13 @@ async fn print_openapi() -> Result<(), Error> {
             agent: &agent,
             ops: &ops,
             studio_link: &StudioLink::new(&identity, accounts.clone()),
+            health: &Health::new(
+                store.clone(),
+                &ops,
+                watch::channel(ListenerState::Serving).1,
+                Arc::new(accounts.clone()),
+                None,
+            ),
             host: &host,
             first_run: &first_run,
         },

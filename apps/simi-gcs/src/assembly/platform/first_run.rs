@@ -9,10 +9,11 @@
 //! whole wizard needs an admin session.
 
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use accounts::Accounts;
 use axum::Json;
@@ -32,7 +33,7 @@ use simi_store::{Durability, MigrationSet, Store, StoreError};
 use tokio::sync::{Mutex, watch};
 use utoipa::ToSchema;
 
-use super::install_token::{self, InstallTokenReport};
+use super::install_token::{self, InstallTokenState};
 use super::settings::{
     SectionSettings, Settings, SettingsDoc, SettingsError, SettingsSection, VideoSettings,
 };
@@ -147,7 +148,13 @@ pub struct FirstRun {
     pub restart: RestartRequest,
     /// One writer of `gcs-config.json` at a time.
     pub config_writes: Arc<Mutex<()>>,
+    /// The last look at the install token and when it was taken. A login screen polls the
+    /// public route, and each fresh look runs `icacls` on Windows.
+    pub install_token_seen: Arc<Mutex<Option<(Instant, PublicInstallToken)>>>,
 }
+
+/// How long one look at the install token answers the public route.
+const INSTALL_TOKEN_FRESH: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FirstRunStepView {
@@ -173,7 +180,19 @@ pub struct FirstRunAdminView {
     pub admin_needed: bool,
     /// Where the install token is and who can read it, never its value. `null` once an admin
     /// exists.
-    pub install_token: Option<InstallTokenReport>,
+    pub install_token: Option<PublicInstallToken>,
+}
+
+/// The install token as anyone may see it before the first admin exists. The path is relative
+/// to the GCS root, so it does not carry the Windows account name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PublicInstallToken {
+    /// `var/install-token`.
+    pub path: String,
+    pub state: InstallTokenState,
+    /// Who else can read it. Present only when `state` is `exposed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposed_to: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -240,7 +259,29 @@ impl FirstRun {
             booted,
             restart,
             config_writes: Arc::default(),
+            install_token_seen: Arc::default(),
         }
+    }
+
+    async fn public_install_token(&self) -> PublicInstallToken {
+        let mut seen = self.install_token_seen.lock().await;
+        if let Some((at, shown)) = seen.as_ref()
+            && at.elapsed() < INSTALL_TOKEN_FRESH
+        {
+            return shown.clone();
+        }
+        let path = self.install_token.clone();
+        let report = tokio::task::spawn_blocking(move || install_token::inspect(&path))
+            .await
+            .expect("inspect does not panic");
+        let name = self.install_token.file_name().unwrap_or_default();
+        let shown = PublicInstallToken {
+            path: format!("var/{}", name.to_string_lossy()),
+            state: report.state,
+            exposed_to: (report.state == InstallTokenState::Exposed).then_some(report.exposed_to),
+        };
+        *seen = Some((Instant::now(), shown.clone()));
+        shown
     }
 
     async fn done_steps(&self) -> Result<BTreeSet<FirstRunStep>, FirstRunError> {
@@ -323,7 +364,11 @@ impl FirstRun {
             let mut text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
             text.push('\n');
             let staging = path.with_extension("json.staging");
-            std::fs::write(&staging, text).map_err(|error| error.to_string())?;
+            let mut file = std::fs::File::create(&staging).map_err(|error| error.to_string())?;
+            file.write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+                .map_err(|error| error.to_string())?;
+            drop(file);
             std::fs::rename(&staging, &path).map_err(|error| error.to_string())
         })
         .await
@@ -483,12 +528,7 @@ async fn get_first_run_admin(
         .await
         .map_err(|_| FirstRunError::StoreUnavailable)?;
     let install_token = if admin_needed {
-        let path = first_run.install_token.clone();
-        Some(
-            tokio::task::spawn_blocking(move || install_token::inspect(&path))
-                .await
-                .expect("inspect does not panic"),
-        )
+        Some(first_run.public_install_token().await)
     } else {
         None
     };

@@ -4,6 +4,43 @@
  */
 
 export interface paths {
+    "/api/platform/v1/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/audit.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every row matching the filters, newest first, as CSV for a spreadsheet: UTF-8 with a byte
+         *     order mark, every cell quoted, and a cell that a spreadsheet would run as a formula prefixed
+         *     with `'`.
+         */
+        get: operations["audit_csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/first-run": {
         parameters: {
             query?: never;
@@ -176,6 +213,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/health/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/health/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Liveness: the process answers. It says nothing about the store. */
+        get: operations["live"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/health/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Readiness. 503 `gcs_not_ready` carries the same fields in `params`. */
+        get: operations["ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/install-token": {
         parameters: {
             query?: never;
@@ -185,6 +272,27 @@ export interface paths {
         };
         /** Where the install token is and who can read it. Never its value. */
         get: operations["get_install_token"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Prometheus text, every name prefixed `simi_`. Labels carry sysids, link ids, HTTP methods and
+         *     route templates; never a user, vehicle or link name. Send an admin session, or the token in
+         *     `var/metrics-token` as `Authorization: Bearer`. The server writes a new token at every start.
+         */
+        get: operations["metrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -365,6 +473,26 @@ export interface components {
             /** @description Must be `true`: the admin has seen where the install token is and who can read it. */
             security_acknowledged: boolean;
         };
+        AuditEvent: {
+            actor: string;
+            /** @description UTC, `2026-12-08T00:00:00.000Z`. */
+            at: string;
+            /** Format: int64 */
+            id: number;
+            kind: string;
+            /** @description Path parameters, and a flight command's body. Never a password, token or settings body. */
+            params: Record<string, unknown>;
+            result: components["schemas"]["AuditResult"];
+            /** @description The request path. */
+            target: string;
+        };
+        /** @description Newest first. `next_cursor` is absent on the last page. */
+        AuditPage: {
+            events: components["schemas"]["AuditEvent"][];
+            next_cursor?: string | null;
+        };
+        /** @enum {string} */
+        AuditResult: "accepted" | "rejected" | "result_unknown";
         /**
          * @description What a check found. Each code has one sentence in each screen catalog.
          * @enum {string}
@@ -391,7 +519,7 @@ export interface components {
         /** @description What the login screen needs before anyone can log in. */
         FirstRunAdminView: {
             admin_needed: boolean;
-            install_token?: components["schemas"]["InstallTokenReport"] | null;
+            install_token?: components["schemas"]["PublicInstallToken"] | null;
         };
         /** @enum {string} */
         FirstRunStep: "admin" | "network" | "link" | "video" | "map" | "done";
@@ -414,6 +542,31 @@ export interface components {
             /** @description What operators and vehicles call this GCS. Trimmed, 1 to 64 characters. */
             gcs_name: string;
         };
+        /** @description The admin's view: readiness, and what is behind it. */
+        HealthDetail: {
+            /**
+             * Format: int64
+             * @description Size of `gcs.db` without its WAL. Absent when the store is down.
+             */
+            db_bytes?: number | null;
+            /** @description The vehicles holding the shutdown, in sysid order. */
+            hold_blockers: components["schemas"]["HoldBlocker"][];
+            links: components["schemas"]["LinkHealth"][];
+            ready: components["schemas"]["ReadyState"];
+            /** Format: int64 */
+            uptime_s: number;
+            version: string;
+        };
+        /** @enum {string} */
+        HealthLinkPhase: "opening" | "alive" | "dead";
+        /** @description One vehicle holding the shutdown, and why. */
+        HoldBlocker: {
+            reason: components["schemas"]["HoldReason"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        HoldReason: "armed" | "armed_unknown" | "stale" | "link_lost";
         InstallTokenReport: {
             /**
              * @description Who else can read it: SDDL trustees on Windows (`BU`, `AU`, `WD`, ...), `group` and
@@ -456,12 +609,29 @@ export interface components {
             /** @enum {string} */
             transport: "tcp_client";
         };
+        LinkHealth: {
+            /** Format: int32 */
+            id: number;
+            phase: components["schemas"]["HealthLinkPhase"];
+            signed: boolean;
+            /**
+             * Format: int32
+             * @description Vehicles heard on the link.
+             */
+            vehicles: number;
+        };
         LinkStep: {
             /**
              * @description The fixed links, exactly. Ones not listed are removed, unless that strands a vehicle
              *     that may be armed.
              */
             endpoints: components["schemas"]["LinkEndpointBody"][];
+        };
+        /** @enum {string} */
+        ListenerView: "serving" | "holding_for_flight" | "holding_for_links" | "stopping";
+        /** @description The process answers. */
+        Liveness: {
+            version: string;
         };
         MapStep: {
             /** @description Stored and tried at once. `null` keeps the key as it is, for a site with no internet. */
@@ -509,6 +679,38 @@ export interface components {
              *     what the Studio shows.
              */
             gcs_fingerprint: string;
+        };
+        /** @enum {string} */
+        PartState: "up" | "down";
+        /**
+         * @description The install token as anyone may see it before the first admin exists. The path is relative
+         *     to the GCS root, so it does not carry the Windows account name.
+         */
+        PublicInstallToken: {
+            /** @description Who else can read it. Present only when `state` is `exposed`. */
+            exposed_to?: string[] | null;
+            /** @description `var/install-token`. */
+            path: string;
+            state: components["schemas"]["InstallTokenState"];
+        };
+        /** @description What readiness checks. `ready` is true only when every part is up and the listener serves. */
+        ReadyState: {
+            fleet: components["schemas"]["PartState"];
+            /**
+             * Format: int32
+             * @description How many vehicles hold the shutdown. 0 unless the listener is `holding_for_flight`.
+             */
+            hold_vehicles: number;
+            link_manager: components["schemas"]["PartState"];
+            listener: components["schemas"]["ListenerView"];
+            ready: boolean;
+            /** @description A read and a write transaction both completed within 2 s. */
+            store: components["schemas"]["PartState"];
+            /**
+             * Format: int32
+             * @description Vehicles the fleet holds an actor for.
+             */
+            vehicle_actors: number;
         };
         /**
          * @description What a response may say about a stored secret: that it exists, which change it is, and when
@@ -687,6 +889,102 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_audit: {
+        parameters: {
+            query?: {
+                /** @description Earliest time, inclusive, RFC 3339 (`2026-12-08T09:00:00+09:00`). */
+                from?: string;
+                /** @description Latest time, exclusive, RFC 3339. */
+                to?: string;
+                /** @description One actor exactly, as rows name it: `user:<name>`, `service:<name>`, `local`. */
+                actor?: string;
+                /** @description A kind, or a dotted prefix of kinds: `ops.link` matches `ops.link.add`. */
+                kind?: string;
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                /** @description Rows per page, 1 to 500. Default 100. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    audit_csv: {
+        parameters: {
+            query?: {
+                /** @description Earliest time, inclusive, RFC 3339. */
+                from?: string;
+                /** @description Latest time, exclusive, RFC 3339. */
+                to?: string;
+                /** @description One actor exactly. */
+                actor?: string;
+                /** @description A kind, or a dotted prefix of kinds. */
+                kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_first_run: {
         parameters: {
             query?: never;
@@ -1174,6 +1472,117 @@ export interface operations {
             };
         };
     };
+    detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HealthDetail"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Liveness"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    ready: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyState"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_install_token: {
         parameters: {
             query?: never;
@@ -1189,6 +1598,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstallTokenReport"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
                 };
             };
             /** @description ErrorEnvelope */

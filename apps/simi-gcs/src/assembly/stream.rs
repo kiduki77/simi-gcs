@@ -534,6 +534,16 @@ mod tests {
             ),
             super::super::platform::first_run::RestartRequest::new().0,
         );
+        let health = crate::assembly::platform::health::Health::new(
+            store.clone(),
+            &ops,
+            tokio::sync::watch::channel(
+                crate::assembly::platform::listener::ListenerState::Serving,
+            )
+            .1,
+            Arc::new(accounts.clone()),
+            None,
+        );
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -552,6 +562,7 @@ mod tests {
                     &identity,
                     accounts.clone(),
                 ),
+                health: &health,
                 host: &host,
                 first_run: &first_run,
             },
