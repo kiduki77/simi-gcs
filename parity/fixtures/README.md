@@ -15,6 +15,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
+| `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 
 ## 돌리기
 
@@ -146,6 +147,21 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 옛 함수는 salt를 `secrets.token_hex`로 뽑는다. 덤프는 그 이름만 seed 2203의 난수로 바꾼다. 해시 계산은 옛 코드 그대로다.
 - 옛 `backend.accounts` 패키지 `__init__`은 계정 서비스와 저장소를 import한다. 덤프는 `password_hashing.py` 파일 하나만 불러 표준 라이브러리 말고는 필요 없게 한다.
 - 새 제품은 옛 해시를 옮기지 않는다(이관 없음). 이 묶음은 알고리즘과 파라미터를 고정하는 데만 쓴다.
+
+## telemetry 묶음
+
+### `merge.json`
+
+- 사례 하나는 짧은 단계 목록이다. 덤프는 옛 앱이 연결한 그대로 단계를 옛 코드에 넣는다. `expected`는 마지막 단계 뒤 옛 `TelemetryStore`가 가진 상태와 거기에 `derive_status`를 부른 값이다. 옛 저장소에 상태가 없던 기체는 `null`이다.
+- `kind: "mavlink"` 단계는 pymavlink가 만든 MAVLink 2 바이트(`bytes`, 16진)다. 옛 디코더는 이 바이트를 다시 해석한 메시지를 받는다. Rust 시험은 같은 바이트를 `mavlink` crate로 읽어 기체 actor에 넣는다.
+- `kind: "companion"` 단계는 동반 컴퓨터 표본이다. `v`는 드론이 보낸 값, `decoded`는 옛 `collect_samples_to_events`가 그 값으로 만든 필드다. 새 병합의 입력은 `decoded`다. `mode`만은 드론이 보낸 정규화 이름 그대로 두어 모드 이름 해석도 비교에 든다.
+- `served`의 기체는 동반 스트림이 맡은 기체다. 옛 코드처럼 그 기체의 MAVLink 출력은 `mavlink_only_part`를 먼저 지난다.
+- 단계 사이는 0.05 s다. 사례 하나가 3 s 안에 끝나므로 새 코드의 신선도 판정이 옛 결과를 바꾸지 않는다.
+- 위치는 도 단위 `1e-9`, 길이·속도·전압은 `1e-6`, 모드·시동·상태·GPS 값은 그대로 같아야 한다.
+- 옛 동작과 다른 점이 둘 있다. 덤프는 이 차이가 나지 않는 사례만 싣고, 새 동작은 `crates/ops-vehicle/tests/fleet.rs`가 고정한다.
+  - 옛 코드는 동반 스트림이 맡은 기체의 MAVLink 값을 처음부터 끝까지 버린다. 새 기체 actor는 동반 표본을 받은 뒤부터 동반 컴퓨터를 앞세우고, 3 s 조용하면 MAVLink로 돌아간다. 그래서 `served` 사례는 동반 표본으로 시작한다.
+  - 옛 `derive_status`는 신선도를 보지 않는다. 새 판정은 3 s 넘은 시동·모드·고도를 모름으로 보고, 10 s 동안 아무것도 듣지 못하면 `Offline`이다.
+- 옛 `tests/telemetry/test_telemetry.py` 125건 가운데 이 묶음은 디코드, 부분 병합, 다기체, 상태 판정을 덮는다. 나머지는 그 값을 쓰는 PR이 덮는다. 짐벌은 G2-15, STATUSTEXT 조각과 메시지 로그는 G2-12, 센서 상태·프리암 사유와 신원 충돌 경보는 G2-19, 링크 품질(RADIO_STATUS)은 G2-09, 임무 진행은 G4-16이다. 시각 기준점(SYSTEM_TIME)은 아직 맡은 PR이 없다.
 
 ## 새 묶음 더하기
 

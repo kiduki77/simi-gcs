@@ -67,9 +67,143 @@ pub enum IdentityState {
     },
 }
 
+/// WGS84 degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Position {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+}
+
+/// Height above home.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Altitude {
+    pub above_home_m: f64,
+}
+
+/// Where the nose points, degrees clockwise from true north.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heading {
+    pub deg: f64,
+}
+
+/// Climb is positive upward.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Velocity {
+    pub ground_mps: f64,
+    pub climb_mps: f64,
+}
+
+/// One battery report. A part the vehicle did not report is `None`, not zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Battery {
+    pub voltage_v: Option<f64>,
+    pub remaining_pct: Option<f64>,
+    pub current_a: Option<f64>,
+}
+
+/// MAVLink GPS_FIX_TYPE. `Other` keeps a value newer than this list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FixType {
+    NoGps,
+    NoFix,
+    Fix2d,
+    Fix3d,
+    Dgps,
+    RtkFloat,
+    RtkFixed,
+    Static,
+    Ppp,
+    Other(u8),
+}
+
+impl FixType {
+    pub const fn from_mavlink(value: u8) -> Self {
+        match value {
+            0 => Self::NoGps,
+            1 => Self::NoFix,
+            2 => Self::Fix2d,
+            3 => Self::Fix3d,
+            4 => Self::Dgps,
+            5 => Self::RtkFloat,
+            6 => Self::RtkFixed,
+            7 => Self::Static,
+            8 => Self::Ppp,
+            other => Self::Other(other),
+        }
+    }
+
+    pub const fn to_mavlink(self) -> u8 {
+        match self {
+            Self::NoGps => 0,
+            Self::NoFix => 1,
+            Self::Fix2d => 2,
+            Self::Fix3d => 3,
+            Self::Dgps => 4,
+            Self::RtkFloat => 5,
+            Self::RtkFixed => 6,
+            Self::Static => 7,
+            Self::Ppp => 8,
+            Self::Other(value) => value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GpsFix {
+    pub fix: FixType,
+    pub satellites: Option<u8>,
+}
+
+/// The vehicle's home. Its altitude is above mean sea level, unlike [`Altitude`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Home {
+    pub position: Position,
+    pub amsl_m: f64,
+}
+
+/// Where the fields the companion computer also reports come from right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    Companion,
+    Mavlink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SwitchReason {
+    /// The companion computer's telemetry arrived, so it leads again.
+    CompanionHeard,
+    /// The companion computer went quiet, so MAVLink took over.
+    CompanionSilent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceSwitch {
+    pub reason: SwitchReason,
+    pub at: Stamp,
+}
+
+/// The current source and the last time and reason it changed. `None` until the first change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TelemetrySource {
+    pub current: Source,
+    pub switched: Option<SourceSwitch>,
+}
+
+/// The one word an operator reads for a vehicle. `Unknown` when the fresh observations cannot
+/// tell, `Offline` when nothing was heard for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VehicleStatus {
+    Unknown,
+    Offline,
+    Landed,
+    Ready,
+    Flying,
+    Returning,
+}
+
 /// One vehicle as the vehicle actor last published it. Immutable; the actor publishes a new one at
-/// the end of each reduce. Telemetry fields, status, availability, breaches, mission, gimbal and
-/// pending state join with the PRs that compute them.
+/// the end of each reduce. Availability, breaches, mission, gimbal and pending state join with the
+/// PRs that compute them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSnapshot {
     pub sysid: Sysid,
@@ -77,9 +211,52 @@ pub struct VehicleSnapshot {
     pub profile: Profile,
     pub link: LinkState,
     pub identity: IdentityState,
+    pub source: TelemetrySource,
     pub armed: Fresh<(Armed, ArmedBasis)>,
     pub mode: Fresh<Mode>,
+    pub position: Fresh<Position>,
+    pub altitude: Fresh<Altitude>,
+    pub heading: Fresh<Heading>,
+    pub velocity: Fresh<Velocity>,
+    pub battery: Fresh<Battery>,
+    pub gps: Fresh<GpsFix>,
+    pub home: Option<Home>,
+    pub status: VehicleStatus,
     pub updated: Stamp,
+}
+
+impl VehicleSnapshot {
+    /// A vehicle the core knows but has no observation of.
+    pub fn unobserved(
+        sysid: Sysid,
+        origin: VehicleOrigin,
+        link: LinkState,
+        identity: IdentityState,
+        updated: Stamp,
+    ) -> Self {
+        Self {
+            sysid,
+            origin,
+            profile: Profile::Unresolved,
+            link,
+            identity,
+            source: TelemetrySource {
+                current: Source::Mavlink,
+                switched: None,
+            },
+            armed: Fresh::unknown(),
+            mode: Fresh::unknown(),
+            position: Fresh::unknown(),
+            altitude: Fresh::unknown(),
+            heading: Fresh::unknown(),
+            velocity: Fresh::unknown(),
+            battery: Fresh::unknown(),
+            gps: Fresh::unknown(),
+            home: None,
+            status: VehicleStatus::Unknown,
+            updated,
+        }
+    }
 }
 
 /// Every vehicle the core knows, published as one value so a reader sees one consistent moment.
