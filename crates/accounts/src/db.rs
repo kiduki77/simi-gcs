@@ -267,11 +267,32 @@ pub(crate) fn username_exists(conn: &Connection, username: &str) -> Result<bool,
     )?)
 }
 
-pub(crate) fn insert_signup_request(
+/// Pending requests kept at most, so anonymous signups cannot grow the
+/// table without bound.
+const MAX_PENDING_SIGNUPS: i64 = 200;
+
+/// Queues the request in place of any pending one for the same name, after
+/// dropping requests older than 30 days. Returns `None` when
+/// [`MAX_PENDING_SIGNUPS`] are already waiting.
+pub(crate) fn queue_signup_request(
     tx: &Transaction<'_>,
     form: &ValidSignup,
     password_hash: &str,
-) -> Result<i64, AuthError> {
+) -> Result<Option<i64>, AuthError> {
+    tx.execute(
+        "DELETE FROM signup_requests
+         WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM signup_requests WHERE username = ?1",
+        [&form.username],
+    )?;
+    let pending: i64 =
+        tx.query_row("SELECT count(*) FROM signup_requests", [], |row| row.get(0))?;
+    if pending >= MAX_PENDING_SIGNUPS {
+        return Ok(None);
+    }
     tx.execute(
         "INSERT INTO signup_requests (username, password_hash, name, organization, contact)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -283,7 +304,7 @@ pub(crate) fn insert_signup_request(
             &form.contact,
         ),
     )?;
-    Ok(tx.last_insert_rowid())
+    Ok(Some(tx.last_insert_rowid()))
 }
 
 /// Makes the request an operator account and removes the request. A
@@ -303,12 +324,15 @@ pub(crate) fn approve_signup(tx: &Transaction<'_>, request_id: i64) -> Result<Us
     directory_user_by_id(tx, user_id)?.ok_or(AuthError::UserNotFound)
 }
 
-pub(crate) fn reject_signup(tx: &Transaction<'_>, request_id: i64) -> Result<(), AuthError> {
-    let deleted = tx.execute("DELETE FROM signup_requests WHERE id = ?1", [request_id])?;
-    if deleted == 0 {
-        return Err(AuthError::SignupRequestNotFound);
-    }
-    Ok(())
+/// Removes the request and returns the username it asked for.
+pub(crate) fn reject_signup(tx: &Transaction<'_>, request_id: i64) -> Result<String, AuthError> {
+    tx.query_row(
+        "DELETE FROM signup_requests WHERE id = ?1 RETURNING username",
+        [request_id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(AuthError::SignupRequestNotFound)
 }
 
 /// Refuses with `last_admin` when `user` is the only admin.
@@ -379,15 +403,15 @@ pub(crate) fn reset_password(
     revoke_user_sessions(tx, user_id)
 }
 
-/// Deletes the account with its sessions.
+/// Deletes the account with its sessions. Returns the account as it was.
 pub(crate) fn delete_user(
     tx: &Transaction<'_>,
     user_id: i64,
-) -> Result<Vec<SessionKey>, AuthError> {
+) -> Result<(User, Vec<SessionKey>), AuthError> {
     let user = directory_user_by_id(tx, user_id)?.ok_or(AuthError::UserNotFound)?;
     ensure_not_last_admin(tx, &user)?;
     let keys = revoke_user_sessions(tx, user_id)?;
     tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
     tx.execute("DELETE FROM users WHERE id = ?1", [user_id])?;
-    Ok(keys)
+    Ok((user, keys))
 }

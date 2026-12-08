@@ -365,24 +365,19 @@ async fn approving_a_name_taken_since_the_request_keeps_the_request() {
     let (server, admin) = with_admin().await;
     let router = &server.router;
     sign_up(router, "10.0.0.33:1", form("twin")).await;
-    sign_up(router, "10.0.0.34:1", form("Twin")).await;
-    let requests = directory(router, &admin).await.signup_requests;
-    assert_eq!(requests.len(), 2, "pending names are not unique");
-    let approve = |id: i64| format!("/api/auth/v1/signup-requests/{id}/approve");
-    let first = call(
-        router,
-        "POST",
-        &approve(requests[0].id),
-        HOME,
-        Some(&admin),
-        None,
-    )
-    .await;
-    assert_eq!(first.status, StatusCode::CREATED);
+    let request = directory(router, &admin).await.signup_requests[0].id;
+    server
+        .cli()
+        .execute(
+            "INSERT INTO users (username, password_hash, role, must_change)
+             VALUES ('Twin', 'x', 'operator', 0)",
+            [],
+        )
+        .unwrap();
     let second = call(
         router,
         "POST",
-        &approve(requests[1].id),
+        &format!("/api/auth/v1/signup-requests/{request}/approve"),
         HOME,
         Some(&admin),
         None,
@@ -433,7 +428,8 @@ async fn every_admin_action_is_audited() {
             .cli()
             .prepare(
                 "SELECT actor, kind, result FROM audit_events
-                 WHERE kind LIKE 'accounts.signup%' OR kind LIKE 'accounts.user%' ORDER BY id",
+                 WHERE (kind LIKE 'accounts.signup%' OR kind LIKE 'accounts.user%')
+                   AND target LIKE '/api/%' ORDER BY id",
             )
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -467,4 +463,155 @@ async fn every_admin_action_is_audited() {
     })
     .collect();
     assert_eq!(rows(), expected);
+}
+
+#[tokio::test]
+async fn admin_audit_rows_name_the_account_and_its_role() {
+    let (server, admin) = with_admin().await;
+    let router = &server.router;
+    let pilot = approved(router, &admin, "pilot").await;
+    set_role(router, &admin, pilot.id, "admin").await;
+    call(
+        router,
+        "DELETE",
+        &format!("/api/auth/v1/users/{}", pilot.id),
+        HOME,
+        Some(&admin),
+        None,
+    )
+    .await;
+    sign_up(router, "10.0.0.36:1", form("stranger")).await;
+    let request = directory(router, &admin).await.signup_requests[0].id;
+    call(
+        router,
+        "POST",
+        &format!("/api/auth/v1/signup-requests/{request}/reject"),
+        HOME,
+        Some(&admin),
+        None,
+    )
+    .await;
+    let rows: Vec<(String, String, serde_json::Value)> = server
+        .cli()
+        .prepare(
+            "SELECT kind, target, params_json FROM audit_events
+             WHERE target NOT LIKE '/api/%'
+               AND (kind LIKE 'accounts.signup%' OR kind LIKE 'accounts.user%')
+             ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            let params: String = row.get(2)?;
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                serde_json::from_str(&params).unwrap(),
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let user = format!("users/{}", pilot.id);
+    let expected = vec![
+        (
+            "accounts.signup_approve".to_owned(),
+            user.clone(),
+            json!({ "username": "pilot", "role": "operator" }),
+        ),
+        (
+            "accounts.user_role".to_owned(),
+            user.clone(),
+            json!({ "username": "pilot", "role": "admin" }),
+        ),
+        (
+            "accounts.user_delete".to_owned(),
+            user,
+            json!({ "username": "pilot", "role": "admin" }),
+        ),
+        (
+            "accounts.signup_reject".to_owned(),
+            format!("signup-requests/{request}"),
+            json!({ "username": "stranger", "role": "operator" }),
+        ),
+    ];
+    assert_eq!(rows, expected);
+    let leaked: i64 = server
+        .cli()
+        .query_row(
+            "SELECT count(*) FROM audit_events WHERE params_json LIKE ?1",
+            [format!("%{PASSWORD}%")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(leaked, 0, "no audit row holds a password");
+}
+
+fn pending_usernames(server: &TestServer) -> Vec<String> {
+    server
+        .cli()
+        .prepare("SELECT username FROM signup_requests ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_new_request_replaces_the_pending_one_for_the_same_name() {
+    let (server, admin) = with_admin().await;
+    let router = &server.router;
+    sign_up(router, "10.0.1.1:1", form("pilot")).await;
+    let mut again = form("Pilot");
+    again["name"] = json!("Lee Pilot");
+    assert_eq!(
+        sign_up(router, "10.0.2.1:1", again).await.status,
+        StatusCode::CREATED
+    );
+    let requests = directory(router, &admin).await.signup_requests;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].username, "Pilot");
+    assert_eq!(requests[0].name, "Lee Pilot");
+}
+
+#[tokio::test]
+async fn requests_older_than_30_days_are_dropped() {
+    let (server, _admin) = with_admin().await;
+    server
+        .cli()
+        .execute(
+            "INSERT INTO signup_requests (username, password_hash, name, organization, contact, created_at)
+             VALUES ('stale', 'x', '', '', '', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-31 days')),
+                    ('recent', 'x', '', '', '', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-29 days'))",
+            [],
+        )
+        .unwrap();
+    sign_up(&server.router, "10.0.3.1:1", form("pilot")).await;
+    assert_eq!(pending_usernames(&server), ["recent", "pilot"]);
+}
+
+#[tokio::test]
+async fn a_full_queue_drops_new_requests_with_the_same_answer() {
+    let (server, _admin) = with_admin().await;
+    server
+        .cli()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+             INSERT INTO signup_requests (username, password_hash, name, organization, contact)
+             SELECT 'waiting' || i, 'x', '', '', '' FROM n",
+            [],
+        )
+        .unwrap();
+    let late = sign_up(&server.router, "10.0.4.1:1", form("late")).await;
+    assert_eq!(late.status, StatusCode::CREATED);
+    let pending = pending_usernames(&server);
+    assert_eq!(pending.len(), 200);
+    assert!(!pending.iter().any(|name| name == "late"));
+    let resent = sign_up(&server.router, "10.0.5.1:1", form("waiting7")).await;
+    assert_eq!(resent.status, StatusCode::CREATED);
+    assert_eq!(
+        pending_usernames(&server).last().unwrap(),
+        "waiting7",
+        "a replacement still fits"
+    );
 }

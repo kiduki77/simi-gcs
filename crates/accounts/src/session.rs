@@ -197,12 +197,12 @@ impl Sessions {
         }
     }
 
-    /// Caches a session just issued. Its row is already committed.
+    /// Caches a session just issued. Its row is already committed, so an
+    /// admin may have revoked it already; that ending stands.
     pub(crate) fn insert_new(&self, key: SessionKey, user: SessionUser, now: Instant) {
-        self.slots
-            .lock()
-            .expect("sessions lock")
-            .insert(key, Slot::Live(Live::new(user, now + ABSOLUTE, now)));
+        if let Entry::Vacant(vacant) = self.slots.lock().expect("sessions lock").entry(key) {
+            vacant.insert(Slot::Live(Live::new(user, now + ABSOLUTE, now)));
+        }
     }
 
     /// Caches a session read from the table on a miss, unless it expired or
@@ -428,6 +428,20 @@ mod tests {
             Lookup::Ended
         ));
         assert!(matches!(sessions.lookup(&key, now), Lookup::Ended));
+    }
+
+    #[test]
+    fn a_session_revoked_before_login_caches_it_stays_ended() {
+        let sessions = Sessions::default();
+        let now = Instant::now();
+        let key = Token::generate().key();
+        sessions.end(&key, now);
+        sessions.insert_new(key.clone(), user(), now);
+        assert!(matches!(sessions.lookup(&key, now), Lookup::Ended));
+        assert!(
+            sessions.ended(&key, now).now_or_never().is_some(),
+            "no WebSocket can open on it"
+        );
     }
 
     #[test]
