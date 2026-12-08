@@ -3,9 +3,10 @@
 Ported from the old GCS's test_multi_vehicle_link. simi-gcs runs as a real process. Over its HTTP API
 an admin adds one TCP link to the swarm stack's mavp2p, where SITLs 11, 12 and 13 arrive together.
 Stopping one SITL must expire only that vehicle's route while the link stays alive. After a GCS
-restart the saved link comes back by itself. Removing it while it is the only route of vehicles whose
-armed state the GCS does not know first answers confirm_required, then removes it once the vehicle
-names are sent back. The observer, on its own mavp2p output, confirms all three vehicles are up first.
+restart the saved link comes back by itself. The SITLs are disarmed, so the guard clears them, but a
+vehicle that went quiet is not cleared: with SITL 12 stopped, removing the link first answers
+confirm_required naming 12, then removes it once the name is sent back. The observer, on its own
+mavp2p output, confirms all three vehicles are up first.
 
 The overlapping-command check of the old test (request_in_flight) waits for the command API (G2-15);
 ops-link's a17 tests cover it below the API.
@@ -191,11 +192,13 @@ def test_three_vehicles_share_one_link_lose_routes_independently_and_survive_res
         _until(lambda: _heard(gcs) == SYSIDS, ROUTES_S, "vehicles back after the restart")
         link_id = gcs.links()["links"][0]["id"]
 
+        victim("stop")
+        _until(lambda: _heard(gcs) == [11, 13], EXPIRY_S, f"vehicle {VICTIM_SYSID} expired after the restart")
         status, refusal = gcs.call("DELETE", f"/api/ops/v1/links/{link_id}")
         assert status == 409, refusal
         assert refusal["code"] == "confirm_required", refusal
         names = refusal["params"]["vehicle_name"]
-        assert names == "11, 12, 13", names
+        assert names == "12", "only the lost vehicle needs confirming; 11 and 13 are disarmed"
         status, body = gcs.call("DELETE", f"/api/ops/v1/links/{link_id}?confirm={urllib.request.quote(names)}")
         assert status == 204, body
         assert gcs.links()["links"] == []
