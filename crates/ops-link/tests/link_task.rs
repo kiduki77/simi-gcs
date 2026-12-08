@@ -100,18 +100,10 @@ async fn streams_requested_on_first_heartbeat_then_every_30s() {
             (MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL, 242),
             (MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL, 2),
             (MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL, 112),
-            (capabilities_request(), 1),
+            (MavCmd::MAV_CMD_REQUEST_MESSAGE, 148),
         ],
         "HOME_POSITION, SYSTEM_TIME, CAMERA_TRIGGER, then AUTOPILOT_VERSION"
     );
-}
-
-#[expect(
-    deprecated,
-    reason = "both firmwares answer REQUEST_AUTOPILOT_CAPABILITIES"
-)]
-fn capabilities_request() -> MavCmd {
-    MavCmd::MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES
 }
 
 #[tokio::test(start_paused = true)]

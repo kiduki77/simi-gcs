@@ -14,6 +14,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/modes.json` | `backend.telemetry.mavlink_telemetry_decoder.decode`, `backend.contracts.mavlink_flight_modes.mode_category`, `backend.commands.dispatch._encode` | HEARTBEAT 모드 해석 1398건, set_mode 108건 | G2-05 |
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
+| `mavlink/mission_codec.json` | `backend.comms.mission_protocol.mavlink_mission_codec.ArduPilotMissionCodec`, `PX4MissionCodec`, `backend.missions.mission_serialization.fence_mission_item_serializer.fence_polygons_to_items` | 임무 코덱 170건, 펜스 항목 32건 | G2-10 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 
 ## 돌리기
@@ -136,6 +137,15 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - `kind: "encode"`는 값 하나를 관례(`cast`, `bytewise`)와 타입별로 옛 인코더에 넣은 결과다. `wire_bits`는 float32 비트이고 거절이면 `null`이다. `decoded`는 그 wire를 다시 해석한 값이다.
 - 옛 인코더는 float64를 돌려주고 보낼 때 float32로 반올림된다. 덤프는 float32로 반올림한 wire를 해석한다. 그래서 `cast`의 큰 정수는 왕복하지 않는다.
 - `kind: "decode"`는 wire 비트 하나의 해석이다. `cast`의 `.5` 사례가 반올림 규칙(짝수 쪽)을 고정한다.
+
+### `mission_codec.json`
+
+- `fn`이 `encode`, `decode`인 사례는 `firmware`(`ardupilot`, `px4`)와 `verified`, 항목 목록 `input`, 결과 `result`다. 항목 칸은 MISSION_ITEM_INT와 같다(`seq`, `frame`, `command`, `current`, `autocontinue`, `params`, `x`, `y`, `z`, `mission_type`). `x`, `y`는 도×1e7 정수이고 실수는 float32로 반올림한 값이다.
+- `result`는 `items`(옛 코덱 출력) 아니면 `error`(옛 오류 코드)다. Rust는 출력 항목의 비트가 같고 `seq`가 0부터 이어져야 한다.
+- `verified: false`는 옛 `PX4MissionCodec(verified=False)`다. Rust는 지원 판 표에 없는 PX4 판(1.15)으로 코덱을 고르고 `codec_unverified`를 내야 한다. `verified: true`인 PX4는 표에 있는 판(1.18)이다.
+- ArduPilot 인코딩 사례는 범위 안 DO_JUMP 34건과 범위 밖일 수 있는 DO_JUMP 15건이다. 목표의 10%는 `.5`를 붙여 반올림 규칙(짝수 쪽)을 고정한다.
+- ArduPilot 디코딩 사례는 온전한 목록 21건과 깨뜨린 목록 29건이다. 깨는 방법은 seq 빈틈, 중복, 순서 바꿈, 1부터 시작, 홈 명령, 홈 좌표 기준, 범위 밖 DO_JUMP다.
+- `fn: "fence"`는 펜스 다각형 목록(`inclusion`, 꼭짓점 `x`, `y`)을 옛 직렬화기에 넣은 결과다. 옛 코드가 `ValueError`로 거절하면 `fence_invalid_polygon`이다.
 
 ## accounts 묶음
 
