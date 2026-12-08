@@ -6,7 +6,13 @@ use std::time::Duration;
 
 use cli_sandbox::{Failure, Limits, Sandbox, child};
 
-const CHILDREN: &[&str] = &["child_prints", "child_allocates", "child_sleeps"];
+const CHILDREN: &[&str] = &[
+    "child_prints",
+    "child_allocates",
+    "child_sleeps",
+    "child_floods",
+    "child_spawns",
+];
 
 fn sandbox() -> Sandbox {
     Sandbox::current_exe(CHILDREN).expect("the test binary has a path")
@@ -85,4 +91,107 @@ async fn wall_time_kills_a_slow_child() {
         .await;
     assert!(matches!(slow, Err(Failure::Timeout)), "{slow:?}");
     assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+#[ignore = "run by the sandbox"]
+fn child_floods() {
+    child::wait_for_go().expect("go");
+    let line = "x".repeat(1023);
+    for _ in 0..1024 {
+        println!("{line}");
+    }
+}
+
+#[test]
+#[ignore = "run by the sandbox"]
+fn child_spawns() {
+    child::wait_for_go().expect("go");
+    let spawned = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .status();
+    println!(
+        "{}",
+        if spawned.is_ok() {
+            "SPAWN-OK"
+        } else {
+            "SPAWN-REFUSED"
+        }
+    );
+}
+
+#[tokio::test]
+async fn stdout_over_the_cap_fails() {
+    let flooded = sandbox()
+        .run("child_floods", &libtest_args(), limits(512, 30))
+        .await;
+    assert!(matches!(flooded, Err(Failure::StdoutTooLarge)), "{flooded:?}");
+}
+
+/// The Job Object holds one process: the child cannot start another.
+#[cfg(windows)]
+#[tokio::test]
+async fn child_cannot_spawn_a_grandchild() {
+    let out = sandbox()
+        .run("child_spawns", &libtest_args(), limits(512, 30))
+        .await
+        .expect("the child exits 0");
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.contains("SPAWN-REFUSED"), "{out}");
+}
+
+/// Starts a child of this test binary with no sandbox, stdin piped.
+fn direct(child: &str) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(child)
+        .args(libtest_args())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn wait_at_most(child: &mut std::process::Child, limit: Duration) -> std::process::ExitStatus {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the child is still running"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn child_reads_nothing_before_go() {
+    use std::io::{Read as _, Write as _};
+    let mut child = direct("child_prints");
+    child.stdin.take().unwrap().write_all(b"start\n").unwrap();
+    let status = wait_at_most(&mut child, Duration::from_secs(20));
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(!status.success());
+    assert!(!out.contains("SANDBOXED-OUTPUT"), "{out}");
+}
+
+#[test]
+fn child_exits_when_its_parent_goes_away() {
+    use std::io::Write as _;
+    let mut child = direct("child_sleeps");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"go\n").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(stdin);
+    let status = wait_at_most(&mut child, Duration::from_secs(20));
+    assert_eq!(status.code(), Some(child::EXIT_ORPHANED));
 }
