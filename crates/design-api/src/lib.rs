@@ -16,9 +16,9 @@ use utoipa::ToSchema;
 
 pub use catalog_api::{ContentHash, PartEntry, PartId, PartKind, PartRef};
 pub use design::{
-    Airframe, BomLine, CodeVersion, DesignSummary, Environment, Inertia, MAX_DESIGN_NAME_CHARS,
-    MAX_PARTS, MAX_STATIONS, MultirotorLayout, OperatingPoint, ParamBaseline, ParamName, Position,
-    Rotor, Spin, Station, VehicleDesign,
+    Airframe, BodyPosition, BomLine, CodeVersion, DesignSummary, Environment, Inertia,
+    MAX_DESIGN_NAME_CHARS, MAX_PARTS, MAX_STATIONS, MultirotorLayout, OperatingPoint,
+    ParamBaseline, ParamName, Rotor, Spin, Station, VehicleDesign,
 };
 pub use file::{
     DESIGN_FORMAT, DESIGN_VERSION, DesignError, DesignFile, DesignProblem, MAX_DESIGN_BYTES,

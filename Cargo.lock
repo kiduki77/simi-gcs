@@ -673,6 +673,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-config"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "getrandom 0.4.4",
+ "hex",
+ "ops-api",
+ "serde",
+ "serde_json",
+ "simi-http",
+ "simi-store",
+ "simi-wire",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "fleet-models"
 version = "0.0.0"
 dependencies = [
@@ -708,6 +728,17 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "utoipa",
+]
+
+[[package]]
+name = "fleet-setup"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "tokio",
  "utoipa",
 ]
 
@@ -1888,8 +1919,10 @@ dependencies = [
  "base64",
  "catalog",
  "fleet-agent",
+ "fleet-config",
  "fleet-models",
  "fleet-registry",
+ "fleet-setup",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
