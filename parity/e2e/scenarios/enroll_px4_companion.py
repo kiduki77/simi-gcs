@@ -11,6 +11,7 @@ and its identity alert is empty.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 import socket
@@ -23,11 +24,15 @@ from pathlib import Path
 
 import pytest
 
-from parity.sitl.cli import REPO, open_pairing, selected_stack_names
+from parity.sitl.cli import REPO, agent_answers, open_pairing, selected_stack_names
 
 STACKS = [n for n in selected_stack_names() if n == "px4-companion"]
 # The bench's router sends the GCS uplink here.
 UPLINK = ("127.0.0.1", 14550)
+# The bench runs its agent with host networking on the agent's default address. The stack names no
+# `agent`, so the general agent scenarios leave this bench alone.
+AGENT = "127.0.0.1:8765"
+AGENT_S = 120.0
 LINK_S = 60.0
 START_S = 60.0
 BUILD_S = 1800
@@ -96,6 +101,13 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+def _agent_up() -> bool:
+    try:
+        return agent_answers(AGENT)
+    except OSError:
+        return False
+
+
 def _until(predicate: Callable[[], bool], timeout_s: float, what: str) -> None:
     deadline = time.monotonic() + timeout_s
     while not predicate():
@@ -120,7 +132,7 @@ def gcs_exe() -> Path:
 
 @pytest.mark.parametrize("name", STACKS)
 def test_enroll_with_pairing_code_matches_live_link(name, sitl, observer, gcs_exe, tmp_path):
-    stack = sitl(name)
+    stack = dataclasses.replace(sitl(name), agent=AGENT)
     obs = observer(stack)
     expected = stack.sysids[0]
     obs.wait_heartbeat(expected)
@@ -133,8 +145,9 @@ def test_enroll_with_pairing_code_matches_live_link(name, sitl, observer, gcs_ex
         assert status == 201, link
         _until(lambda: gcs.heard() == [expected], LINK_S, f"sysid {expected} live on the link")
 
+        _until(_agent_up, AGENT_S, f"agent answering at {AGENT}")
         offer = open_pairing(stack)
-        status, probe = gcs.call("POST", "/api/fleet/v1/probe", {"address": stack.agent})
+        status, probe = gcs.call("POST", "/api/fleet/v1/probe", {"address": AGENT})
         assert status == 200, probe
         assert probe["result"]["status"] == "agent", probe
         assert probe["result"]["device_id"] == offer["device_id"], "the probe found the device that opened the code"
