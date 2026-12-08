@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use simi_store::Store;
 
-pub use audit::MIGRATIONS;
+pub use audit::{MIGRATIONS, record_audit};
 pub use auth::{Actor, Authenticator, BoxFuture, Role, SESSION_COOKIE, Scope};
 pub use error::{ApiError, DomainError, ErrorEnvelope, HttpError, Params};
 pub use openapi::Api;

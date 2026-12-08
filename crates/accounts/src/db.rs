@@ -99,20 +99,28 @@ pub(crate) fn insert_first_admin(
         role: AccountRole::Admin,
         must_change: false,
     };
-    insert_session(tx, key, created.id, now_ms)?;
+    insert_session(tx, key, created.id, password_hash, now_ms)?;
     Ok(created)
 }
 
+/// Inserts a session only while the user's stored hash is still the one the
+/// password was verified against, so a reset that lands during a login
+/// leaves that login without a session.
 pub(crate) fn insert_session(
     tx: &Transaction<'_>,
     key: &SessionKey,
     user_id: i64,
+    verified_hash: &str,
     now_ms: i64,
 ) -> Result<(), AuthError> {
-    tx.execute(
-        "INSERT INTO sessions (id_hash, user_id, created_at, last_seen) VALUES (?1, ?2, ?3, ?3)",
-        (key.as_str(), user_id, now_ms),
+    let inserted = tx.execute(
+        "INSERT INTO sessions (id_hash, user_id, created_at, last_seen)
+         SELECT ?1, id, ?3, ?3 FROM users WHERE id = ?2 AND password_hash = ?4",
+        (key.as_str(), user_id, now_ms, verified_hash),
     )?;
+    if inserted == 0 {
+        return Err(AuthError::InvalidCredentials);
+    }
     Ok(())
 }
 

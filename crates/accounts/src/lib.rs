@@ -16,8 +16,10 @@
 //! answered from memory, an unknown one from a reader connection. Every
 //! [`RESYNC_EVERY`] a background task rereads the session rows: a session
 //! revoked by another process, such as the account CLI, ends then and its
-//! user's WebSockets close. The same task writes back when each session was
-//! last used and deletes dead rows.
+//! WebSockets close. The same task ends sessions past a lifetime, writes
+//! back when each session was last used, and deletes dead rows. An open
+//! WebSocket counts as use, so an operator watching a flight is not logged
+//! out after 8 h; the 24 h limit still closes it.
 
 mod db;
 mod error;
@@ -34,7 +36,7 @@ use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use simi_http::{Actor, ApiError, Authenticator, BoxFuture, Role};
 use simi_store::{Durability, MigrationSet, Store};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use utoipa::ToSchema;
 
 pub use error::AuthError;
@@ -50,9 +52,11 @@ pub const MIGRATIONS: MigrationSet =
 /// How often the server rereads the session rows in production.
 pub const RESYNC_EVERY: Duration = Duration::from_secs(30);
 
-/// scrypt with N=2^14 takes 16 MiB while it runs, so only this many run at
-/// once however many logins arrive.
-const CONCURRENT_HASHES: usize = 4;
+/// A new hash takes 128 MiB while it runs, so only this many run at once.
+const CONCURRENT_HASHES: usize = 2;
+/// Hashes running or waiting. A request past this is refused with `locked`
+/// rather than queued, so a flood of logins cannot pile up without bound.
+const QUEUED_HASHES: usize = 16;
 
 pub struct Config {
     /// The install token file (`var/install-token`). `POST /first-admin`
@@ -92,6 +96,7 @@ struct Inner {
     config: Config,
     sessions: Sessions,
     throttle: Mutex<LoginThrottle>,
+    hash_queue: Semaphore,
     hashing: Semaphore,
 }
 
@@ -105,6 +110,7 @@ impl Accounts {
             config,
             sessions: Sessions::default(),
             throttle: Mutex::new(LoginThrottle::new()),
+            hash_queue: Semaphore::new(QUEUED_HASHES),
             hashing: Semaphore::new(CONCURRENT_HASHES),
         });
         tokio::spawn(resync_loop(Arc::downgrade(&inner), every));
@@ -130,8 +136,21 @@ impl Accounts {
         }
     }
 
+    /// A place in the hashing queue, or `locked` for a second when it is
+    /// full.
+    fn queue_hash(&self) -> Result<SemaphorePermit<'_>, AuthError> {
+        self.inner
+            .hash_queue
+            .try_acquire()
+            .map_err(|_| AuthError::Locked { retry_after_s: 1 })
+    }
+
     /// Runs `f` on the blocking pool once a hashing slot is free.
-    async fn hashing<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> T {
+    async fn hash<T: Send + 'static>(
+        &self,
+        _queued: SemaphorePermit<'_>,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
         let _slot = self
             .inner
             .hashing
@@ -164,13 +183,16 @@ impl Authenticator for Accounts {
         })
     }
 
-    /// Resolves when any session of this user is logged out or found
-    /// revoked, because the trait names the user and not the session. A
-    /// user with two devices sees both streams close when one logs out.
-    fn session_ended(&self, actor: &Actor) -> BoxFuture<'static, ()> {
-        match actor {
-            Actor::User { id, .. } => self.inner.sessions.ended(*id),
-            Actor::Service { .. } => Box::pin(std::future::ready(())),
+    /// Resolves when the session in the request's cookie ends: logout,
+    /// revocation found by the resync, or a lifetime found by its sweep.
+    /// Only that session's sockets close; the same user's other devices
+    /// keep theirs.
+    fn session_ended(&self, actor: &Actor, headers: &HeaderMap) -> BoxFuture<'static, ()> {
+        match (actor, Token::from_headers(headers)) {
+            (Actor::User { .. }, Some(token)) => {
+                self.inner.sessions.ended(&token.key(), Instant::now())
+            }
+            _ => Box::pin(std::future::ready(())),
         }
     }
 }
@@ -195,22 +217,23 @@ async fn resync(inner: &Inner) -> Result<(), AuthError> {
     inner.sessions.sweep(now);
     inner.throttle.lock().expect("throttle lock").prune(now);
     let live = inner.sessions.live(now);
-    if live.is_empty() {
-        return Ok(());
-    }
-    let keys: Vec<SessionKey> = live.iter().map(|entry| entry.key.clone()).collect();
-    let current = inner
-        .store
-        .read(move |conn| db::unrevoked_users(conn, &keys))
-        .await?;
-    for entry in &live {
-        match current.get(&entry.key) {
-            None => {
-                tracing::info!(user = entry.user.id, "session revoked elsewhere, ending it");
-                inner.sessions.end(&entry.key, now);
+    if !live.is_empty() {
+        let keys: Vec<SessionKey> = live.iter().map(|entry| entry.key.clone()).collect();
+        let current = inner
+            .store
+            .read(move |conn| db::unrevoked_users(conn, &keys))
+            .await?;
+        for entry in &live {
+            match current.get(&entry.key) {
+                None => {
+                    tracing::info!(user = entry.user.id, "session revoked elsewhere, ending it");
+                    inner.sessions.end(&entry.key, now);
+                }
+                Some(user) if *user != entry.user => {
+                    inner.sessions.refresh(&entry.key, user.clone());
+                }
+                Some(_) => {}
             }
-            Some(user) if *user != entry.user => inner.sessions.refresh(&entry.key, user.clone()),
-            Some(_) => {}
         }
     }
     let now_ms = session::unix_ms(SystemTime::now());

@@ -1,196 +1,392 @@
-//! Login attempt limits, the old server's values
-//! (`backend/accounts/login_attempt_throttle.py`). Each username and each
-//! client address gets some free failures, then an exponential lock. Only
-//! process memory holds the counts. A success clears the username's count
-//! and leaves the address's.
+//! Login attempt limits, kept in process memory.
+//!
+//! Three counts, each forgotten after an hour without failures:
+//!
+//! - Per username and client address: 5 free failures, then a lock of 2 s
+//!   doubling to 300 s. This is the lock that refuses a guess. Keying it on
+//!   the address as well means a host on the LAN cannot lock someone else
+//!   out by failing on their username.
+//! - Per client address over all usernames: 20 free failures, then 2 s
+//!   doubling to 900 s, against one host spraying many usernames.
+//! - Per username over all addresses: past 50 failures an address gets no
+//!   free failures for that username, so every failure locks it. An address
+//!   with no failures is never refused, so the owner still logs in.
+//!
+//! An attempt counts as a failure the moment it is admitted, under the same
+//! lock as the check, before any hashing. A success takes its count back.
+//! So however many attempts arrive at once, no more are evaluated than the
+//! limits allow. All counts of a username start over when its stored
+//! password hash changes, such as after a reset.
 
 use std::collections::HashMap;
-use std::hash::Hash;
-use std::net::IpAddr;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
-struct Policy {
+const FORGET_AFTER: Duration = Duration::from_secs(3600);
+
+struct Backoff {
     free_failures: u32,
     base_lock: Duration,
     max_lock: Duration,
-    forget_after: Duration,
 }
 
-const ACCOUNT: Policy = Policy {
+const PAIR: Backoff = Backoff {
     free_failures: 5,
     base_lock: Duration::from_secs(2),
     max_lock: Duration::from_secs(300),
-    forget_after: Duration::from_secs(3600),
 };
 
 // A control room logs in many people from one address, so it gets more free
 // failures. Only that address is locked, so the cap can be longer.
-const ADDRESS: Policy = Policy {
+const ADDRESS: Backoff = Backoff {
     free_failures: 20,
     base_lock: Duration::from_secs(2),
     max_lock: Duration::from_secs(900),
-    forget_after: Duration::from_secs(3600),
 };
 
-struct Record {
+/// Failures on one username, over all addresses, past which a pair has no
+/// free failures left.
+const USER_CAP: u32 = 50;
+
+impl Backoff {
+    fn lock(&self, failures: u32, free_failures: u32) -> Duration {
+        let over = failures.saturating_sub(free_failures);
+        if over == 0 {
+            return Duration::ZERO;
+        }
+        (self.base_lock * (1 << (over - 1).min(16))).min(self.max_lock)
+    }
+}
+
+/// The address a client is counted under. IPv4-mapped IPv6 counts as the
+/// IPv4 address, and IPv6 as its /64, since one host can take any address
+/// in its /64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ClientNet(IpAddr);
+
+impl ClientNet {
+    pub(crate) fn of(address: IpAddr) -> ClientNet {
+        ClientNet(match address {
+            IpAddr::V4(v4) => IpAddr::V4(v4),
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Count {
     failures: u32,
     last_failure: Instant,
-    locked_until: Option<Instant>,
 }
 
-impl Record {
-    fn forgotten(&self, policy: &Policy, now: Instant) -> bool {
-        now.duration_since(self.last_failure) > policy.forget_after
-            && self.locked_until.is_none_or(|until| now >= until)
-    }
-}
-
-struct Counter<K> {
-    policy: &'static Policy,
-    records: HashMap<K, Record>,
-}
-
-impl<K: Eq + Hash> Counter<K> {
-    fn new(policy: &'static Policy) -> Self {
-        Counter {
-            policy,
-            records: HashMap::new(),
-        }
-    }
-
-    fn retry_after(&self, key: &K, now: Instant) -> Duration {
-        self.records
-            .get(key)
-            .filter(|record| !record.forgotten(self.policy, now))
-            .and_then(|record| record.locked_until)
-            .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
-    }
-
-    fn note_failure(&mut self, key: K, now: Instant) {
-        let policy = self.policy;
-        let record = self.records.entry(key).or_insert(Record {
+impl Count {
+    fn new(now: Instant) -> Count {
+        Count {
             failures: 0,
             last_failure: now,
-            locked_until: None,
-        });
-        if record.forgotten(policy, now) {
-            record.failures = 0;
-            record.locked_until = None;
-        }
-        record.failures += 1;
-        record.last_failure = now;
-        let over = record.failures.saturating_sub(policy.free_failures);
-        if over > 0 {
-            let doublings = (over - 1).min(16);
-            let lock = (policy.base_lock * (1 << doublings)).min(policy.max_lock);
-            record.locked_until = Some(now + lock);
         }
     }
 
-    fn clear(&mut self, key: &K) {
-        self.records.remove(key);
+    fn forgotten(&self, now: Instant) -> bool {
+        now.duration_since(self.last_failure) > FORGET_AFTER
     }
 
-    fn prune(&mut self, now: Instant) {
-        let policy = self.policy;
-        self.records
-            .retain(|_, record| !record.forgotten(policy, now));
+    fn current(&mut self, now: Instant) -> &mut Count {
+        if self.forgotten(now) {
+            self.failures = 0;
+        }
+        self
     }
+
+    fn retry_after(&self, backoff: &Backoff, free_failures: u32, now: Instant) -> Duration {
+        (self.last_failure + backoff.lock(self.failures, free_failures))
+            .saturating_duration_since(now)
+    }
+
+    fn add(&mut self, now: Instant) {
+        self.failures += 1;
+        self.last_failure = now;
+    }
+
+    /// Takes back one admitted attempt that succeeded. `last_failure` stays,
+    /// so a lock can only last longer than it would have, never shorter.
+    fn take_back(&mut self) {
+        self.failures = self.failures.saturating_sub(1);
+    }
+}
+
+struct UserCounts {
+    /// Fingerprint of the stored password hash these counts were made
+    /// against, `None` for a username with no account.
+    password: Option<u64>,
+    all: Count,
+    by_address: HashMap<ClientNet, Count>,
+}
+
+/// An admitted login attempt, already counted as a failure.
+pub(crate) struct Attempt {
+    username: String,
+    net: ClientNet,
 }
 
 pub(crate) struct LoginThrottle {
-    accounts: Counter<String>,
-    addresses: Counter<IpAddr>,
+    users: HashMap<String, UserCounts>,
+    addresses: HashMap<ClientNet, Count>,
 }
 
 impl LoginThrottle {
     pub(crate) fn new() -> Self {
         LoginThrottle {
-            accounts: Counter::new(&ACCOUNT),
-            addresses: Counter::new(&ADDRESS),
+            users: HashMap::new(),
+            addresses: HashMap::new(),
         }
     }
 
-    /// Whole seconds until a login for `username` from `address` is allowed
-    /// again, rounded up. Zero when it is allowed now.
-    pub(crate) fn retry_after_s(&self, username: &str, address: IpAddr, now: Instant) -> u64 {
-        let wait = self
-            .accounts
-            .retry_after(&account_key(username), now)
-            .max(self.addresses.retry_after(&address, now));
-        u64::try_from(wait.as_millis().div_ceil(1000)).unwrap_or(u64::MAX)
+    /// Admits an attempt and counts it as a failure, or refuses it with the
+    /// whole seconds to wait, rounded up. `stored_hash` is the account's
+    /// password hash as just read, `None` when the username has no account.
+    pub(crate) fn begin(
+        &mut self,
+        username: &str,
+        net: ClientNet,
+        stored_hash: Option<&str>,
+        now: Instant,
+    ) -> Result<Attempt, u64> {
+        let username = username.to_lowercase();
+        let password = stored_hash.map(fingerprint);
+        let user = self
+            .users
+            .entry(username.clone())
+            .or_insert_with(|| UserCounts {
+                password,
+                all: Count::new(now),
+                by_address: HashMap::new(),
+            });
+        if user.password != password {
+            *user = UserCounts {
+                password,
+                all: Count::new(now),
+                by_address: HashMap::new(),
+            };
+        }
+        let all = user.all.current(now);
+        let pair_free = if all.failures >= USER_CAP {
+            0
+        } else {
+            PAIR.free_failures
+        };
+        let pair = user
+            .by_address
+            .entry(net)
+            .or_insert_with(|| Count::new(now))
+            .current(now);
+        let address = self
+            .addresses
+            .entry(net)
+            .or_insert_with(|| Count::new(now))
+            .current(now);
+        let wait = pair
+            .retry_after(&PAIR, pair_free, now)
+            .max(address.retry_after(&ADDRESS, ADDRESS.free_failures, now));
+        if !wait.is_zero() {
+            return Err(u64::try_from(wait.as_millis().div_ceil(1000)).unwrap_or(u64::MAX));
+        }
+        pair.add(now);
+        address.add(now);
+        all.add(now);
+        let pair_lock = PAIR.lock(pair.failures, pair_free);
+        let address_lock = ADDRESS.lock(address.failures, ADDRESS.free_failures);
+        if !pair_lock.is_zero() || !address_lock.is_zero() {
+            tracing::warn!(
+                %username,
+                address = %net.0,
+                pair_failures = pair.failures,
+                address_failures = address.failures,
+                user_failures = all.failures,
+                lock_s = pair_lock.max(address_lock).as_secs(),
+                "login lock engaged"
+            );
+        }
+        Ok(Attempt { username, net })
     }
 
-    pub(crate) fn note_failure(&mut self, username: &str, address: IpAddr, now: Instant) {
-        self.accounts.note_failure(account_key(username), now);
-        self.addresses.note_failure(address, now);
-    }
-
-    pub(crate) fn note_success(&mut self, username: &str) {
-        self.accounts.clear(&account_key(username));
+    /// The attempt's password was right. Its username and address start
+    /// over; the address-wide and username-wide counts take it back.
+    pub(crate) fn succeeded(&mut self, attempt: &Attempt) {
+        if let Some(user) = self.users.get_mut(&attempt.username) {
+            user.by_address.remove(&attempt.net);
+            user.all.take_back();
+        }
+        if let Some(address) = self.addresses.get_mut(&attempt.net) {
+            address.take_back();
+        }
     }
 
     /// Drops counts old enough to be forgotten, so many distinct usernames
-    /// cannot grow the table without bound.
+    /// cannot grow the tables without bound.
     pub(crate) fn prune(&mut self, now: Instant) {
-        self.accounts.prune(now);
-        self.addresses.prune(now);
+        self.addresses.retain(|_, count| !count.forgotten(now));
+        self.users.retain(|_, user| {
+            user.by_address.retain(|_, count| !count.forgotten(now));
+            !user.by_address.is_empty() || !user.all.forgotten(now)
+        });
     }
 }
 
-fn account_key(username: &str) -> String {
-    username.trim().to_lowercase()
+fn fingerprint(stored_hash: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    stored_hash.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 7));
-    const OTHER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 8));
+    fn net(text: &str) -> ClientNet {
+        ClientNet::of(text.parse().unwrap())
+    }
 
-    #[test]
-    fn account_lock_doubles_from_2_s_to_300_s_after_five_free_failures() {
-        let mut throttle = LoginThrottle::new();
-        let mut now = Instant::now();
-        let mut locks = Vec::new();
-        for _ in 0..12 {
-            throttle.note_failure("Admin", OTHER, now);
-            locks.push(throttle.retry_after_s("admin", HOME, now));
-            now += Duration::from_secs(1000);
-        }
-        assert_eq!(locks, [0, 0, 0, 0, 0, 2, 4, 8, 16, 32, 64, 128]);
-        throttle.note_failure("admin", OTHER, now);
-        throttle.note_failure("admin", OTHER, now);
-        assert_eq!(throttle.retry_after_s(" ADMIN ", HOME, now), 300);
+    const HASH: Option<&str> = Some("scrypt$a");
+
+    /// Runs one attempt that fails. `Err` is the refusal's wait.
+    fn fail(throttle: &mut LoginThrottle, user: &str, from: &str, now: Instant) -> Result<(), u64> {
+        throttle.begin(user, net(from), HASH, now).map(drop)
     }
 
     #[test]
-    fn address_locks_after_twenty_failures_and_survives_a_success() {
+    fn pair_lock_doubles_from_2_s_to_300_s_after_five_free_failures() {
+        let mut throttle = LoginThrottle::new();
+        let mut now = Instant::now();
+        for _ in 0..5 {
+            fail(&mut throttle, "Admin", "10.0.0.7", now).unwrap();
+        }
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            fail(&mut throttle, "ADMIN", "10.0.0.7", now).unwrap();
+            waits.push(fail(&mut throttle, "admin", "10.0.0.7", now).unwrap_err());
+            now += Duration::from_secs(1000);
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 64, 128, 256, 300]);
+    }
+
+    #[test]
+    fn concurrent_attempts_are_counted_before_any_finishes() {
         let mut throttle = LoginThrottle::new();
         let now = Instant::now();
-        for i in 0..20 {
-            throttle.note_failure(&format!("user{i}"), HOME, now);
+        let admitted = (0..200)
+            .filter(|_| fail(&mut throttle, "admin", "10.0.0.7", now).is_ok())
+            .count();
+        assert_eq!(admitted, 6, "five free failures, then the sixth locks");
+    }
+
+    #[test]
+    fn another_host_cannot_lock_the_owner_out() {
+        let mut throttle = LoginThrottle::new();
+        let now = Instant::now();
+        while fail(&mut throttle, "admin", "10.0.0.66", now).is_ok() {}
+        assert!(fail(&mut throttle, "admin", "10.0.0.66", now).is_err());
+        assert!(throttle.begin("admin", net("10.0.0.7"), HASH, now).is_ok());
+    }
+
+    #[test]
+    fn past_fifty_failures_on_a_username_each_failure_locks_but_a_clean_address_still_tries() {
+        let mut throttle = LoginThrottle::new();
+        let now = Instant::now();
+        for host in 0..10 {
+            for _ in 0..5 {
+                fail(&mut throttle, "admin", &format!("10.0.1.{host}"), now).unwrap();
+            }
         }
-        assert_eq!(throttle.retry_after_s("admin", HOME, now), 0);
-        throttle.note_failure("user20", HOME, now);
-        assert_eq!(throttle.retry_after_s("admin", HOME, now), 2);
-        assert_eq!(throttle.retry_after_s("admin", OTHER, now), 0);
-        throttle.note_success("admin");
-        assert_eq!(throttle.retry_after_s("admin", HOME, now), 2);
+        let later = now + Duration::from_secs(600);
+        fail(&mut throttle, "admin", "10.0.1.0", later).unwrap();
+        assert_eq!(
+            fail(&mut throttle, "admin", "10.0.1.0", later),
+            Err(64),
+            "an address with failures has no free failures left"
+        );
+        fail(&mut throttle, "admin", "10.0.2.1", later).unwrap();
+        assert_eq!(
+            fail(&mut throttle, "admin", "10.0.2.1", later),
+            Err(2),
+            "a new address gets one attempt, then locks"
+        );
+        let attempt = throttle.begin("admin", net("10.0.0.7"), HASH, later);
+        assert!(
+            attempt.is_ok(),
+            "an address with no failures is not refused"
+        );
+    }
+
+    #[test]
+    fn success_takes_its_count_back() {
+        let mut throttle = LoginThrottle::new();
+        let now = Instant::now();
+        for _ in 0..5 {
+            fail(&mut throttle, "admin", "10.0.0.7", now).unwrap();
+        }
+        let attempt = throttle.begin("admin", net("10.0.0.7"), HASH, now).unwrap();
+        throttle.succeeded(&attempt);
+        for _ in 0..6 {
+            fail(&mut throttle, "admin", "10.0.0.7", now).unwrap();
+        }
+
+        let mut throttle = LoginThrottle::new();
+        for i in 0..40 {
+            let attempt = throttle
+                .begin(&format!("pilot{i}"), net("10.0.0.9"), HASH, now)
+                .unwrap();
+            throttle.succeeded(&attempt);
+        }
+        assert!(
+            fail(&mut throttle, "admin", "10.0.0.9", now).is_ok(),
+            "a control room's successful logins do not lock its address"
+        );
+    }
+
+    #[test]
+    fn address_locks_after_twenty_failures_over_all_usernames() {
+        let mut throttle = LoginThrottle::new();
+        let now = Instant::now();
+        for i in 0..21 {
+            fail(&mut throttle, &format!("user{i}"), "10.0.0.7", now).unwrap();
+        }
+        assert_eq!(fail(&mut throttle, "admin", "10.0.0.7", now), Err(2));
+        assert!(fail(&mut throttle, "admin", "10.0.0.8", now).is_ok());
+    }
+
+    #[test]
+    fn a_new_password_hash_starts_the_username_over() {
+        let mut throttle = LoginThrottle::new();
+        let now = Instant::now();
+        while fail(&mut throttle, "admin", "10.0.0.7", now).is_ok() {}
+        let attempt = throttle.begin("admin", net("10.0.0.7"), Some("scrypt$reset"), now);
+        assert!(attempt.is_ok(), "a reset lifts the lock");
+    }
+
+    #[test]
+    fn ipv6_counts_by_64_and_mapped_ipv4_as_ipv4() {
+        assert_eq!(net("2001:db8:1:2:aaaa::1"), net("2001:db8:1:2:ffff::9"));
+        assert_ne!(net("2001:db8:1:2::1"), net("2001:db8:1:3::1"));
+        assert_eq!(net("::ffff:10.0.0.7"), net("10.0.0.7"));
     }
 
     #[test]
     fn counts_are_forgotten_after_an_hour_without_failures() {
         let mut throttle = LoginThrottle::new();
         let start = Instant::now();
-        for _ in 0..5 {
-            throttle.note_failure("admin", HOME, start);
+        for _ in 0..6 {
+            fail(&mut throttle, "admin", "10.0.0.7", start).unwrap();
         }
         let later = start + Duration::from_secs(3601);
-        throttle.note_failure("admin", HOME, later);
-        assert_eq!(throttle.retry_after_s("admin", HOME, later), 0);
+        fail(&mut throttle, "admin", "10.0.0.7", later).unwrap();
+        fail(&mut throttle, "admin", "10.0.0.7", later).unwrap();
         throttle.prune(later + Duration::from_secs(3601));
-        assert!(throttle.accounts.records.is_empty());
+        assert!(throttle.users.is_empty());
+        assert!(throttle.addresses.is_empty());
     }
 }

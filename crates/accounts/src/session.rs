@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::http::{HeaderMap, HeaderValue, header};
@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::AccountRole;
 
-/// A session unused this long ends.
+/// A session unused this long ends. An open WebSocket counts as use.
 pub(crate) const IDLE: Duration = Duration::from_secs(8 * 60 * 60);
 /// A session ends this long after login however much it is used.
 pub(crate) const ABSOLUTE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -114,13 +114,32 @@ pub(crate) struct StoredSession {
 
 struct Live {
     user: SessionUser,
-    issued: Instant,
+    /// When the absolute lifetime runs out. Kept as a deadline rather than a
+    /// login time, so a session read back after a restart gets only what it
+    /// had left, whatever the machine's uptime.
+    deadline: Instant,
     last_seen: Instant,
+    /// Open WebSockets on this session. While one is open the session is in
+    /// use, so the idle lifetime does not run.
+    streams: u32,
+    /// Never sent on. It is dropped with the slot, which wakes every open
+    /// WebSocket of this session and no other.
+    ended: watch::Sender<()>,
 }
 
 impl Live {
+    fn new(user: SessionUser, deadline: Instant, now: Instant) -> Live {
+        Live {
+            user,
+            deadline,
+            last_seen: now,
+            streams: 0,
+            ended: watch::Sender::new(()),
+        }
+    }
+
     fn expired(&self, now: Instant) -> bool {
-        now.duration_since(self.last_seen) >= IDLE || now.duration_since(self.issued) >= ABSOLUTE
+        now >= self.deadline || (self.streams == 0 && now.duration_since(self.last_seen) >= IDLE)
     }
 }
 
@@ -150,12 +169,13 @@ pub(crate) struct LiveEntry {
     pub(crate) last_seen_ms: i64,
 }
 
+type Slots = Mutex<HashMap<SessionKey, Slot>>;
+
+/// Every path that ends a session removes or replaces its [`Slot::Live`],
+/// and that alone closes the session's WebSockets.
 #[derive(Default)]
 pub(crate) struct Sessions {
-    slots: Mutex<HashMap<SessionKey, Slot>>,
-    /// One channel per user. A send tells every open WebSocket of that user
-    /// that a session of theirs ended.
-    ended: Mutex<HashMap<i64, watch::Sender<()>>>,
+    slots: Arc<Slots>,
 }
 
 impl Sessions {
@@ -179,14 +199,10 @@ impl Sessions {
 
     /// Caches a session just issued. Its row is already committed.
     pub(crate) fn insert_new(&self, key: SessionKey, user: SessionUser, now: Instant) {
-        self.slots.lock().expect("sessions lock").insert(
-            key,
-            Slot::Live(Live {
-                user,
-                issued: now,
-                last_seen: now,
-            }),
-        );
+        self.slots
+            .lock()
+            .expect("sessions lock")
+            .insert(key, Slot::Live(Live::new(user, now + ABSOLUTE, now)));
     }
 
     /// Caches a session read from the table on a miss, unless it expired or
@@ -195,18 +211,17 @@ impl Sessions {
         let wall = unix_ms(SystemTime::now());
         let age = elapsed_ms(wall, stored.created_at_ms);
         let idle = elapsed_ms(wall, stored.last_seen_ms);
-        if age >= ABSOLUTE || idle >= IDLE {
+        let Some(left) = ABSOLUTE.checked_sub(age).filter(|left| !left.is_zero()) else {
+            return Lookup::Ended;
+        };
+        if idle >= IDLE {
             return Lookup::Ended;
         }
         let mut slots = self.slots.lock().expect("sessions lock");
         match slots.entry(key) {
             Entry::Vacant(vacant) => {
                 let actor = stored.user.actor();
-                vacant.insert(Slot::Live(Live {
-                    user: stored.user,
-                    issued: now.checked_sub(age).unwrap_or(now),
-                    last_seen: now,
-                }));
+                vacant.insert(Slot::Live(Live::new(stored.user, now + left, now)));
                 Lookup::Live(actor)
             }
             Entry::Occupied(occupied) => match occupied.get() {
@@ -216,25 +231,14 @@ impl Sessions {
         }
     }
 
-    /// Ends one session now and tells its user's WebSockets.
+    /// Ends one session now and closes its WebSockets.
     pub(crate) fn end(&self, key: &SessionKey, now: Instant) {
-        let user = {
-            let mut slots = self.slots.lock().expect("sessions lock");
-            let user = match slots.get(key) {
-                Some(Slot::Live(live)) => Some(live.user.id),
-                _ => None,
-            };
-            slots.insert(
-                key.clone(),
-                Slot::Ended {
-                    forget_at: now + ABSOLUTE,
-                },
-            );
-            user
-        };
-        if let Some(user) = user {
-            self.notify(user);
-        }
+        self.slots.lock().expect("sessions lock").insert(
+            key.clone(),
+            Slot::Ended {
+                forget_at: now + ABSOLUTE,
+            },
+        );
     }
 
     /// Replaces the cached account of a live session with the table's.
@@ -244,7 +248,8 @@ impl Sessions {
         }
     }
 
-    /// Every live session, with when it was last used.
+    /// Every live session, with when it was last used. A session with an
+    /// open WebSocket is in use now.
     pub(crate) fn live(&self, now: Instant) -> Vec<LiveEntry> {
         let wall = unix_ms(SystemTime::now());
         self.slots
@@ -255,17 +260,19 @@ impl Sessions {
                 Slot::Live(live) => Some(LiveEntry {
                     key: key.clone(),
                     user: live.user.clone(),
-                    last_seen_ms: wall.saturating_sub(as_ms(now.duration_since(live.last_seen))),
+                    last_seen_ms: if live.streams > 0 {
+                        wall
+                    } else {
+                        wall.saturating_sub(as_ms(now.duration_since(live.last_seen)))
+                    },
                 }),
                 Slot::Ended { .. } => None,
             })
             .collect()
     }
 
-    /// Drops expired sessions and tombstones that can no longer matter.
-    /// Expiry does not notify: the WebSocket check names a user, not a
-    /// session, and one session timing out must not close the streams of
-    /// another session of the same user.
+    /// Drops expired sessions, which closes their WebSockets, and tombstones
+    /// that can no longer matter.
     pub(crate) fn sweep(&self, now: Instant) {
         self.slots
             .lock()
@@ -276,36 +283,46 @@ impl Sessions {
             });
     }
 
-    /// Resolves when a session of `user` is ended by logout or by a
-    /// revocation found in the table. Resolves at once when the user holds
-    /// no live session, which covers an end that landed before this call.
-    pub(crate) fn ended(&self, user: i64) -> BoxFuture<'static, ()> {
-        let mut receiver = self
-            .ended
-            .lock()
-            .expect("ended lock")
-            .entry(user)
-            .or_insert_with(|| watch::Sender::new(()))
-            .subscribe();
-        if !self.holds_live(user) {
+    /// Resolves when this session ends by logout, revocation, or a lifetime,
+    /// and at once when it is not live now. Until the future is dropped the
+    /// session counts as in use.
+    pub(crate) fn ended(&self, key: &SessionKey, now: Instant) -> BoxFuture<'static, ()> {
+        let mut slots = self.slots.lock().expect("sessions lock");
+        let Some(Slot::Live(live)) = slots.get_mut(key) else {
+            return Box::pin(std::future::ready(()));
+        };
+        if live.expired(now) {
             return Box::pin(std::future::ready(()));
         }
+        live.streams += 1;
+        let mut receiver = live.ended.subscribe();
+        let open = OpenStream {
+            slots: Arc::downgrade(&self.slots),
+            key: key.clone(),
+        };
         Box::pin(async move {
+            let _open = open;
             let _ = receiver.changed().await;
         })
     }
+}
 
-    fn holds_live(&self, user: i64) -> bool {
-        self.slots
-            .lock()
-            .expect("sessions lock")
-            .values()
-            .any(|slot| matches!(slot, Slot::Live(live) if live.user.id == user))
-    }
+/// One open WebSocket on a session. When it closes, the idle lifetime starts
+/// again from that moment.
+struct OpenStream {
+    slots: Weak<Slots>,
+    key: SessionKey,
+}
 
-    fn notify(&self, user: i64) {
-        if let Some(sender) = self.ended.lock().expect("ended lock").get(&user) {
-            sender.send_replace(());
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        let Some(slots) = self.slots.upgrade() else {
+            return;
+        };
+        let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Slot::Live(live)) = slots.get_mut(&self.key) {
+            live.streams -= 1;
+            live.last_seen = Instant::now();
         }
     }
 }
@@ -324,6 +341,8 @@ fn elapsed_ms(now_ms: i64, then_ms: i64) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
+
     use super::*;
 
     fn headers(cookie: &str) -> HeaderMap {
@@ -409,5 +428,78 @@ mod tests {
             Lookup::Ended
         ));
         assert!(matches!(sessions.lookup(&key, now), Lookup::Ended));
+    }
+
+    #[test]
+    fn a_session_read_back_keeps_only_the_lifetime_it_had_left() {
+        let sessions = Sessions::default();
+        let now = Instant::now();
+        let wall = unix_ms(SystemTime::now());
+        let key = Token::generate().key();
+        let stored = StoredSession {
+            user: user(),
+            created_at_ms: wall - as_ms(ABSOLUTE - Duration::from_secs(60)),
+            last_seen_ms: wall,
+        };
+        assert!(matches!(
+            sessions.admit(key.clone(), stored, now),
+            Lookup::Live(_)
+        ));
+        let soon = now + Duration::from_secs(61);
+        assert!(matches!(sessions.lookup(&key, soon), Lookup::Ended));
+    }
+
+    #[test]
+    fn an_open_stream_holds_off_the_idle_limit_but_not_the_absolute_one() {
+        let sessions = Sessions::default();
+        let start = Instant::now();
+        let key = Token::generate().key();
+        sessions.insert_new(key.clone(), user(), start);
+        let mut ended = sessions.ended(&key, start);
+        let watched_all_shift = start + IDLE + Duration::from_secs(3600);
+        sessions.sweep(watched_all_shift);
+        assert!(matches!(
+            sessions.lookup(&key, watched_all_shift),
+            Lookup::Live(_)
+        ));
+        assert!((&mut ended).now_or_never().is_none());
+        sessions.sweep(start + ABSOLUTE);
+        assert!(
+            ended.now_or_never().is_some(),
+            "the absolute lifetime closes the stream at the next sweep"
+        );
+    }
+
+    #[test]
+    fn the_idle_limit_runs_again_once_the_stream_closes() {
+        let sessions = Sessions::default();
+        let start = Instant::now();
+        let key = Token::generate().key();
+        sessions.insert_new(key.clone(), user(), start);
+        drop(sessions.ended(&key, start));
+        let closed = Instant::now();
+        assert!(matches!(
+            sessions.lookup(&key, closed + IDLE),
+            Lookup::Ended
+        ));
+    }
+
+    #[test]
+    fn ending_one_session_wakes_only_its_streams() {
+        let sessions = Sessions::default();
+        let now = Instant::now();
+        let laptop = Token::generate().key();
+        let tablet = Token::generate().key();
+        sessions.insert_new(laptop.clone(), user(), now);
+        sessions.insert_new(tablet.clone(), user(), now);
+        let laptop_stream = sessions.ended(&laptop, now);
+        let mut tablet_stream = sessions.ended(&tablet, now);
+        sessions.end(&laptop, now);
+        assert!(laptop_stream.now_or_never().is_some());
+        assert!((&mut tablet_stream).now_or_never().is_none());
+        assert!(
+            sessions.ended(&laptop, now).now_or_never().is_some(),
+            "a session that is not live resolves at once"
+        );
     }
 }

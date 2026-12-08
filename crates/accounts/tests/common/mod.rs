@@ -16,23 +16,52 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 pub const HOST: &str = "gcs.local:8000";
-pub const INSTALL_TOKEN: &str = "Zq3v0rjZf6pVwJ1kq9mQ2A";
+pub const INSTALL_TOKEN: &str = "6f1c0e2a9b7d4c3e8a5f1b2c3d4e5f60";
 pub const HOME: &str = "10.0.0.7:50000";
 
 pub struct TestServer {
     pub router: Router,
     pub db: PathBuf,
     pub install_token: PathBuf,
-    _dir: TempDir,
+    store: Store,
+    dir: TempDir,
 }
 
 /// The accounts routes under `/api/auth/v1`, plus `extra` under
 /// `/api/test/v1`, gated by a real [`Accounts`].
 pub async fn server(resync_every: Duration, extra: Routes) -> TestServer {
     let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("install-token"),
+        format!("{INSTALL_TOKEN}\n"),
+    )
+    .unwrap();
+    open(dir, resync_every, extra).await
+}
+
+impl TestServer {
+    /// Stops this server and starts a new one on the same database, as a
+    /// process restart would.
+    pub async fn restart(self) -> TestServer {
+        let TestServer {
+            router, store, dir, ..
+        } = self;
+        drop(router);
+        store.close().await.unwrap();
+        open(dir, accounts::RESYNC_EVERY, Routes::new()).await
+    }
+
+    /// A second connection to the database, as the account CLI would open.
+    pub fn cli(&self) -> simi_store::rusqlite::Connection {
+        let conn = simi_store::rusqlite::Connection::open(&self.db).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        conn
+    }
+}
+
+async fn open(dir: TempDir, resync_every: Duration, extra: Routes) -> TestServer {
     let db = dir.path().join("gcs.db");
     let install_token = dir.path().join("install-token");
-    std::fs::write(&install_token, format!("{INSTALL_TOKEN}\n")).unwrap();
     let store = Store::open(&db).unwrap();
     store
         .migrate(&[simi_http::MIGRATIONS, accounts::MIGRATIONS])
@@ -46,7 +75,7 @@ pub async fn server(resync_every: Duration, extra: Routes) -> TestServer {
             resync_every,
         },
     );
-    let ctx = ApiContext::new(store, Arc::new(accounts.clone()));
+    let ctx = ApiContext::new(store.clone(), Arc::new(accounts.clone()));
     let (router, _) = Api::new(ctx)
         .nest("/api/auth/v1", accounts.routes())
         .nest("/api/test/v1", extra)
@@ -55,7 +84,8 @@ pub async fn server(resync_every: Duration, extra: Routes) -> TestServer {
         router,
         db,
         install_token,
-        _dir: dir,
+        store,
+        dir,
     }
 }
 
@@ -138,6 +168,37 @@ pub async fn create_first_admin(router: &Router, username: &str, password: &str)
         })),
     )
     .await
+}
+
+/// A session row written straight into the table, `age` after login and
+/// `idle` after last use, and the cookie that names it.
+pub fn plant_session(server: &TestServer, age: Duration, idle: Duration) -> String {
+    use sha2::Digest;
+    let token = format!("{:064x}", rand_u128());
+    let id_hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let ms = |d: Duration| i64::try_from(d.as_millis()).unwrap();
+    server
+        .cli()
+        .execute(
+            "INSERT INTO sessions (id_hash, user_id, created_at, last_seen)
+             SELECT ?1, id, ?2, ?3 FROM users WHERE role = 'admin'",
+            (id_hash, now_ms - ms(age), now_ms - ms(idle)),
+        )
+        .unwrap();
+    format!("simi_session={token}")
+}
+
+fn rand_u128() -> u128 {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).unwrap();
+    u128::from_le_bytes(bytes)
 }
 
 pub async fn login(router: &Router, from: &str, username: &str, password: &str) -> Reply {

@@ -9,7 +9,7 @@ use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, Ws
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use common::{HOME, TestServer, call, create_first_admin, login, server};
+use common::{HOME, TestServer, call, create_first_admin, login, plant_session, server};
 
 const PASSWORD: &str = "correct horse battery";
 const RESYNC: Duration = Duration::from_millis(200);
@@ -111,9 +111,8 @@ async fn session_revoked_closes_ws() {
         .await
         .session_cookie();
     let mut client = open_stream(addr, &cookie).await;
-    let cli = simi_store::rusqlite::Connection::open(&server.db).unwrap();
-    cli.busy_timeout(Duration::from_secs(5)).unwrap();
-    let revoked = cli
+    let revoked = server
+        .cli()
         .execute(
             "UPDATE sessions SET revoked = 1 WHERE user_id = (SELECT id FROM users WHERE username = 'admin') AND revoked = 0",
             [],
@@ -127,4 +126,60 @@ async fn session_revoked_closes_ws() {
     );
     let after = call(router, "GET", "/api/auth/v1/me", HOME, Some(&cookie), None).await;
     assert_eq!(after.envelope().code, "session_expired");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_closes_only_that_sessions_streams() {
+    let (server, addr) = served(accounts::RESYNC_EVERY).await;
+    let router = &server.router;
+    let laptop = login(router, HOME, "admin", PASSWORD)
+        .await
+        .session_cookie();
+    let tablet = login(router, "10.0.0.8:1", "admin", PASSWORD)
+        .await
+        .session_cookie();
+    let mut laptop_stream = open_stream(addr, &laptop).await;
+    let mut tablet_stream = open_stream(addr, &tablet).await;
+    call(
+        router,
+        "POST",
+        "/api/auth/v1/logout",
+        HOME,
+        Some(&laptop),
+        None,
+    )
+    .await;
+    assert_eq!(
+        closes_with(&mut laptop_stream, Duration::from_secs(2)).await,
+        4401
+    );
+    let quiet = tokio::time::timeout(Duration::from_millis(500), tablet_stream.next()).await;
+    assert!(
+        quiet.is_err(),
+        "the tablet stream stays open, got {quiet:?}"
+    );
+    let me = call(router, "GET", "/api/auth/v1/me", HOME, Some(&tablet), None).await;
+    assert_eq!(me.status, axum::http::StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_absolute_lifetime_closes_an_open_stream_within_one_sweep() {
+    let (server, addr) = served(RESYNC).await;
+    let left = Duration::from_secs(2);
+    let cookie = plant_session(
+        &server,
+        Duration::from_secs(24 * 3600) - left,
+        Duration::ZERO,
+    );
+    let opened = tokio::time::Instant::now();
+    let mut client = open_stream(addr, &cookie).await;
+    assert_eq!(
+        closes_with(&mut client, left + RESYNC * 5).await,
+        4401,
+        "the sweep after the deadline closes the stream"
+    );
+    assert!(
+        opened.elapsed() >= left - Duration::from_millis(100),
+        "closed by the lifetime, not at once"
+    );
 }

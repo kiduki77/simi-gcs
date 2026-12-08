@@ -6,11 +6,15 @@ use std::net::SocketAddr;
 use std::time::{Instant, SystemTime};
 
 use axum::Json;
-use axum::extract::{ConnectInfo, State};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, FromRequest, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use simi_http::{Actor, AssistantClass, Audit, Auth, EventKind, Role, RouteSpec, Routes};
+use simi_http::{
+    Actor, ApiError, AssistantClass, Audit, Auth, EventKind, HttpError, Role, RouteSpec, Routes,
+};
 use simi_store::Durability;
 use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
@@ -18,9 +22,18 @@ use utoipa::ToSchema;
 use crate::error::AuthError;
 use crate::password::{self, MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS};
 use crate::session::{SessionUser, Token, unix_ms};
+use crate::throttle::ClientNet;
 use crate::{AccountRole, Accounts, db};
 
 const MAX_USERNAME_CHARS: usize = 64;
+/// Request bodies on these routes are a username, a password, and a token.
+const MAX_BODY_BYTES: usize = 8 * 1024;
+/// 128 bits as hex. A shorter token file is refused, since it is the only
+/// thing standing between the LAN and the first admin.
+const MIN_INSTALL_TOKEN_CHARS: usize = 32;
+
+const LOGIN: EventKind = EventKind::setting("accounts.login");
+const FIRST_ADMIN: EventKind = EventKind::setting("accounts.first_admin");
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct LoginRequest {
@@ -63,17 +76,40 @@ impl From<SessionUser> for Me {
     }
 }
 
+/// A JSON body of at most [`MAX_BODY_BYTES`], refused with 413
+/// `payload_too_large` before more is buffered.
+struct SmallJson<T>(T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for SmallJson<T> {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let (parts, body) = request.into_parts();
+        let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES)
+            .await
+            .map_err(|_| {
+                ApiError::from(HttpError::Status(StatusCode::PAYLOAD_TOO_LARGE)).into_response()
+            })?;
+        let Json(value) =
+            Json::<T>::from_request(Request::from_parts(parts, Body::from(bytes)), state)
+                .await
+                .map_err(IntoResponse::into_response)?;
+        Ok(SmallJson(value))
+    }
+}
+
 impl Accounts {
     /// The routes to nest under `/api/auth/v1`. The server must be served
     /// with `into_make_service_with_connect_info::<SocketAddr>()`, since
     /// login limits count failures per client address; without it `/login`
     /// answers 500.
     pub fn routes(&self) -> Routes {
-        // Unauthenticated writes leave no audit row: one row per attempt
-        // would let anyone on the network queue writes on the store writer.
         let public_write = RouteSpec {
             auth: Auth::Public,
-            audit: Audit::NotAudited("unauthenticated, a row per attempt would be a write flood"),
+            audit: Audit::NotAudited(
+                "a row per failed attempt would be a write flood; a success is audited \
+                 in the transaction that creates its session",
+            ),
             assistant: AssistantClass::Forbidden,
         };
         Routes::new()
@@ -111,16 +147,30 @@ impl Accounts {
         (status, [(header::SET_COOKIE, cookie)], Json(Me::from(user))).into_response()
     }
 
-    async fn issue_session(&self, user: SessionUser) -> Result<Token, AuthError> {
+    /// Writes the session and its audit row in one transaction.
+    async fn issue_session(
+        &self,
+        user: SessionUser,
+        verified_hash: String,
+        peer: SocketAddr,
+    ) -> Result<Token, AuthError> {
         let token = Token::generate();
         let key = token.key();
         let write_key = key.clone();
-        let user_id = user.id;
+        let audited = user.clone();
         let now_ms = unix_ms(SystemTime::now());
         self.inner
             .store
             .write(Durability::Normal, move |tx| {
-                db::insert_session(tx, &write_key, user_id, now_ms)
+                db::insert_session(tx, &write_key, audited.id, &verified_hash, now_ms)?;
+                simi_http::record_audit(
+                    tx,
+                    &audited.actor(),
+                    LOGIN,
+                    &format!("users/{}", audited.id),
+                    &serde_json::json!({ "address": peer.ip().to_string() }),
+                )?;
+                Ok::<_, AuthError>(())
             })
             .await?;
         self.inner.sessions.insert_new(key, user, Instant::now());
@@ -134,30 +184,36 @@ impl Accounts {
 async fn login(
     State(accounts): State<Accounts>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Json(request): Json<LoginRequest>,
+    SmallJson(request): SmallJson<LoginRequest>,
 ) -> Result<Response, AuthError> {
-    let username = request.username.trim().to_owned();
-    let address = peer.ip();
-    let throttle = &accounts.inner.throttle;
-    let retry_after_s =
-        throttle
-            .lock()
-            .expect("throttle lock")
-            .retry_after_s(&username, address, Instant::now());
-    if retry_after_s > 0 {
-        return Err(AuthError::Locked { retry_after_s });
-    }
+    // No account can have a name that fails the rules, so such a login is
+    // refused without spending a hash or a count on it.
+    let username = parse_username(&request.username).map_err(|_| AuthError::InvalidCredentials)?;
     let lookup_name = username.clone();
     let candidate = accounts
         .inner
         .store
         .read(move |conn| db::login_candidate(conn, &lookup_name))
         .await?;
+    let queued = accounts.queue_hash()?;
+    let stored_hash = candidate.as_ref().map(|(_, hash)| hash.as_str());
+    let attempt = accounts
+        .inner
+        .throttle
+        .lock()
+        .expect("throttle lock")
+        .begin(
+            &username,
+            ClientNet::of(peer.ip()),
+            stored_hash,
+            Instant::now(),
+        )
+        .map_err(|retry_after_s| AuthError::Locked { retry_after_s })?;
     let password = request.password;
     let verified = accounts
-        .hashing(move || match candidate {
+        .hash(queued, move || match candidate {
             Some((user, stored)) if password.chars().count() <= MAX_PASSWORD_CHARS => {
-                password::verify(&password, &stored).then_some(user)
+                password::verify(&password, &stored).then_some((user, stored))
             }
             _ => {
                 password::spend_verification_cost(&password);
@@ -165,18 +221,18 @@ async fn login(
             }
         })
         .await;
-    let Some(user) = verified else {
-        throttle
-            .lock()
-            .expect("throttle lock")
-            .note_failure(&username, address, Instant::now());
+    let Some((user, verified_hash)) = verified else {
         return Err(AuthError::InvalidCredentials);
     };
-    throttle
+    accounts
+        .inner
+        .throttle
         .lock()
         .expect("throttle lock")
-        .note_success(&username);
-    let token = accounts.issue_session(user.clone()).await?;
+        .succeeded(&attempt);
+    let token = accounts
+        .issue_session(user.clone(), verified_hash, peer)
+        .await?;
     tracing::info!(user = user.id, "logged in");
     Ok(accounts.logged_in(StatusCode::OK, &token, user))
 }
@@ -228,7 +284,8 @@ async fn first_admin_status(
 #[utoipa::path(post, path = "/first-admin", request_body = FirstAdminRequest, responses((status = 201, body = Me)))]
 async fn create_first_admin(
     State(accounts): State<Accounts>,
-    Json(request): Json<FirstAdminRequest>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    SmallJson(request): SmallJson<FirstAdminRequest>,
 ) -> Result<Response, AuthError> {
     let inner = &accounts.inner;
     if inner.store.read(db::admin_exists).await? {
@@ -243,7 +300,10 @@ async fn create_first_admin(
     if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&length) {
         return Err(AuthError::WeakPassword);
     }
-    let password_hash = accounts.hashing(move || password::hash(&password)).await;
+    let queued = accounts.queue_hash()?;
+    let password_hash = accounts
+        .hash(queued, move || password::hash(&password))
+        .await;
     let token = Token::generate();
     let key = token.key();
     let write_key = key.clone();
@@ -251,7 +311,15 @@ async fn create_first_admin(
     let user = inner
         .store
         .write(Durability::Critical, move |tx| {
-            db::insert_first_admin(tx, &username, &password_hash, &write_key, now_ms)
+            let user = db::insert_first_admin(tx, &username, &password_hash, &write_key, now_ms)?;
+            simi_http::record_audit(
+                tx,
+                &user.actor(),
+                FIRST_ADMIN,
+                &format!("users/{}", user.id),
+                &serde_json::json!({ "address": peer.ip().to_string() }),
+            )?;
+            Ok::<_, AuthError>(user)
         })
         .await?;
     inner.sessions.insert_new(key, user.clone(), Instant::now());
@@ -260,13 +328,48 @@ async fn create_first_admin(
     Ok(accounts.logged_in(StatusCode::CREATED, &token, user))
 }
 
+/// 1 to 64 characters after trimming, with no control or invisible
+/// formatting characters, so two names that look the same are the same.
 fn parse_username(raw: &str) -> Result<String, AuthError> {
     let username = raw.trim();
     let length = username.chars().count();
-    if length == 0 || length > MAX_USERNAME_CHARS || username.chars().any(char::is_control) {
+    if length == 0
+        || length > MAX_USERNAME_CHARS
+        || username.chars().any(|c| c.is_control() || is_invisible(c))
+    {
         return Err(AuthError::InvalidUsername);
     }
     Ok(username.to_owned())
+}
+
+/// Unicode's format characters (category Cf: zero-width spaces and joiners,
+/// direction marks and overrides, the BOM, tags) and the line and paragraph
+/// separators.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 async fn install_token_matches(path: &std::path::Path, candidate: &str) -> bool {
@@ -280,15 +383,51 @@ async fn install_token_matches(path: &std::path::Path, candidate: &str) -> bool 
         }
     };
     let expected = expected.trim();
-    !expected.is_empty() && bool::from(expected.as_bytes().ct_eq(candidate.trim().as_bytes()))
+    if expected.len() < MIN_INSTALL_TOKEN_CHARS {
+        tracing::error!(
+            path = %path.display(),
+            "install token shorter than {MIN_INSTALL_TOKEN_CHARS} characters, refused; write a new one"
+        );
+        return false;
+    }
+    bool::from(expected.as_bytes().ct_eq(candidate.trim().as_bytes()))
 }
 
 /// The token is useless once an admin exists, since the existence check
-/// comes first, so a failed delete is only logged.
+/// comes first, but a token left on disk is still a secret lying around.
 async fn retire_install_token(path: &std::path::Path) {
     if let Err(error) = tokio::fs::remove_file(path).await
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(%error, path = %path.display(), "install token not deleted");
+        tracing::error!(%error, path = %path.display(), "install token not deleted, delete it by hand");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames_with_invisible_or_control_characters_are_refused() {
+        assert_eq!(parse_username("  pilot "), Ok("pilot".to_owned()));
+        assert_eq!(parse_username("조종사"), Ok("조종사".to_owned()));
+        for bad in [
+            "",
+            "   ",
+            "pi\u{200B}lot",
+            "pilot\u{200D}",
+            "\u{FEFF}pilot",
+            "pi\u{202E}tol",
+            "pilot\u{E0041}",
+            "pi\nlot",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(
+                parse_username(bad),
+                Err(AuthError::InvalidUsername),
+                "{bad:?}"
+            );
+        }
+        assert!(parse_username(&"가".repeat(64)).is_ok());
     }
 }

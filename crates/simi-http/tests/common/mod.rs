@@ -61,7 +61,7 @@ impl Authenticator for FakeAuth {
         Box::pin(async move { found })
     }
 
-    fn session_ended(&self, _: &Actor) -> BoxFuture<'static, ()> {
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
         let mut ended = self.ended.subscribe();
         Box::pin(async move {
             let _ = ended.wait_for(|ended| *ended).await;
