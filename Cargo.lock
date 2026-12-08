@@ -241,10 +241,9 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "catalog-api",
- "hex",
+ "futures-util",
  "serde",
  "serde_json",
- "sha2",
  "simi-http",
  "simi-store",
  "tempfile",
@@ -259,8 +258,10 @@ dependencies = [
 name = "catalog-api"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
+ "simi-wire",
  "thiserror",
  "utoipa",
 ]

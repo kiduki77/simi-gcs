@@ -1,5 +1,5 @@
 use serde_json::json;
-use simi_wire::strict_text::{StrictJsonError, parse, parse_object};
+use simi_wire::strict_text::{StrictJsonError, parse, parse_object, parse_object_capped};
 use simi_wire::to_canonical;
 
 #[test]
@@ -82,4 +82,30 @@ fn what_python_json_loads_refuses_is_refused() {
         Err(StrictJsonError::Syntax(_))
     ));
     assert_eq!(parse_object(b" {} "), Ok(serde_json::Map::new()));
+}
+
+#[test]
+fn the_value_cap_counts_every_value_and_stops_at_the_first_past_it() {
+    // The object, the array, and three numbers.
+    let text = br#"{"a":[1,2,3]}"#;
+    assert!(parse_object_capped(text, 5).is_ok());
+    assert_eq!(
+        parse_object_capped(text, 4),
+        Err(StrictJsonError::TooManyValues(4))
+    );
+    // It stops at the value past the cap, before the broken text after it.
+    assert_eq!(
+        parse_object_capped(br#"{"a":[1,2,3,4,5, oops"#, 4),
+        Err(StrictJsonError::TooManyValues(4))
+    );
+}
+
+#[test]
+fn nesting_stops_at_depth_128() {
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(parse(nested(127).as_bytes()).is_ok());
+    assert!(matches!(
+        parse(nested(128).as_bytes()),
+        Err(StrictJsonError::Syntax(_))
+    ));
 }

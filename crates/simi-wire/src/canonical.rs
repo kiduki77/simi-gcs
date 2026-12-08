@@ -82,6 +82,12 @@ impl ContentHash {
         Ok(Self(Sha256::digest(canonical_json(value)?).into()))
     }
 
+    /// Hashes [`to_canonical`]. Unlike [`Self::of`], it does not copy the `Value` first, which
+    /// matters for a large parsed file.
+    pub fn of_value(value: &Value) -> Result<Self, CanonicalError> {
+        Ok(Self(Sha256::digest(to_canonical(value)?).into()))
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }

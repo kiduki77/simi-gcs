@@ -12,7 +12,7 @@
 //! Use [`parse`] for any JSON text whose content is hashed or signed: release manifests, config
 //! documents, signature documents.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -27,6 +27,8 @@ pub enum StrictJsonError {
     IntegerOutOfRange(String),
     /// The integer literal `-0`.
     NegativeZeroInteger,
+    /// More values than the cap [`parse_object_capped`] was given.
+    TooManyValues(usize),
 }
 
 impl fmt::Display for StrictJsonError {
@@ -38,6 +40,7 @@ impl fmt::Display for StrictJsonError {
                 write!(f, "integer {literal} does not fit 64 bits")
             }
             Self::NegativeZeroInteger => f.write_str("the integer -0 has no exact reading"),
+            Self::TooManyValues(cap) => write!(f, "more than {cap} values"),
         }
     }
 }
@@ -46,25 +49,44 @@ impl std::error::Error for StrictJsonError {}
 
 /// Reads one JSON value. A leading UTF-8 BOM is refused, as Python's `json.loads` refuses it.
 pub fn parse(text: &[u8]) -> Result<Value, StrictJsonError> {
-    let duplicate = RefCell::new(None);
-    let mut deserializer = serde_json::Deserializer::from_slice(text);
-    let value = UniqueKeys(&duplicate)
-        .deserialize(&mut deserializer)
-        .and_then(|value| deserializer.end().map(|()| value))
-        .map_err(|error| match duplicate.take() {
-            Some(key) => StrictJsonError::DuplicateKey(key),
-            None => StrictJsonError::Syntax(error.to_string()),
-        })?;
-    check_integer_literals(text)?;
-    Ok(value)
+    parse_capped(text, usize::MAX)
 }
 
 /// [`parse`], and the value must be an object.
 pub fn parse_object(text: &[u8]) -> Result<Map<String, Value>, StrictJsonError> {
-    match parse(text)? {
+    parse_object_capped(text, usize::MAX)
+}
+
+/// [`parse_object`] that stops at the value after the first `max_values`, counting every
+/// scalar, array, and object at any depth. Use it for untrusted files: a `Value` costs tens of
+/// bytes per value on top of its text, so text of tiny values otherwise grows many times in memory.
+pub fn parse_object_capped(
+    text: &[u8],
+    max_values: usize,
+) -> Result<Map<String, Value>, StrictJsonError> {
+    match parse_capped(text, max_values)? {
         Value::Object(map) => Ok(map),
         _ => Err(StrictJsonError::Syntax("not a JSON object".to_owned())),
     }
+}
+
+fn parse_capped(text: &[u8], max_values: usize) -> Result<Value, StrictJsonError> {
+    let reader = Reader {
+        duplicate: RefCell::new(None),
+        values_left: Cell::new(max_values),
+        over_cap: Cell::new(false),
+    };
+    let mut deserializer = serde_json::Deserializer::from_slice(text);
+    let value = UniqueKeys(&reader)
+        .deserialize(&mut deserializer)
+        .and_then(|value| deserializer.end().map(|()| value))
+        .map_err(|error| match reader.duplicate.take() {
+            Some(key) => StrictJsonError::DuplicateKey(key),
+            None if reader.over_cap.get() => StrictJsonError::TooManyValues(max_values),
+            None => StrictJsonError::Syntax(error.to_string()),
+        })?;
+    check_integer_literals(text)?;
+    Ok(value)
 }
 
 /// Runs over text serde_json already accepted, so every number token outside a string is valid JSON.
@@ -117,14 +139,26 @@ fn check_number(literal: &[u8]) -> Result<(), StrictJsonError> {
     }
 }
 
-/// Keeps the first repeated key it meets, so [`parse`] can name it.
+/// What one parse found that serde_json's error cannot carry.
+struct Reader {
+    /// The first repeated key, so [`parse`] can name it.
+    duplicate: RefCell<Option<String>>,
+    values_left: Cell<usize>,
+    over_cap: Cell<bool>,
+}
+
 #[derive(Clone, Copy)]
-struct UniqueKeys<'a>(&'a RefCell<Option<String>>);
+struct UniqueKeys<'a>(&'a Reader);
 
 impl<'de> DeserializeSeed<'de> for UniqueKeys<'_> {
     type Value = Value;
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        let Some(left) = self.0.values_left.get().checked_sub(1) else {
+            self.0.over_cap.set(true);
+            return Err(de::Error::custom("too many values"));
+        };
+        self.0.values_left.set(left);
         deserializer.deserialize_any(self)
     }
 }
@@ -174,7 +208,7 @@ impl<'de> Visitor<'de> for UniqueKeys<'_> {
         let mut object = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             if object.contains_key(&key) {
-                *self.0.borrow_mut() = Some(key);
+                *self.0.duplicate.borrow_mut() = Some(key);
                 return Err(de::Error::custom("duplicate key"));
             }
             let value = map.next_value_seed(self)?;

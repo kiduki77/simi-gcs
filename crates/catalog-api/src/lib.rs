@@ -3,9 +3,15 @@
 //! survey planning, payload mounting, and the drone's `payload.camera`
 //! setting read, and the [`CatalogRead`] port the `catalog` crate serves.
 //!
-//! A part's id never changes. Each change to its values is a new revision,
-//! and old revisions stay readable, so a [`PartRef`] kept in a mount record
-//! or a plan always resolves to the values it was made with.
+//! A part's id never changes. Each change to its values or photo is a new
+//! revision, and old revisions stay readable, so a [`PartRef`] kept in a
+//! mount record or a plan always resolves to the values it was made with.
+//!
+//! [`PartEntry`] is a revision's content and [`CatalogSnapshot`] the
+//! `.simicatalog` file Studio writes and the GCS imports.
+
+mod entry;
+mod snapshot;
 
 use std::fmt;
 use std::pin::Pin;
@@ -13,6 +19,13 @@ use std::pin::Pin;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
+
+pub use entry::{MAX_NAME_CHARS, MAX_NOTE_CHARS, PartEntry, PartPhoto, PartProblem, PhotoSha256};
+pub use simi_wire::ContentHash;
+pub use snapshot::{
+    CatalogSnapshot, MAX_PARTS, MAX_PHOTO_BYTES, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_VALUES,
+    PhotoProblem, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError, SnapshotPartProblem,
+};
 
 pub type CatalogFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -268,8 +281,13 @@ pub struct PartSummary {
     pub vendor: String,
     pub model_name: String,
     pub spec: PartSpec,
-    /// Whether `GET /parts/{id}/photo` has a photo.
+    /// Whether `GET /parts/{id}/photo?revision=` has a photo for this
+    /// revision.
     pub has_photo: bool,
+    /// The binary ships content for this part that no revision has, held
+    /// back because the latest revision was imported. An admin import wins
+    /// over shipped data, so seeding never writes over it.
+    pub shipped_update_available: bool,
 }
 
 /// One revision in full.
