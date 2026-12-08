@@ -15,10 +15,9 @@ mod routes;
 pub use error::ModelsError;
 pub use inspect::{INSPECT_SUBCOMMAND, SandboxInspector, child_main};
 pub use registry::{
-    CONCURRENT_IMPORTS, Config, FleetModels, Import, ImportState, Lifecycle, ModelList,
-    ModelSummary, Rejection, VersionDetail, VersionSummary,
+    CONCURRENT_IMPORTS, Config, FleetModels, Import, ImportState, Lifecycle, MAX_UPLOAD_BYTES,
+    ModelList, ModelSummary, Rejection, UploadLimits, VersionDetail, VersionSummary,
 };
-pub use routes::MAX_UPLOAD_BYTES;
 
 pub const MIGRATIONS: simi_store::MigrationSet =
     simi_store::migrations!("fleet_models", ["0001_models"]);

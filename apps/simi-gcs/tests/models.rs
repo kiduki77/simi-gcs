@@ -40,6 +40,7 @@ async fn open(store: &Store, root: &Path) -> FleetModels {
         artifacts: root.join("model-artifacts"),
         inspector: inspector(),
         trusted: TrustedKeys::default(),
+        limits: fleet_models::UploadLimits::default(),
     };
     FleetModels::open(store.clone(), config).await.unwrap()
 }

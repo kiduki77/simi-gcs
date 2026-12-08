@@ -156,6 +156,7 @@ async fn open_models(store: Store, var: &Path) -> Result<fleet_models::FleetMode
         artifacts: var.join("model-artifacts"),
         inspector: fleet_models::SandboxInspector::new(std::env::current_exe()?),
         trusted: simi_wire::release::TrustedKeys::default(),
+        limits: fleet_models::UploadLimits::default(),
     };
     Ok(fleet_models::FleetModels::open(store, config).await?)
 }

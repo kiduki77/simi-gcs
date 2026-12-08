@@ -4,19 +4,27 @@
 //! Layout: `imports/<id>/upload` holds the uploaded bytes until the import
 //! ends, `imports/<id>/staging/` is scratch for one check, `blobs/<sha256>.onnx`
 //! holds models, `releases/<digest>/` the files a release bundle carries.
+//!
+//! A registered release never changes. Its files are written in the import's
+//! own directory and renamed into `releases/` only when no version holds the
+//! name or digest, under one lock, just before the row commits. A blob is
+//! written under a temporary name and renamed. Whatever a crash leaves behind
+//! without a row is swept at the next [`FleetModels::open`].
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use model_api::package::SignatureState;
 use model_api::{Rejected, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use simi_http::{Actor, EventKind};
 use simi_store::rusqlite::{self, Connection, OptionalExtension, Row, Transaction, params};
 use simi_store::{Durability, Store, StoreError};
 use simi_wire::release::{FileDigest, TrustedKeys};
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 use utoipa::ToSchema;
 
 use crate::checks::{self, Board, Check, Confirmation, Draft, Registration, SourceFormat};
@@ -25,6 +33,45 @@ use crate::inspect::SandboxInspector;
 
 /// Imports checked at once. More are refused with 429, before the upload.
 pub const CONCURRENT_IMPORTS: usize = 2;
+
+/// The largest upload: protobuf's own 2 GiB ceiling for a model, plus room
+/// for the package's other entries.
+pub const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024 + 64 * 1024 * 1024;
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// The second audit row of an upload: what was stored, once it is known.
+const STORED: EventKind = EventKind::setting("fleet.models.import.stored");
+
+/// What uploads may cost the GCS PC. The drone flight software shares the
+/// models volume's disk, so an upload never runs it low.
+#[derive(Debug, Clone)]
+pub struct UploadLimits {
+    pub max_upload_bytes: u64,
+    /// A stalled upload gives its slot back after this long without a byte.
+    pub idle_timeout: Duration,
+    /// Free space an upload must leave: it needs three times its size (the
+    /// upload, the unpacked model, the blob) plus this reserve.
+    pub disk_reserve_bytes: u64,
+    /// Bare `.onnx` uploads kept while they wait for settings.
+    pub max_drafts: usize,
+    pub max_draft_bytes: u64,
+    /// An import left waiting this long is dropped with its files.
+    pub draft_ttl: Duration,
+}
+
+impl Default for UploadLimits {
+    fn default() -> UploadLimits {
+        UploadLimits {
+            max_upload_bytes: MAX_UPLOAD_BYTES,
+            idle_timeout: Duration::from_secs(30),
+            disk_reserve_bytes: 2 * GIB,
+            max_drafts: 8,
+            max_draft_bytes: 8 * GIB,
+            draft_ttl: Duration::from_secs(7 * 24 * 3600),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +208,7 @@ pub struct Config {
     pub artifacts: PathBuf,
     pub inspector: SandboxInspector,
     pub trusted: TrustedKeys,
+    pub limits: UploadLimits,
 }
 
 /// The registry. Cheap to clone.
@@ -174,7 +222,10 @@ pub(crate) struct Inner {
     artifacts: PathBuf,
     inspector: SandboxInspector,
     trusted: TrustedKeys,
+    limits: UploadLimits,
     slots: Arc<Semaphore>,
+    /// Held from the check that a version is free to its row's commit.
+    commit: Mutex<()>,
 }
 
 fn now_ms() -> i64 {
@@ -276,10 +327,11 @@ fn load_job(conn: &Connection, id: &str) -> Result<Option<JobRow>, StoreError> {
 pub(crate) struct Upload {
     pub id: String,
     pub format: SourceFormat,
+    /// Sanitized for display.
     pub filename: String,
     pub blob_sha256: FileDigest,
     pub blob_size: u64,
-    pub actor: String,
+    pub actor: Actor,
 }
 
 /// How a check job ended.
@@ -289,8 +341,27 @@ enum Outcome {
     Rejected(Rejected),
 }
 
+/// Imports in these states still hold files under `imports/<id>/`.
+const HOLDS_FILES: &str = "state IN ('checking', 'interrupted', 'needs_settings')";
+
+/// A refusal for the GCS's own reasons, not the model's.
+fn gcs_rejection(reason: &str) -> String {
+    to_json(&Rejection {
+        stage: "storage".to_owned(),
+        reason: reason.to_owned(),
+    })
+}
+
+fn actor_name(actor: &Actor) -> String {
+    match actor {
+        Actor::User { username, .. } => format!("user:{username}"),
+        Actor::Service { name, .. } => format!("service:{name}"),
+    }
+}
+
 impl FleetModels {
-    /// Marks imports a previous run left checking as interrupted.
+    /// Marks imports a previous run left checking as interrupted, drops
+    /// imports left waiting past the TTL, and sweeps files no row claims.
     pub async fn open(store: Store, config: Config) -> Result<FleetModels, StoreError> {
         let marked = store
             .write(Durability::Normal, |tx| {
@@ -304,15 +375,24 @@ impl FleetModels {
         if marked > 0 {
             tracing::warn!(marked, "model imports interrupted by a restart");
         }
-        Ok(FleetModels {
+        let models = FleetModels {
             inner: Arc::new(Inner {
                 store,
                 artifacts: config.artifacts,
                 inspector: config.inspector,
                 trusted: config.trusted,
+                limits: config.limits,
                 slots: Arc::new(Semaphore::new(CONCURRENT_IMPORTS)),
+                commit: Mutex::new(()),
             }),
-        })
+        };
+        models.expire().await?;
+        models.sweep_orphans().await?;
+        Ok(models)
+    }
+
+    pub(crate) fn limits(&self) -> &UploadLimits {
+        &self.inner.limits
     }
 
     pub(crate) fn import_dir(&self, id: &str) -> PathBuf {
@@ -326,6 +406,119 @@ impl FleetModels {
             .map_err(|_| ModelsError::ImportBusy)
     }
 
+    /// Refuses an upload of `declared` bytes the models volume cannot take
+    /// with the reserve left over.
+    pub(crate) async fn check_space(&self, declared: u64) -> Result<(), ModelsError> {
+        let artifacts = self.inner.artifacts.clone();
+        let available = blocking(move || {
+            std::fs::create_dir_all(&artifacts)?;
+            fs4::available_space(&artifacts)
+        })
+        .await?
+        .map_err(|error| {
+            tracing::error!(%error, "free space of the models volume unknown");
+            ModelsError::Storage
+        })?;
+        let needed = declared
+            .saturating_mul(3)
+            .saturating_add(self.inner.limits.disk_reserve_bytes);
+        if available < needed {
+            tracing::warn!(available, needed, "model upload refused for disk space");
+            return Err(ModelsError::InsufficientStorage);
+        }
+        Ok(())
+    }
+
+    /// Refuses a bare `.onnx` once the uploads waiting for settings are at
+    /// their count or byte cap.
+    pub(crate) async fn check_draft_room(&self, declared: u64) -> Result<(), ModelsError> {
+        self.expire().await?;
+        let (count, bytes) = self
+            .inner
+            .store
+            .read(|conn| {
+                Ok::<_, StoreError>(conn.query_row(
+                    &format!(
+                        "SELECT COUNT(*), COALESCE(SUM(blob_size), 0) FROM model_imports \
+                         WHERE source_format = 'onnx' AND {HOLDS_FILES}"
+                    ),
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )?)
+            })
+            .await?;
+        let limits = &self.inner.limits;
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        if count >= limits.max_drafts || bytes.saturating_add(declared) > limits.max_draft_bytes {
+            return Err(ModelsError::DraftsFull);
+        }
+        Ok(())
+    }
+
+    /// Drops imports left interrupted or waiting for settings past the TTL,
+    /// with their files.
+    async fn expire(&self) -> Result<(), StoreError> {
+        let ttl = i64::try_from(self.inner.limits.draft_ttl.as_millis()).unwrap_or(i64::MAX);
+        let cutoff = now_ms().saturating_sub(ttl);
+        let expired = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                let ids = tx
+                    .prepare(
+                        "SELECT id FROM model_imports \
+                         WHERE state IN ('interrupted', 'needs_settings') AND updated_at < ?1",
+                    )?
+                    .query_map([cutoff], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for id in &ids {
+                    tx.execute(
+                        "UPDATE model_imports SET state = 'rejected', rejection = ?2, \
+                         updated_at = ?3 WHERE id = ?1",
+                        params![id, gcs_rejection("import_expired"), now_ms()],
+                    )?;
+                }
+                Ok::<_, StoreError>(ids)
+            })
+            .await?;
+        for id in expired {
+            tracing::info!(import = %id, "model import expired");
+            let _ = tokio::fs::remove_dir_all(self.import_dir(&id)).await;
+        }
+        Ok(())
+    }
+
+    /// Removes what a crash or a failed write left with no row: directories
+    /// of finished imports, releases and blobs no version names, temporary
+    /// files. Runs before any import can start.
+    async fn sweep_orphans(&self) -> Result<(), StoreError> {
+        let (imports, releases, blobs) = self
+            .inner
+            .store
+            .read(|conn| {
+                let column = |sql: &str| -> rusqlite::Result<HashSet<String>> {
+                    conn.prepare(sql)?
+                        .query_map([], |row| row.get::<_, String>(0))?
+                        .collect()
+                };
+                Ok::<_, StoreError>((
+                    column(&format!("SELECT id FROM model_imports WHERE {HOLDS_FILES}"))?,
+                    column("SELECT release_digest FROM model_versions")?,
+                    column("SELECT blob_sha256 || '.onnx' FROM model_versions")?,
+                ))
+            })
+            .await?;
+        let artifacts = self.inner.artifacts.clone();
+        let _ = blocking(move || {
+            sweep_dir(&artifacts.join("imports"), &imports);
+            sweep_dir(&artifacts.join("releases"), &releases);
+            sweep_dir(&artifacts.join("blobs"), &blobs);
+        })
+        .await;
+        Ok(())
+    }
+
     pub async fn import(&self, id: &str) -> Result<Import, ModelsError> {
         let id = id.to_owned();
         self.inner
@@ -335,8 +528,8 @@ impl FleetModels {
             .ok_or(ModelsError::UnknownImport)
     }
 
-    /// Records an upload already written to `imports/<id>/upload` and starts
-    /// its check.
+    /// Records an upload already written to `imports/<id>/upload`, with an
+    /// audit row naming what was stored, and starts its check.
     pub(crate) async fn start_import(
         &self,
         permit: tokio::sync::OwnedSemaphorePermit,
@@ -351,6 +544,7 @@ impl FleetModels {
             .store
             .write(Durability::Normal, move |tx| {
                 let now = now_ms();
+                let sha256 = upload.blob_sha256.to_string();
                 tx.execute(
                     "INSERT INTO model_imports (id, source_format, filename, state, blob_sha256, \
                      blob_size, checks, created_by, created_at, updated_at) \
@@ -359,12 +553,24 @@ impl FleetModels {
                         upload.id,
                         upload.format.as_str(),
                         upload.filename,
-                        upload.blob_sha256.to_string(),
+                        sha256,
                         i64::try_from(upload.blob_size).unwrap_or(i64::MAX),
                         to_json(&board.0),
-                        upload.actor,
+                        actor_name(&upload.actor),
                         now
                     ],
+                )?;
+                simi_http::record_audit(
+                    tx,
+                    &upload.actor,
+                    STORED,
+                    &format!("/models/imports/{}", upload.id),
+                    &serde_json::json!({
+                        "import_id": upload.id,
+                        "sha256": sha256,
+                        "filename": upload.filename,
+                        "size": upload.blob_size,
+                    }),
                 )?;
                 Ok::<_, StoreError>(())
             })
@@ -436,8 +642,31 @@ impl FleetModels {
             let _permit = permit;
             if let Err(error) = registry.run_check(&id).await {
                 tracing::error!(%error, import = %id, "model import check failed");
+                registry.abandon(&id, "storage_failed").await;
             }
         });
+    }
+
+    /// Settles an import whose check could not finish for the GCS's own
+    /// reasons as rejected, and removes its files.
+    async fn abandon(&self, id: &str, reason: &'static str) {
+        let row_id = id.to_owned();
+        let written = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "UPDATE model_imports SET state = 'rejected', rejection = ?2, updated_at = ?3 \
+                     WHERE id = ?1 AND state = 'checking'",
+                    params![row_id, gcs_rejection(reason), now_ms()],
+                )?;
+                Ok::<_, StoreError>(())
+            })
+            .await;
+        if let Err(error) = written {
+            tracing::error!(%error, import = %id, "abandoned model import not recorded");
+        }
+        let _ = tokio::fs::remove_dir_all(self.import_dir(id)).await;
     }
 
     async fn run_check(&self, id: &str) -> Result<(), ModelsError> {
@@ -562,13 +791,33 @@ impl FleetModels {
                 }
             }
             Outcome::Registered(registration) => {
-                self.store_files(&dir, job.format, &registration).await?;
+                // Held to the commit: no other import can take the name or
+                // the digest between the check and the row.
+                let _commit = self.inner.commit.lock().await;
+                let manifest = &registration.manifest;
+                let key = (
+                    manifest.model_id.clone(),
+                    manifest.version.clone(),
+                    registration.release_digest.to_string(),
+                );
+                let taken = self
+                    .inner
+                    .store
+                    .read(move |conn| {
+                        Ok::<_, StoreError>(version_taken(conn, &key.0, &key.1, &key.2)?)
+                    })
+                    .await?;
+                if taken {
+                    let (refused, rejected) = version_exists(board, job.format);
+                    return Box::pin(self.settle(&id, job, refused, Outcome::Rejected(rejected)))
+                        .await;
+                }
+                let release = self.place_files(&dir, job.format, &registration).await?;
                 let lifecycle = if board.has_failure() {
                     Lifecycle::ValidationFailed
                 } else {
                     Lifecycle::AwaitingApproval
                 };
-                let mut refused = board.clone();
                 let (row_id, format) = (id.clone(), job.format);
                 let committed = self
                     .inner
@@ -577,23 +826,10 @@ impl FleetModels {
                         commit_version(tx, &row_id, format, &registration, &board, lifecycle)
                     })
                     .await;
-                match committed {
-                    Ok(()) => {}
-                    Err(ModelsError::VersionExists) => {
-                        let rejected = Rejected {
-                            stage: Stage::Manifest,
-                            reason: "version_exists".to_owned(),
-                        };
-                        refused.fail(format, &rejected);
-                        return Box::pin(self.settle(
-                            &id,
-                            job,
-                            refused,
-                            Outcome::Rejected(rejected),
-                        ))
-                        .await;
-                    }
-                    Err(error) => return Err(error),
+                if let Err(error) = committed {
+                    // No row names the release just placed.
+                    let _ = tokio::fs::remove_dir_all(&release).await;
+                    return Err(error);
                 }
                 let _ = tokio::fs::remove_dir_all(&dir).await;
             }
@@ -601,13 +837,17 @@ impl FleetModels {
         Ok(())
     }
 
-    async fn store_files(
+    /// Writes the release files under the import's directory, then renames
+    /// the directory into `releases/`, and writes the blob under a temporary
+    /// name and renames it unless the same blob is there. The caller holds
+    /// the commit lock and has checked that no version names the digest.
+    async fn place_files(
         &self,
         dir: &Path,
         format: SourceFormat,
         registration: &Registration,
-    ) -> Result<(), ModelsError> {
-        let blobs = self.inner.artifacts.join("blobs");
+    ) -> Result<PathBuf, ModelsError> {
+        let staged = dir.join("release");
         let release = self
             .inner
             .artifacts
@@ -617,24 +857,44 @@ impl FleetModels {
             SourceFormat::Dxmodel => dir.join("staging").join(model_api::package::MODEL_FILE),
             SourceFormat::Onnx => dir.join("upload"),
         };
+        let blobs = self.inner.artifacts.join("blobs");
         let blob = blobs.join(format!("{}.onnx", registration.blob_sha256));
+        let blob_temp = dir.join("blob.tmp");
         let files = registration.release_files.clone();
+        let placed = release.clone();
         blocking(move || -> std::io::Result<()> {
-            std::fs::create_dir_all(&blobs)?;
-            if !blob.is_file() {
-                std::fs::copy(&model, &blob)?;
+            if staged.exists() {
+                std::fs::remove_dir_all(&staged)?;
             }
             for (name, data) in &files {
-                let path = release.join(name);
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(path, data)?;
+                write_synced(&staged.join(name), data)?;
             }
-            Ok(())
+            std::fs::create_dir_all(&blobs)?;
+            if !blob.is_file() {
+                std::fs::copy(&model, &blob_temp)?;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&blob_temp)?
+                    .sync_all()?;
+                std::fs::rename(&blob_temp, &blob)?;
+            }
+            let releases = placed.parent().expect("releases/<digest>");
+            std::fs::create_dir_all(releases)?;
+            if placed.exists() {
+                // No version names this digest, so this is what a crash
+                // between rename and commit left.
+                std::fs::remove_dir_all(&placed)?;
+            }
+            std::fs::rename(&staged, &placed)?;
+            sync_dir(releases)?;
+            sync_dir(&blobs)
         })
         .await?
-        .map_err(|_| ModelsError::Storage)
+        .map_err(|error| {
+            tracing::error!(%error, "model files not stored");
+            ModelsError::Storage
+        })?;
+        Ok(release)
     }
 
     pub async fn list(&self) -> Result<ModelList, ModelsError> {
@@ -655,6 +915,75 @@ impl FleetModels {
     }
 }
 
+/// Whether a version already holds this name or this release digest.
+fn version_taken(
+    conn: &Connection,
+    model_id: &str,
+    version: &str,
+    digest: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM model_versions WHERE (model_id = ?1 AND version = ?2) \
+         OR release_digest = ?3)",
+        params![model_id, version, digest],
+        |row| row.get(0),
+    )
+}
+
+/// The board and refusal of an upload whose version is already registered.
+fn version_exists(board: Board, format: SourceFormat) -> (Board, Rejected) {
+    let rejected = Rejected {
+        stage: Stage::Manifest,
+        reason: "version_exists".to_owned(),
+    };
+    let mut refused = board;
+    refused.fail(format, &rejected);
+    (refused, rejected)
+}
+
+fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::File::create(path)?;
+    std::io::Write::write_all(&mut file, data)?;
+    file.sync_all()
+}
+
+/// Makes a rename in `dir` durable. Windows offers no directory handle to
+/// flush; NTFS journals the rename.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Removes every entry of `dir` whose name is not in `keep`.
+fn sweep_dir(dir: &Path, keep: &HashSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if keep.contains(entry.file_name().to_string_lossy().as_ref()) {
+            continue;
+        }
+        let path = entry.path();
+        let removed = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match removed {
+            Ok(()) => tracing::info!(path = %path.display(), "orphan model file removed"),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "orphan model file not removed");
+            }
+        }
+    }
+}
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ModelsError> {
@@ -672,19 +1001,10 @@ fn commit_version(
     lifecycle: Lifecycle,
 ) -> Result<(), ModelsError> {
     let manifest = &registration.manifest;
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM model_versions WHERE (model_id = ?1 AND version = ?2) \
-             OR release_digest = ?3)",
-            params![
-                manifest.model_id,
-                manifest.version,
-                registration.release_digest.to_string()
-            ],
-            |row| row.get(0),
-        )
-        .map_err(StoreError::from)?;
-    if exists {
+    let digest = registration.release_digest.to_string();
+    if version_taken(tx, &manifest.model_id, &manifest.version, &digest)
+        .map_err(StoreError::from)?
+    {
         return Err(ModelsError::VersionExists);
     }
     let created_by: String = tx

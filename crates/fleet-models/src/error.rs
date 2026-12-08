@@ -14,6 +14,12 @@ pub enum ModelsError {
     /// Neither `.dxmodel` nor `.onnx`.
     UnsupportedFile,
     UploadTooLarge,
+    /// The upload sent nothing for [`crate::UploadLimits::idle_timeout`].
+    UploadStalled,
+    /// The models volume would fall below its reserve.
+    InsufficientStorage,
+    /// Bare `.onnx` uploads waiting for settings are at their cap.
+    DraftsFull,
     /// Not `multipart/form-data` with one `file` part.
     BadUpload,
     /// The import is not in a state that allows this.
@@ -30,6 +36,9 @@ impl DomainError for ModelsError {
             ModelsError::ImportBusy => "import_busy",
             ModelsError::UnsupportedFile => "unsupported_model_file",
             ModelsError::UploadTooLarge => "payload_too_large",
+            ModelsError::UploadStalled => "upload_stalled",
+            ModelsError::InsufficientStorage => "insufficient_storage",
+            ModelsError::DraftsFull => "model_drafts_full",
             ModelsError::BadUpload => "bad_request",
             ModelsError::ImportStateConflict => "import_state_conflict",
             ModelsError::VersionExists => "model_version_exists",
@@ -43,6 +52,10 @@ impl DomainError for ModelsError {
             ModelsError::ImportBusy => StatusCode::TOO_MANY_REQUESTS,
             ModelsError::UnsupportedFile => StatusCode::UNPROCESSABLE_ENTITY,
             ModelsError::UploadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            ModelsError::UploadStalled => StatusCode::REQUEST_TIMEOUT,
+            ModelsError::InsufficientStorage | ModelsError::DraftsFull => {
+                StatusCode::INSUFFICIENT_STORAGE
+            }
             ModelsError::BadUpload => StatusCode::BAD_REQUEST,
             ModelsError::ImportStateConflict | ModelsError::VersionExists => StatusCode::CONFLICT,
             ModelsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
