@@ -378,6 +378,14 @@ impl OnboardFences {
         Ok(load(&self.inner.store, sysid).await?)
     }
 
+    /// Whether the registry would upload exactly what `record` verified: the same fences, still
+    /// applying to the vehicle, hashing the same. `None` while the registry is unread.
+    pub fn registry_matches(&self, record: &OnboardRecord) -> Option<bool> {
+        self.inner
+            .registry_hash(record.sysid, &record.fences)
+            .map(|hash| hash == Some(record.set_hash))
+    }
+
     /// Uploads the named fences with `action`, turns the fence on, reads it all back, and records
     /// it only when the read-back matches. Runs to its end even if the caller goes away, so a
     /// transfer is never cut between the items and the parameters.

@@ -136,6 +136,8 @@ fn companion(fields: &Map<String, Value>) -> Vec<DecodedTelemetry> {
                 .get("satellites")
                 .and_then(Value::as_u64)
                 .map(|count| u8::try_from(count).unwrap()),
+            // The old companion stream carried no HDOP.
+            hdop: None,
         }));
     }
     telemetry

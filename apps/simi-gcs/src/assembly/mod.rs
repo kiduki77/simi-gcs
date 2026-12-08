@@ -94,9 +94,13 @@ pub fn assemble(
             GCS_API,
             stream::routes(
                 vehicles.as_ref(),
-                registry.subscribe(),
+                stream::Feeds {
+                    registered: registry.subscribe(),
+                    fences: ops.fences.subscribe(),
+                    alerts: ops.alerts.subscribe(),
+                    readiness: ops.readiness.subscribe(),
+                },
                 reader.clone(),
-                ops.fences.subscribe(),
             ),
         )
         .nest(FLEET_API, models.routes())
@@ -116,6 +120,14 @@ pub fn assemble(
         .nest(
             OPS_API,
             ops_vehicle::fence::onboard_http::routes(ops.onboard.clone()),
+        )
+        .nest(
+            OPS_API,
+            ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),
+        )
+        .nest(
+            OPS_API,
+            ops_vehicle::readiness::http::routes(ops.readiness.clone(), reader.clone()),
         )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(

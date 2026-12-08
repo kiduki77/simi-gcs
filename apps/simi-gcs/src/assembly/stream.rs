@@ -4,8 +4,9 @@
 //! instead of falling behind, and a client that reconnects gets the newest frame at once.
 //! `Socket::run` ends a client that takes no frame for two seconds.
 //!
-//! The fence registry goes out whole as `fence_changed`: once after the first snapshot and again
-//! whenever it changes. A client that missed a change still gets the newest registry.
+//! The fence registry goes out whole as `fence_changed`, and every vehicle's readiness whole as
+//! `readiness_changed`: once after the first snapshot and again whenever it changes. A client that
+//! missed a change still gets the newest one. Standing alerts ride in each snapshot (spec OPS-01).
 
 use std::time::Duration;
 
@@ -17,8 +18,12 @@ use futures_util::Stream;
 use futures_util::stream::{self, PollNext};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_vehicle::Fences;
+use ops_vehicle::alerts::AlertList;
+use ops_vehicle::alerts::http::AlertView;
 use ops_vehicle::fence::http::FenceRegistryView;
 use ops_vehicle::http::{Moment, Reader, Vehicle};
+use ops_vehicle::readiness::ReadinessBook;
+use ops_vehicle::readiness::http::ReadinessView;
 use serde::Serialize;
 use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
 use tokio::sync::watch;
@@ -35,6 +40,14 @@ pub enum GcsStreamMessage {
     Snapshot(OpsFrame),
     /// The whole fence registry, after it changed.
     FenceChanged(FenceRegistryView),
+    /// Every vehicle's readiness, after one changed.
+    ReadinessChanged(ReadinessList),
+}
+
+/// Every vehicle's readiness, by sysid.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReadinessList {
+    pub vehicles: Vec<ReadinessView>,
 }
 
 /// What the operations screens show, read at `server_time`.
@@ -42,6 +55,8 @@ pub enum GcsStreamMessage {
 pub struct OpsFrame {
     pub server_time: Moment,
     pub vehicles: Vec<FrameVehicle>,
+    /// Every standing alert, critical first.
+    pub alerts: Vec<AlertView>,
 }
 
 /// One vehicle's state and what the registry calls it.
@@ -62,20 +77,27 @@ pub struct VehicleLabel {
     pub visible: bool,
 }
 
-/// The newest serialized frame, and the fence registry.
+/// The newest serialized frame, the fence registry, and every vehicle's readiness.
 #[derive(Clone)]
-struct Frames(watch::Receiver<Utf8Bytes>, watch::Receiver<Fences>);
+struct Frames {
+    frames: watch::Receiver<Utf8Bytes>,
+    fences: watch::Receiver<Fences>,
+    readiness: watch::Receiver<ReadinessBook>,
+}
+
+/// What the stream reads besides the fleet.
+pub struct Feeds {
+    pub registered: Registered,
+    pub fences: watch::Receiver<Fences>,
+    pub alerts: watch::Receiver<AlertList>,
+    pub readiness: watch::Receiver<ReadinessBook>,
+}
 
 /// The vehicle registry as the frame task reads it.
 type Registered = watch::Receiver<RegisteredVehicles>;
 
 /// The stream route, for `/api/gcs/v1`. Starts the frame task, which runs while the routes do.
-pub fn routes(
-    states: &dyn VehicleStates,
-    registered: Registered,
-    reader: Reader,
-    fences: watch::Receiver<Fences>,
-) -> Routes {
+pub fn routes(states: &dyn VehicleStates, feeds: Feeds, reader: Reader) -> Routes {
     Routes::new()
         .route(
             simi_http::handler!(stream_route),
@@ -85,7 +107,11 @@ pub fn routes(
                 assistant: AssistantClass::Forbidden,
             },
         )
-        .with_state(Frames(spawn_frames(states, registered, reader), fences))
+        .with_state(Frames {
+            frames: spawn_frames(states, feeds.registered, feeds.alerts, reader),
+            fences: feeds.fences,
+            readiness: feeds.readiness,
+        })
 }
 
 /// Opens the app stream. Each text frame is one `GcsStreamMessage`. Closes with 4401 when the
@@ -96,16 +122,22 @@ pub fn routes(
     responses((status = 101, description = "WebSocket of GcsStreamMessage text frames", body = GcsStreamMessage))
 )]
 async fn stream_route(State(frames): State<Frames>, ws: WsUpgrade) -> Response {
-    ws.on_upgrade(move |socket: Socket| socket.run(connection(frames.0, frames.1)))
+    ws.on_upgrade(move |socket: Socket| socket.run(connection(frames)))
 }
 
 fn spawn_frames(
     states: &dyn VehicleStates,
     registered: Registered,
+    alerts: watch::Receiver<AlertList>,
     reader: Reader,
 ) -> watch::Receiver<Utf8Bytes> {
     let fleet = states.subscribe();
-    let first = frame_text(&fleet.borrow().clone(), &registered.borrow(), &reader);
+    let first = frame_text(
+        &fleet.borrow().clone(),
+        &registered.borrow(),
+        &alerts.borrow(),
+        &reader,
+    );
     let (tx, rx) = watch::channel(first);
     let mut ticks =
         tokio::time::interval_at(tokio::time::Instant::now() + FRAME_EVERY, FRAME_EVERY);
@@ -115,7 +147,11 @@ fn spawn_frames(
             ticks.tick().await;
             let snapshot = fleet.borrow().clone();
             let names = registered.borrow().clone();
-            if tx.send(frame_text(&snapshot, &names, &reader)).is_err() {
+            let standing = alerts.borrow().clone();
+            if tx
+                .send(frame_text(&snapshot, &names, &standing, &reader))
+                .is_err()
+            {
                 return;
             }
         }
@@ -126,6 +162,7 @@ fn spawn_frames(
 fn frame_text(
     fleet: &FleetSnapshot,
     registered: &RegisteredVehicles,
+    alerts: &AlertList,
     reader: &Reader,
 ) -> Utf8Bytes {
     let now = reader.now();
@@ -143,6 +180,7 @@ fn frame_text(
     let message = GcsStreamMessage::Snapshot(OpsFrame {
         server_time: reader.moment(now),
         vehicles,
+        alerts: reader.alerts(alerts),
     });
     serde_json::to_string(&message)
         .expect("a frame serializes")
@@ -157,15 +195,27 @@ fn fence_text(fences: &Fences) -> Utf8Bytes {
     .into()
 }
 
-/// The newest frame now, then each newer one, with the fence registry now and after each
-/// change. Frames published while the client was busy are skipped. A frame that is ready goes
-/// before a fence message.
-fn connection(
-    mut frames: watch::Receiver<Utf8Bytes>,
-    mut fences: watch::Receiver<Fences>,
-) -> impl Stream<Item = Message> + Unpin {
+fn readiness_text(book: &ReadinessBook) -> Utf8Bytes {
+    let list = ReadinessList {
+        vehicles: book.values().map(ReadinessView::from).collect(),
+    };
+    serde_json::to_string(&GcsStreamMessage::ReadinessChanged(list))
+        .expect("readiness serializes")
+        .into()
+}
+
+/// The newest frame now, then each newer one, with the fence registry and the readiness now and
+/// after each change. Frames published while the client was busy are skipped. A frame that is
+/// ready goes before the other messages.
+fn connection(feeds: Frames) -> impl Stream<Item = Message> + Unpin {
+    let Frames {
+        mut frames,
+        mut fences,
+        mut readiness,
+    } = feeds;
     frames.mark_changed();
     fences.mark_changed();
+    readiness.mark_changed();
     let frames = stream::unfold(frames, |mut frames| async move {
         frames.changed().await.ok()?;
         let text = frames.borrow_and_update().clone();
@@ -176,9 +226,14 @@ fn connection(
         let text = fence_text(&fences.borrow_and_update());
         Some((Message::Text(text), fences))
     });
+    let readiness = stream::unfold(readiness, |mut readiness| async move {
+        readiness.changed().await.ok()?;
+        let text = readiness_text(&readiness.borrow_and_update());
+        Some((Message::Text(text), readiness))
+    });
     Box::pin(stream::select_with_strategy(
         frames,
-        fences,
+        stream::select(fences, readiness),
         |_: &mut ()| PollNext::Left,
     ))
 }
@@ -291,6 +346,7 @@ mod tests {
             GpsFix {
                 fix: FixType::RtkFixed,
                 satellites: Some(18),
+                hdop: ops_api::Hdop::from_eph(70),
             },
             at,
         );
@@ -300,6 +356,18 @@ mod tests {
 
     fn no_fences() -> watch::Receiver<Fences> {
         watch::channel(Fences::NotLoaded).1
+    }
+
+    fn no_alerts() -> watch::Receiver<AlertList> {
+        watch::channel(AlertList::from([])).1
+    }
+
+    fn feeds(frames: watch::Receiver<Utf8Bytes>, fences: watch::Receiver<Fences>) -> Frames {
+        Frames {
+            frames,
+            fences,
+            readiness: watch::channel(ReadinessBook::default()).1,
+        }
     }
 
     fn unregistered() -> Registered {
@@ -323,6 +391,16 @@ mod tests {
         }
     }
 
+    /// The next message of type `kind`, past any other.
+    async fn next_of(connection: &mut (impl Stream<Item = Message> + Unpin), kind: &str) -> Value {
+        loop {
+            let message = parse(&next_any(connection).await);
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+
     fn parse(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
     }
@@ -330,9 +408,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stream_shares_one_serialization() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut first = connection(frames.clone(), no_fences());
-        let mut second = connection(frames.clone(), no_fences());
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let mut first = connection(feeds(frames.clone(), no_fences()));
+        let mut second = connection(feeds(frames.clone(), no_fences()));
 
         let a = next_text(&mut first).await;
         let b = next_text(&mut second).await;
@@ -367,8 +450,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn slow_or_new_connections_get_the_newest_frame_not_a_backlog() {
         let fleet = fleet_of([]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut slow = connection(frames.clone(), no_fences());
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let mut slow = connection(feeds(frames.clone(), no_fences()));
         let first = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -381,7 +469,7 @@ mod tests {
             .unwrap();
         assert_eq!(caught_up - first, 2_000, "the newest frame, skipping three");
 
-        let mut reconnected = connection(frames.clone(), no_fences());
+        let mut reconnected = connection(feeds(frames.clone(), no_fences()));
         let at_once = parse(&next_text(&mut reconnected).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -391,8 +479,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_vehicle_that_goes_silent_turns_stale_in_later_frames() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut connection = connection(frames.clone(), no_fences());
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let mut connection = connection(feeds(frames.clone(), no_fences()));
         let fresh = parse(&next_text(&mut connection).await);
         assert_eq!(fresh["data"]["vehicles"][0]["position"]["state"], "fresh");
 
@@ -411,18 +504,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_fence_registry_follows_the_first_snapshot_and_every_change() {
         let fleet = fleet_of([]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
         let (fences, fences_rx) = watch::channel(Fences::NotLoaded);
-        let mut connection = connection(frames.clone(), fences_rx);
+        let mut connection = connection(feeds(frames.clone(), fences_rx));
 
         assert_eq!(parse(&next_any(&mut connection).await)["type"], "snapshot");
-        let first = parse(&next_any(&mut connection).await);
-        assert_eq!(first["type"], "fence_changed");
+        let first = next_of(&mut connection, "fence_changed").await;
         assert_eq!(first["data"], serde_json::json!({ "state": "not_loaded" }));
 
         fences.send_replace(Fences::Loaded(Arc::default()));
-        let changed = parse(&next_any(&mut connection).await);
-        assert_eq!(changed["type"], "fence_changed");
+        let changed = next_of(&mut connection, "fence_changed").await;
         assert_eq!(
             changed["data"],
             serde_json::json!({ "state": "loaded", "fences": [] })
@@ -439,7 +535,12 @@ mod tests {
         let started = Instant::now();
         let mut bytes = 0;
         for _ in 0..rounds {
-            bytes += frame_text(&snapshot, &RegisteredVehicles::default(), &reader).len();
+            bytes += frame_text(
+                &snapshot,
+                &RegisteredVehicles::default(),
+                &AlertList::from([]),
+                &reader,
+            ).len();
         }
         let per_frame = started.elapsed() / rounds;
         println!("frame of 10 vehicles: {per_frame:?}, {} bytes", bytes / 200);
@@ -447,6 +548,7 @@ mod tests {
             parse(&frame_text(
                 &snapshot,
                 &RegisteredVehicles::default(),
+                &AlertList::from([]),
                 &reader
             ))["data"]["vehicles"]
                 .as_array()

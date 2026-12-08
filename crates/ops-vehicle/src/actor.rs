@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime};
 use ops_api::{
     Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, Breach, ClearReason,
     FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
-    IdentityState, LinkState, MavlinkFrame, Position, PositionBasis, Source, SourceSwitch, Stamp,
+    IdentityState, LinkState, MavlinkFrame, Position, PositionBasis, SensorHealth, Source, SourceSwitch, Stamp,
     SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin, VehicleSnapshot,
     VehicleStatus, Velocity,
 };
@@ -91,7 +91,9 @@ pub(crate) enum Input {
 /// the companion while it is heard. The rest always come from MAVLink.
 fn companion_reports(telemetry: &DecodedTelemetry) -> bool {
     match telemetry {
-        DecodedTelemetry::Profile(_) | DecodedTelemetry::Home(_) => false,
+        DecodedTelemetry::Profile(_)
+        | DecodedTelemetry::Home(_)
+        | DecodedTelemetry::Sensors(_) => false,
         DecodedTelemetry::Armed(_)
         | DecodedTelemetry::Mode(_)
         | DecodedTelemetry::CompanionMode(_)
@@ -127,6 +129,7 @@ struct Vehicle {
     velocity: Fresh<Velocity>,
     battery: Fresh<Battery>,
     gps: Fresh<GpsFix>,
+    sensors: Fresh<SensorHealth>,
     home: Option<Home>,
     target_intel: Option<TargetIntel>,
     pointing: GimbalPointing,
@@ -157,6 +160,7 @@ impl Vehicle {
             velocity: Fresh::unknown(),
             battery: Fresh::unknown(),
             gps: Fresh::unknown(),
+            sensors: Fresh::unknown(),
             home: None,
             target_intel: None,
             pointing: GimbalPointing::Unknown,
@@ -232,6 +236,7 @@ impl Vehicle {
             DecodedTelemetry::Velocity(velocity) => self.velocity = Fresh::observed(velocity, at),
             DecodedTelemetry::Battery(battery) => self.battery = Fresh::observed(battery, at),
             DecodedTelemetry::Gps(gps) => self.gps = Fresh::observed(gps, at),
+            DecodedTelemetry::Sensors(sensors) => self.sensors = Fresh::observed(sensors, at),
             DecodedTelemetry::Home(home) => self.home = Some(home),
         }
     }
@@ -365,6 +370,7 @@ impl Vehicle {
             velocity: self.velocity,
             battery: self.battery,
             gps: self.gps,
+            sensors: self.sensors,
             home: self.home,
             target_intel: self.target_intel,
             pointing: self.pointing,

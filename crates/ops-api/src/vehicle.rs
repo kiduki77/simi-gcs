@@ -168,6 +168,53 @@ impl FixType {
 pub struct GpsFix {
     pub fix: FixType,
     pub satellites: Option<u8>,
+    pub hdop: Option<Hdop>,
+}
+
+/// Horizontal dilution of precision in hundredths, as GPS_RAW_INT `eph` carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hdop(u16);
+
+impl Hdop {
+    /// `None` for `u16::MAX`, which MAVLink uses for unknown.
+    pub const fn from_eph(eph: u16) -> Option<Self> {
+        match eph {
+            u16::MAX => None,
+            value => Some(Self(value)),
+        }
+    }
+
+    pub const fn hundredths(self) -> u16 {
+        self.0
+    }
+
+    pub fn value(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+/// One onboard sensor as SYS_STATUS reports it. Absent and disabled are not failures: a missing
+/// sensor is not a broken one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SensorState {
+    Ok,
+    Fail,
+    Absent,
+    Disabled,
+}
+
+/// The SYS_STATUS sensors the arming checks rest on. `ekf` is the AHRS bit, which ArduPilot and
+/// PX4 set from the estimator's health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SensorHealth {
+    pub gyro: SensorState,
+    pub accel: SensorState,
+    pub mag: SensorState,
+    pub baro: SensorState,
+    pub gps: SensorState,
+    pub ekf: SensorState,
+    pub rc: SensorState,
+    pub prearm_check: SensorState,
 }
 
 /// The vehicle's home. Its altitude is above mean sea level, unlike [`Altitude`].
@@ -269,6 +316,7 @@ pub struct VehicleSnapshot {
     pub velocity: Fresh<Velocity>,
     pub battery: Fresh<Battery>,
     pub gps: Fresh<GpsFix>,
+    pub sensors: Fresh<SensorHealth>,
     pub home: Option<Home>,
     pub target_intel: Option<TargetIntel>,
     pub pointing: GimbalPointing,
@@ -310,6 +358,7 @@ impl VehicleSnapshot {
             velocity: Fresh::unknown(),
             battery: Fresh::unknown(),
             gps: Fresh::unknown(),
+            sensors: Fresh::unknown(),
             home: None,
             target_intel: None,
             pointing: GimbalPointing::Unknown,
