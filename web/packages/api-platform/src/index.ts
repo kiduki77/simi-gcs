@@ -277,7 +277,7 @@ export interface components {
             vehicles: number;
         };
         /** @enum {string} */
-        ListenerView: "serving" | "holding_for_flight" | "stopping";
+        ListenerView: "serving" | "holding_for_flight" | "holding_for_links" | "stopping";
         /** @description The process answers. */
         Liveness: {
             version: string;

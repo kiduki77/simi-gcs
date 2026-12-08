@@ -18,6 +18,8 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
 hmac = "0.13"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 mdns-sd = "0.22.1"
 ops-api = { path = "../../crates/ops-api" }
 ops-link = { path = "../../crates/ops-link" }

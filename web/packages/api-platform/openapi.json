@@ -232,6 +232,7 @@
         "enum": [
           "serving",
           "holding_for_flight",
+          "holding_for_links",
           "stopping"
         ],
         "type": "string"

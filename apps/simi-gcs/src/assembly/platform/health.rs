@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ops_api::{
@@ -35,6 +35,13 @@ use super::listener::ListenerState;
 /// A store that takes longer than this to answer counts as down.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Store probes are shared for this long, so the request rate never sets the writer's work.
+const PROBE_REUSE: Duration = Duration::from_secs(1);
+
+/// Request duration series kept. Every route template, method and status class the router has fits
+/// many times over. Past it, new combinations count in one `route="other"` series per status class.
+const MAX_HTTP_SERIES: usize = 2048;
+
 /// 256 bits, 64 hex characters.
 const SCRAPE_TOKEN_BYTES: usize = 32;
 
@@ -53,6 +60,7 @@ struct Inner {
     vehicles: Arc<dyn VehicleStates>,
     listener: watch::Receiver<ListenerState>,
     started: Instant,
+    store_probe: SharedProbe,
     http: HttpMetrics,
     authenticator: Arc<dyn Authenticator>,
     scrape_token: Option<ScrapeToken>,
@@ -74,6 +82,7 @@ impl Health {
             vehicles: Arc::clone(&ops.vehicles),
             listener,
             started: Instant::now(),
+            store_probe: SharedProbe::default(),
             http: HttpMetrics::default(),
             authenticator,
             scrape_token,
@@ -82,7 +91,7 @@ impl Health {
 
     async fn observe(&self) -> Observed {
         let inner = &self.0;
-        let store = probe_store(&inner.store).await;
+        let store = inner.store_probe.run(probe_store(&inner.store)).await;
         // Each actor holds the sending half of its watch, so a closed watch is a stopped actor.
         let link_manager = up(inner.manager.vehicle_links().has_changed().is_ok());
         let mut fleet_watch = inner.vehicles.subscribe();
@@ -98,8 +107,8 @@ impl Health {
         }
     }
 
-    /// Times every routed request, labelled by its route template rather than its path, so ids in
-    /// paths neither multiply the series nor appear in them.
+    /// Times every routed request. No label comes from what the client sent: the route is the
+    /// router's template, never the path, and the method folds into [`MethodLabel`].
     pub async fn time_request(
         State(health): State<Health>,
         request: Request,
@@ -108,8 +117,10 @@ impl Health {
         let route = request
             .extensions()
             .get::<MatchedPath>()
-            .map_or_else(|| "unmatched".to_owned(), |path| path.as_str().to_owned());
-        let method = request.method().as_str().to_owned();
+            .map_or(RouteLabel::Unmatched, |path| {
+                RouteLabel::Template(Arc::from(path.as_str()))
+            });
+        let method = MethodLabel::of(request.method());
         let started = Instant::now();
         let response = next.run(request).await;
         health
@@ -125,6 +136,25 @@ fn up(running: bool) -> PartState {
         PartState::Up
     } else {
         PartState::Down
+    }
+}
+
+/// One probe at a time, its result reused for [`PROBE_REUSE`]. Callers that arrive during a probe
+/// wait for it.
+#[derive(Default)]
+struct SharedProbe(tokio::sync::Mutex<Option<(tokio::time::Instant, PartState)>>);
+
+impl SharedProbe {
+    async fn run(&self, probe: impl Future<Output = PartState>) -> PartState {
+        let mut last = self.0.lock().await;
+        if let Some((at, state)) = *last
+            && at.elapsed() < PROBE_REUSE
+        {
+            return state;
+        }
+        let state = probe.await;
+        *last = Some((tokio::time::Instant::now(), state));
+        state
     }
 }
 
@@ -165,6 +195,7 @@ impl Observed {
             ListenerState::HoldingForFlight(blockers) => {
                 (ListenerView::HoldingForFlight, count(blockers.len()))
             }
+            ListenerState::HoldingForLinks => (ListenerView::HoldingForLinks, 0),
             ListenerState::Stopping => (ListenerView::Stopping, 0),
         };
         ReadyState {
@@ -186,7 +217,9 @@ impl Observed {
             ListenerState::HoldingForFlight(blockers) => {
                 blockers.iter().map(HoldBlocker::from).collect()
             }
-            ListenerState::Serving | ListenerState::Stopping => Vec::new(),
+            ListenerState::Serving | ListenerState::HoldingForLinks | ListenerState::Stopping => {
+                Vec::new()
+            }
         }
     }
 }
@@ -209,6 +242,9 @@ pub enum ListenerView {
     /// Lost, and shutdown waits while a vehicle may be flying (spec appendix B,
     /// `ListenerLostHold`).
     HoldingForFlight,
+    /// Lost, and shutdown waits because the links have not run for a first heartbeat window (or
+    /// the link manager stopped), so a flying vehicle may not be heard yet.
+    HoldingForLinks,
     /// Lost, and the process is exiting so its service restarts it.
     Stopping,
 }
@@ -549,7 +585,10 @@ fn exposition(health: &Health, observed: &Observed) -> String {
         "gauge",
         "1 while the lost main API listener holds shutdown for a vehicle that may be flying.",
         &[],
-        flag(ready.listener == ListenerView::HoldingForFlight),
+        flag(matches!(
+            ready.listener,
+            ListenerView::HoldingForFlight | ListenerView::HoldingForLinks
+        )),
     );
     let mut phases = BTreeMap::from([("alive", 0u32), ("dead", 0), ("opening", 0)]);
     for link in &observed.links {
@@ -663,9 +702,69 @@ struct HttpMetrics(Mutex<BTreeMap<RequestKey, Histogram>>);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RequestKey {
-    method: String,
-    route: String,
+    method: MethodLabel,
+    route: RouteLabel,
     class: &'static str,
+}
+
+/// The request method as a label: the standard ones, and every other method as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MethodLabel {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+    Other,
+}
+
+impl MethodLabel {
+    fn of(method: &Method) -> MethodLabel {
+        match *method {
+            Method::GET => MethodLabel::Get,
+            Method::POST => MethodLabel::Post,
+            Method::PUT => MethodLabel::Put,
+            Method::PATCH => MethodLabel::Patch,
+            Method::DELETE => MethodLabel::Delete,
+            Method::HEAD => MethodLabel::Head,
+            Method::OPTIONS => MethodLabel::Options,
+            _ => MethodLabel::Other,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            MethodLabel::Get => "GET",
+            MethodLabel::Post => "POST",
+            MethodLabel::Put => "PUT",
+            MethodLabel::Patch => "PATCH",
+            MethodLabel::Delete => "DELETE",
+            MethodLabel::Head => "HEAD",
+            MethodLabel::Options => "OPTIONS",
+            MethodLabel::Other => "other",
+        }
+    }
+}
+
+/// The route as a label: a template from the router, never a path a client sent.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum RouteLabel {
+    Template(Arc<str>),
+    Unmatched,
+    /// Combinations past [`MAX_HTTP_SERIES`].
+    Other,
+}
+
+impl RouteLabel {
+    fn as_str(&self) -> &str {
+        match self {
+            RouteLabel::Template(template) => template,
+            RouteLabel::Unmatched => "unmatched",
+            RouteLabel::Other => "other",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -676,7 +775,13 @@ struct Histogram {
 }
 
 impl HttpMetrics {
-    fn observe(&self, method: String, route: String, status: StatusCode, elapsed: Duration) {
+    fn observe(
+        &self,
+        method: MethodLabel,
+        route: RouteLabel,
+        status: StatusCode,
+        elapsed: Duration,
+    ) {
         let class = match status.as_u16() / 100 {
             1 => "1xx",
             2 => "2xx",
@@ -686,13 +791,19 @@ impl HttpMetrics {
         };
         let seconds = elapsed.as_secs_f64();
         let mut series = self.0.lock().expect("metrics lock");
-        let histogram = series
-            .entry(RequestKey {
-                method,
-                route,
+        let mut key = RequestKey {
+            method,
+            route,
+            class,
+        };
+        if series.len() >= MAX_HTTP_SERIES && !series.contains_key(&key) {
+            key = RequestKey {
+                method: MethodLabel::Other,
+                route: RouteLabel::Other,
                 class,
-            })
-            .or_default();
+            };
+        }
+        let histogram = series.entry(key).or_default();
         histogram.count += 1;
         histogram.sum_s += seconds;
         for (bucket, bound) in histogram.buckets.iter_mut().zip(DURATION_BUCKETS_S) {
@@ -768,8 +879,15 @@ mod tests {
         (status, serde_json::from_slice(&body).unwrap())
     }
 
-    #[tokio::test]
-    async fn ready_reports_store_down() {
+    struct Served {
+        _dir: tempfile::TempDir,
+        store: Store,
+        health: Health,
+        listener: watch::Sender<ListenerState>,
+        router: Router,
+    }
+
+    async fn serve_health() -> Served {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("gcs.db")).unwrap();
         store
@@ -790,8 +908,29 @@ mod tests {
         let (listener, listener_seen) = watch::channel(ListenerState::Serving);
         let health = Health::new(store.clone(), &ops, listener_seen, Arc::new(NoOne), None);
         let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(NoOne)))
-            .nest("/api/platform/v1", routes(health))
+            .nest("/api/platform/v1", routes(health.clone()))
             .into_parts();
+        let router = router.route_layer(axum::middleware::from_fn_with_state(
+            health.clone(),
+            Health::time_request,
+        ));
+        Served {
+            _dir: dir,
+            store,
+            health,
+            listener,
+            router,
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_reports_store_down() {
+        let Served {
+            store,
+            listener,
+            router,
+            ..
+        } = serve_health().await;
 
         let (status, body) = ready(&router).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -815,6 +954,7 @@ mod tests {
         listener.send_replace(ListenerState::Serving);
 
         store.clone().close().await.unwrap();
+        tokio::time::sleep(PROBE_REUSE).await;
         let (status, body) = ready(&router).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         assert_eq!(body["code"], "gcs_not_ready");
@@ -823,6 +963,141 @@ mod tests {
         assert_eq!(
             body["params"]["link_manager"], "up",
             "only the store is down"
+        );
+    }
+
+    fn random_token(max_len: usize) -> String {
+        let mut bytes = [0u8; 2];
+        getrandom::fill(&mut bytes).unwrap();
+        let len = 1 + usize::from(u16::from_le_bytes(bytes)) % max_len;
+        let mut token = vec![0u8; len.div_ceil(2)];
+        getrandom::fill(&mut token).unwrap();
+        format!("X{}", hex::encode(token))
+    }
+
+    fn http_series(health: &Health) -> Vec<String> {
+        let mut out = Exposition::default();
+        health.0.http.write(&mut out);
+        out.text
+            .lines()
+            .filter(|line| line.starts_with("simi_http_request_duration_seconds_count"))
+            .filter_map(|line| line.rsplit_once(' '))
+            .map(|(series, _count)| series.to_owned())
+            .collect()
+    }
+
+    async fn send_random(router: &Router, requests: usize) -> Vec<String> {
+        let mut sent = Vec::new();
+        for i in 0..requests {
+            let method = random_token(4096);
+            let segment = random_token(256);
+            let path = match i % 3 {
+                0 => "/api/platform/v1/health/live".to_owned(),
+                1 => format!("/api/platform/v1/health/live/{segment}"),
+                _ => format!("/{segment}"),
+            };
+            let request = Request::builder()
+                .method(Method::from_bytes(method.as_bytes()).unwrap())
+                .uri(&path)
+                .header(header::HOST, "localhost")
+                .body(Body::empty())
+                .unwrap();
+            router.clone().oneshot(request).await.unwrap();
+            sent.push(method);
+            sent.push(segment);
+        }
+        sent
+    }
+
+    #[tokio::test]
+    async fn request_input_cannot_add_metric_series() {
+        let Served { health, router, .. } = serve_health().await;
+        let live = Request::get("/api/platform/v1/health/live")
+            .header(header::HOST, "localhost")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(live).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let mut sent = send_random(&router, 300).await;
+        let series = http_series(&health);
+        sent.extend(send_random(&router, 300).await);
+        assert_eq!(
+            http_series(&health),
+            series,
+            "more random methods and paths add no series"
+        );
+        assert!(series.len() <= 5, "{series:#?}");
+        let text = series.join(
+            "
+",
+        );
+        assert!(text.contains(r#"method="other""#), "{text}");
+        assert!(
+            sent.iter().all(|token| !text.contains(token.as_str())),
+            "no method or path a client sent appears in a label"
+        );
+    }
+
+    #[test]
+    fn http_series_stop_growing_at_the_cap() {
+        let metrics = HttpMetrics::default();
+        for i in 0..MAX_HTTP_SERIES * 2 {
+            for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+                metrics.observe(
+                    MethodLabel::Get,
+                    RouteLabel::Template(Arc::from(format!("/r{i}"))),
+                    status,
+                    Duration::ZERO,
+                );
+            }
+        }
+        let series = metrics.0.lock().unwrap();
+        assert_eq!(
+            series.len(),
+            MAX_HTTP_SERIES + 2,
+            "one overflow series per status class"
+        );
+        let total: u64 = series.values().map(|histogram| histogram.count).sum();
+        assert_eq!(
+            total,
+            4 * MAX_HTTP_SERIES as u64,
+            "no request goes uncounted"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_store_probes_share_one() {
+        let probe = Arc::new(SharedProbe::default());
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = || {
+            let runs = Arc::clone(&runs);
+            async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                PartState::Up
+            }
+        };
+        let callers: Vec<_> = (0..100)
+            .map(|_| {
+                let probe = Arc::clone(&probe);
+                let run = counted();
+                tokio::spawn(async move { probe.run(run).await })
+            })
+            .collect();
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), PartState::Up);
+        }
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        tokio::time::sleep(PROBE_REUSE).await;
+        probe.run(counted()).await;
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a result older than the reuse window is probed again"
         );
     }
 

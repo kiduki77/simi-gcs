@@ -9,7 +9,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use accounts::Accounts;
-use axum::serve::ListenerExt;
 use catalog::Catalog;
 use fleet_agent::FleetAgent;
 use fleet_config::Profiles;
@@ -18,11 +17,11 @@ use fleet_registry::Registry;
 use ops_api::{ArmedGuard, SystemClock};
 use simi_identity::GcsIdentity;
 use simi_store::Store;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use crate::assembly::ops::Ops;
 use crate::assembly::platform::health::{Health, ScrapeToken};
-use crate::assembly::platform::listener::{self, ListenerState, WatchedListener};
+use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::studio_link::{self, StudioLink};
 use crate::assembly::{AllowedHosts, Domains, NoRegistry};
 use crate::config::GcsConfig;
@@ -118,6 +117,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let registry = Registry::open(store.clone()).await?;
     let profiles = Profiles::open(store.clone(), var.join("gcs-secrets.json")).await?;
     let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
+    let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
@@ -180,7 +180,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let addr = SocketAddr::new(config.listen, config.http_port);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "serving");
-    let (listener, listener_lost) = WatchedListener::new(listener);
+    let (listener, listener_lost) = WatchedListener::new(listener, listener::MAX_CONNECTIONS);
     let (stop, stopped) = watch::channel(false);
     let link_task = serve_studio_link(
         &config,
@@ -189,20 +189,25 @@ async fn serve(root: &Path) -> Result<(), Error> {
         stopped.clone(),
     )
     .await;
-    // `tap_io` only lends the listener axum's peer address support.
-    let http = axum::serve(
-        listener.tap_io(|_| {}),
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(until_stopped(stopped));
+    let http = listener::serve(listener, router, until_stopped(stopped));
     let guard = ArmedGuard::new(Arc::clone(&ops.vehicles), Arc::new(SystemClock));
     let supervisor = async move {
-        let reason = supervise(listener_lost, &guard, &listener_state).await;
+        let signal = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        let reason = listener::supervise(
+            signal,
+            listener_lost,
+            &guard,
+            &links,
+            &listener_state,
+            listener::HOLD_RECHECK,
+        )
+        .await;
         let _ = stop.send(true);
         reason
     };
-    let (served, reason) = tokio::join!(http.into_future(), supervisor);
-    served?;
+    let ((), reason) = tokio::join!(http, supervisor);
     if let Some(task) = link_task {
         let _ = task.await;
     }
@@ -212,31 +217,6 @@ async fn serve(root: &Path) -> Result<(), Error> {
         Stop::Signal => Ok(()),
         // A failure exit, so the service starts the GCS again.
         Stop::ListenerLost => Err("main API listener lost".into()),
-    }
-}
-
-enum Stop {
-    Signal,
-    ListenerLost,
-}
-
-/// Waits for a stop signal or the loss of the main API listener. A lost listener stops the
-/// process only once no vehicle may be flying; a stop signal, an operator's own act, stops it
-/// even during that hold, as in the old GCS.
-async fn supervise(
-    lost: oneshot::Receiver<()>,
-    guard: &ArmedGuard,
-    state: &watch::Sender<ListenerState>,
-) -> Stop {
-    let signal = tokio::signal::ctrl_c();
-    tokio::pin!(signal);
-    tokio::select! {
-        _ = &mut signal => return Stop::Signal,
-        Ok(()) = lost => {}
-    }
-    tokio::select! {
-        _ = signal => Stop::Signal,
-        () = listener::hold_while_blocked(guard, state, listener::HOLD_RECHECK) => Stop::ListenerLost,
     }
 }
 

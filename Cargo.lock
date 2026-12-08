@@ -1926,6 +1926,8 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
+ "hyper",
+ "hyper-util",
  "mdns-sd",
  "ops-api",
  "ops-link",
