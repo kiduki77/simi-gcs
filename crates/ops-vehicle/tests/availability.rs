@@ -319,7 +319,7 @@ async fn published_availability_turns_with_time_alone() {
         vehicle.availability,
         availability(
             &vehicle,
-            &ops_vehicle::FencesNotLoaded,
+            &ops_vehicle::Fences::NotLoaded,
             vehicle.updated.mono
         ),
         "the actor publishes the verdict of its own snapshot"
@@ -331,7 +331,7 @@ async fn published_availability_turns_with_time_alone() {
     assert_eq!(
         vehicle.availability.get(Verb::Goto),
         &Availability::Blocked(RejectReason::GeofenceUnknown),
-        "the actor has no fence registry until G2-16"
+        "the rig's fence registry is unread"
     );
     assert_eq!(
         vehicle.availability.get(Verb::Disarm),

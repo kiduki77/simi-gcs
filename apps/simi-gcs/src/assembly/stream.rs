@@ -2,8 +2,11 @@
 //! frames: one task reads the fleet every [`FRAME_EVERY`], serializes the frame once, and
 //! publishes it. A connection always sends the newest frame, so a slow client skips frames
 //! instead of falling behind, and a client that reconnects gets the newest frame at once.
-//! The enrollment candidates (spec FLT-01) go the same way, but only when they change.
 //! `Socket::run` ends a client that takes no frame for two seconds.
+//!
+//! The fence registry goes out whole as `fence_changed`, and the enrollment candidates (spec
+//! FLT-01) whole as `fleet`: each once after the first snapshot and again whenever it changes. A
+//! client that missed a change still gets the newest one.
 
 use std::time::Duration;
 
@@ -12,8 +15,11 @@ use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
 use fleet_agent::discovery::{Candidate, Candidates, Discovery};
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
-use futures_util::{Stream, stream};
+use futures_util::Stream;
+use futures_util::stream::{self, PollNext};
 use ops_api::{FleetSnapshot, VehicleStates};
+use ops_vehicle::Fences;
+use ops_vehicle::fence::http::FenceRegistryView;
 use ops_vehicle::http::{Moment, Reader, Vehicle};
 use serde::Serialize;
 use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
@@ -29,9 +35,10 @@ pub const FRAME_EVERY: Duration = Duration::from_millis(500);
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum GcsStreamMessage {
     Snapshot(OpsFrame),
+    /// The whole fence registry, after it changed.
+    FenceChanged(FenceRegistryView),
     Fleet(FleetMessage),
 }
-
 /// Fleet changes, sent when they happen and once when a client connects.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -83,10 +90,11 @@ pub struct VehicleLabel {
     pub visible: bool,
 }
 
-/// The newest serialized frame and candidate list.
+/// The newest serialized frame, the fence registry, and the newest candidate list.
 #[derive(Clone)]
 struct Frames {
     snapshot: watch::Receiver<Utf8Bytes>,
+    fences: watch::Receiver<Fences>,
     candidates: watch::Receiver<Utf8Bytes>,
 }
 
@@ -99,9 +107,11 @@ pub fn routes(
     registry: &Registry,
     discovery: &Discovery,
     reader: Reader,
+    fences: watch::Receiver<Fences>,
 ) -> Routes {
     let frames = Frames {
         snapshot: spawn_frames(states, registry.subscribe(), reader),
+        fences,
         candidates: spawn_candidates(
             discovery.subscribe(),
             registry.subscribe_devices(),
@@ -253,26 +263,46 @@ fn frame_text(
         .into()
 }
 
-/// The candidate list and the newest frame now, then each newer one. Frames published while the
-/// client was busy are skipped.
-fn connection(mut frames: Frames) -> impl Stream<Item = Message> + Unpin {
-    frames.candidates.mark_changed();
-    frames.snapshot.mark_changed();
-    Box::pin(stream::unfold(frames, |mut frames| async move {
-        // Candidates first: they change rarely, so frames are never starved.
-        let text = tokio::select! {
-            biased;
-            changed = frames.candidates.changed() => {
-                changed.ok()?;
-                frames.candidates.borrow_and_update().clone()
-            }
-            changed = frames.snapshot.changed() => {
-                changed.ok()?;
-                frames.snapshot.borrow_and_update().clone()
-            }
-        };
-        Some((Message::Text(text), frames))
-    }))
+fn fence_text(fences: &Fences) -> Utf8Bytes {
+    serde_json::to_string(&GcsStreamMessage::FenceChanged(FenceRegistryView::from(
+        fences,
+    )))
+    .expect("a fence registry serializes")
+    .into()
+}
+
+/// The newest frame now, then each newer one, with the fence registry and the candidate list now
+/// and after each change. Frames published while the client was busy are skipped. A frame that is
+/// ready goes before the other messages.
+fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
+    let Frames {
+        mut snapshot,
+        mut fences,
+        mut candidates,
+    } = frames;
+    snapshot.mark_changed();
+    fences.mark_changed();
+    candidates.mark_changed();
+    let snapshots = stream::unfold(snapshot, |mut snapshot| async move {
+        snapshot.changed().await.ok()?;
+        let text = snapshot.borrow_and_update().clone();
+        Some((Message::Text(text), snapshot))
+    });
+    let fences = stream::unfold(fences, |mut fences| async move {
+        fences.changed().await.ok()?;
+        let text = fence_text(&fences.borrow_and_update());
+        Some((Message::Text(text), fences))
+    });
+    let candidates = stream::unfold(candidates, |mut candidates| async move {
+        candidates.changed().await.ok()?;
+        let text = candidates.borrow_and_update().clone();
+        Some((Message::Text(text), candidates))
+    });
+    Box::pin(stream::select_with_strategy(
+        snapshots,
+        stream::select(fences, candidates),
+        |_: &mut ()| PollNext::Left,
+    ))
 }
 
 #[cfg(test)]
@@ -302,7 +332,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::assembly::fleet::RegistryAgents;
+    use crate::assembly::agents::RegistryAgents;
     use crate::assembly::{AllowedHosts, Domains, assemble};
     use fleet_agent::discovery::Discovery;
 
@@ -392,35 +422,53 @@ mod tests {
         vehicle
     }
 
+    fn no_fences() -> watch::Receiver<Fences> {
+        watch::channel(Fences::NotLoaded).1
+    }
+
+    /// A connection to `snapshot` and `fences` whose candidate list never changes.
+    fn only(snapshot: watch::Receiver<Utf8Bytes>, fences: watch::Receiver<Fences>) -> Frames {
+        let (candidates_tx, candidates) = watch::channel(candidates_text(
+            &Candidates::default(),
+            &Devices::default(),
+            &HiddenCandidates::default(),
+        ));
+        std::mem::forget(candidates_tx);
+        Frames {
+            snapshot,
+            fences,
+            candidates,
+        }
+    }
+
     fn unregistered() -> Registered {
         watch::Sender::new(RegisteredVehicles::default()).subscribe()
     }
 
+    /// The next message past any candidate list.
+    async fn next_any(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Utf8Bytes {
+        loop {
+            match connection.next().await {
+                Some(Message::Text(text)) if parse(&text)["type"] == "fleet" => {}
+                Some(Message::Text(text)) => return text,
+                other => panic!("expected a text frame, got {other:?}"),
+            }
+        }
+    }
+
+    /// The next snapshot frame, past any fence message.
     async fn next_text(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Utf8Bytes {
-        match connection.next().await {
-            Some(Message::Text(text)) => text,
-            other => panic!("expected a text frame, got {other:?}"),
+        loop {
+            let text = next_any(connection).await;
+            if parse(&text)["type"] == "snapshot" {
+                return text;
+            }
         }
     }
 
     fn parse(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
     }
-
-    /// A connection past its first frame, the candidate list, which never changes after.
-    async fn snapshots_of(
-        snapshot: &watch::Receiver<Utf8Bytes>,
-    ) -> impl Stream<Item = Message> + Unpin {
-        let (candidates_tx, candidates) = watch::channel(Utf8Bytes::from_static("{}"));
-        std::mem::forget(candidates_tx);
-        let mut connection = connection(Frames {
-            snapshot: snapshot.clone(),
-            candidates,
-        });
-        assert_eq!(next_text(&mut connection).await.as_str(), "{}");
-        connection
-    }
-
     fn device(device_id: &str, sysid: u8, released: bool) -> fleet_registry::Device {
         fleet_registry::Device {
             device_id: device_id.to_owned(),
@@ -493,8 +541,8 @@ mod tests {
     async fn stream_shares_one_serialization() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
         let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut first = snapshots_of(&frames).await;
-        let mut second = snapshots_of(&frames).await;
+        let mut first = connection(only(frames.clone(), no_fences()));
+        let mut second = connection(only(frames.clone(), no_fences()));
 
         let a = next_text(&mut first).await;
         let b = next_text(&mut second).await;
@@ -530,7 +578,7 @@ mod tests {
     async fn slow_or_new_connections_get_the_newest_frame_not_a_backlog() {
         let fleet = fleet_of([]);
         let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut slow = snapshots_of(&frames).await;
+        let mut slow = connection(only(frames.clone(), no_fences()));
         let first = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -543,7 +591,7 @@ mod tests {
             .unwrap();
         assert_eq!(caught_up - first, 2_000, "the newest frame, skipping three");
 
-        let mut reconnected = snapshots_of(&frames).await;
+        let mut reconnected = connection(only(frames.clone(), no_fences()));
         let at_once = parse(&next_text(&mut reconnected).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -554,7 +602,7 @@ mod tests {
     async fn a_vehicle_that_goes_silent_turns_stale_in_later_frames() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
         let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
-        let mut connection = snapshots_of(&frames).await;
+        let mut connection = connection(only(frames.clone(), no_fences()));
         let fresh = parse(&next_text(&mut connection).await);
         assert_eq!(fresh["data"]["vehicles"][0]["position"]["state"], "fresh");
 
@@ -567,6 +615,27 @@ mod tests {
         assert_eq!(
             position["at"],
             fresh["data"]["vehicles"][0]["position"]["at"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_fence_registry_follows_the_first_snapshot_and_every_change() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
+        let (fences, fences_rx) = watch::channel(Fences::NotLoaded);
+        let mut connection = connection(only(frames.clone(), fences_rx));
+
+        assert_eq!(parse(&next_any(&mut connection).await)["type"], "snapshot");
+        let first = parse(&next_any(&mut connection).await);
+        assert_eq!(first["type"], "fence_changed");
+        assert_eq!(first["data"], serde_json::json!({ "state": "not_loaded" }));
+
+        fences.send_replace(Fences::Loaded(Arc::default()));
+        let changed = parse(&next_any(&mut connection).await);
+        assert_eq!(changed["type"], "fence_changed");
+        assert_eq!(
+            changed["data"],
+            serde_json::json!({ "state": "loaded", "fences": [] })
         );
     }
 
@@ -618,14 +687,20 @@ mod tests {
                 simi_http::MIGRATIONS,
                 accounts::MIGRATIONS,
                 catalog::MIGRATIONS,
+                fleet_config::MIGRATIONS,
                 fleet_models::MIGRATIONS,
                 fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
                 ops_records::MIGRATIONS,
+                ops_vehicle::fence::MIGRATIONS,
             ])
             .await
             .unwrap();
         let registry = fleet_registry::Registry::open(store.clone()).await.unwrap();
+        let profiles =
+            fleet_config::Profiles::open(store.clone(), dir.path().join("gcs-secrets.json"))
+                .await
+                .unwrap();
         let mut ops = crate::assembly::ops::Ops::start(
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
@@ -662,6 +737,7 @@ mod tests {
                 accounts: &accounts,
                 catalog: &Catalog::new(store),
                 models: &models,
+                profiles: &profiles,
                 registry: &registry,
                 agent: &FleetAgent::open(
                     &dir.path().join("gcs-identity.key"),
@@ -831,16 +907,6 @@ mod tests {
         let cookie = login(&served.router).await;
         let mut client = open_stream(&served, &cookie).await;
 
-        let next = tokio::time::timeout(Duration::from_secs(2), client.next()).await;
-        let Ok(Some(Ok(Frame::Text(text)))) = next else {
-            panic!("expected the candidate list, got {next:?}");
-        };
-        let message = parse(&text);
-        assert_eq!(message["type"], "fleet", "the candidate list comes first");
-        assert_eq!(
-            message["data"]["data"],
-            serde_json::json!({ "candidates": [], "hidden": 0 })
-        );
         let mut snapshots = 0;
         while snapshots < 2 {
             let next = tokio::time::timeout(Duration::from_secs(2), client.next()).await;
@@ -848,6 +914,9 @@ mod tests {
                 panic!("expected a snapshot frame, got {next:?}");
             };
             let message = parse(&text);
+            if message["type"] == "fence_changed" || message["type"] == "fleet" {
+                continue;
+            }
             assert_eq!(message["type"], "snapshot");
             assert_eq!(message["data"]["vehicles"][0]["sysid"], 3);
             snapshots += 1;

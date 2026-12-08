@@ -109,8 +109,8 @@
 - 이유: 5 m는 기체 `FENCE_MARGIN` 기본값 2 m보다 크게 잡아 명령한 목표가 온보드 페일세이프 띠에 들어가 RTL을 일으키지 않게 한다. 1 m는 30 cm 이동을 보냈다고 답하면 운용자가 움직인 줄 알기 때문이다. 3 m 히스테리시스는 경계에서 GPS가 흔들릴 때 침범과 해제가 표본마다 뒤집히지 않게 한다. 빈 캐시는 "펜스가 없다"가 아니라 "모른다"다. 클램프·5 m·1 m는 `9893ca9491`(2026-08-24), 3 m와 작은 허용 구역은 `8a076cb955`(2026-08-27), `geofence_unknown`은 `83459751e2`(2026-10-23)가 넣었다.
 - 출처: `backend/spatial/geofence.py:44`(5.0 m), `:49`(3.0 m), `:52`(1.0 m), `:242-287`(`clamp_destination`), `:318-327`. `backend/spatial/query.py:89-108`. `dispatch.py:1096-1126`(`_gate_goto`, `_position_of`). 운용 조립은 `backend/app.py:644-648`, `:676`.
 - 옛 시험: `test_commands.py`의 `test_goto는_지오펜스_경계_앞에서_잘려_나간다`, `test_펜스를_모르면_이동_명령을_보내지_않는다`, `test_묵은_위치로는_경로를_긋지_않고_목표만_본다`. `tests/spatial/test_spatial.py`의 `test_이미_금지_구역_안에_있으면_그_펜스는_제한하지_않는다`, `test_판정선에_붙어_있으면_그_방향으로는_못_간다`, `test_keep_in_clear_requires_safe_margin_after_breach`.
-- Rust: 클램프 fixture 첫 묶음은 `parity/fixtures`(G0-05). 검증은 `crates/ops-vehicle/src/command/validate.rs`의 `FenceCheck`로 펜스를 묻는다. 저장소를 읽기 전(`FencesNotLoaded`)이면 goto와 land_here는 `GeofenceUnknown`이다. 판정은 G2-16.
-- 시험: `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m`, `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`
+- Rust: 판정은 `crates/ops-vehicle/src/fence/clamp.rs`의 `clamp`다. 5 m와 3 m는 `crates/ops-vehicle/src/fence/mod.rs`의 `Margin`, 작은 허용 구역은 `Fence::margin`이 본다. 검증은 `crates/ops-vehicle/src/command/validate.rs`의 `MoveCheck`로 묻고 거절 이유를 `GeofenceBlocked`의 `why`(`target`, `path_crosses`, `short_move`, `toward_breach`, `outside_area`)에 싣는다. 등록부는 `crates/ops-vehicle/src/fence/registry.rs`다. 표를 읽기 전이나 저장된 행 하나라도 읽을 수 없으면 `Fences::NotLoaded`이고 goto와 land_here는 `GeofenceUnknown`이다. 침범 감시는 `crates/ops-vehicle/src/fence/breach.rs`의 `BreachWatch`다. 기하는 `crates/simi-geo/src/polygon.rs`가 평면(UTM-K)에서 정확히 푼다. 후퇴 판정은 `Fence::retreats`이고, 경계까지 거리가 줄지 않는지를 `ValidPolygon::distance_monotone`이 정확히 본다. UTM-K 판정 영역은 `crates/simi-geo/src/tm.rs`의 `in_area`다. fixture 대조는 `crates/ops-vehicle/tests/clamp_fixture.rs`이고 뺀 건과 이유를 `EXCLUDED`에 적는다.
+- 시험: `a06_goto_clamped_5m_inside`, `a06_short_move_blocked`, `a06_fence_unknown`, `a06_outside_fence_ignored`, `a06_breach_hysteresis_3m`, `a06_path_crossing_keepout_rejected`, `a06_breached_vehicle_moves_only_outward`, `a06_outside_the_utmk_area_refused`, `a06_the_first_band_on_the_path_decides`. 독립 오라클(감김수와 촘촘한 표본) 대조는 `crates/ops-vehicle/tests/fence_property.rs`, 땅 위 5 m 확인은 `crates/ops-vehicle/tests/fence_area.rs`다.
 - PR: G2-16
 - **결정(2026-12-08)**
   1. 짧은 이동. 펜스 클램프가 1.0 m 미만으로 자른 이동만 `geofence_blocked`다(옛 동작). 운용자가 일부러 보낸 짧은 이동은 보낸다. `a06_short_move_blocked`는 이 뜻으로 고정한다.
@@ -120,6 +120,19 @@
      - 결정 전 계획 G2-16: "이미 밖에 있는 펜스는 무시".
      - 옛 동작: 경계 안쪽 5 m 여유 띠에 있는 기체도 그 펜스를 통째로 무시한다. 그래서 금지 구역 경계에서 3 m 떨어진 기체가 금지 구역 안쪽을 목표로 한 goto는 잘리지 않고 나간다.
      - `clamp_matches_python` fixture 중 옛 코드가 펜스를 건너뛰었거나 가로지르는 경로를 잘라 보낸 건은 대조에서 빼고 위 두 시험이 맡는다.
+- **결정(2026-12-09)**
+  1. 후퇴. 결정 2의 "멀어지는 목표"를 이렇게 정한다. 기체가 펜스의 여유 띠 안이나 경계 너머에서 출발하면, 경로가 여유 띠를 벗어나 합법 쪽 안쪽(경계에서 5 m 넘게 들어간 곳)에 닿을 때까지 합법 깊이가 줄지 않아야 한다. 경계 너머에서는 경계에 가까워지기만 하고, 경계를 넘은 뒤에는 멀어지기만 하며 다시 넘어가지 않는다. 그렇지 않으면 `toward_breach`다.
+     - 일부만 후퇴해도 보낸다. 끝점이 아직 금지 구역 안이거나 허용 구역 밖이어도, 출발점보다 깊으면 침범을 줄이는 이동이다. 운용자가 조금씩 빠져나올 수 있어야 한다.
+     - 끝점이 출발점보다 깊지 않으면 거부한다. 경계를 따라가거나 제자리인 이동이 그렇다.
+     - 경로가 합법 쪽 안쪽에 닿으면 그 지점부터는 띠 밖에서 출발한 기체와 같은 규칙이다. 띠에 한 번 들어가 끝까지 머물면 들어간 곳으로 자르고, 들어갔다 나오면 `path_crosses`다. 그래서 경계 너머에서 구역을 가로질러 반대편 경계 너머로 가는 목표는 그대로 나가지 않는다. 반대편 띠의 진입점으로 잘린다. 서쪽 띠 안에서 동쪽 띠 안으로 가는 목표도 동쪽 띠 진입점으로 잘린다.
+     - 띠 안에서 합법 쪽 안쪽에 닿지 않고 경계를 넘었다가 되돌아 나가는 경로, 금지 구역 안에서 반대편 경계로 빠져나가는 경로는 깊이가 줄어서 `toward_breach`다.
+     - fixture 중 결정 1로 바뀐 건 가운데 6건은 이제 잘린다(`clamped`). 기체가 띠 밖으로 돌아온 뒤 목표가 다른 쪽 띠 안에 있는 건이다. `already_outside-006`도 그런 건이라 대조에서 뺐다. 옛 코드는 띠 안의 목표를 그대로 보냈다.
+  2. UTM-K 판정 영역. 펜스와 목표, 현재 위치는 EPSG:5179 사용 영역(동경 122.71°~134.28°, 북위 28.6°~40.27°)에 0.5° 여유를 더한 상자 안이어야 하고, 그 점의 축척이 1에서 0.19 % 안이어야 한다. 축척 조건 때문에 동서는 중앙 자오선 127.5°E에서 호로 약 4° 안이다. 이 안에서는 5 m 여유가 땅 위에서 1 cm 안으로 맞는다.
+     - 정점이 영역 밖이면 펜스를 `invalid_fence`로 거부한다. 투영한 좌표가 비유한이거나 있을 수 없는 값이어도 같다.
+     - 펜스가 있을 때 목표나 현재 위치가 영역 밖이면 자르지 않고 `outside_area`로 거부한다.
+     - 침범 감시는 영역 밖 표본을 표본이 없는 것으로 본다. 모든 펜스가 영역 안에 있으므로 영역을 벗어난 기체는 그 전 표본에서 허용 구역 경계를 넘었다.
+     - 세계 어디서나 쓰려면 펜스마다 국지 TM을 두는 일이 남았다.
+  3. 펜스 모양 한도. 가로세로 중 긴 변이 100 km를 넘거나, 긴 변이 최소 간격의 10,000배를 넘는 가는 조각, 지도(경위도)에서 그린 면적이 UTM-K 면적과 10 % 넘게 다른 고리(같은 위도 위의 세 점 같은)는 `invalid_fence`다. 검증은 저장 전에 async 스레드 밖에서 돈다. 허용 구역 깊이 탐색은 칸 하나에서 시작해 칸 수 한도 안에서 끝난다. 그래서 저장된 나쁜 행도 등록부를 정해진 시간 안에 "읽지 않음"으로 두고 오류를 남긴다.
 
 ### A-7 펌웨어 모름
 

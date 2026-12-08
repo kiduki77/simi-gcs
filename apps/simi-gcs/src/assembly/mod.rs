@@ -1,7 +1,8 @@
 //! The composition root. Every domain's routes come together here, under
 //! one gate, one OpenAPI document, and one `Host` check.
 
-pub mod fleet;
+pub mod agents;
+mod fleet;
 mod links;
 pub mod ops;
 pub mod platform;
@@ -53,6 +54,7 @@ pub struct Domains<'a> {
     pub accounts: &'a Accounts,
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
+    pub profiles: &'a fleet_config::Profiles,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -73,6 +75,7 @@ pub fn assemble(
         accounts,
         catalog,
         models,
+        profiles,
         registry,
         agent,
         discovery,
@@ -91,16 +94,32 @@ pub fn assemble(
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
         .nest(
             GCS_API,
-            stream::routes(vehicles.as_ref(), registry, discovery, reader.clone()),
+            stream::routes(
+                vehicles.as_ref(),
+                registry,
+                discovery,
+                reader.clone(),
+                ops.fences.subscribe(),
+            ),
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
         .nest(
             FLEET_API,
-            registry.enrollment_routes(Arc::new(fleet::AgentPairing(agent.clone()))),
+            registry.enrollment_routes(Arc::new(agents::AgentPairing(agent.clone()))),
         )
+        .nest(FLEET_API, profiles.routes())
+        .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
+        .nest(
+            OPS_API,
+            ops_vehicle::fence::http::routes(
+                ops.fences.clone(),
+                Arc::clone(&vehicles),
+                reader.clone(),
+            ),
+        )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(
             OPS_API,

@@ -9,16 +9,17 @@ use std::num::NonZeroU8;
 use std::time::Instant;
 
 use ops_api::{
-    Armed, FenceName, FieldGroup, Firmware, Fresh, Freshness, Mode, ParamFault, Position, Profile,
-    RejectReason, VehicleClass, VehicleSnapshot, Verb,
+    Armed, FieldGroup, Firmware, Fresh, Freshness, Mode, ParamFault, Position, Profile,
+    RejectReason, Sysid, VehicleClass, VehicleSnapshot, Verb,
 };
 use simi_mavlink::{ModeTable, SettableMode};
 
 use crate::command::gimbal;
 use crate::command::types::{Clamp, Command};
+use crate::fence::FenceRefusal;
 use crate::status::AIRBORNE_ALT_M;
 
-/// The fence registry as validation sees it (spec A-6). G2-16 supplies the real one.
+/// The fence registry as validation sees it (spec A-6). `crate::fence::Fences` is the real one.
 pub trait FenceCheck {
     /// `None` until the registry was read. Unread is not the same as no fences.
     fn moves(&self) -> Option<&dyn MoveCheck>;
@@ -26,23 +27,15 @@ pub trait FenceCheck {
 
 /// A read fence registry.
 pub trait MoveCheck {
-    /// A move of `vehicle` to `target`. `Ok(None)` sends the target as is, `Ok(Some)` pulls it in,
-    /// `Err` names the fence that blocks it.
+    /// A move of vehicle `sysid` from `here`, its position while fresh and trusted, to `target`.
+    /// `Ok(None)` sends the target as is, `Ok(Some)` pulls it in, `Err` names the fence that
+    /// refuses it and why.
     fn check_move(
         &self,
-        vehicle: &VehicleSnapshot,
+        sysid: Sysid,
+        here: Option<Position>,
         target: Position,
-    ) -> Result<Option<Clamp>, FenceName>;
-}
-
-/// Until G2-16 the vehicle actor knows no fences, so every fenced move is `GeofenceUnknown`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FencesNotLoaded;
-
-impl FenceCheck for FencesNotLoaded {
-    fn moves(&self) -> Option<&dyn MoveCheck> {
-        None
-    }
+    ) -> Result<Option<Clamp>, FenceRefusal>;
 }
 
 /// A command that passed validation, and the fence clamp it passed with. Only [`validate`] makes
@@ -173,8 +166,11 @@ fn parameters(
             Some(target) => fences
                 .moves()
                 .ok_or(RejectReason::GeofenceUnknown)?
-                .check_move(reading.vehicle, target)
-                .map_err(|fence| RejectReason::GeofenceBlocked { fence }),
+                .check_move(reading.vehicle.sysid, reading.position().fresh(), target)
+                .map_err(|refusal| RejectReason::GeofenceBlocked {
+                    fence: refusal.fence,
+                    why: refusal.why,
+                }),
             None => Ok(None),
         },
     }

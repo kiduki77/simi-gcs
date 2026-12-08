@@ -99,6 +99,102 @@
         ],
         "type": "string"
       },
+      "ClampPreview": {
+        "description": "What a goto to the point would do now.",
+        "oneOf": [
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "unchanged"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "applied": {
+                "$ref": "#/components/schemas/Position"
+              },
+              "fence": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "clamped"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "applied",
+              "fence",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "fence": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "blocked"
+                ],
+                "type": "string"
+              },
+              "why": {
+                "$ref": "#/components/schemas/FenceBlockName"
+              }
+            },
+            "required": [
+              "fence",
+              "why",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The registry is unread (`geofence_unknown`).",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ClampPreviewBody": {
+        "additionalProperties": false,
+        "properties": {
+          "lat_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon_deg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat_deg",
+          "lon_deg"
+        ],
+        "type": "object"
+      },
       "CommandAccepted": {
         "description": "The vehicle accepted the command.",
         "properties": {
@@ -791,6 +887,8 @@
           "mode_changed",
           "source_switched",
           "status_changed",
+          "geofence_breached",
+          "geofence_cleared",
           "events_dropped",
           "messages_dropped"
         ],
@@ -816,6 +914,139 @@
         },
         "required": [
           "events"
+        ],
+        "type": "object"
+      },
+      "FenceBlockName": {
+        "enum": [
+          "target",
+          "path_crosses",
+          "short_move",
+          "toward_breach",
+          "outside_area"
+        ],
+        "type": "string"
+      },
+      "FenceBreach": {
+        "description": "The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,\ncleared 3 m back inside the legal side (spec A-6).",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/PositionBasis",
+            "description": "The position sample that raised it."
+          },
+          "distance_m": {
+            "description": "From the boundary, at `basis`.",
+            "format": "double",
+            "type": "number"
+          },
+          "fence": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FenceKindName"
+          }
+        },
+        "required": [
+          "fence",
+          "kind",
+          "basis",
+          "distance_m"
+        ],
+        "type": "object"
+      },
+      "FenceKindName": {
+        "enum": [
+          "keep_in",
+          "keep_out"
+        ],
+        "type": "string"
+      },
+      "FenceRegistryView": {
+        "description": "The registry. `not_loaded` until the table was read: every fenced move is then refused as\n`geofence_unknown`, which is not the same as no fences.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_loaded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "fences": {
+                "items": {
+                  "$ref": "#/components/schemas/FenceView"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "loaded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "fences",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FenceView": {
+        "description": "One registered fence.",
+        "properties": {
+          "applies_to": {
+            "description": "`null` for every vehicle.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FenceKindName"
+          },
+          "name": {
+            "type": "string"
+          },
+          "polygon": {
+            "description": "A GeoJSON Polygon geometry, one ring of `[lon, lat]`.",
+            "type": "object"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at_ms": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "polygon",
+          "revision",
+          "updated_by",
+          "updated_at_ms"
         ],
         "type": "object"
       },
@@ -966,6 +1197,25 @@
             "type": "object"
           }
         ]
+      },
+      "GpsFix": {
+        "properties": {
+          "fix": {
+            "$ref": "#/components/schemas/FixType"
+          },
+          "satellites": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "fix"
+        ],
+        "type": "object"
       },
       "HealthReading": {
         "description": "Observed values.",
@@ -2383,6 +2633,65 @@
         ],
         "type": "object"
       },
+      "PositionBasis": {
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "gps": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GpsFix",
+                "description": "The GPS fix fresh at `at`; `null` when none was."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceKind"
+          }
+        },
+        "required": [
+          "position",
+          "at",
+          "source"
+        ],
+        "type": "object"
+      },
+      "PutFence": {
+        "additionalProperties": false,
+        "properties": {
+          "applies_to": {
+            "description": "`null` or left out for every vehicle; otherwise a non-empty list of sysids.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FenceKindName"
+          },
+          "polygon": {
+            "description": "A GeoJSON Polygon geometry, one ring of `[lon, lat]`, closed.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "polygon"
+        ],
+        "type": "object"
+      },
       "ReadFailure": {
         "description": "Why one read gave nothing.",
         "oneOf": [
@@ -2707,6 +3016,13 @@
           },
           "battery": {
             "$ref": "#/components/schemas/Observed_Battery"
+          },
+          "breaches": {
+            "description": "Open geofence breaches, by fence name. A breach stays open while the position is unknown\nor stale. Always sent; optional in the schema only until the web fixtures carry it.",
+            "items": {
+              "$ref": "#/components/schemas/FenceBreach"
+            },
+            "type": "array"
           },
           "gimbal_pointing": {
             "$ref": "#/components/schemas/GimbalPointing",
@@ -3354,6 +3670,8 @@
                 "mode_changed",
                 "source_switched",
                 "status_changed",
+                "geofence_breached",
+                "geofence_cleared",
                 "events_dropped",
                 "messages_dropped"
               ],
@@ -3429,6 +3747,154 @@
           }
         ],
         "summary": "Recorded GCS events, newest first."
+      }
+    },
+    "/api/ops/v1/fences": {
+      "get": {
+        "operationId": "list_fences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FenceRegistryView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every fence, by name."
+      }
+    },
+    "/api/ops/v1/fences/{name}": {
+      "delete": {
+        "operationId": "delete_fence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes a fence."
+      },
+      "put": {
+        "operationId": "put_fence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutFence"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FenceView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Creates or replaces a fence. A polygon outside the UTM-K area around Korea, one that crosses\nitself or has holes, one under 1 m2 or 1 m in clearance, over 100 km across, a sliver, or a\nline as drawn on the map is refused as `invalid_fence`. Nothing is stored then."
       }
     },
     "/api/ops/v1/links": {
@@ -3865,6 +4331,71 @@
           }
         ],
         "summary": "One vehicle."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/clamp-preview": {
+      "post": {
+        "operationId": "clamp_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClampPreviewBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClampPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What a goto of this vehicle to the point would do now: go as is, be pulled back to `applied`,\nor be refused. Uses the vehicle's position only while it is fresh."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/commands": {

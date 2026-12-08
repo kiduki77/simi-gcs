@@ -86,6 +86,52 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /**
+         * @description The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,
+         *     cleared 3 m back inside the legal side (spec A-6).
+         */
+        FenceBreach: {
+            /** @description The position sample that raised it. */
+            basis: components["schemas"]["PositionBasis"];
+            /**
+             * Format: double
+             * @description From the boundary, at `basis`.
+             */
+            distance_m: number;
+            fence: string;
+            kind: components["schemas"]["FenceKindName"];
+        };
+        /** @enum {string} */
+        FenceKindName: "keep_in" | "keep_out";
+        /**
+         * @description The registry. `not_loaded` until the table was read: every fenced move is then refused as
+         *     `geofence_unknown`, which is not the same as no fences.
+         */
+        FenceRegistryView: {
+            /** @enum {string} */
+            state: "not_loaded";
+        } | {
+            fences: components["schemas"]["FenceView"][];
+            /** @enum {string} */
+            state: "loaded";
+        };
+        /** @description One registered fence. */
+        FenceView: {
+            /** @description `null` for every vehicle. */
+            applies_to?: number[] | null;
+            kind: components["schemas"]["FenceKindName"];
+            name: string;
+            /** @description A GeoJSON Polygon geometry, one ring of `[lon, lat]`. */
+            polygon: Record<string, unknown>;
+            /** Format: int64 */
+            revision: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at_ms: number;
+            updated_by: string;
+        };
         /** @enum {string} */
         Firmware: "px4" | "ardupilot";
         /** @description MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list. */
@@ -109,6 +155,11 @@ export interface components {
             /** @enum {string} */
             type: "snapshot";
         } | {
+            /** @description The whole fence registry, after it changed. */
+            data: components["schemas"]["FenceRegistryView"];
+            /** @enum {string} */
+            type: "fence_changed";
+        } | {
             data: components["schemas"]["FleetMessage"];
             /** @enum {string} */
             type: "fleet";
@@ -127,6 +178,11 @@ export interface components {
         } | {
             /** @enum {string} */
             state: "overridden";
+        };
+        GpsFix: {
+            fix: components["schemas"]["FixType"];
+            /** Format: int32 */
+            satellites?: number | null;
         };
         /** @description The altitude is above mean sea level. */
         Home: {
@@ -380,6 +436,12 @@ export interface components {
             /** Format: double */
             lon_deg: number;
         };
+        PositionBasis: {
+            at: components["schemas"]["Moment"];
+            gps?: components["schemas"]["GpsFix"] | null;
+            position: components["schemas"]["Position"];
+            source: components["schemas"]["SourceKind"];
+        };
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
@@ -402,6 +464,11 @@ export interface components {
              */
             availability: components["schemas"]["VerbAvailability"][];
             battery: components["schemas"]["Observed_Battery"];
+            /**
+             * @description Open geofence breaches, by fence name. A breach stays open while the position is unknown
+             *     or stale. Always sent; optional in the schema only until the web fixtures carry it.
+             */
+            breaches?: components["schemas"]["FenceBreach"][];
             /** @description This server's last map pointing request (spec OPS-10). */
             gimbal_pointing: components["schemas"]["GimbalPointing"];
             gps: components["schemas"]["Observed_GpsFix"];

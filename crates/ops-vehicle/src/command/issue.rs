@@ -19,12 +19,14 @@ use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, FlightMode, GlobalPoint, MavCommand, Mode,
     ModeCategory, MotorTest, Yaw,
 };
+use tokio::sync::watch;
 
 use crate::actor::{Input, now};
 use crate::command::arm_yield::{self, Latest, LogYield};
 use crate::command::gimbal;
 use crate::command::types::{Clamp, Command, YawTarget};
-use crate::command::validate::{FenceCheck, Validated, validate};
+use crate::command::validate::{Validated, validate};
+use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
 
@@ -74,7 +76,7 @@ impl From<RejectReason> for IssueError {
 pub struct Commander {
     fleet: Fleet,
     link: Arc<dyn LinkControl>,
-    fences: Arc<dyn FenceCheck + Send + Sync>,
+    fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
     latest: Arc<Latest>,
 }
@@ -90,7 +92,7 @@ impl Commander {
     pub fn new(
         fleet: Fleet,
         link: Arc<dyn LinkControl>,
-        fences: Arc<dyn FenceCheck + Send + Sync>,
+        fences: watch::Receiver<Fences>,
         log_yield: Option<Arc<dyn LogYield>>,
     ) -> Self {
         Self {
@@ -102,6 +104,11 @@ impl Commander {
         }
     }
 
+    /// The registry as it stands now; a command is judged by the fences of the moment it goes.
+    fn current_fences(&self) -> Fences {
+        self.fences.borrow().clone()
+    }
+
     pub async fn issue(
         &self,
         sysid: Sysid,
@@ -109,7 +116,7 @@ impl Commander {
     ) -> Result<CommandOutcome, IssueError> {
         let ticket = self.latest.take(sysid);
         let mut vehicle = self.snapshot(sysid)?;
-        let mut validated = validate(&vehicle, &command, self.fences.as_ref(), now().mono)?;
+        let mut validated = validate(&vehicle, &command, &self.current_fences(), now().mono)?;
         let mut log_download_paused = false;
         if let Some(hook) = self
             .log_yield
@@ -121,7 +128,7 @@ impl Commander {
                 return Err(IssueError::ArmCancelled);
             }
             vehicle = self.snapshot(sysid)?;
-            validated = validate(&vehicle, &command, self.fences.as_ref(), now().mono)?;
+            validated = validate(&vehicle, &command, &self.current_fences(), now().mono)?;
         }
         let outgoing = encode(&vehicle, &validated)?;
         if matches!(command, Command::Gimbal { .. }) {
