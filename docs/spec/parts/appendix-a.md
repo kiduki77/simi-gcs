@@ -225,6 +225,14 @@
   - 결정 전 구조 문서와 시험 이름: "모든 전송 거부".
   - 옛 동작: 요청 경로만 막는다. 1 Hz GCS HEARTBEAT, 30 s 주기 요청, 이미 시작한 임무·파라미터 트랜잭션의 재전송은 계속 나간다.
   - 비컨의 호스트 충돌(`backend/comms/vehicle_beacon_listener.py:300-320`)은 경고와 준비 상태만 남기고 송신을 막지 않는다. 이 결정은 비컨 충돌에 닿지 않는다.
+- **결정(2026-12-08, 재검토 반영)**: 위 결정을 고친다. 같은 sysid를 쓰는 가짜 보드 하나가 비행 중인 기체의 RTL을 끝없이 막을 수 있었기 때문이다.
+  - 충돌 중에도 비상 명령(A-26의 set_mode, rtl, land, change_speed와 이를 쓰는 pause, continue)은 막지 않는다. 비상 명령은 그 sysid의 후보 링크 모두로 나간다. 어느 보드가 받았는지 모르므로 ACK는 `SendError::AckAmbiguous`로 끝난다. 결과는 텔레메트리로 확인한다(G2-15). 그 밖의 프레임은 위 결정대로 막는다.
+  - 충돌 중에는 AUTOPILOT_VERSION을 10 s마다 후보 링크 모두에 다시 묻는다. 충돌 차단을 넘는 주기 요청은 이것 하나다.
+  - 한 보드가 30 s 동안 답했고 다른 보드가 그동안 답하지 않았으면 답하지 않은 보드를 잊고 충돌을 푼다. 두 보드가 다 답하거나 다 조용하면 충돌은 이어진다. 위 규칙의 경로 만료, 재연결, 링크 제거도 그대로 충돌을 푼다.
+  - 관리자 동작 `acknowledge_identity(sysid, board)`는 본 적 있는 보드 하나를 믿고 충돌을 푼다. 그 뒤 다른 보드의 증거는 무시한다. 그 sysid가 모든 링크에서 조용해지면 믿음을 잊는다. 본 적 없는 보드는 `LinkAdminError::UnknownBoard`로 거부한다.
+  - 충돌이 시작될 때 기다리던 파라미터 읽기·쓰기·전체 받기는 `identity_conflict`로 실패한다.
+  - 발견 링크(A-25)의 프레임은 신원 증거가 아니다. 서명 경로가 있는 sysid는 서명 프레임만 증거로 쓴다.
+  - 시험은 `a15_identity_conflict_blocks_all_sends`와 `crates/ops-link/tests/rereview.rs`의 `a_spoofed_board_stops_counting_once_only_the_real_one_answers`, `the_conflict_lasts_while_both_boards_answer_or_neither_does`, `only_emergency_commands_pass_a_conflict`, `an_acknowledged_board_is_trusted_until_the_sysid_is_silent_everywhere`, `params_pending_when_a_conflict_starts_fail`, `discovered_frames_are_never_identity_evidence`다.
 
 ### A-16 서명 링크는 FC 시각을 알기 전 거부
 
@@ -259,6 +267,7 @@
 - **결정(2026-12-08)**: 코드 셋을 나눠 둔다. 임무 트랜잭션 중복은 `mission_busy`, 파라미터 전체 받기 중복은 `param_list_busy`, 그 밖의 중복은 `request_in_flight`다. 화면이 무엇이 바쁜지 더 잘 설명하기 때문이다. 파라미터 전체 받기는 sysid마다 하나다. 펜스 올리기·받기·지우기도 임무 트랜잭션 자리를 쓰므로 `mission_busy`다.
   - 결정 전 구조 문서: 중복을 모두 `request_in_flight`로 적었다. 계획 G2-08은 파라미터 전체 받기의 단일 비행을 적지 않았다.
   - 옛 동작: 위 규칙과 같다.
+- **결정(2026-12-08, 재검토 반영)**: COMMAND_LONG·INT의 단일 비행은 A-19의 결정을 따른다. 바이트가 같은 명령과 비상 명령(A-26)은 대기나 격리 중인 같은 키의 명령을 대신한다. 그 밖의 중복은 위 결정대로 `request_in_flight`다. 파라미터 응답(PARAM_VALUE)은 요청이 나간 링크에서 온 것만 그 요청에 답한다.
 
 ### A-18 ACK 상관 키에 대상 컴포넌트
 
@@ -285,6 +294,16 @@
 - 시험: `a19_in_progress_counts_as_accepted`
 - PR: G2-15
 - 참고: 시험은 IN_PROGRESS 뒤 같은 command_id 요청이 단일 비행에 막히지 않는 것까지 본다.
+- **결정(2026-12-08, 재검토 반영)**: ACK 상관 키(A-18) 하나에 모호성 규칙 하나를 둔다. ACK에는 요청 id가 없어서 앞 명령의 늦은 ACK가 뒤 명령의 수락으로 보고될 수 있었다. 또 3 s 안에 ACK가 없던 RTL은 격리에 막혀 다시 보낼 수 없었다.
+  - ACK는 명령이 나간 링크에서 온 것만 그 명령의 후보로 본다.
+  - ACK가 한 키의 두 명령 중 어느 것의 것인지 모르면 뒤 명령을 깨끗한 수락으로 끝내지 않는다. 결과는 `SendError::AckAmbiguous`다.
+  - 3.0 s 안에 ACK가 없으면 `ack_timeout`으로 끝내고 그 명령을 3.0 s 더 격리한다. 격리 중에 온 ACK는 아무것도 풀지 않는다.
+  - 바이트가 같은 명령(command와 param 일곱 개가 같다)은 격리 중이거나 IN_PROGRESS를 받은 항목을 대신한다. 어느 사본의 ACK든 뜻이 같으므로 보통대로 푼다. 같은 명령이 아직 첫 ACK를 기다리면 다시 보낸 것은 `request_in_flight`다.
+  - 비상 명령(A-26의 set_mode, rtl, land, change_speed)은 격리 중이거나 진행 중인 다른 명령에 막히지 않는다. 앞 명령을 대신하고, 아직 기다리던 앞 명령은 `SendError::Superseded`로 끝난다. ACK가 앞 명령의 것일 수 있으면 비상 명령은 `SendError::AckAmbiguous`로 끝난다. 결과는 텔레메트리로 확인한다(G2-15).
+  - IN_PROGRESS는 호출자에게 수락으로 끝내고 자리를 푼다. 그 명령은 마지막 IN_PROGRESS 뒤 6.0 s(ACK 기한과 격리) 동안 답을 받을 수 있는 것으로 남는다. 그동안 다른 명령에 온 최종 ACK는 위 모호성 규칙을 따른다.
+  - 비상 명령이 아니고 바이트도 다른 명령은 격리 중 `request_in_flight`로 거부한다.
+  - 시험은 `crates/ops-link/tests/rereview.rs`의 `an_identical_retry_supersedes_the_quarantine_and_resolves_normally`, `hold_goes_out_through_a_quarantined_mode_change_and_is_never_clean`, `an_emergency_command_supersedes_a_waiting_one`, `in_progress_frees_the_key_and_a_later_final_ack_is_ambiguous`, `each_in_progress_keeps_the_running_command_on_its_key`다.
+  - 결정 전 규칙: 뒤에 오는 최종 ACK는 대기가 없어 버린다.
 
 ### A-20 링크 죽음은 침묵으로만
 
@@ -392,3 +411,8 @@
 - 시험: `a26_emergency_verbs_never_blocked_airborne`
 - PR: G2-14
 - 참고: 시험은 "비행 중, 시동, 신선도를 이유로 막지 않는다"를 본다. 펌웨어 모름과 링크 단계 거부는 이 시험의 범위 밖이다. 새 판에서 이 verb들에 비행 중 차단을 더하지 않는다는 것도 이 시험이 고정한다. 가능 여부 미리보기도 비행 중 이 여섯에 늘 `allowed: true`다(OPS-07).
+- **결정(2026-12-08, 재검토 반영)**: 운용자는 비행 중인 기체의 비상 제어를 늘 가진다. 링크 관리자는 set_mode, rtl, land, change_speed를 비상 명령으로 본다. pause와 continue는 set_mode로 나가므로 같이 들어간다. 위 규칙의 "링크 단계 검사는 이 여섯에도 적용된다"를 고친다.
+  - 신원 충돌(A-15)은 비상 명령을 막지 않는다. 후보 링크 모두로 보낸다.
+  - 단일 비행(A-17)과 ACK 격리(A-19)는 비상 명령을 막지 않는다. 비상 명령은 앞 명령을 대신한다.
+  - 서명 대기(A-16), 경로 없음, 링크 끊김은 그대로 적용된다. 보낼 길이 없거나 FC가 버릴 프레임이기 때문이다.
+  - 앞 명령과 섞일 수 있는 ACK는 `SendError::AckAmbiguous`로 끝난다. 화면과 G2-15는 이 결과를 수락으로 보지 않고 텔레메트리로 모드와 위치를 확인한다.
