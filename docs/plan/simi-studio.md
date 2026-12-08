@@ -1683,9 +1683,9 @@ struct Job {
 #### S7-02 AI 모델 패키지 들여오기와 시뮬 동반 설치
 
 - **기능.** STU-54.
-- **의존.** S1-09. GCS 계획의 `model-api`(G5-21), 모델 패키지 내려받기(G5-23).
+- **의존.** S1-09. GCS 계획의 모델 목록(G5-21), 모델 파일 내려받기(G5-23).
 - **만든다.**
-  - `validation::ai::import_package(file) -> ModelRef { digest }`. GCS에서 내려받은 패키지를 같은 digest로 들여온다. 서명·모양 검사는 GCS 등록 검사와 같은 공용 함수를 부른다.
+  - `validation::ai::import_package(file) -> ModelRef { digest }`. GCS에서 내려받은 파일을 GCS 목록의 sha256과 맞춰 들여온다. 공용 검사 함수는 없다. 모델은 회사가 사내에서 시험한 뒤에만 올리므로 GCS도 형식과 크기만 본다(사용자 결정, 2026-12-08).
   - 무인 실행. 동반 컨테이너가 건강해지면 Studio가 패키지를 컨테이너 볼륨에 넣고 드론 진입점(`dxsky ai install`, 시뮬 기체라 벤치 설치 허용)을 부른다. 결과 코드를 읽어 실패면 실행을 `Failed { code: ModelInstallFailed }`로.
   - GCS가 붙은 실행은 GCS 배포 경로로 보낸다. Studio는 설치하지 않는다.
   - 연산 `POST /api/validation/v1/ai/models`, `GET /ai/models`.
@@ -1827,7 +1827,7 @@ struct Job {
 
 | GCS 쪽 능력 | Studio가 쓰는 방식 | 처음 필요한 PR | GCS PR |
 | --- | --- | --- | --- |
-| GCS 계획: 공용 기반 crate 판 태그(`simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`) | `[workspace.dependencies]` git 태그, submodule 같은 커밋 | S0-01 | G1-01, G1-04, G2-01, G2-02, G2-05, G2-16, G5-21 |
+| GCS 계획: 공용 기반 crate 판 태그(`simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`) | `[workspace.dependencies]` git 태그, submodule 같은 커밋 | S0-01 | G1-01, G1-04, G2-01, G2-02, G2-05, G2-16, G6-13 |
 | GCS 계획: 화면 패키지 소스(`ui`, `map`, `scene3d`, `i18n`, `auth`)가 태그 커밋의 `web/packages/`에 있음 | submodule을 pnpm workspace에 넣는다 | S0-02 | G0-07, G0-08, G2-20 |
 | GCS 계획: 계정과 로그인(`accounts`, `@simi/auth`), 제품 이름과 CLI를 바이너리가 정할 수 있음 | `simi-studio` 조립, `reset-password` | S0-03 | G2-03, G2-20 |
 | GCS 계획: 카탈로그 crate(저장, 읽기, 부품 종류, 항목표) | `catalog-edit`가 그 위에 쓰기를 얹는다. 항목표 변경은 simi-gcs PR | S0-06 | G5-01 |
@@ -1847,7 +1847,7 @@ struct Job {
 | GCS 계획: 월드 캡처 임무(MIS-34). 사진마다 위치, 짐벌 자세, 시각이 소티 아카이브에 실림 | 재구성 입력 | S2-06 | G4-08 |
 | GCS 계획: `WorldPackage` 형식(`world-api`, 시나리오는 불투명 항목)과 GCS 들여오기(MIS-29) | Studio가 패키지를 만든다 | S2-15 | G4-06 |
 | GCS 계획: 비행 기록(`record-api` 소티 아카이브 형식, 내보내기 REC-23), 시뮬 소티 구분(REC-05) | 비행 기록 들여오기, 재현 | S4-03 | G6-11, G6-04 |
-| GCS 계획: 모델 패키지 내려받기(DEP-06)와 `model-api`의 검사 함수 | AI 모델 들여오기 | S7-02 | G5-21, G5-23 |
+| GCS 계획: 모델 파일 내려받기(DEP-06)와 목록의 sha256 | AI 모델 들여오기 | S7-02 | G5-21, G5-23 |
 | GCS 계획: 모델 검증 기록 형식(`record-api`)과 승인 화면 들여오기(DEP-04), Studio 공개 키 신뢰 | 서명된 검증 기록 내보내기 | S7-04 | G5-22 |
 
 - GCS 계획의 "Studio가 기대는 것" 표와 맞췄다. 마지막 칸이 그 능력을 만드는 GCS PR이다.

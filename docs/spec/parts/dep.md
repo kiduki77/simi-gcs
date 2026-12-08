@@ -3,7 +3,7 @@
 - 범위: 탑재 AI 모델 등록부, 작업 프로필, AI 배포(롤아웃·job·되돌리기), 기체 AI 상태, 전송 리스너, 드론 SW 라이브러리, 드론 SW 원격 업데이트(OTA).
 - 기존 API: `/api/v1/ai/*`(탐지 WS `/api/v1/ai/detections/stream`은 ops 담당), `/api/v1/drone-releases*`, `/api/v1/vehicle-software*`. OpenAPI에 없는 전송 리스너(8010) 받기 경로 셋을 HOOK으로 함께 다룬다.
 - 같은 묶음의 설정 API(`/api/v1/settings/ai*`, `/api/v1/settings/drone-release-keys*`)는 plt 담당이다. 여기서는 참조만 한다.
-- 영역: 플릿(fleet). crate는 `fleet-models`(모델 등록부·ONNX 검사), `fleet-deploy`(job·rollout·ticket 공통 엔진, 드론 SW 라이브러리, AI 상태), `fleet-config`(작업 프로필 저장·할당, 설정 Push), `fleet-agent`(전송 리스너).
+- 영역: 플릿(fleet). crate는 `fleet-models`(모델 등록부·ONNX 메타데이터 읽기), `fleet-deploy`(job·rollout·ticket 공통 엔진, 드론 SW 라이브러리, AI 상태), `fleet-config`(작업 프로필 저장·할당, 설정 Push), `fleet-agent`(전송 리스너).
 
 ### 모델 라이브러리
 
@@ -15,17 +15,18 @@
 - 현재: `.dxmodel`·`.onnx`를 옥텟 스트림으로 올리면 202와 `import_id`를 준다. 자식 프로세스가 파일·구조·GCS 시험 추론을 검사하고, `.onnx`는 출력 형식·클래스·전처리를 받아 다시 검사한 뒤 확정한다. 등록된 버전도 다시 검사할 수 있다. API `POST /ai/models`, `GET|DELETE /ai/models/imports/{import_id}`, `POST …/imports/{import_id}/recheck`, `POST …/imports/{import_id}/confirm`, `POST /ai/models/{digest}/recheck`. 화면 `frontend/src/ai/AddModelDialog.tsx`, `ai/models/OnnxImportSettingsStep.tsx`.
 - 문제:
   - 등록 작업은 프로세스 메모리에만 있다. GCS가 재기동하면 검사 중이던 작업과 설정 대기 초안이 말없이 사라진다(코드: `backend/model_registry/model_import_jobs.py` `self._jobs`)(원칙: PRODUCT.md 3 상태는 정직하게).
-  - 화면이 검사 중 1초마다 폴링한다(코드: `frontend/src/ai/use_ai_models.ts` `IMPORT_POLL_MS`).
+  - `.dxmodel`과 `.onnx`만 받는다. 회사가 쓰는 PyTorch, TensorRT, TFLite, OpenVINO 모델은 올릴 수 없다.
   - "저장소 없음"이면 501 `storage_disabled`로 등록 자체를 막는 이중 모드가 있다(코드: `backend/api/routers/ai_models.py` `upload_model`).
+- 결정(사용자, 2026-12-08): 모델은 회사가 사내에서 시험한 뒤에만 올린다. 낯선 사람이 만든 파일이 들어오지 않으므로 적대적 파일 대비(샌드박스 자식, zip 방어, 옛 등록 검사 그대로 옮기기)는 하지 않는다. 대신 일반 모델 형식을 받고 검사는 최소로 한다.
 - 개선:
-  - 등록 작업을 SQLite 표에 둔다. 재기동 때 `checking`이던 작업은 `interrupted`로 바꾸고 화면에 "검사가 끊겼습니다. 다시 검사"를 보인다. 설정 대기 초안은 그대로 남는다(구조: 저장소).
-  - 검사는 처음엔 기존 검사 사이드카를 Job Object 상한 그대로 쓰고, 이후 `ort`로 옮긴다(구조: 기술 스택 ONNX).
+  - 받는 형식은 `.onnx`, `.pt`·`.pth`(PyTorch), `.engine`·`.plan`(TensorRT), `.tflite`, `.blob`(OpenVINO), `.dxmodel`이다. 확장자로 형식을 정하고, 서명 바이트가 있는 형식은 앞 바이트를 맞춰 본다. 모르는 확장자는 거절한다.
+  - 올리기는 한 번의 multipart 요청으로 끝난다. 이름, 버전, 라벨, 메모는 같은 양식의 선택 칸이다. 비동기 등록 작업, 다시 검사, 설정 대기 초안은 없다.
+  - 검사는 관리자 권한, 크기 상한(기본 4 GiB, 설정으로 바꾼다), sha256 계산뿐이다. 파일은 임시 이름으로 흘려 쓴 뒤 sha256 이름으로 바꿔 둔다. 같은 sha256을 다시 올리면 있던 모델을 돌려준다. 올리기마다 감사 행이 남는다.
+  - 행마다 드론 런타임 지원 여부를 보인다. 지금 드론은 onnxruntime(TensorRT EP 포함)으로 ONNX를 돌리므로 ONNX와 `.dxmodel`만 지원이다(코드: 드론 `dxsky_ai/backends.py`).
   - 저장소는 늘 있으므로 `storage_disabled` 분기를 없앤다(폐기 이유: PostgreSQL 미설정 모드 전용).
-  - 디스크 여유 검사(`여유 ≥ 크기 × 2 + 하한`), 동시 등록 상한(429), 반쪽 파일 정리는 그대로 둔다(시험: `tests/model_registry/test_model_registration_failures.py`, `test_model_inspection_isolation.py`).
-  - 진행은 DEP-25 구독으로 받고, 폴링은 구독이 끊겼을 때만 쓴다.
 
 #### DEP-02 모델 목록과 버전 상세
-- 제품·위치: GCS > AI > 모델, 모델 상세, 버전 상세, 영역 crate `fleet-models`
+- 제품·위치: GCS > AI > 모델, 모델 상세, 영역 crate `fleet-models`
 - 사용자: 운용자(읽기)
 - 구분: 개선
 - 우선순위: P0
@@ -33,10 +34,11 @@
 - 문제:
   - 같은 릴리스 집합을 두 목록 API가 다른 모양으로 낸다. 모델 화면은 `model-families`, 배포 마법사는 `models`를 읽는다(코드: `backend/api/routers/ai_model_families.py` `list_families`, `ai_models.py` `list_models`).
   - 두 목록 모두 "저장소 없음" 응답 모양(`storage: disabled`)을 따로 갖는다(코드: `ai_models.py` `storage_listing`).
+- 결정(사용자, 2026-12-08): DEP-01과 같다. 모델 하나는 올린 파일 하나이고 sha256으로 가린다.
 - 개선:
-  - 목록 API 하나로 합친다. 모델 단위 행에 버전 배열을 싣고, 필터(`q`, 상태, 보관 여부, 워크로드, 배포 가능만)를 받는다. 배포 마법사는 "배포 가능만" 필터로 같은 API를 쓴다.
-  - 모델 화면 주소는 모델 단위 하나(`/ai/models/{model_id}`)로 두고 버전은 그 안의 탭으로 연다. 옛 주소 리다이렉트(`ModelDetailAddressRedirect.tsx`)는 필요 없다.
-  - 수명주기 화면 상태(`validating`·`validation_failed`·`awaiting_approval`·`approved`·`revoked`)는 서버가 정하는 닫힌 enum으로 OpenAPI에 낸다(구조: 기술 스택 API 계약).
+  - 목록 API 하나로 합친다. 행마다 형식, 크기, sha256, 원래 파일 이름, 올린 사람, 양식의 이름·버전·라벨·메모, 드론 런타임 지원 여부를 싣는다. 배포 마법사도 같은 API를 쓴다.
+  - ONNX는 IR 판, opset, 입력과 출력의 이름·자료형·모양을 서버가 파일에서 읽어 싣는다. 읽지 못하면 "메타데이터 없음"으로 보인다. `.dxmodel`은 `manifest.json`과 `labels.txt`를 싣는다. 다른 형식은 파일 사실만 싣는다.
+  - 모델 화면 주소는 모델 하나(`/ai/models/{sha256}`)다. 옛 주소 리다이렉트(`ModelDetailAddressRedirect.tsx`)는 필요 없다.
 
 #### DEP-03 기체 호환성 판정
 - 제품·위치: GCS > AI > 모델 상세 > 호환 기체, 영역 crate `fleet-models`

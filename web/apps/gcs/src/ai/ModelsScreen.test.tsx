@@ -5,31 +5,38 @@ import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BASENAME, routes } from '../routes'
 
-const LIST = {
-  models: [
-    {
-      model_id: 'acme.det',
-      versions: [
-        {
-          version: '1.0.0',
-          lifecycle: 'awaiting_approval',
-          release_digest: 'sha256:00',
-          warnings: ['unsigned'],
-          created_at: 1,
-        },
-      ],
-    },
-  ],
-  imports: [
-    {
-      id: 'abc',
-      source_format: 'onnx',
-      filename: 'det.onnx',
-      state: 'interrupted',
-      checks: [{ key: 'file_format', state: 'passed', value: 'onnx', detail: null }],
-      created_at: 1,
-    },
-  ],
+const ONNX = {
+  sha256: 'ab12cd34ef56'.padEnd(64, '0'),
+  format: 'onnx',
+  drone_runtime_supported: true,
+  size: 2048,
+  filename: 'det.onnx',
+  name: '사람 탐지',
+  version: '1.2.0',
+  labels: ['person'],
+  notes: null,
+  metadata: {
+    kind: 'onnx',
+    ir_version: 8,
+    opset: 17,
+    producer: 'pytorch',
+    inputs: [{ name: 'images', elem_type: 'float32', shape: ['1', '3', '640', '640'] }],
+    outputs: [{ name: 'boxes', elem_type: 'float32', shape: ['1', '84', '8400'] }],
+  },
+  uploaded_by: 'user:admin',
+  uploaded_at: 1,
+}
+
+const PT = {
+  ...ONNX,
+  sha256: 'ff'.repeat(32),
+  format: 'pytorch',
+  drone_runtime_supported: false,
+  size: 5,
+  filename: 'det.pt',
+  name: null,
+  version: null,
+  metadata: null,
 }
 
 function json(body: unknown, status = 200) {
@@ -52,26 +59,44 @@ afterEach(() => {
 })
 
 describe('/gcs/ai/models', () => {
-  it('등록된 버전과 중단된 가져오기를 보여 주고 다시 검사한다', async () => {
-    const fetch = vi.fn((input: RequestInfo | URL) =>
-      Promise.resolve(String(input).endsWith('/recheck') ? json(LIST.imports[0], 202) : json(LIST)),
+  it('형식, 크기, sha256 앞부분, ONNX 입출력, 드론 지원을 보여 준다', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json({ models: [ONNX, PT] }))))
+    renderScreen()
+
+    expect(await screen.findByText('사람 탐지')).toBeInTheDocument()
+    expect(screen.getByText('2.0 KiB')).toBeInTheDocument()
+    expect(screen.getByText('ab12cd34ef56')).toBeInTheDocument()
+    expect(screen.getByText('images float32[1×3×640×640]')).toBeInTheDocument()
+    expect(screen.getByText('→ boxes float32[1×84×8400]')).toBeInTheDocument()
+    expect(screen.getByText('드론에서 실행')).toBeInTheDocument()
+    expect(screen.getByText('det.pt')).toBeInTheDocument()
+    expect(screen.getByText('드론 미지원')).toBeInTheDocument()
+  })
+
+  it('양식의 이름, 버전, 라벨, 메모를 파일과 함께 보낸다', async () => {
+    const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve(init?.method === 'POST' ? json(PT, 201) : json({ models: [] })),
     )
     vi.stubGlobal('fetch', fetch)
     renderScreen()
+    expect(await screen.findByText(/등록된 모델이 없습니다/)).toBeInTheDocument()
 
-    expect(await screen.findByText('acme.det')).toBeInTheDocument()
-    expect(screen.getByText('승인 대기')).toBeInTheDocument()
-    expect(screen.getByText('det.onnx')).toBeInTheDocument()
-    expect(screen.getByText('중단됨')).toBeInTheDocument()
-    expect(screen.getByText('파일 형식 · onnx')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('모델 파일'), { target: { files: [new File(['x'], 'det.pt')] } })
+    fireEvent.change(screen.getByLabelText('이름'), { target: { value: '사람 탐지' } })
+    fireEvent.change(screen.getByLabelText('버전'), { target: { value: '1.2.0' } })
+    fireEvent.change(screen.getByLabelText('라벨'), { target: { value: 'person\ncar' } })
+    fireEvent.change(screen.getByLabelText('메모'), { target: { value: '사내 시험 통과' } })
+    fireEvent.click(screen.getByRole('button', { name: '모델 올리기' }))
 
-    fireEvent.click(screen.getByRole('button', { name: '다시 검사' }))
-    await waitFor(() =>
-      expect(fetch).toHaveBeenCalledWith(
-        '/api/fleet/v1/models/imports/abc/recheck',
-        expect.objectContaining({ method: 'POST' }),
-      ),
-    )
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const [path, init] = fetch.mock.calls.find(([, init]) => init?.method === 'POST')!
+    expect(path).toBe('/api/fleet/v1/models')
+    const form = init!.body as FormData
+    expect((form.get('file') as File).name).toBe('det.pt')
+    expect(form.get('name')).toBe('사람 탐지')
+    expect(form.get('version')).toBe('1.2.0')
+    expect(form.get('labels')).toBe('person\ncar')
+    expect(form.get('notes')).toBe('사내 시험 통과')
   })
 
   it('올리기가 거부되면 그 코드를 보여 준다', async () => {
@@ -79,17 +104,14 @@ describe('/gcs/ai/models', () => {
       'fetch',
       vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
         Promise.resolve(
-          init?.method === 'POST'
-            ? json({ code: 'unsupported_model_file' }, 422)
-            : json({ models: [], imports: [] }),
+          init?.method === 'POST' ? json({ code: 'unsupported_model_file' }, 422) : json({ models: [] }),
         ),
       ),
     )
     renderScreen()
-    expect(await screen.findByText(/등록된 모델이 없습니다/)).toBeInTheDocument()
-
-    const file = new File(['x'], 'model.zip')
-    fireEvent.change(screen.getByLabelText('모델 올리기'), { target: { files: [file] } })
+    await screen.findByText(/등록된 모델이 없습니다/)
+    fireEvent.change(screen.getByLabelText('모델 파일'), { target: { files: [new File(['x'], 'model.zip')] } })
+    fireEvent.click(screen.getByRole('button', { name: '모델 올리기' }))
     expect(await screen.findByText('unsupported_model_file')).toBeInTheDocument()
   })
 })

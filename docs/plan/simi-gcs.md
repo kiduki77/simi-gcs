@@ -27,7 +27,7 @@ simi-gcs/
 ├─ rust-toolchain.toml
 ├─ crates/                    아래 표. 처음 필요한 PR이 만든다
 ├─ apps/
-│  ├─ simi-gcs/               바이너리. 조립 코드(src/assembly/), 하위 명령(serve, reset-password, inspect-model)
+│  ├─ simi-gcs/               바이너리. 조립 코드(src/assembly/), 하위 명령(serve, reset-password)
 │  └─ simi-gcs-shell/         Tauri 데스크톱 셸(G7-04)
 ├─ xtask/                     `cargo xtask gen`(OpenAPI·WS 스키마 → web/packages/api-*), `cargo xtask graph`
 ├─ web/                       pnpm workspace
@@ -56,7 +56,7 @@ simi-gcs/
 | `simi-geo` | 4326↔5179 TM, GEOS 지오메트리, GeoTIFF 읽기, 격자 | 없음 | G2-16 |
 | `simi-store` | SQLite writer actor, reader pool, 마이그레이션, 파일 락, `VACUUM INTO` | 없음 | G2-01 |
 | `simi-http` | 오류 봉투, 라우트 등록(감사·도우미 분류·인증 방식 필수), Origin 검사, 감사 미들웨어, OpenAPI 조립, WS 도우미 | `simi-store` | G2-02 |
-| `cli-sandbox` | argv 허용목록, Job Object spawn, 메모리 상한 | 없음 | G5-21 |
+| `cli-sandbox` | argv 허용목록, Job Object spawn, 메모리 상한 | 없음 | G6-13 |
 | `accounts` | 계정, 세션, 로그인 제한, 첫 관리자, 서비스 토큰 | `simi-store`, `simi-http` | G2-03 |
 | `ops-api` | `VehicleSnapshot`, `LinkControl`, `VehicleStates`, `ArmedGuard`, 운용 포트 | `simi-mavlink`, `simi-geo` | G2-06 |
 | `world-api` | `WorldPackage` 형식과 읽기 | `simi-wire`, `simi-geo` | G4-06 |
@@ -64,7 +64,6 @@ simi-gcs/
 | `design-api` | `VehicleDesign` 형식과 읽기, `VehicleDesignRef` | `simi-wire`, `catalog-api`(예외) | G5-10 |
 | `sim-api` | 시뮬 호스트 포트 연산 타입, `SimHostPort` trait, HTTP 클라이언트(feature `client`) | `simi-wire` | G5-20 |
 | `record-api` | 소티 아카이브 파일 형식, 모델 검증 기록 파일 형식 | `simi-wire` | G5-22 |
-| `model-api` | 모델 패키지 형식, `verify_package`(서명·digest·모양), `inspect_onnx`(순수 Rust protobuf 읽기). `fleet-models`와 Studio가 같이 쓴다 | `simi-wire` | G5-21 |
 | `ops-link` | 링크 태스크, 링크 관리자 actor, 경로, ACK 상관, 비컨 | `ops-api`, `simi-mavlink`, `simi-store` | G2-07 |
 | `ops-vehicle` | 기체 actor, 디코드·병합·신선도·경보·펜스, 명령 검증·발행, 시퀀서 | `ops-api`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http` | G2-11 |
 | `ops-records` | 사건 기록기, 소티 색인·회수·캐시·판정, 계보 | `ops-api`, `record-api`, `simi-geo`, `simi-store`, `simi-http` | G2-12 |
@@ -75,7 +74,7 @@ simi-gcs/
 | `fleet-registry` | 등록부, 장치, sysid, 팀, 탑재 장비·장착 이력, 설계 연결 | `ops-api`, `catalog-api`, `design-api`, `simi-store`, `simi-http` | G5-04 |
 | `fleet-config` | 현장·RTK 프로필, 원하는 설정, 설정 Push, 공용 실행 모델, 서명 단계, 작업 프로필 | `ops-api`, `simi-wire`, `simi-mavlink`, `simi-store`, `simi-http` | G5-11 |
 | `fleet-setup` | NTRIP, 파라미터, 보정, 설정 마법사, 연결 마법사 | `ops-api`, `simi-mavlink`, `design-api`, `simi-store`, `simi-http` | G5-11 |
-| `fleet-models` | 모델 등록부, 검사, 승인, AI 설정 | `simi-wire`, `model-api`, `record-api`, `cli-sandbox`, `simi-store`, `simi-http` | G5-21 |
+| `fleet-models` | 모델 등록부, 형식 판별과 메타데이터 읽기, 승인, AI 설정 | `simi-wire`, `record-api`, `simi-store`, `simi-http` | G5-21 |
 | `fleet-deploy` | rollout·job·ticket 엔진, 드론 SW 라이브러리, AI 상태 | `ops-api`, `simi-wire`, `simi-store`, `simi-http` | G5-24 |
 | `assistant` | 턴, 근거 대조, 도구 등록부, 승인 카드, 음성 | `cli-sandbox`, `simi-store`, `simi-http` | G7-01 |
 
@@ -410,7 +409,7 @@ pub enum GcsStreamMessage {
 | 시뮬 기체 붙이기 | `sim-api` 연산 전부(sysid, 링크, 동반 페어링, 시뮬 카메라, 영상 시작, relay 경로, 정리) | G5-20 |
 | 시뮬 영상 경로 | relay 경로를 MediaMTX에 반영 | G6-14 |
 | 비행 기록 | `record-api` 아카이브 형식, 내보내기 | G6-11 |
-| 모델 패키지 | `model-api` 형식과 검사 함수, 패키지 내려받기 | G5-21, G5-23 |
+| 모델 파일 | 올린 모델 파일과 sha256, 파일 내려받기 | G5-21, G5-23 |
 | 모델 검증 기록 | `record-api` 검증 기록 형식, GCS 승인 화면 들여오기 | G5-22 |
 | 드론 SW 번들 검사 | release digest와 서명 검사 함수 | G1-02, G5-29 |
 | 시뮬 컴패니언 이미지 | GCS 라이브러리에서 받지 않는다. Studio가 받는다 | G5-29 |
@@ -429,7 +428,7 @@ pub enum GcsStreamMessage {
   9. 제품 사이 API는 HTTP 8000이 아니라 TLS 전용 8443 리스너로 연다. GCS 신원 인증서(Ed25519)를 Studio가 고정하려면 TLS가 필요하기 때문이다. 이 리스너는 `sim`·`studio-link` 연산만 받는다(G5-19).
   10. 앱 WS는 `/api/gcs/v1/stream` 하나다. 영역마다 이벤트 enum을 두고 조립 코드가 합친다. 채널과 탐지는 기체별 WS로 따로 둔다(G2-13).
   11. 비행 기록과 모델 검증 기록 파일 형식은 `record-api` crate에 둔다. Studio 검증이 실시간 운용 인터페이스(`ops-api`)에 기대지 않게 하려는 것이다(G6-11).
-  12. ONNX 검사는 Python 사이드카도 ONNX 런타임도 없이 순수 Rust protobuf 읽기로 한다. GCS는 모델을 실행하지 않는다. `simi-gcs inspect-model` 하위 명령을 `cli-sandbox`의 Job Object 메모리 상한 아래 자식으로 띄운다. 설치본에 Python이 없어야 하기 때문이다(G5-21).
+  12. 모델은 회사가 사내에서 시험한 뒤에만 올린다(사용자 결정, 2026-12-08). GCS는 모델을 검사하지도 실행하지도 않는다. 확장자와 앞 바이트로 형식만 가리고, ONNX의 입출력과 opset은 서버 안에서 순수 Rust protobuf 읽기로 보여 준다. 설치본에 Python이 없어야 하기 때문이다(G5-21).
   13. GLO-30 온라인 지형 폴백은 남기고 설정으로 끈다. 시도 상한은 3 s다(G4-05).
   14. MediaMTX는 `simi-gcs`의 자식 프로세스다(사용자 결정, G6-13).
   15. P2 기능도 모두 이 계획 안에서 만든다. 끝 정의가 부록 A 전부이기 때문이다.
@@ -980,7 +979,7 @@ pub enum GcsStreamMessage {
   - 명세 부록 B 적용 위치 전수 시험과 명세 부록 C 시험이 통과한다(G5-30).
   - 가짜 Studio(`parity/e2e/fake_studio.py`)가 짝짓기 → 연결 점검 → 시뮬 기체 붙이기 → 정리를 한다.
   - 시연. 기체 등록 → 설정 마법사 → AI 배포 진행 화면.
-- **만드는 것.** `catalog-api`, `catalog`, `fleet-agent`, `fleet-registry`, `design-api`, `fleet-config`, `fleet-setup`, `sim-api`, `cli-sandbox`, `fleet-models`, `fleet-deploy`. 화면은 기체 관리, 기체 설정, AI 작업 공간, 드론 SW.
+- **만드는 것.** `catalog-api`, `catalog`, `fleet-agent`, `fleet-registry`, `design-api`, `fleet-config`, `fleet-setup`, `sim-api`, `fleet-models`, `fleet-deploy`. 화면은 기체 관리, 기체 설정, AI 작업 공간, 드론 SW.
 - **위험.** 가장 큰 단계다. 배포 엔진 하나가 AI와 OTA를 함께 몰기 때문에 엔진(G5-24)이 늦으면 6개 PR이 기다린다. 엔진을 등록부와 병렬로 먼저 시작한다. 실제 에이전트와의 차이는 G5-32가 아니라 각 PR의 컨테이너 시나리오로 일찍 잡는다.
 
 #### G5-01 카탈로그 읽기와 첫 카탈로그
@@ -1133,21 +1132,25 @@ pub enum GcsStreamMessage {
 #### G5-21 `fleet-models`, 모델 올리기와 목록
 - **기능.** DEP-01, DEP-02
 - **의존.** G2-04
-- **만든다.** `crates/cli-sandbox/src/`(argv 허용목록, Windows Job Object(메모리·시간 상한, 부모 종료 시 함께 종료), Unix는 rlimit), `crates/model-api/src/`(모델 패키지 형식, `verify_package`, `inspect_onnx`. Studio가 같은 함수를 쓴다), `apps/simi-gcs` 하위 명령 `inspect-model <path>`(`model-api::inspect_onnx`를 샌드박스 자식으로 부르고 JSON 출력), `crates/fleet-models/src/`(표 `models`, `model_versions`, `model_imports`(중단 상태 포함). 파일은 `var/model-artifacts/`. 등록 검사는 옛 검사 목록 그대로). `POST /api/fleet/v1/models/imports`(multipart), `GET /imports/{id}`, `GET /models`, `GET /models/{id}/versions/{v}`. 화면 `/gcs/ai/models`. `inspect_onnx`는 `onnx` 1.23.2 체커(`onnx.checker.check_model`)의 구조 규칙을 옮긴다. 파일을 흘려 읽으므로 파서가 쥐는 메모리는 파일 크기와 무관하게 `INSPECTION_MEMORY_BYTES`(256 MiB) 안이다. 자식 상한은 여기에 프로세스 몫 256 MiB를 더한 512 MiB로 고정한다. 업로드는 모델 볼륨에 선언 크기의 3배와 예비 2 GiB가 남을 때만 받고(아니면 507), 설정을 기다리는 `.onnx` 초안은 8개, 8 GiB까지다. 30 s 동안 바이트가 오지 않는 업로드는 끊고 자리를 돌려준다. 7일 넘게 멈춘 가져오기와 행 없는 파일은 시작할 때 지운다. 등록된 릴리스 파일은 바뀌지 않는다. 연산자 표는 `onnx` 패키지에서 뽑아 `crates/model-api/data/onnx_op_schemas.tsv`에 둔다. 남은 틈은 모델 로컬 함수 검사(함수 본문, opset 호환, 호출 순환) 하나다. 옮기지 않았으므로 IR 8 이상에서 함수가 있는 모델은 거부한다. 옛 검사보다 엄한 곳도 있다. 외부 데이터 텐서는 어디에 있든 거부한다. 단일 메시지 칸이 두 번 나온 파일, group 칸이 있는 파일, IR 판이 음수인 모델, 화면에 쓰는 이름이 UTF-8이 아닌 모델도 거부한다.
-- **검증.** `inspect_model_memory_capped`(windows-only), `import_resumes_interrupted`, `registration_checks_match_python`(fixture), `verdicts_match_the_old_inspection`(fixture).
-- **끝.** ONNX 하나를 올려 검사 결과와 함께 목록에 뜬다.
+- **만든다.** `crates/fleet-models/src/`(표 `models` 하나. 행 하나가 서로 다른 파일 하나다. 파일은 `var/model-artifacts/blobs/<sha256>`). `POST /api/fleet/v1/models`(multipart. `file`과 선택 칸 `name`, `version`, `labels`, `notes`), `GET /models`, `GET /models/{sha256}`. 화면 `/gcs/ai/models`.
+  - 모델은 회사가 사내에서 시험한 뒤에만 올린다(사용자 결정, 2026-12-08). 그래서 검사는 최소다. 관리자만 올리고 운용자는 읽는다. 크기 상한은 `gcs-config.json`의 `model_upload_max_bytes`(기본 4 GiB)이고 넘으면 413이다. 파일은 `tmp/`에 임시 이름으로 흘려 쓰며 sha256을 세고, 다 받으면 `blobs/<sha256>`로 이름을 바꾼다. 같은 sha256을 다시 올리면 새 행 없이 있던 모델을 200으로 돌려준다. 올리기마다 감사 행이 남는다. 시작할 때 `tmp/`를 비운다.
+  - 받는 형식은 표 하나(`format.rs`)다. `.onnx`, `.pt`·`.pth`(PyTorch), `.engine`·`.plan`(TensorRT), `.tflite`, `.blob`(OpenVINO), `.dxmodel`이다. 모르는 확장자는 422 `unsupported_model_file`이다. 서명 바이트가 있는 형식은 앞 바이트를 맞춰 보고 다르면 422 `model_format_mismatch`다.
+  - 행마다 형식, sha256, 크기, 정리한 원래 파일 이름, 올린 사람, 양식의 이름·버전·라벨·메모를 둔다. `drone_runtime_supported`는 형식에서 정한다. 지금 드론은 onnxruntime(TensorRT EP 포함)으로 ONNX를 돌리므로 ONNX와 `.dxmodel`만 참이다.
+  - ONNX는 IR 판, opset, producer, 주 그래프 입출력을 서버 안에서 읽어 보여 준다. 텐서 데이터는 건너뛴다. 읽지 못하면 올리기는 그대로 받고 메타데이터 없음으로 표시한다. `.dxmodel`은 `zip` crate로 `manifest.json`과 `labels.txt`만 읽어 보여 준다.
+- **검증.** `each_format_uploads`, `unknown_extensions_and_wrong_contents_are_refused`, `operators_read_but_do_not_upload`, `a_second_upload_of_the_same_file_answers_the_first`, `onnx_inputs_outputs_and_opset_are_shown`, `a_dxmodel_manifest_and_labels_are_shown`, `a_model_over_the_cap_is_refused_and_leaves_nothing`.
+- **끝.** ONNX 하나와 PyTorch 파일 하나를 올려 형식, 크기, ONNX 입출력과 함께 목록에 뜬다.
 
 #### G5-22 호환성, 승인·철회·검증 기록, 보관·삭제
 - **기능.** DEP-03, DEP-04, DEP-05
 - **의존.** G5-21, G5-05
-- **만든다.** `fleet-models/src/compat.rs`(기체 사실 포트는 필수 의존. `POST /models/{id}/compatibility/refresh`), `src/approval.rs`(승인은 검증 기록을 요구. 기록 형식은 `record-api`의 모델 검증 기록. 이 PR이 `record-api` crate를 먼저 만들고 G6-11이 아카이브 형식을 더한다), `src/archive.rs`. `POST /models/{id}/versions/{v}/approve|revoke`, `POST .../validation-records`(Studio 서명 기록 파일), `POST .../archive`, `DELETE ...`.
+- **만든다.** `fleet-models/src/compat.rs`(기체 사실 포트는 필수 의존. `POST /models/{sha256}/compatibility/refresh`), `src/approval.rs`(승인은 검증 기록을 요구. 기록 형식은 `record-api`의 모델 검증 기록. 이 PR이 `record-api` crate를 먼저 만들고 G6-11이 아카이브 형식을 더한다), `src/archive.rs`. `POST /models/{sha256}/approve|revoke`, `POST .../validation-records`(Studio 서명 기록 파일), `POST .../archive`, `DELETE ...`.
 - **검증.** 안전·계약. `approval_requires_record`, `validation_record_signature_checked`.
 - **끝.** Studio 형식 검증 기록 파일을 들여 모델을 승인한다.
 
 #### G5-23 모델 패키지 내려받기, AI 기준, 신뢰 키
 - **기능.** DEP-06, PLT-28, PLT-29
 - **의존.** G5-22
-- **만든다.** `GET /api/fleet/v1/models/{id}/versions/{v}/package`(세션 GET 하나. 티켓 장부 없음), `fleet-models/src/settings.rs`(AI 성능 기준, 모델 저장 위치), `src/trust.rs`(AI 모델 서명 신뢰 키 목록). 화면 AI 도우미가 아닌 설정 «보안»과 AI 작업 공간 설정.
+- **만든다.** `GET /api/fleet/v1/models/{sha256}/file`(세션 GET 하나. 티켓 장부 없음), `fleet-models/src/settings.rs`(AI 성능 기준, 모델 저장 위치), `src/trust.rs`(AI 모델 서명 신뢰 키 목록). 화면 AI 도우미가 아닌 설정 «보안»과 AI 작업 공간 설정.
 - **검증.** `package_requires_session`, `untrusted_signature_rejected`.
 - **끝.** 브라우저에서 패키지를 받고 신뢰 키를 바꾸면 검사가 바뀐다.
 
@@ -1223,7 +1226,7 @@ pub enum GcsStreamMessage {
   - 소티 50건 항적을 1 s 안에 그린다(`bench_tracks_50`).
   - 시험 RTSP 원천 영상이 WHEP로 화면에 뜨고, GCS를 죽이면 MediaMTX도 죽는다.
   - 시연. 비행 → 검토 → 3D 다시 보기 → 판정 → 재점검 임무.
-- **만드는 것.** `ops-records` 확장, `record-api` 확장, `ops-video`. 화면은 검토 전부, 3D 다시 보기, 운용 영상 카드.
+- **만드는 것.** `ops-records` 확장, `record-api` 확장, `cli-sandbox`, `ops-video`. 화면은 검토 전부, 3D 다시 보기, 운용 영상 카드.
 - **위험.** 회수는 기체의 원본을 지우는 일(해제)과 이어진다. 색인과 작업을 한 트랜잭션에 두고 해시가 맞을 때만 해제를 허용한다.
 
 #### G6-01 소티 색인, 파생 캐시, 기체 소티 목록
@@ -1312,8 +1315,8 @@ pub enum GcsStreamMessage {
 
 #### G6-13 `ops-video` MediaMTX 감독, 인증 훅, 스트림 목록, 영상 시험
 - **기능.** OPS-21, OPS-22, PLT-14
-- **의존.** G5-21, G3-04
-- **만든다.** `crates/ops-video/src/`
+- **의존.** G3-04
+- **만든다.** `crates/cli-sandbox/src/`(argv 허용목록, Windows Job Object(메모리·시간 상한, 부모 종료 시 함께 종료), Unix는 rlimit), `crates/ops-video/src/`
   - `supervisor.rs`. `cli-sandbox`로 MediaMTX를 Job Object 아래 자식으로 띄운다. 죽으면 다시 띄우고 횟수를 사건으로 남긴다. 판은 `deploy/windows/mediamtx.version`과 sha256.
   - `config.rs`. `mediamtx.yml`을 Rust 타입에서 만든다. `authMethod: http`, 인증 훅 경로는 상수 하나를 설정 생성과 라우터가 같이 쓴다. `webrtcAllowOrigins`는 GCS 출처 하나. API는 127.0.0.1:9997.
   - `auth_hook.rs`. `POST /api/ops/v1/internal/media-auth`(localhost만).
@@ -1370,7 +1373,7 @@ pub enum GcsStreamMessage {
 
 #### G7-04 데스크톱 셸과 CLI 위임
 - **기능.** PLT-37
-- **의존.** G7-02, G5-21
+- **의존.** G7-02, G6-13
 - **만든다.** `apps/simi-gcs-shell/`(Tauri. 서비스 기동 순서에서 PG 단계 없음, 트레이, named pipe 서버, CLI 허용목록은 `cli-sandbox`를 같이 쓴다. 옛 `assistant_bridge_*`, `assistant_cli_*`, `assistant_pipe_server` 동작을 옮긴다).
 - **검증.** 안전·계약. `pipe_vectors`(assistant_bridge_vectors.json), `cli_allowlist_rejects_unlisted`(windows-only).
 - **끝.** 도우미가 허용된 CLI를 셸에 위임해 결과를 받는다.

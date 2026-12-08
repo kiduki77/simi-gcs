@@ -32,6 +32,8 @@ pub struct GcsConfig {
     pub tls: bool,
     /// The built GCS app (`index.html` and `assets/`). Relative to the root.
     pub web_dir: PathBuf,
+    /// The largest model file an admin may upload.
+    pub model_upload_max_bytes: u64,
 }
 
 impl Default for GcsConfig {
@@ -48,6 +50,7 @@ impl Default for GcsConfig {
             hostnames: Vec::new(),
             tls: false,
             web_dir: PathBuf::from("web/apps/gcs/dist"),
+            model_upload_max_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
         }
     }
 }

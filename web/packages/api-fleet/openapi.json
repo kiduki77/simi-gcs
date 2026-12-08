@@ -1,164 +1,20 @@
 {
   "components": {
     "schemas": {
-      "Check": {
-        "description": "One cell. `value` is what the screen shows in it: a format name, an\nopset, `\"labels/classes\"`. `detail` is a code such as `opset_old`.",
+      "DxmodelContents": {
         "properties": {
-          "detail": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "key": {
-            "$ref": "#/components/schemas/CheckKey"
-          },
-          "state": {
-            "$ref": "#/components/schemas/CheckState"
-          },
-          "value": {}
-        },
-        "required": [
-          "key",
-          "state",
-          "value"
-        ],
-        "type": "object"
-      },
-      "CheckKey": {
-        "enum": [
-          "file_format",
-          "package_structure",
-          "metadata",
-          "model_structure",
-          "output_format",
-          "test_inference",
-          "class_names",
-          "signature"
-        ],
-        "type": "string"
-      },
-      "CheckState": {
-        "enum": [
-          "pending",
-          "running",
-          "passed",
-          "warning",
-          "failed",
-          "skipped"
-        ],
-        "type": "string"
-      },
-      "Confirmation": {
-        "description": "What a person settles for a bare `.onnx` (`ImportConfirmation`).",
-        "properties": {
-          "display_name": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "propertyNames": {
-              "type": "string"
-            },
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "family": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "input_overrides": {
-            "type": "object"
-          },
           "labels": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "license": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "model_id": {
-            "type": "string"
-          },
-          "notes": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "output_adapter": {
-            "description": "`rfdetr-v1` or `yolo-v8`. Absent: the suggested one.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "precision_hint": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "supported_backends": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "version": {
-            "type": "string"
+          "manifest": {
+            "type": "object"
           }
         },
         "required": [
-          "model_id",
-          "version",
-          "labels"
-        ],
-        "type": "object"
-      },
-      "Draft": {
-        "description": "What a bare `.onnx` upload yields before a person settles its output\nformat and labels.",
-        "properties": {
-          "inspection": {
-            "type": "object"
-          },
-          "labels": {
-            "description": "Class names from the model's metadata.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "manifest_check": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "manifest_draft": {
-            "type": "object"
-          },
-          "suggested_adapter": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "inspection",
-          "manifest_draft",
+          "manifest",
           "labels"
         ],
         "type": "object"
@@ -185,194 +41,84 @@
         ],
         "type": "object"
       },
-      "Import": {
-        "properties": {
-          "checks": {
-            "items": {
-              "$ref": "#/components/schemas/Check"
-            },
-            "type": "array"
-          },
-          "created_at": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "draft": {
-            "oneOf": [
+      "Metadata": {
+        "description": "What the list shows from inside the file. Formats the GCS does not read\nhave none.",
+        "oneOf": [
+          {
+            "allOf": [
               {
-                "$ref": "#/components/schemas/Draft"
+                "$ref": "#/components/schemas/OnnxMetadata"
               },
               {
-                "type": "null"
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "onnx"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DxmodelContents"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "dxmodel"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "description": "The file could not be read. The model is kept all the same.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Model": {
+        "properties": {
+          "drone_runtime_supported": {
+            "description": "The drone's runtime can run this format today.",
+            "type": "boolean"
           },
           "filename": {
+            "description": "The uploaded name, last path component, control characters dropped.",
             "type": "string"
           },
-          "id": {
-            "type": "string"
-          },
-          "model_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "rejection": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Rejection",
-                "description": "Why the last check refused the upload. A draft keeps its upload, so\na refused confirm leaves it in `needs_settings` with this set."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "source_format": {
-            "$ref": "#/components/schemas/SourceFormat"
-          },
-          "state": {
-            "$ref": "#/components/schemas/ImportState"
-          },
-          "version": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "source_format",
-          "filename",
-          "state",
-          "checks",
-          "created_at"
-        ],
-        "type": "object"
-      },
-      "ImportState": {
-        "enum": [
-          "checking",
-          "interrupted",
-          "needs_settings",
-          "registered",
-          "rejected"
-        ],
-        "type": "string"
-      },
-      "Lifecycle": {
-        "description": "Where a version stands. A failed check holds it; warnings alone leave it\nwaiting for approval (G5-22).",
-        "enum": [
-          "validation_failed",
-          "awaiting_approval"
-        ],
-        "type": "string"
-      },
-      "ModelList": {
-        "description": "The model list and the imports still under way.",
-        "properties": {
-          "imports": {
-            "items": {
-              "$ref": "#/components/schemas/Import"
-            },
-            "type": "array"
-          },
-          "models": {
-            "items": {
-              "$ref": "#/components/schemas/ModelSummary"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "models",
-          "imports"
-        ],
-        "type": "object"
-      },
-      "ModelSummary": {
-        "properties": {
-          "model_id": {
-            "type": "string"
-          },
-          "versions": {
-            "items": {
-              "$ref": "#/components/schemas/VersionSummary"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "model_id",
-          "versions"
-        ],
-        "type": "object"
-      },
-      "Rejection": {
-        "properties": {
-          "reason": {
-            "type": "string"
-          },
-          "stage": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "stage",
-          "reason"
-        ],
-        "type": "object"
-      },
-      "SourceFormat": {
-        "description": "What was uploaded.",
-        "enum": [
-          "dxmodel",
-          "onnx"
-        ],
-        "type": "string"
-      },
-      "UploadForm": {
-        "description": "The multipart form of an upload.",
-        "properties": {
-          "file": {
-            "description": "A `.dxmodel` package or a bare `.onnx` model.",
-            "format": "binary",
-            "type": "string"
-          }
-        },
-        "required": [
-          "file"
-        ],
-        "type": "object"
-      },
-      "VersionDetail": {
-        "properties": {
-          "blob_sha256": {
-            "type": "string"
-          },
-          "blob_size": {
-            "format": "int64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "checks": {
-            "items": {
-              "$ref": "#/components/schemas/Check"
-            },
-            "type": "array"
-          },
-          "created_at": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "created_by": {
-            "type": "string"
-          },
-          "inspection": {
-            "type": "object"
+          "format": {
+            "$ref": "#/components/schemas/ModelFormat"
           },
           "labels": {
             "items": {
@@ -380,73 +126,144 @@
             },
             "type": "array"
           },
-          "lifecycle": {
-            "$ref": "#/components/schemas/Lifecycle"
+          "metadata": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Metadata"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "manifest": {
-            "type": "object"
-          },
-          "model_id": {
-            "type": "string"
-          },
-          "output_adapter": {
-            "type": "string"
-          },
-          "release_digest": {
-            "type": "string"
-          },
-          "signature_key_id": {
+          "name": {
             "type": [
               "string",
               "null"
             ]
           },
-          "signature_state": {
-            "description": "`unsigned`, `unknown_key`, or `verified`.",
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
             "type": "string"
           },
-          "source_format": {
-            "$ref": "#/components/schemas/SourceFormat"
+          "size": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           },
-          "version": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "model_id",
-          "version",
-          "lifecycle",
-          "release_digest",
-          "blob_sha256",
-          "blob_size",
-          "source_format",
-          "output_adapter",
-          "signature_state",
-          "labels",
-          "manifest",
-          "inspection",
-          "checks",
-          "created_by",
-          "created_at"
-        ],
-        "type": "object"
-      },
-      "VersionSummary": {
-        "properties": {
-          "created_at": {
+          "uploaded_at": {
+            "description": "Unix milliseconds.",
             "format": "int64",
             "type": "integer"
           },
-          "lifecycle": {
-            "$ref": "#/components/schemas/Lifecycle"
-          },
-          "release_digest": {
+          "uploaded_by": {
             "type": "string"
           },
           "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sha256",
+          "format",
+          "drone_runtime_supported",
+          "size",
+          "filename",
+          "labels",
+          "uploaded_by",
+          "uploaded_at"
+        ],
+        "type": "object"
+      },
+      "ModelFormat": {
+        "enum": [
+          "onnx",
+          "pytorch",
+          "tensorrt",
+          "tflite",
+          "openvino_blob",
+          "dxmodel"
+        ],
+        "type": "string"
+      },
+      "ModelList": {
+        "properties": {
+          "models": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/Model"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "type": "object"
+      },
+      "OnnxMetadata": {
+        "properties": {
+          "inputs": {
+            "description": "Graph inputs that are not initializers.",
+            "items": {
+              "$ref": "#/components/schemas/TensorInfo"
+            },
+            "type": "array"
+          },
+          "ir_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "opset": {
+            "description": "The default (`ai.onnx`) domain's opset.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/TensorInfo"
+            },
+            "type": "array"
+          },
+          "producer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ir_version",
+          "inputs",
+          "outputs"
+        ],
+        "type": "object"
+      },
+      "TensorInfo": {
+        "properties": {
+          "elem_type": {
+            "description": "Such as `float32`; `None` for a non-tensor value.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
             "type": "string"
           },
-          "warnings": {
+          "shape": {
+            "description": "Each dimension as written: a number, a symbolic name, or `?`.",
             "items": {
               "type": "string"
             },
@@ -454,11 +271,47 @@
           }
         },
         "required": [
-          "version",
-          "lifecycle",
-          "release_digest",
-          "warnings",
-          "created_at"
+          "name",
+          "shape"
+        ],
+        "type": "object"
+      },
+      "UploadForm": {
+        "description": "The multipart form of an upload. Only `file` is required.",
+        "properties": {
+          "file": {
+            "description": "`.onnx`, `.pt`, `.pth`, `.engine`, `.plan`, `.tflite`, `.blob`, or\n`.dxmodel`.",
+            "format": "binary",
+            "type": "string"
+          },
+          "labels": {
+            "description": "One label per line or comma separated.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "file"
         ],
         "type": "object"
       }
@@ -520,9 +373,7 @@
             "session": []
           }
         ]
-      }
-    },
-    "/api/fleet/v1/models/imports": {
+      },
       "post": {
         "operationId": "upload",
         "requestBody": {
@@ -536,11 +387,20 @@
           "required": true
         },
         "responses": {
-          "202": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Import"
+                  "$ref": "#/components/schemas/Model"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Model"
                 }
               }
             }
@@ -571,16 +431,16 @@
             "session": []
           }
         ],
-        "summary": "Uploads a model. The answer comes once the file is stored; the checks\nrun on, and `GET /models/imports/{id}` follows them. Refused before any\nbyte is read: a busy registry (429), a declared size over the limit\n(413), a models volume that would fall below its reserve, or a full\ndraft list (507)."
+        "summary": "Uploads a model. 201 with the new model, or 200 with the one already\nstored when the same file was uploaded before."
       }
     },
-    "/api/fleet/v1/models/imports/{id}": {
+    "/api/fleet/v1/models/{sha256}": {
       "get": {
-        "operationId": "get_import",
+        "operationId": "get",
         "parameters": [
           {
             "in": "path",
-            "name": "id",
+            "name": "sha256",
             "required": true,
             "schema": {
               "type": "string"
@@ -592,180 +452,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Import"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
-      }
-    },
-    "/api/fleet/v1/models/imports/{id}/confirm": {
-      "post": {
-        "operationId": "confirm",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Confirmation"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Import"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "summary": "Settles a bare `.onnx`'s output format and labels, and checks it as a\nversion."
-      }
-    },
-    "/api/fleet/v1/models/imports/{id}/recheck": {
-      "post": {
-        "operationId": "recheck",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Import"
-                }
-              }
-            }
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "summary": "Checks again an import the GCS stopped in the middle of."
-      }
-    },
-    "/api/fleet/v1/models/{model_id}/versions/{version}": {
-      "get": {
-        "operationId": "version",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "model_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "version",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VersionDetail"
+                  "$ref": "#/components/schemas/Model"
                 }
               }
             }

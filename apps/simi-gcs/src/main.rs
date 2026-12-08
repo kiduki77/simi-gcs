@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use accounts::Accounts;
 use catalog::Catalog;
+use fleet_models::FleetModels;
 use simi_store::Store;
 
 use crate::assembly::AllowedHosts;
@@ -16,21 +17,16 @@ use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
        simi-gcs openapi
-       simi-gcs inspect-model <path>
 
 serve    Serves the GCS. <dir> (default: the current directory) holds
          var/gcs-config.json, var/gcs.db, var/install-token, and logs/.
-openapi  Prints the OpenAPI document of every route and exits.
-inspect-model
-         Inspects one ONNX file and prints JSON. The server runs it as a
-         sandboxed child; it waits for the go line on stdin.";
+openapi  Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
 
 enum Command {
     Serve { root: PathBuf },
     OpenApi,
-    InspectModel { path: PathBuf },
 }
 
 fn parse(args: &[String]) -> Option<Command> {
@@ -42,44 +38,21 @@ fn parse(args: &[String]) -> Option<Command> {
             root: PathBuf::from(root),
         }),
         [command] if command == "openapi" => Some(Command::OpenApi),
-        [command, path] if command == fleet_models::INSPECT_SUBCOMMAND => {
-            Some(Command::InspectModel {
-                path: PathBuf::from(path),
-            })
-        }
         _ => None,
     }
 }
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
-        // Before any runtime or thread starts: the child stays small under
-        // its memory cap.
-        Some(Command::InspectModel { path }) => return fleet_models::child_main(&path),
-        Some(command) => command,
+    let result = match parse(&args) {
+        Some(Command::Serve { root }) => serve(&root).await,
+        Some(Command::OpenApi) => print_openapi().await,
         None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let result = runtime.block_on(async {
-        match command {
-            Command::Serve { root } => serve(&root).await,
-            Command::OpenApi => print_openapi().await,
-            Command::InspectModel { .. } => unreachable!("handled before the runtime"),
-        }
-    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -107,7 +80,14 @@ async fn serve(root: &Path) -> Result<(), Error> {
         .await?;
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
-    let models = open_models(store.clone(), &var).await?;
+    let models = FleetModels::open(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: var.join("model-artifacts"),
+            max_upload_bytes: config.model_upload_max_bytes,
+        },
+    )
+    .await?;
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -148,19 +128,6 @@ async fn serve(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// The model registry over `var/model-artifacts/`, inspecting models in
-/// sandboxed children of this executable. Trusted signing keys arrive with
-/// G5-23; until then every signature reads as an unknown key.
-async fn open_models(store: Store, var: &Path) -> Result<fleet_models::FleetModels, Error> {
-    let config = fleet_models::Config {
-        artifacts: var.join("model-artifacts"),
-        inspector: fleet_models::SandboxInspector::new(std::env::current_exe()?),
-        trusted: simi_wire::release::TrustedKeys::default(),
-        limits: fleet_models::UploadLimits::default(),
-    };
-    Ok(fleet_models::FleetModels::open(store, config).await?)
-}
-
 /// Builds the same router `serve` does, on a throwaway store, and prints
 /// its document. `cargo xtask gen` reads it.
 async fn print_openapi() -> Result<(), Error> {
@@ -175,8 +142,14 @@ async fn print_openapi() -> Result<(), Error> {
         },
     );
     let catalog = Catalog::new(store.clone());
-    store.migrate(&[fleet_models::MIGRATIONS]).await?;
-    let models = open_models(store.clone(), dir.path()).await?;
+    let models = FleetModels::open(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: dir.path().join("model-artifacts"),
+            max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
+        },
+    )
+    .await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &accounts,

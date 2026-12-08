@@ -1,7 +1,5 @@
 //! `/api/fleet/v1/models`.
 
-use std::time::Duration;
-
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -12,61 +10,55 @@ use simi_http::{Actor, AssistantClass, Audit, Auth, EventKind, Role, RouteSpec, 
 use tokio::io::AsyncWriteExt;
 use utoipa::ToSchema;
 
-use crate::checks::{Confirmation, SourceFormat};
 use crate::error::ModelsError;
-use crate::registry::{FleetModels, Import, ModelList, Upload, VersionDetail};
+use crate::format::{ModelFormat, SNIFF_BYTES};
+use crate::{FleetModels, Model, ModelInfo, ModelList, Stored};
 
-const IMPORT: EventKind = EventKind::setting("fleet.models.import");
-const RECHECK: EventKind = EventKind::setting("fleet.models.import.recheck");
-const CONFIRM: EventKind = EventKind::setting("fleet.models.import.confirm");
+const UPLOAD: EventKind = EventKind::setting("fleet.models.upload");
 
-/// Longest file name kept for display, in characters.
+/// Room for the multipart framing and the text fields around the file.
+const FORM_OVERHEAD_BYTES: u64 = 1024 * 1024;
+/// The most one text field may hold.
+const MAX_TEXT_BYTES: u64 = 64 * 1024;
 const MAX_FILENAME_CHARS: usize = 255;
 
 pub fn routes(models: FleetModels) -> Routes {
-    let write = |kind| RouteSpec {
-        auth: Auth::Session(Role::Admin),
-        audit: Audit::Audited(kind),
-        assistant: AssistantClass::Forbidden,
-    };
     let read = RouteSpec {
         auth: Auth::Session(Role::Operator),
         audit: Audit::NotAudited("read only"),
         assistant: AssistantClass::Read,
     };
     Routes::new()
-        .route(simi_http::handler!(upload), write(IMPORT))
-        .route(simi_http::handler!(get_import), read)
-        .route(simi_http::handler!(recheck), write(RECHECK))
-        .route(simi_http::handler!(confirm), write(CONFIRM))
+        .route(
+            simi_http::handler!(upload),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::Audited(UPLOAD),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
         .route(simi_http::handler!(list), read)
-        .route(simi_http::handler!(version), read)
+        .route(simi_http::handler!(get), read)
         .with_state(models)
 }
 
-/// The multipart form of an upload.
+/// The multipart form of an upload. Only `file` is required.
 #[derive(Deserialize, ToSchema)]
 #[allow(dead_code)]
 struct UploadForm {
-    /// A `.dxmodel` package or a bare `.onnx` model.
+    /// `.onnx`, `.pt`, `.pth`, `.engine`, `.plan`, `.tflite`, `.blob`, or
+    /// `.dxmodel`.
     #[schema(value_type = String, format = Binary)]
     file: Vec<u8>,
+    name: Option<String>,
+    version: Option<String>,
+    /// One label per line or comma separated.
+    labels: Option<String>,
+    notes: Option<String>,
 }
 
-fn format_of(filename: &str) -> Option<SourceFormat> {
-    let lower = filename.to_ascii_lowercase();
-    if lower.ends_with(".dxmodel") {
-        Some(SourceFormat::Dxmodel)
-    } else if lower.ends_with(".onnx") {
-        Some(SourceFormat::Onnx)
-    } else {
-        None
-    }
-}
-
-/// The uploaded name as the screen shows it: its last path component, with
-/// control and bidirectional formatting characters dropped, cut to
-/// [`MAX_FILENAME_CHARS`].
+/// The uploaded name as the list shows it: its last path component, with
+/// control and bidirectional formatting characters dropped.
 fn display_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let bidi = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
@@ -75,11 +67,26 @@ fn display_name(raw: &str) -> String {
         .filter(|&c| !c.is_control() && !bidi(c))
         .take(MAX_FILENAME_CHARS)
         .collect();
-    let name = name.trim();
-    if name.is_empty() {
-        "upload".to_owned()
-    } else {
-        name.to_owned()
+    match name.trim() {
+        "" => "upload".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+fn text_field(text: &str) -> Option<String> {
+    Some(text.trim().to_owned()).filter(|text| !text.is_empty())
+}
+
+fn parse_labels(text: &str) -> Vec<String> {
+    text.split(['\n', ',']).filter_map(text_field).collect()
+}
+
+fn multipart_error(error: &multer::Error) -> ModelsError {
+    match error {
+        multer::Error::StreamSizeExceeded { .. } | multer::Error::FieldSizeExceeded { .. } => {
+            ModelsError::UploadTooLarge
+        }
+        _ => ModelsError::BadUpload,
     }
 }
 
@@ -89,147 +96,147 @@ fn new_id() -> String {
     hex::encode(bytes)
 }
 
-/// Waits for the next piece of an upload, at most `idle`.
-async fn within<T>(idle: Duration, next: impl Future<Output = T>) -> Result<T, ModelsError> {
-    tokio::time::timeout(idle, next)
-        .await
-        .map_err(|_| ModelsError::UploadStalled)
-}
-
-/// Uploads a model. The answer comes once the file is stored; the checks
-/// run on, and `GET /models/imports/{id}` follows them. Refused before any
-/// byte is read: a busy registry (429), a declared size over the limit
-/// (413), a models volume that would fall below its reserve, or a full
-/// draft list (507).
-#[utoipa::path(post, path = "/models/imports",
-    request_body(content = UploadForm, content_type = "multipart/form-data"),
-    responses((status = 202, body = Import)))]
-async fn upload(
-    actor: Actor,
-    State(models): State<FleetModels>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<(StatusCode, Json<Import>), ModelsError> {
-    let limits = models.limits().clone();
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    if declared.is_some_and(|length| length > limits.max_upload_bytes) {
-        return Err(ModelsError::UploadTooLarge);
-    }
-    let declared = declared.unwrap_or(limits.max_upload_bytes);
-    let permit = models.slot()?;
-    models.check_space(declared).await?;
-    let boundary = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| multer::parse_boundary(value).ok())
-        .ok_or(ModelsError::BadUpload)?;
-    let constraints = multer::Constraints::new()
-        .allowed_fields(vec!["file"])
-        .size_limit(multer::SizeLimit::new().whole_stream(limits.max_upload_bytes));
-    let mut form =
-        multer::Multipart::with_constraints(body.into_data_stream(), boundary, constraints);
-    let idle = limits.idle_timeout;
-    let mut field = within(idle, form.next_field())
-        .await?
-        .map_err(|_| ModelsError::BadUpload)?
-        .ok_or(ModelsError::BadUpload)?;
+/// Streams the `file` part to `tmp/`, hashing as it goes. Nothing is left
+/// behind on failure.
+async fn store_file(
+    models: &FleetModels,
+    mut field: multer::Field<'static>,
+) -> Result<Stored, ModelsError> {
     let raw_name = field.file_name().ok_or(ModelsError::BadUpload)?;
-    let format = format_of(raw_name).ok_or(ModelsError::UnsupportedFile)?;
+    let format = ModelFormat::from_filename(raw_name).ok_or(ModelsError::UnsupportedFile)?;
     let filename = display_name(raw_name);
-    if format == SourceFormat::Onnx {
-        models.check_draft_room(declared).await?;
-    }
-    let id = new_id();
-    let dir = models.import_dir(&id);
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|_| ModelsError::Storage)?;
-    let stored = async {
-        let mut file = tokio::fs::File::create(dir.join("upload"))
+    let temp = models.temp_path(&new_id());
+    let written = async {
+        let mut file = tokio::fs::File::create(&temp)
             .await
             .map_err(|_| ModelsError::Storage)?;
         let mut sha256 = Sha256::new();
         let mut size = 0u64;
-        while let Some(chunk) = within(idle, field.chunk())
-            .await?
-            .map_err(|error| match error {
-                multer::Error::StreamSizeExceeded { .. } => ModelsError::UploadTooLarge,
-                _ => ModelsError::BadUpload,
-            })?
+        let mut head = Vec::with_capacity(SNIFF_BYTES);
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|error| multipart_error(&error))?
         {
             size += chunk.len() as u64;
+            if size > models.max_upload_bytes() {
+                return Err(ModelsError::UploadTooLarge);
+            }
+            if head.len() < SNIFF_BYTES {
+                let take = (SNIFF_BYTES - head.len()).min(chunk.len());
+                head.extend_from_slice(&chunk[..take]);
+                if head.len() == SNIFF_BYTES && !format.sniff(&head) {
+                    return Err(ModelsError::FormatMismatch);
+                }
+            }
             sha256.update(&chunk);
             file.write_all(&chunk)
                 .await
                 .map_err(|_| ModelsError::Storage)?;
         }
+        if head.len() < SNIFF_BYTES && !format.sniff(&head) {
+            return Err(ModelsError::FormatMismatch);
+        }
         file.sync_all().await.map_err(|_| ModelsError::Storage)?;
-        Ok::<_, ModelsError>((
-            hex::encode(sha256.finalize()).parse().expect("sha256 hex"),
-            size,
-        ))
+        Ok((hex::encode(sha256.finalize()), size))
     }
     .await;
-    let (blob_sha256, blob_size) = match stored {
-        Ok(stored) => stored,
+    match written {
+        Ok((sha256, size)) => Ok(Stored {
+            temp,
+            sha256,
+            size,
+            format,
+            filename,
+        }),
         Err(error) => {
-            // A half-written upload is never left behind.
-            let _ = tokio::fs::remove_dir_all(&dir).await;
-            return Err(error);
-        }
-    };
-    let upload = Upload {
-        id,
-        format,
-        filename,
-        blob_sha256,
-        blob_size,
-        actor,
-    };
-    match models.start_import(permit, upload).await {
-        Ok(import) => Ok((StatusCode::ACCEPTED, Json(import))),
-        Err(error) => {
-            let _ = tokio::fs::remove_dir_all(&dir).await;
+            let _ = tokio::fs::remove_file(&temp).await;
             Err(error)
         }
     }
 }
 
-#[utoipa::path(get, path = "/models/imports/{id}", params(("id" = String, Path)),
-    responses((status = 200, body = Import)))]
-async fn get_import(
-    State(models): State<FleetModels>,
-    Path(id): Path<String>,
-) -> Result<Json<Import>, ModelsError> {
-    Ok(Json(models.import(&id).await?))
+async fn read_form(
+    models: &FleetModels,
+    form: &mut multer::Multipart<'static>,
+    stored: &mut Option<Stored>,
+    info: &mut ModelInfo,
+) -> Result<(), ModelsError> {
+    while let Some(field) = form
+        .next_field()
+        .await
+        .map_err(|error| multipart_error(&error))?
+    {
+        let name = field.name().ok_or(ModelsError::BadUpload)?.to_owned();
+        if name == "file" {
+            if stored.is_some() {
+                return Err(ModelsError::BadUpload);
+            }
+            *stored = Some(store_file(models, field).await?);
+            continue;
+        }
+        let text = field
+            .text()
+            .await
+            .map_err(|error| multipart_error(&error))?;
+        match name.as_str() {
+            "name" => info.name = text_field(&text),
+            "version" => info.version = text_field(&text),
+            "labels" => info.labels = parse_labels(&text),
+            "notes" => info.notes = text_field(&text),
+            _ => return Err(ModelsError::BadUpload),
+        }
+    }
+    Ok(())
 }
 
-/// Checks again an import the GCS stopped in the middle of.
-#[utoipa::path(post, path = "/models/imports/{id}/recheck", params(("id" = String, Path)),
-    responses((status = 202, body = Import)))]
-async fn recheck(
+/// Uploads a model. 201 with the new model, or 200 with the one already
+/// stored when the same file was uploaded before.
+#[utoipa::path(post, path = "/models",
+    request_body(content = UploadForm, content_type = "multipart/form-data"),
+    responses((status = 201, body = Model), (status = 200, body = Model)))]
+async fn upload(
+    actor: Actor,
     State(models): State<FleetModels>,
-    Path(id): Path<String>,
-) -> Result<(StatusCode, Json<Import>), ModelsError> {
-    Ok((StatusCode::ACCEPTED, Json(models.recheck(&id).await?)))
-}
-
-/// Settles a bare `.onnx`'s output format and labels, and checks it as a
-/// version.
-#[utoipa::path(post, path = "/models/imports/{id}/confirm", params(("id" = String, Path)),
-    request_body = Confirmation, responses((status = 202, body = Import)))]
-async fn confirm(
-    State(models): State<FleetModels>,
-    Path(id): Path<String>,
-    Json(confirmation): Json<Confirmation>,
-) -> Result<(StatusCode, Json<Import>), ModelsError> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(models.confirm(&id, confirmation).await?),
-    ))
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<Model>), ModelsError> {
+    let limit = models.max_upload_bytes() + FORM_OVERHEAD_BYTES;
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > limit) {
+        return Err(ModelsError::UploadTooLarge);
+    }
+    let boundary = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| multer::parse_boundary(value).ok())
+        .ok_or(ModelsError::BadUpload)?;
+    let mut size_limit = multer::SizeLimit::new().whole_stream(limit);
+    for text in ["name", "version", "labels", "notes"] {
+        size_limit = size_limit.for_field(text, MAX_TEXT_BYTES);
+    }
+    let constraints = multer::Constraints::new().size_limit(size_limit);
+    let mut form =
+        multer::Multipart::with_constraints(body.into_data_stream(), boundary, constraints);
+    let mut stored = None;
+    let mut info = ModelInfo::default();
+    if let Err(error) = read_form(&models, &mut form, &mut stored, &mut info).await {
+        if let Some(stored) = stored {
+            let _ = tokio::fs::remove_file(&stored.temp).await;
+        }
+        return Err(error);
+    }
+    let stored = stored.ok_or(ModelsError::BadUpload)?;
+    let (model, created) = models.add(stored, info, &actor).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(model)))
 }
 
 #[utoipa::path(get, path = "/models", responses((status = 200, body = ModelList)))]
@@ -237,14 +244,17 @@ async fn list(State(models): State<FleetModels>) -> Result<Json<ModelList>, Mode
     Ok(Json(models.list().await?))
 }
 
-#[utoipa::path(get, path = "/models/{model_id}/versions/{version}",
-    params(("model_id" = String, Path), ("version" = String, Path)),
-    responses((status = 200, body = VersionDetail)))]
-async fn version(
+#[utoipa::path(get, path = "/models/{sha256}", params(("sha256" = String, Path)),
+    responses((status = 200, body = Model)))]
+async fn get(
     State(models): State<FleetModels>,
-    Path((model_id, version)): Path<(String, String)>,
-) -> Result<Json<VersionDetail>, ModelsError> {
-    Ok(Json(models.version(&model_id, &version).await?))
+    Path(sha256): Path<String>,
+) -> Result<Json<Model>, ModelsError> {
+    models
+        .get(&sha256)
+        .await?
+        .map(Json)
+        .ok_or(ModelsError::UnknownModel)
 }
 
 #[cfg(test)]
@@ -252,19 +262,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uploads_are_named_by_extension() {
-        assert_eq!(format_of("Det.DXMODEL"), Some(SourceFormat::Dxmodel));
-        assert_eq!(format_of("yolo.onnx"), Some(SourceFormat::Onnx));
-        assert_eq!(format_of("model.zip"), None);
-    }
-
-    #[test]
     fn stored_names_are_safe_to_show() {
         assert_eq!(display_name("C:\\Users\\a\\det.onnx"), "det.onnx");
         assert_eq!(display_name("../../etc/det.dxmodel"), "det.dxmodel");
         assert_eq!(display_name("de\u{7}t\u{202e}xnno.onnx"), "detxnno.onnx");
         assert_eq!(display_name("dir/"), "upload");
-        let long = format!("{}.onnx", "a".repeat(400));
-        assert_eq!(display_name(&long).chars().count(), MAX_FILENAME_CHARS);
+    }
+
+    #[test]
+    fn labels_split_on_lines_and_commas() {
+        assert_eq!(
+            parse_labels("person, car\n\n truck \n"),
+            ["person", "car", "truck"]
+        );
     }
 }

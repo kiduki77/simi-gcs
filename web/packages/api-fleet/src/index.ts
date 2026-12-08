@@ -13,28 +13,9 @@ export interface paths {
         };
         get: operations["list"];
         put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/fleet/v1/models/imports": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
         /**
-         * Uploads a model. The answer comes once the file is stored; the checks
-         *     run on, and `GET /models/imports/{id}` follows them. Refused before any
-         *     byte is read: a busy registry (429), a declared size over the limit
-         *     (413), a models volume that would fall below its reserve, or a full
-         *     draft list (507).
+         * Uploads a model. 201 with the new model, or 200 with the one already
+         *     stored when the same file was uploaded before.
          */
         post: operations["upload"];
         delete?: never;
@@ -43,67 +24,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/fleet/v1/models/imports/{id}": {
+    "/api/fleet/v1/models/{sha256}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["get_import"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/fleet/v1/models/imports/{id}/confirm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Settles a bare `.onnx`'s output format and labels, and checks it as a
-         *     version.
-         */
-        post: operations["confirm"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/fleet/v1/models/imports/{id}/recheck": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Checks again an import the GCS stopped in the middle of. */
-        post: operations["recheck"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/fleet/v1/models/{model_id}/versions/{version}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["version"];
+        get: operations["get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -116,48 +44,9 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /**
-         * @description One cell. `value` is what the screen shows in it: a format name, an
-         *     opset, `"labels/classes"`. `detail` is a code such as `opset_old`.
-         */
-        Check: {
-            detail?: string | null;
-            key: components["schemas"]["CheckKey"];
-            state: components["schemas"]["CheckState"];
-            value: unknown;
-        };
-        /** @enum {string} */
-        CheckKey: "file_format" | "package_structure" | "metadata" | "model_structure" | "output_format" | "test_inference" | "class_names" | "signature";
-        /** @enum {string} */
-        CheckState: "pending" | "running" | "passed" | "warning" | "failed" | "skipped";
-        /** @description What a person settles for a bare `.onnx` (`ImportConfirmation`). */
-        Confirmation: {
-            display_name?: {
-                [key: string]: string;
-            } | null;
-            family?: string | null;
-            input_overrides?: Record<string, unknown>;
+        DxmodelContents: {
             labels: string[];
-            license?: string | null;
-            model_id: string;
-            notes?: string | null;
-            /** @description `rfdetr-v1` or `yolo-v8`. Absent: the suggested one. */
-            output_adapter?: string | null;
-            precision_hint?: string | null;
-            supported_backends?: string[] | null;
-            version: string;
-        };
-        /**
-         * @description What a bare `.onnx` upload yields before a person settles its output
-         *     format and labels.
-         */
-        Draft: {
-            inspection: Record<string, unknown>;
-            /** @description Class names from the model's metadata. */
-            labels: string[];
-            manifest_check?: Record<string, unknown> | null;
-            manifest_draft: Record<string, unknown>;
-            suggested_adapter?: string | null;
+            manifest: Record<string, unknown>;
         };
         /** @description The body of every error response. */
         ErrorEnvelope: {
@@ -166,81 +55,81 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
-        Import: {
-            checks: components["schemas"]["Check"][];
-            /** Format: int64 */
-            created_at: number;
-            draft?: components["schemas"]["Draft"] | null;
+        /**
+         * @description What the list shows from inside the file. Formats the GCS does not read
+         *     have none.
+         */
+        Metadata: (components["schemas"]["OnnxMetadata"] & {
+            /** @enum {string} */
+            kind: "onnx";
+        }) | (components["schemas"]["DxmodelContents"] & {
+            /** @enum {string} */
+            kind: "dxmodel";
+        }) | {
+            /** @enum {string} */
+            kind: "unavailable";
+            reason: string;
+        };
+        Model: {
+            /** @description The drone's runtime can run this format today. */
+            drone_runtime_supported: boolean;
+            /** @description The uploaded name, last path component, control characters dropped. */
             filename: string;
-            id: string;
-            model_id?: string | null;
-            rejection?: components["schemas"]["Rejection"] | null;
-            source_format: components["schemas"]["SourceFormat"];
-            state: components["schemas"]["ImportState"];
+            format: components["schemas"]["ModelFormat"];
+            labels: string[];
+            metadata?: components["schemas"]["Metadata"] | null;
+            name?: string | null;
+            notes?: string | null;
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            uploaded_at: number;
+            uploaded_by: string;
             version?: string | null;
         };
         /** @enum {string} */
-        ImportState: "checking" | "interrupted" | "needs_settings" | "registered" | "rejected";
-        /**
-         * @description Where a version stands. A failed check holds it; warnings alone leave it
-         *     waiting for approval (G5-22).
-         * @enum {string}
-         */
-        Lifecycle: "validation_failed" | "awaiting_approval";
-        /** @description The model list and the imports still under way. */
+        ModelFormat: "onnx" | "pytorch" | "tensorrt" | "tflite" | "openvino_blob" | "dxmodel";
         ModelList: {
-            imports: components["schemas"]["Import"][];
-            models: components["schemas"]["ModelSummary"][];
+            /** @description Newest first. */
+            models: components["schemas"]["Model"][];
         };
-        ModelSummary: {
-            model_id: string;
-            versions: components["schemas"]["VersionSummary"][];
+        OnnxMetadata: {
+            /** @description Graph inputs that are not initializers. */
+            inputs: components["schemas"]["TensorInfo"][];
+            /** Format: int64 */
+            ir_version: number;
+            /**
+             * Format: int64
+             * @description The default (`ai.onnx`) domain's opset.
+             */
+            opset?: number | null;
+            outputs: components["schemas"]["TensorInfo"][];
+            producer?: string | null;
         };
-        Rejection: {
-            reason: string;
-            stage: string;
+        TensorInfo: {
+            /** @description Such as `float32`; `None` for a non-tensor value. */
+            elem_type?: string | null;
+            name: string;
+            /** @description Each dimension as written: a number, a symbolic name, or `?`. */
+            shape: string[];
         };
-        /**
-         * @description What was uploaded.
-         * @enum {string}
-         */
-        SourceFormat: "dxmodel" | "onnx";
-        /** @description The multipart form of an upload. */
+        /** @description The multipart form of an upload. Only `file` is required. */
         UploadForm: {
             /**
              * Format: binary
-             * @description A `.dxmodel` package or a bare `.onnx` model.
+             * @description `.onnx`, `.pt`, `.pth`, `.engine`, `.plan`, `.tflite`, `.blob`, or
+             *     `.dxmodel`.
              */
             file: string;
-        };
-        VersionDetail: {
-            blob_sha256: string;
-            /** Format: int64 */
-            blob_size: number;
-            checks: components["schemas"]["Check"][];
-            /** Format: int64 */
-            created_at: number;
-            created_by: string;
-            inspection: Record<string, unknown>;
-            labels: string[];
-            lifecycle: components["schemas"]["Lifecycle"];
-            manifest: Record<string, unknown>;
-            model_id: string;
-            output_adapter: string;
-            release_digest: string;
-            signature_key_id?: string | null;
-            /** @description `unsigned`, `unknown_key`, or `verified`. */
-            signature_state: string;
-            source_format: components["schemas"]["SourceFormat"];
-            version: string;
-        };
-        VersionSummary: {
-            /** Format: int64 */
-            created_at: number;
-            lifecycle: components["schemas"]["Lifecycle"];
-            release_digest: string;
-            version: string;
-            warnings: string[];
+            /** @description One label per line or comma separated. */
+            labels?: string | null;
+            name?: string | null;
+            notes?: string | null;
+            version?: string | null;
         };
     };
     responses: never;
@@ -301,12 +190,20 @@ export interface operations {
             };
         };
         responses: {
-            202: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Import"];
+                    "application/json": components["schemas"]["Model"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Model"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -329,12 +226,12 @@ export interface operations {
             };
         };
     };
-    get_import: {
+    get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                id: string;
+                sha256: string;
             };
             cookie?: never;
         };
@@ -345,129 +242,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Import"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    confirm: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Confirmation"];
-            };
-        };
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Import"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    recheck: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Import"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    version: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                model_id: string;
-                version: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VersionDetail"];
+                    "application/json": components["schemas"]["Model"];
                 };
             };
             /** @description ErrorEnvelope */
