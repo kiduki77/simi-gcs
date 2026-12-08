@@ -59,6 +59,14 @@ def _until(predicate: Callable[[], bool], timeout_s: float, what: str) -> None:
         time.sleep(0.5)
 
 
+def _answers(address: str) -> bool:
+    """The published port resets connections until the agent inside listens."""
+    try:
+        return agent_answers(address)
+    except OSError:
+        return False
+
+
 class Gcs:
     """One simi-gcs process on `root` with one MAVLink port, both on loopback."""
 
@@ -180,7 +188,7 @@ def test_pushed_config_lands_with_the_digest_the_gcs_computed(name, sitl, gcs_ex
         vehicle = Heartbeat(mavlink_port)
         _until(lambda: gcs.alive() == [SYSID], LINK_S, f"sysid {SYSID} live on the link")
 
-        _until(lambda: agent_answers(AGENT), AGENT_S, f"agent answering at {AGENT}")
+        _until(lambda: _answers(AGENT), AGENT_S, f"agent answering at {AGENT}")
         offer = open_pairing(stack)
         status, probe = gcs.call("POST", "/api/fleet/v1/probe", {"address": AGENT})
         assert status == 200 and probe["result"]["status"] == "agent", probe
