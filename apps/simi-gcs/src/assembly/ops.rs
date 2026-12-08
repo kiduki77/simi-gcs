@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ops_api::{ArmedGuard, SystemClock, VehicleStates};
-use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks};
+use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, Recorder};
 use ops_vehicle::{
     Commander, Delivery, FencesNotLoaded, Fleet, LinkView, LinkViews, VehicleEvent,
@@ -31,8 +31,12 @@ pub struct Ops {
 
 impl Ops {
     /// `store` must have `ops_link::MIGRATIONS` and `ops_records::MIGRATIONS` applied. Every saved
-    /// link starts.
-    pub async fn start(store: Store, udp_ports: PortRange) -> Result<Ops, ops_link::BookError> {
+    /// link starts. `names` names vehicles in link confirmations.
+    pub async fn start(
+        store: Store,
+        udp_ports: PortRange,
+        names: VehicleNamer,
+    ) -> Result<Ops, ops_link::BookError> {
         let recorder = Recorder::spawn(store.clone());
         let links = LinkStore::new(store);
         let manager = LinkManager::spawn(ManagerConfig {
@@ -56,7 +60,7 @@ impl Ops {
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet);
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
-        let book = LinkBook::open(manager.clone(), links, guard).await?;
+        let book = LinkBook::open(manager.clone(), links, guard, names).await?;
         Ok(Ops {
             manager,
             vehicles,

@@ -12,6 +12,9 @@
 //!   free failures for that username, so every failure locks it. An address
 //!   with no failures is never refused, so the owner still logs in.
 //!
+//! Signups count per client address too: 6 admitted, then 30 s doubling to an
+//! hour. Every signup counts, since a signup never fails visibly.
+//!
 //! An attempt counts as a failure the moment it is admitted, under the same
 //! lock as the check, before any hashing. A success takes its count back.
 //! So however many attempts arrive at once, no more are evaluated than the
@@ -43,6 +46,12 @@ const ADDRESS: Backoff = Backoff {
     free_failures: 20,
     base_lock: Duration::from_secs(2),
     max_lock: Duration::from_secs(900),
+};
+
+const SIGNUP: Backoff = Backoff {
+    free_failures: 5,
+    base_lock: Duration::from_secs(30),
+    max_lock: Duration::from_secs(3600),
 };
 
 /// Failures on one username, over all addresses, past which a pair has no
@@ -136,6 +145,7 @@ pub(crate) struct Attempt {
 pub(crate) struct LoginThrottle {
     users: HashMap<String, UserCounts>,
     addresses: HashMap<ClientNet, Count>,
+    signups: HashMap<ClientNet, Count>,
 }
 
 impl LoginThrottle {
@@ -143,6 +153,7 @@ impl LoginThrottle {
         LoginThrottle {
             users: HashMap::new(),
             addresses: HashMap::new(),
+            signups: HashMap::new(),
         }
     }
 
@@ -193,7 +204,7 @@ impl LoginThrottle {
             .retry_after(&PAIR, pair_free, now)
             .max(address.retry_after(&ADDRESS, ADDRESS.free_failures, now));
         if !wait.is_zero() {
-            return Err(u64::try_from(wait.as_millis().div_ceil(1000)).unwrap_or(u64::MAX));
+            return Err(whole_seconds(wait));
         }
         pair.add(now);
         address.add(now);
@@ -214,6 +225,22 @@ impl LoginThrottle {
         Ok(Attempt { username, net })
     }
 
+    /// Admits and counts a signup from `net`, or refuses it with the whole
+    /// seconds to wait.
+    pub(crate) fn begin_signup(&mut self, net: ClientNet, now: Instant) -> Result<(), u64> {
+        let count = self
+            .signups
+            .entry(net)
+            .or_insert_with(|| Count::new(now))
+            .current(now);
+        let wait = count.retry_after(&SIGNUP, SIGNUP.free_failures, now);
+        if !wait.is_zero() {
+            return Err(whole_seconds(wait));
+        }
+        count.add(now);
+        Ok(())
+    }
+
     /// The attempt's password was right. Its username and address start
     /// over; the address-wide and username-wide counts take it back.
     pub(crate) fn succeeded(&mut self, attempt: &Attempt) {
@@ -230,11 +257,16 @@ impl LoginThrottle {
     /// cannot grow the tables without bound.
     pub(crate) fn prune(&mut self, now: Instant) {
         self.addresses.retain(|_, count| !count.forgotten(now));
+        self.signups.retain(|_, count| !count.forgotten(now));
         self.users.retain(|_, user| {
             user.by_address.retain(|_, count| !count.forgotten(now));
             !user.by_address.is_empty() || !user.all.forgotten(now)
         });
     }
+}
+
+fn whole_seconds(wait: Duration) -> u64 {
+    u64::try_from(wait.as_millis().div_ceil(1000)).unwrap_or(u64::MAX)
 }
 
 fn fingerprint(stored_hash: &str) -> u64 {
@@ -388,5 +420,19 @@ mod tests {
         throttle.prune(later + Duration::from_secs(3601));
         assert!(throttle.users.is_empty());
         assert!(throttle.addresses.is_empty());
+    }
+
+    #[test]
+    fn signups_lock_an_address_after_six_and_leave_others_alone() {
+        let mut throttle = LoginThrottle::new();
+        let now = Instant::now();
+        for _ in 0..6 {
+            assert_eq!(throttle.begin_signup(net("10.0.0.9"), now), Ok(()));
+        }
+        assert_eq!(throttle.begin_signup(net("10.0.0.9"), now), Err(30));
+        assert_eq!(throttle.begin_signup(net("10.0.0.10"), now), Ok(()));
+        let later = now + Duration::from_secs(30);
+        assert_eq!(throttle.begin_signup(net("10.0.0.9"), later), Ok(()));
+        assert_eq!(throttle.begin_signup(net("10.0.0.9"), later), Err(60));
     }
 }

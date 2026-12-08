@@ -183,3 +183,85 @@ async fn the_absolute_lifetime_closes_an_open_stream_within_one_sweep() {
         "closed by the lifetime, not at once"
     );
 }
+
+/// An operator account named `pilot`, made through signup and approval.
+async fn add_operator(server: &TestServer, admin: &str) -> i64 {
+    let router = &server.router;
+    let form = serde_json::json!({
+        "username": "pilot",
+        "password": PASSWORD,
+        "name": "Kim Pilot",
+        "contact": "010-0000-0000",
+    });
+    call(
+        router,
+        "POST",
+        "/api/auth/v1/signup",
+        HOME,
+        None,
+        Some(form),
+    )
+    .await;
+    let directory: accounts::UserDirectory =
+        call(router, "GET", "/api/auth/v1/users", HOME, Some(admin), None)
+            .await
+            .json();
+    let path = format!(
+        "/api/auth/v1/signup-requests/{}/approve",
+        directory.signup_requests[0].id
+    );
+    call(router, "POST", &path, HOME, Some(admin), None)
+        .await
+        .json::<accounts::User>()
+        .id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_changes_end_the_users_sessions_and_streams() {
+    // The production resync period, so only the admin's change can close it.
+    let (server, addr) = served(accounts::RESYNC_EVERY).await;
+    let router = &server.router;
+    let admin = login(router, HOME, "admin", PASSWORD)
+        .await
+        .session_cookie();
+    let id = add_operator(&server, &admin).await;
+    let mut admin_stream = open_stream(addr, &admin).await;
+
+    let changes = [
+        (
+            "PATCH",
+            format!("/api/auth/v1/users/{id}"),
+            Some(serde_json::json!({ "role": "admin" })),
+            PASSWORD,
+        ),
+        (
+            "POST",
+            format!("/api/auth/v1/users/{id}/reset-password"),
+            Some(serde_json::json!({ "password": "temporary pass" })),
+            "temporary pass",
+        ),
+        ("DELETE", format!("/api/auth/v1/users/{id}"), None, ""),
+    ];
+    let mut password = PASSWORD;
+    for (method, path, body, next_password) in changes {
+        let cookie = login(router, "10.0.0.40:1", "pilot", password)
+            .await
+            .session_cookie();
+        let mut stream = open_stream(addr, &cookie).await;
+        let out = call(router, method, &path, HOME, Some(&admin), body).await;
+        assert!(out.status.is_success(), "{method} {path}: {}", out.status);
+        assert_eq!(
+            closes_with(&mut stream, Duration::from_secs(2)).await,
+            4401,
+            "{method} {path} closes the user's stream"
+        );
+        let me = call(router, "GET", "/api/auth/v1/me", HOME, Some(&cookie), None).await;
+        assert_eq!(me.envelope().code, "session_expired", "{method} {path}");
+        password = next_password;
+    }
+    let quiet = tokio::time::timeout(Duration::from_millis(300), admin_stream.next()).await;
+    assert!(
+        quiet.is_err(),
+        "the admin's own stream stays open, got {quiet:?}"
+    );
+}

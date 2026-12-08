@@ -2,9 +2,10 @@ import { connectStream, streamUrl, useGcsLost, useStreamStore } from '@simi/api-
 import { checkSession, logout, refreshSession, sessionLost, useSession, type Me } from '@simi/auth'
 import { useTranslate } from '@simi/i18n'
 import { Button, cn, Popover, PopoverContent, PopoverTrigger } from '@simi/ui'
-import { Bell, CircleUser, LogOut, Settings } from 'lucide-react'
+import { Bell, CircleUser, LogOut, Settings, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Navigate, NavLink, Outlet, useLocation } from 'react-router'
+import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router'
+import { USERS_SETTINGS, UsersDialog } from '../settings/users/UsersDialog'
 import { ApiErrorNotice } from './api_error'
 import { CenterCard } from './CenterCard'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -94,6 +95,7 @@ function SignedInShell({ me }: { me: Me }) {
             <Outlet />
           </ErrorBoundary>
         </main>
+        <UsersDialog me={me} />
       </div>
     </div>
   )
@@ -160,6 +162,7 @@ function AccountMenu({ me }: { me: Me }) {
             {t(me.role === 'admin' ? 'app.shell.role_admin' : 'app.shell.role_operator')}
           </span>
         </div>
+        {me.role === 'admin' && <ManageUsersLink />}
         {error !== null && <ApiErrorNotice error={error} onRetry={() => void leave()} />}
         <Button variant="outline" disabled={busy} onClick={() => void leave()}>
           <LogOut aria-hidden />
@@ -167,5 +170,21 @@ function AccountMenu({ me }: { me: Me }) {
         </Button>
       </PopoverContent>
     </Popover>
+  )
+}
+
+/** The admin's shortcut to the users (docs/ia.md 7절 결정 1). */
+function ManageUsersLink() {
+  const t = useTranslate()
+  const { pathname, search } = useLocation()
+  const params = new URLSearchParams(search)
+  params.set('settings', USERS_SETTINGS)
+  return (
+    <Button variant="outline" asChild>
+      <Link to={{ pathname, search: `?${params.toString()}`, hash: 'users' }}>
+        <Users aria-hidden />
+        {t('users.manage')}
+      </Link>
+    </Button>
   )
 }

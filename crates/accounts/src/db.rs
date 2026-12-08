@@ -8,33 +8,36 @@ use simi_store::rusqlite::{self, Connection, OptionalExtension, Row, Transaction
 use crate::AccountRole;
 use crate::error::AuthError;
 use crate::session::{ABSOLUTE, IDLE, LiveEntry, SessionKey, SessionUser, StoredSession};
+use crate::signup::ValidSignup;
+use crate::users::{PendingSignup, User, UserDirectory};
 
 const USER_COLUMNS: &str = "users.id, users.username, users.role, users.must_change";
 
 /// Reads the four [`USER_COLUMNS`] starting at column `at`.
 fn user_at(row: &Row<'_>, at: usize) -> rusqlite::Result<SessionUser> {
-    let role: String = row.get(at + 2)?;
-    let role = match role.as_str() {
-        "admin" => AccountRole::Admin,
-        "operator" => AccountRole::Operator,
-        other => {
-            return Err(rusqlite::Error::FromSqlConversionFailure(
-                at + 2,
-                rusqlite::types::Type::Text,
-                format!("unknown role {other:?}").into(),
-            ));
-        }
-    };
     Ok(SessionUser {
         id: row.get(at)?,
         username: row.get(at + 1)?,
-        role,
+        role: role_at(row, at + 2)?,
         must_change: row.get(at + 3)?,
     })
 }
 
 fn user(row: &Row<'_>) -> rusqlite::Result<SessionUser> {
     user_at(row, 0)
+}
+
+fn role_at(row: &Row<'_>, at: usize) -> rusqlite::Result<AccountRole> {
+    let role: String = row.get(at)?;
+    match role.as_str() {
+        "admin" => Ok(AccountRole::Admin),
+        "operator" => Ok(AccountRole::Operator),
+        other => Err(rusqlite::Error::FromSqlConversionFailure(
+            at,
+            rusqlite::types::Type::Text,
+            format!("unknown role {other:?}").into(),
+        )),
+    }
 }
 
 fn role_column(role: AccountRole) -> &'static str {
@@ -105,14 +108,15 @@ pub(crate) fn insert_first_admin(
 
 /// Inserts a session only while the user's stored hash is still the one the
 /// password was verified against, so a reset that lands during a login
-/// leaves that login without a session.
+/// leaves that login without a session. Returns the user as the transaction
+/// sees it, so a role changed during the login is the role the session gets.
 pub(crate) fn insert_session(
     tx: &Transaction<'_>,
     key: &SessionKey,
     user_id: i64,
     verified_hash: &str,
     now_ms: i64,
-) -> Result<(), AuthError> {
+) -> Result<SessionUser, AuthError> {
     let inserted = tx.execute(
         "INSERT INTO sessions (id_hash, user_id, created_at, last_seen)
          SELECT ?1, id, ?3, ?3 FROM users WHERE id = ?2 AND password_hash = ?4",
@@ -121,7 +125,7 @@ pub(crate) fn insert_session(
     if inserted == 0 {
         return Err(AuthError::InvalidCredentials);
     }
-    Ok(())
+    user_by_id(tx, user_id)?.ok_or(AuthError::InvalidCredentials)
 }
 
 pub(crate) fn revoke_session(tx: &Transaction<'_>, key: &SessionKey) -> Result<(), AuthError> {
@@ -197,4 +201,221 @@ pub(crate) fn record_use_and_purge(
 
 fn ms(duration: std::time::Duration) -> i64 {
     i64::try_from(duration.as_millis()).expect("lifetimes fit in i64 milliseconds")
+}
+
+const DIRECTORY_COLUMNS: &str =
+    "id, username, role, must_change, name, organization, contact, created_at";
+
+fn directory_user(row: &Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
+        id: row.get(0)?,
+        username: row.get(1)?,
+        role: role_at(row, 2)?,
+        must_change: row.get(3)?,
+        name: row.get(4)?,
+        organization: row.get(5)?,
+        contact: row.get(6)?,
+        created_at: row.get(7)?,
+    })
+}
+
+fn directory_user_by_id(conn: &Connection, id: i64) -> Result<Option<User>, AuthError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {DIRECTORY_COLUMNS} FROM users WHERE id = ?1"),
+            [id],
+            directory_user,
+        )
+        .optional()?)
+}
+
+/// Every account and every waiting signup request, oldest first.
+pub(crate) fn directory(conn: &Connection) -> Result<UserDirectory, AuthError> {
+    let users = conn
+        .prepare(&format!(
+            "SELECT {DIRECTORY_COLUMNS} FROM users ORDER BY id"
+        ))?
+        .query_map([], directory_user)?
+        .collect::<Result<_, _>>()?;
+    let signup_requests = conn
+        .prepare(
+            "SELECT id, username, name, organization, contact, created_at
+             FROM signup_requests ORDER BY id",
+        )?
+        .query_map([], |row| {
+            Ok(PendingSignup {
+                id: row.get(0)?,
+                username: row.get(1)?,
+                name: row.get(2)?,
+                organization: row.get(3)?,
+                contact: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(UserDirectory {
+        users,
+        signup_requests,
+    })
+}
+
+pub(crate) fn username_exists(conn: &Connection, username: &str) -> Result<bool, AuthError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)",
+        [username],
+        |row| row.get(0),
+    )?)
+}
+
+/// Pending requests kept at most, so anonymous signups cannot grow the
+/// table without bound.
+const MAX_PENDING_SIGNUPS: i64 = 200;
+
+/// Queues the request in place of any pending one for the same name, after
+/// dropping requests older than 30 days. Returns `None` when
+/// [`MAX_PENDING_SIGNUPS`] are already waiting.
+pub(crate) fn queue_signup_request(
+    tx: &Transaction<'_>,
+    form: &ValidSignup,
+    password_hash: &str,
+) -> Result<Option<i64>, AuthError> {
+    tx.execute(
+        "DELETE FROM signup_requests
+         WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')",
+        [],
+    )?;
+    let waiting: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM signup_requests WHERE username = ?1)",
+        [&form.username],
+        |row| row.get(0),
+    )?;
+    if waiting {
+        return Ok(None);
+    }
+    let pending: i64 =
+        tx.query_row("SELECT count(*) FROM signup_requests", [], |row| row.get(0))?;
+    if pending >= MAX_PENDING_SIGNUPS {
+        return Ok(None);
+    }
+    tx.execute(
+        "INSERT INTO signup_requests (username, password_hash, name, organization, contact)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        (
+            &form.username,
+            password_hash,
+            &form.name,
+            &form.organization,
+            &form.contact,
+        ),
+    )?;
+    Ok(Some(tx.last_insert_rowid()))
+}
+
+/// Makes the request an operator account and removes the request. A
+/// username taken since the request came is refused, and the request stays.
+pub(crate) fn approve_signup(tx: &Transaction<'_>, request_id: i64) -> Result<User, AuthError> {
+    let inserted = tx.execute(
+        "INSERT INTO users (username, password_hash, role, must_change, name, organization, contact)
+         SELECT username, password_hash, 'operator', 0, name, organization, contact
+         FROM signup_requests WHERE id = ?1",
+        [request_id],
+    )?;
+    if inserted == 0 {
+        return Err(AuthError::SignupRequestNotFound);
+    }
+    let user_id = tx.last_insert_rowid();
+    tx.execute("DELETE FROM signup_requests WHERE id = ?1", [request_id])?;
+    directory_user_by_id(tx, user_id)?.ok_or(AuthError::UserNotFound)
+}
+
+/// Removes the request and returns the username it asked for.
+pub(crate) fn reject_signup(tx: &Transaction<'_>, request_id: i64) -> Result<String, AuthError> {
+    tx.query_row(
+        "DELETE FROM signup_requests WHERE id = ?1 RETURNING username",
+        [request_id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(AuthError::SignupRequestNotFound)
+}
+
+/// Refuses with `last_admin` when `user` is the only admin.
+fn ensure_not_last_admin(tx: &Transaction<'_>, user: &User) -> Result<(), AuthError> {
+    if user.role != AccountRole::Admin {
+        return Ok(());
+    }
+    let other_admins: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND id != ?1)",
+        [user.id],
+        |row| row.get(0),
+    )?;
+    if other_admins {
+        Ok(())
+    } else {
+        Err(AuthError::LastAdmin)
+    }
+}
+
+/// Revokes every live session of the user and returns their keys, so the
+/// caller can end them in memory once the transaction commits.
+fn revoke_user_sessions(tx: &Transaction<'_>, user_id: i64) -> Result<Vec<SessionKey>, AuthError> {
+    let keys = tx
+        .prepare("SELECT id_hash FROM sessions WHERE user_id = ?1 AND revoked = 0")?
+        .query_map([user_id], |row| Ok(SessionKey::from_column(row.get(0)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    tx.execute(
+        "UPDATE sessions SET revoked = 1 WHERE user_id = ?1",
+        [user_id],
+    )?;
+    Ok(keys)
+}
+
+/// Sets the role. A change ends the user's sessions, so no session goes on
+/// with the role it logged in with.
+pub(crate) fn set_role(
+    tx: &Transaction<'_>,
+    user_id: i64,
+    role: AccountRole,
+) -> Result<(User, Vec<SessionKey>), AuthError> {
+    let mut user = directory_user_by_id(tx, user_id)?.ok_or(AuthError::UserNotFound)?;
+    if user.role == role {
+        return Ok((user, Vec::new()));
+    }
+    ensure_not_last_admin(tx, &user)?;
+    tx.execute(
+        "UPDATE users SET role = ?2 WHERE id = ?1",
+        (user_id, role_column(role)),
+    )?;
+    user.role = role;
+    Ok((user, revoke_user_sessions(tx, user_id)?))
+}
+
+/// Sets a new password the user must change at next login, and ends their
+/// sessions.
+pub(crate) fn reset_password(
+    tx: &Transaction<'_>,
+    user_id: i64,
+    password_hash: &str,
+) -> Result<Vec<SessionKey>, AuthError> {
+    let updated = tx.execute(
+        "UPDATE users SET password_hash = ?2, must_change = 1 WHERE id = ?1",
+        (user_id, password_hash),
+    )?;
+    if updated == 0 {
+        return Err(AuthError::UserNotFound);
+    }
+    revoke_user_sessions(tx, user_id)
+}
+
+/// Deletes the account with its sessions. Returns the account as it was.
+pub(crate) fn delete_user(
+    tx: &Transaction<'_>,
+    user_id: i64,
+) -> Result<(User, Vec<SessionKey>), AuthError> {
+    let user = directory_user_by_id(tx, user_id)?.ok_or(AuthError::UserNotFound)?;
+    ensure_not_last_admin(tx, &user)?;
+    let keys = revoke_user_sessions(tx, user_id)?;
+    tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
+    tx.execute("DELETE FROM users WHERE id = ?1", [user_id])?;
+    Ok((user, keys))
 }

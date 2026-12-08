@@ -110,6 +110,30 @@
           }
         ]
       },
+      "FrameVehicle": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Vehicle"
+          },
+          {
+            "properties": {
+              "registry": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/VehicleLabel",
+                    "description": "`None` for a vehicle nobody registered. Screens then show its sysid."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "One vehicle's state and what the registry calls it."
+      },
       "GcsStreamMessage": {
         "description": "Every message the app stream sends, one JSON text frame each.",
         "oneOf": [
@@ -1051,7 +1075,7 @@
           },
           "vehicles": {
             "items": {
-              "$ref": "#/components/schemas/Vehicle"
+              "$ref": "#/components/schemas/FrameVehicle"
             },
             "type": "array"
           }
@@ -1237,6 +1261,20 @@
         ],
         "type": "string"
       },
+      "VehicleColor": {
+        "description": "A vehicle's identity color on every screen. The server picks the first one no other vehicle\nhas, in this order.",
+        "enum": [
+          "blue",
+          "emerald",
+          "purple",
+          "orange",
+          "pink",
+          "cyan",
+          "yellow",
+          "red"
+        ],
+        "type": "string"
+      },
       "VehicleIdentity": {
         "description": "Spec A-15.",
         "oneOf": [
@@ -1308,6 +1346,27 @@
             "type": "object"
           }
         ]
+      },
+      "VehicleLabel": {
+        "description": "The registry's name and color for a vehicle.",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor"
+          },
+          "name": {
+            "type": "string"
+          },
+          "visible": {
+            "description": "Shown on the operations map.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "color",
+          "visible"
+        ],
+        "type": "object"
       },
       "VehicleLink": {
         "description": "Whether the vehicle has a live route. Losing it keeps every observation.",
