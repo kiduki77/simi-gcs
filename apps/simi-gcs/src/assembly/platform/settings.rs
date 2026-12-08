@@ -4,7 +4,8 @@
 //!
 //! The documents live in the `settings` table of `gcs.db`. `var/gcs-config.json` is not a
 //! settings document: it holds what the process needs before the store opens (listen address,
-//! ports, `Host` names), is edited by hand, and is read once at start.
+//! ports, `Host` names), is edited by hand or by the first-run network step, and is read once at
+//! start.
 //!
 //! No document holds a secret. A secret, such as a map key, lives in `var/gcs-secrets.json` with
 //! the route of the section that owns it, and that route answers only whether it is set. So a
@@ -12,6 +13,8 @@
 //!
 //! A section with no fields yet holds [`NoSettingsYet`]. Its owner replaces that with its own
 //! document type in the [`sections!`] table.
+
+use std::net::IpAddr;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -119,7 +122,7 @@ sections! {
     /// VWorld key, map downloads, world packages.
     Map(NoSettingsYet) owned_by "simi-gcs" for ["G3-05", "G4-06", "G4-07"];
     /// The video server and its test.
-    Video(NoSettingsYet) owned_by "ops-video" for ["G6-13"];
+    Video(VideoSettings) owned_by "ops-video" for ["G3-06", "G6-13"];
     /// Toast and inbox preferences by notice kind.
     Notifications(NoSettingsYet) owned_by "simi-gcs" for ["G3-08"];
     /// Site profiles, RTK profiles, site-wide signing.
@@ -203,6 +206,39 @@ impl SettingsDoc for GeneralSettings {
     }
 }
 
+/// Read whenever the video server is set up, never copied at start, so a saved change applies
+/// without a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VideoSettings {
+    pub enabled: bool,
+    /// The address vehicles push video to and browsers play it from. `null` is this PC's
+    /// loopback, for a GCS that only shows its own sim vehicles. Loopback, private, link-local,
+    /// or IPv6 unique local only, as the old video test allowed, so a name cannot resolve
+    /// anywhere.
+    #[schema(value_type = Option<String>)]
+    pub advertise_address: Option<IpAddr>,
+}
+
+impl SettingsDoc for VideoSettings {
+    fn validate(self) -> Result<Self, Vec<SettingsFieldError>> {
+        match self.advertise_address {
+            Some(address) if !video_address_allowed(address) => Err(vec![SettingsFieldError::new(
+                "advertise_address",
+                SettingsFieldErrorCode::AddressNotAllowed,
+            )]),
+            _ => Ok(self),
+        }
+    }
+}
+
+fn video_address_allowed(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unique_local(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsFieldErrorCode {
@@ -212,6 +248,8 @@ pub enum SettingsFieldErrorCode {
     /// `params.max_chars` is the limit.
     TooLong,
     InvalidCharacters,
+    /// Not an address this field may name.
+    AddressNotAllowed,
 }
 
 /// One field that is not valid. `field` is its path in the document, such as `gcs_name` or
@@ -361,7 +399,7 @@ impl Settings {
     /// Saves `settings` if its section is still at `base_version`, and audits the change as
     /// `actor` in the same transaction. A document equal to the saved one changes nothing: the
     /// version stays and no row is written.
-    async fn write(
+    pub async fn write(
         &self,
         actor: Actor,
         base_version: u64,
@@ -726,7 +764,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            field_errors(SettingsSection::Video, json!({ "url": "rtsp://x" })),
+            field_errors(SettingsSection::Notifications, json!({ "url": "rtsp://x" })),
             [SettingsFieldError::new(
                 "url",
                 SettingsFieldErrorCode::Malformed
@@ -740,6 +778,37 @@ mod tests {
                 SettingsFieldErrorCode::Malformed
             )]
         );
+    }
+
+    #[test]
+    fn a_video_address_must_be_one_no_name_can_hide() {
+        let video = |address: &str| {
+            SectionSettings::parse(
+                SettingsSection::Video,
+                json!({ "enabled": true, "advertise_address": address }),
+            )
+        };
+        for allowed in [
+            "127.0.0.1",
+            "192.168.0.10",
+            "10.1.2.3",
+            "169.254.1.1",
+            "::1",
+            "fd00::5",
+            "fe80::1",
+        ] {
+            assert!(video(allowed).is_ok(), "{allowed}");
+        }
+        for refused in ["8.8.8.8", "0.0.0.0", "::", "2001:db8::1", "224.0.0.1"] {
+            assert_eq!(
+                video(refused).unwrap_err(),
+                [SettingsFieldError::new(
+                    "advertise_address",
+                    SettingsFieldErrorCode::AddressNotAllowed
+                )],
+                "{refused}"
+            );
+        }
     }
 
     #[test]
