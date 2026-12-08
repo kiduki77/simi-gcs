@@ -23,6 +23,7 @@ use crate::command::types::{
     AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
     TestSecs, ThrottlePct, TurnDeg, YawTarget,
 };
+use crate::fence::http::FenceBlockName;
 use crate::http::Position;
 
 /// One operator command. Ranges are checked on arrival.
@@ -269,8 +270,10 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
         RejectReason::Unknown(field) | RejectReason::Stale(field) => {
             params.insert("field".to_owned(), field_name(*field).into());
         }
-        RejectReason::GeofenceBlocked { fence } => {
+        RejectReason::GeofenceBlocked { fence, why } => {
             params.insert("fence".to_owned(), fence.as_str().into());
+            let why = serde_json::to_value(FenceBlockName::from(*why)).expect("an enum serializes");
+            params.insert("why".to_owned(), why);
         }
         RejectReason::InvalidParam(ParamFault::MotorRequired) => {
             params.insert("field".to_owned(), "motor".into());

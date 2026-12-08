@@ -23,6 +23,8 @@ use simi_http::{
 use simi_mavlink as mav;
 use utoipa::ToSchema;
 
+use crate::fence::http::FenceKindName;
+
 /// One instant on both server clocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Moment {
@@ -127,6 +129,11 @@ impl Reader {
                 amsl_m: home.amsl_m,
             }),
             status: VehicleStatus::from(snapshot.status),
+            breaches: snapshot
+                .breaches
+                .iter()
+                .map(|breach| self.breach(breach))
+                .collect(),
             availability: snapshot
                 .availability
                 .iter()
@@ -134,6 +141,24 @@ impl Reader {
                 .collect(),
             gimbal_pointing: self.pointing(snapshot.pointing),
             updated: self.moment(snapshot.updated),
+        }
+    }
+
+    fn breach(&self, breach: &api::Breach) -> FenceBreach {
+        let basis = breach.basis;
+        FenceBreach {
+            fence: breach.fence.as_str().to_owned(),
+            kind: FenceKindName::from(breach.kind),
+            basis: PositionBasis {
+                position: Position::from(basis.position),
+                at: self.moment(basis.at),
+                source: SourceKind::from(basis.source),
+                gps: basis.gps.map(|gps| GpsFix {
+                    fix: FixType::from(gps.fix),
+                    satellites: gps.satellites,
+                }),
+            },
+            distance_m: breach.distance_m,
         }
     }
 
@@ -204,6 +229,10 @@ pub struct Vehicle {
     pub gps: Observed<GpsFix>,
     pub home: Option<Home>,
     pub status: VehicleStatus,
+    /// Open geofence breaches, by fence name. A breach stays open while the position is unknown
+    /// or stale. Always sent; optional in the schema only until the web fixtures carry it.
+    #[schema(required = false)]
+    pub breaches: Vec<FenceBreach>,
     /// For every verb, whether issuing it now would pass validation and why not. The same
     /// function decides at issue time (spec OPS-07). Link-stage refusals are not shown here.
     pub availability: Vec<VerbAvailability>,
@@ -211,6 +240,27 @@ pub struct Vehicle {
     pub gimbal_pointing: GimbalPointing,
     /// When the vehicle actor last published this vehicle.
     pub updated: Moment,
+}
+
+/// The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,
+/// cleared 3 m back inside the legal side (spec A-6).
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct FenceBreach {
+    pub fence: String,
+    pub kind: FenceKindName,
+    /// The position sample that raised it.
+    pub basis: PositionBasis,
+    /// From the boundary, at `basis`.
+    pub distance_m: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct PositionBasis {
+    pub position: Position,
+    pub at: Moment,
+    pub source: SourceKind,
+    /// The GPS fix fresh at `at`; `null` when none was.
+    pub gps: Option<GpsFix>,
 }
 
 /// One observed field. Stale from 3 s after `at` (spec A-2).

@@ -1,6 +1,8 @@
 //! Spec appendix A rules that command validation enforces, through the public `validate` and
 //! `availability`.
 
+#[path = "appendix_a/a06.rs"]
+mod a06;
 mod snapshot_builder;
 
 use std::time::{Duration, Instant};
@@ -740,7 +742,8 @@ fn fenced_moves_follow_the_registry() {
         assert_eq!(
             check_with(&flying, &command, &TestFences::Blocks(fence("school"))),
             Err(RejectReason::GeofenceBlocked {
-                fence: fence("school")
+                fence: fence("school"),
+                why: ops_api::FenceBlock::Target,
             }),
             "{command:?}"
         );

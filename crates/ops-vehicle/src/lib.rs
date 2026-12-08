@@ -4,6 +4,7 @@
 mod actor;
 pub mod command;
 pub mod decode;
+pub mod fence;
 mod fleet;
 pub mod fresh;
 pub mod http;
@@ -17,7 +18,8 @@ pub use command::types::{
     AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,
     Mps, OutOfRange, TestSecs, ThrottlePct, TurnDeg, YawTarget,
 };
-pub use command::validate::{FenceCheck, FencesNotLoaded, MoveCheck, Validated, validate};
+pub use command::validate::{FenceCheck, MoveCheck, Validated, validate};
 pub use decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
+pub use fence::{FenceRefusal, FenceRegistry, Fences};
 pub use fleet::{CompanionQueueFull, Fleet, LinkView, LinkViews, telemetry_counts};
 pub use status::derive_status;
