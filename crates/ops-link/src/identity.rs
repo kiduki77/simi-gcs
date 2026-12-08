@@ -20,7 +20,8 @@
 //! | `Conflict(a, b)`  | a signed route appears and only `a` was signed    | `Kept(a, Rule)`   |
 //! | `Kept(k, Rule)`   | board `b` reported while `k` is still heard       | `Conflict(k, b)`  |
 //! | any               | administrator trusts `b`, heard now               | `Kept(b, Admin)`  |
-//! | any               | the sysid is silent on every link                 | forgotten         |
+//! | `Open`, `Conflict`| the sysid is silent on every link                 | forgotten         |
+//! | `Kept(k, _)`      | the sysid is silent on every link                 | `Kept(k, _)`      |
 //!
 //! While a sysid is in conflict, nothing but the A-26 emergency commands goes to it, to every link
 //! that hears it, and the manager asks for AUTOPILOT_VERSION every [`PROBE_EVERY`]. The answer
@@ -292,9 +293,12 @@ impl Identities {
         });
     }
 
-    /// Keeps only the sysids `heard` says some link still hears.
+    /// Keeps the sysids `heard` says some link still hears, and every kept board. A kept board
+    /// outlives silence so that a radio outage on every link never hands the dropped board the
+    /// vehicle; only an administrator moves it.
     pub fn retain(&mut self, heard: impl Fn(Sysid) -> bool) {
-        self.vehicles.retain(|sysid, _| heard(*sysid));
+        self.vehicles
+            .retain(|sysid, record| heard(*sysid) || matches!(record.phase, Phase::Kept { .. }));
     }
 
     /// Trusts `board` as `sysid`. False when no link that still hears the sysid reported it.
@@ -597,7 +601,11 @@ mod tests {
         identities.observe(sysid, seen_at(a, 1, false, late), false);
         assert_eq!(identities.gate(sysid), kept(&[a]));
         identities.retain(|_| false);
-        assert_eq!(identities.gate(sysid), Gate::Open);
+        assert_eq!(
+            identities.gate(sysid),
+            kept(&[a]),
+            "silence everywhere does not forget the kept board"
+        );
     }
 
     #[test]

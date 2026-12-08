@@ -543,3 +543,56 @@ async fn a_vehicle_back_on_the_old_key_still_gets_its_commands() {
 }
 
 const PROMOTE_AFTER_SILENCE_SECS: u64 = ops_link::PROMOTE_AFTER_SILENCE.as_secs();
+
+#[tokio::test(start_paused = true)]
+async fn silence_on_every_link_never_hands_the_vehicle_to_the_dropped_board() {
+    for trusted in [false, true] {
+        let fleet = two_boards().await;
+        if trusted {
+            fleet
+                .manager
+                .acknowledge_identity(sysid(11), BoardId::Uid(1))
+                .await
+                .unwrap();
+        } else {
+            drop_board_two_for_silence(&fleet).await;
+        }
+        let (manager, primary, second) = (&fleet.manager, &fleet.primary, &fleet.second);
+        seconds(HEARTBEAT_TIMEOUT.as_secs() + 2, |_| {}).await;
+        assert_eq!(identity(manager, sysid(11)), restricted(1, vec![]));
+        seconds(3, |_| {
+            primary.deliver(autopilot_heartbeat(11));
+            second.deliver(autopilot_heartbeat(11));
+        })
+        .await;
+        assert_eq!(identity(manager, sysid(11)), restricted(1, vec![]));
+        let (p, s) = (primary.sent().len(), second.sent().len());
+        let arm = send(manager, 11, CommandLong::arm());
+        settle_all().await;
+        assert_eq!((sent(primary, p, ARM), sent(second, s, ARM)), (0, 0));
+        assert_eq!(result(arm).await, Some(Err(RESTRICTED)));
+
+        let (p, s) = (primary.sent().len(), second.sent().len());
+        let rtl = send(manager, 11, CommandLong::rtl());
+        settle_all().await;
+        assert_eq!((sent(primary, p, RTL), sent(second, s, RTL)), (1, 1));
+        primary.deliver(accepted(RTL));
+        settle_all().await;
+        assert_eq!(
+            result(rtl).await,
+            Some(Err(SendError::AckAmbiguous)),
+            "board 2's ACK alone never confirms"
+        );
+
+        second.deliver(autopilot_version(11, 1));
+        settle_all().await;
+        assert_eq!(
+            identity(manager, sysid(11)),
+            restricted(1, vec![fleet.secondary_id])
+        );
+        let s = second.sent().len();
+        let _arm = send(manager, 11, CommandLong::arm());
+        settle_all().await;
+        assert_eq!(sent(second, s, ARM), 1);
+    }
+}

@@ -1310,7 +1310,8 @@ where
         }
     }
 
-    /// Identity records end when the vehicle is silent on every link, and the mute with them.
+    /// Open and conflicted identity records end when the vehicle is silent on every link, and the
+    /// mute with them. A kept board stays (A-15).
     fn forget_unheard(&mut self) {
         let routes = &self.routes;
         self.identities.retain(|sysid| !routes.unheard(sysid));

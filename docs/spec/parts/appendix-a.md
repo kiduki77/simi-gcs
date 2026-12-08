@@ -231,7 +231,7 @@
   - 한 보드가 30 s 동안 답했고 다른 보드가 그동안 답하지 않았으면 답하지 않은 보드를 잊고 충돌을 푼다. 두 보드가 다 답하거나 다 조용하면 충돌은 이어진다. 위 규칙의 경로 만료, 재연결, 링크 제거도 그대로 충돌을 푼다.
   - (2026-12-08, 마지막 검토 반영) 30 s는 보드의 마지막 답과 충돌 시작 중 늦은 쪽부터 잰다. 첫 보드가 답한 지 30 s가 지나 충돌이 시작되어도 두 보드 모두 탐침에 답할 시간을 온전히 받는다.
   - (2026-12-08, 마지막 검토 반영, 넷째 검토에서 아래 허용 목록으로 바꿨다) 한 보드를 남기고 다른 보드를 버리면(답하지 않음, 관리자 믿음, 서명 증거) 버린 보드만 들린 링크는 경로로 고르지 않는다. 그 링크가 남긴 보드를 보고하거나 그 sysid를 더 듣지 않으면 다시 고른다. 남긴 보드가 들리는 링크가 없으면 `no_route`다. 시험은 `crates/ops-link/tests/final_review.rs`의 `an_acknowledged_board_is_commanded_only_where_it_was_heard`, `a_board_dropped_for_silence_is_never_commanded_on_its_link`, `the_dropped_board_never_gets_a_command_once_the_kept_one_goes_quiet`, `a_late_conflict_gives_both_boards_a_full_window`다.
-  - 관리자 동작 `acknowledge_identity(sysid, board)`(`LinkAdmin` trait, 관리자 HTTP 경로만 부른다)는 보드 하나를 믿고 충돌을 푼다. 그 뒤 다른 보드의 답은 충돌을 만들지 않는다. 그 sysid가 모든 링크에서 조용해지면 믿음을 잊는다. 지금 그 sysid를 듣는 링크가 말한 적 없는 보드는 `LinkAdminError::UnknownBoard`로 거부한다.
+  - 관리자 동작 `acknowledge_identity(sysid, board)`(`LinkAdmin` trait, 관리자 HTTP 경로만 부른다)는 보드 하나를 믿고 충돌을 푼다. 그 뒤 다른 보드의 답은 충돌을 만들지 않는다. 그 sysid가 모든 링크에서 조용해져도 믿음은 남는다(아래 다섯째 검토 결정). 지금 그 sysid를 듣는 링크가 말한 적 없는 보드는 `LinkAdminError::UnknownBoard`로 거부한다.
 - **결정(2026-12-08, 넷째 검토 반영)**: 위 "버린 보드만 들린 링크는 고르지 않는다"를 허용 목록으로 바꾼다. 버린 링크를 적어 두고 그 링크가 조용해지면 풀던 방식에는 두 구멍이 있었다. 링크가 7 s 끊겼다 돌아오면 버린 보드에게 ARM이 갔다. 남긴 보드가 사라지면 RTL까지 `no_route`였고, 관리자가 남은 보드를 믿어도 풀리지 않았다.
   - 신원 상태는 sysid마다 셋 중 하나다. 열림(버리거나 고른 보드가 없다), 충돌(두 보드가 답한다), 제한(보드 하나를 남겼다)이다. 상태가 바뀌는 길은 `crates/ops-link/src/identity.rs`의 표 하나에 적는다.
   - 보드 하나를 남기는 길은 넷이다. 답하지 않은 보드를 버린다. 한 보드가 들리던 링크가 모두 조용해진다. 서명 증거가 서명 없는 보드를 버린다. 관리자가 믿는다. 그러면 상태는 `IdentityState::Restricted { kept, routable }`이다.
@@ -239,7 +239,8 @@
   - 링크가 그 sysid를 더 듣지 않으면 그 링크가 말한 보드를 잊는다. 조용했다 돌아온 링크와 처음 듣는 링크는 남긴 보드를 말할 때까지 경로가 아니다. 링크 태스크는 처음 들은 sysid에 AUTOPILOT_VERSION을 바로 묻는다.
   - `routable`이 비어 있으면 일반 요청은 `vehicle_identity_restricted`(`LinkUnavailable::IdentityRestricted`)로 거부한다. `LinkStatus.restricted`는 링크마다 일반 명령을 싣지 않는 sysid를 보여 준다.
   - 비상 명령(A-26)은 충돌 중이거나 후보 링크 하나라도 `routable`에 없으면 후보 링크 모두로 나간다. 첫 ACK가 `routable` 링크에서 오면 보통대로 끝내고, 다른 링크에서 오면 `SendError::AckAmbiguous`로 끝낸다. 그래서 그 sysid가 어느 링크에서든 들리는 동안 비상 명령은 `no_route`가 되지 않는다. 서명 대기(A-16)는 그대로다.
-  - 남긴 보드는 그 sysid가 모든 링크에서 조용해지거나 관리자가 믿음을 옮길 때까지 남는다. 남긴 보드가 들리는 동안 다른 보드가 답하면 다시 충돌이다. 남긴 보드가 더 들리지 않으면 다른 보드가 답해도 충돌로 가지 않는다. 버린 보드가 저절로 명령을 받는 일은 없다. 관리자가 믿은 보드는 다른 보드의 답으로 충돌하지 않는다.
+  - 남긴 보드는 관리자가 믿음을 옮길 때까지 남는다. 그 sysid가 모든 링크에서 조용해져도 남는다. 남긴 보드가 들리는 동안 다른 보드가 답하면 다시 충돌이다. 남긴 보드가 더 들리지 않으면 다른 보드가 답해도 충돌로 가지 않는다. 버린 보드가 저절로 명령을 받는 일은 없다. 관리자가 믿은 보드는 다른 보드의 답으로 충돌하지 않는다.
+- **결정(2026-12-08, 다섯째 검토 반영)**: 모든 링크가 5 s 넘게 조용했다 돌아오면 남긴 보드 기록이 지워져, 답하지 않는 버린 보드가 열림 상태에서 ARM을 받고 `Ok`까지 나왔다. 그래서 남긴 보드 기록은 침묵으로 지우지 않는다. 보드를 실제로 바꾼 경우는 관리자가 `acknowledge_identity`로 믿음을 옮긴다. 기록은 sysid당 하나라 메모리는 유한하다.
   - 링크마다 마지막으로 말한 보드는 믿음과 상관없이 기억한다. 그래서 관리자는 지금 남은 보드로 믿음을 옮길 수 있다.
   - 링크가 `routable`에서 빠지면 그 (sysid, 링크)에 묶인 파라미터 읽기·쓰기·전체 받기는 `identity_restricted`로 실패한다. 임무 트랜잭션은 `MissionTransaction::ended()`로 끝을 알린다. 충돌이 시작될 때도 같다.
   - 시험은 `crates/ops-link/tests/fourth_review.rs`의 `emergency_control_survives_when_only_the_dropped_board_is_heard`, `an_admin_moves_trust_to_the_board_that_is_left`, `a_link_back_from_silence_carries_nothing_until_it_names_the_kept_board`, `a_trusted_board_keeps_a_link_back_from_silence_unroutable`, `an_emergency_ack_from_an_unconfirmed_link_is_never_clean`, `the_route_is_the_best_link_naming_the_kept_board`, `exchanges_pinned_to_a_link_that_stops_naming_the_kept_board_fail`다.

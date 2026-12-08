@@ -479,7 +479,7 @@ async fn the_conflict_lasts_while_both_boards_answer_or_neither_does() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_acknowledged_board_is_trusted_until_the_sysid_is_silent_everywhere() {
+async fn an_acknowledged_board_stays_trusted_through_silence_everywhere() {
     let (manager, fake) = one_link().await;
     fake.deliver(autopilot_version(11, 1));
     fake.deliver(autopilot_version(11, 2));
@@ -532,12 +532,20 @@ async fn an_acknowledged_board_is_trusted_until_the_sysid_is_silent_everywhere()
     fake.deliver(autopilot_version(11, 1));
     fake.deliver(autopilot_version(11, 3));
     settle_all().await;
-    assert!(
-        matches!(
-            identity(&manager, sysid(11)),
-            Some(IdentityState::Conflict { .. })
-        ),
-        "silence everywhere ended the trust"
+    assert_eq!(
+        identity(&manager, sysid(11)),
+        trusted(vec![]),
+        "silence everywhere keeps the trust, and the link last named another board"
+    );
+    let mark = fake.sent().len();
+    let arm = send(&manager, 11, CommandLong::arm());
+    settle_all().await;
+    assert_eq!(commands_sent(&fake, ARM, mark), 0);
+    assert_eq!(
+        arm.await.unwrap(),
+        Err(SendError::LinkUnavailable(
+            LinkUnavailable::IdentityRestricted
+        ))
     );
 }
 
