@@ -64,6 +64,10 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        /** @description One vehicle's state and what the registry calls it. */
+        FrameVehicle: components["schemas"]["Vehicle"] & {
+            registry?: components["schemas"]["VehicleLabel"] | null;
+        };
         /** @description Every message the app stream sends, one JSON text frame each. */
         GcsStreamMessage: {
             data: components["schemas"]["OpsFrame"];
@@ -313,7 +317,7 @@ export interface components {
         /** @description What the operations screens show, read at `server_time`. */
         OpsFrame: {
             server_time: components["schemas"]["Moment"];
-            vehicles: components["schemas"]["Vehicle"][];
+            vehicles: components["schemas"]["FrameVehicle"][];
         };
         /** @description WGS84 degrees. */
         Position: {
@@ -358,6 +362,12 @@ export interface components {
         };
         /** @enum {string} */
         VehicleClass: "multicopter" | "fixed_wing" | "vtol";
+        /**
+         * @description A vehicle's identity color on every screen. The server picks the first one no other vehicle
+         *     has, in this order.
+         * @enum {string}
+         */
+        VehicleColor: "blue" | "emerald" | "purple" | "orange" | "pink" | "cyan" | "yellow" | "red";
         /** @description Spec A-15. */
         VehicleIdentity: {
             /** @enum {string} */
@@ -372,6 +382,13 @@ export interface components {
             routable: number[];
             /** @enum {string} */
             state: "restricted";
+        };
+        /** @description The registry's name and color for a vehicle. */
+        VehicleLabel: {
+            color: components["schemas"]["VehicleColor"];
+            name: string;
+            /** @description Shown on the operations map. */
+            visible: boolean;
         };
         /** @description Whether the vehicle has a live route. Losing it keeps every observation. */
         VehicleLink: {
