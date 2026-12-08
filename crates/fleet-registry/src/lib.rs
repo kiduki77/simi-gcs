@@ -22,8 +22,10 @@ use simi_store::{Durability, Store, StoreError};
 use tokio::sync::{Mutex, watch};
 
 pub use design_link::{DesignImport, DesignInfo};
-pub use enroll::{ClaimedDevice, Device, DevicePairing, EnrollRequest, Enrollment, KeyChange};
-pub use error::RegistryError;
+pub use enroll::{
+    ClaimedDevice, Device, DevicePairing, EnrollRequest, Enrollment, KeyChange, PENDING_TTL,
+};
+pub use error::{ConflictField, RegistryError};
 pub use vehicle::{
     AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
     RegistryVehicle, Tristate, VehicleColor, VehicleName,

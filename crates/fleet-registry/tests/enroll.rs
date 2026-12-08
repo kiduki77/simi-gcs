@@ -313,6 +313,88 @@ async fn a_claim_whose_enrollment_failed_is_finished_by_the_same_request() {
 }
 
 #[tokio::test]
+async fn a_pending_claim_is_finished_only_with_its_own_code_and_address() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, Some(3)));
+    let (status, _) = server.enroll(request(ALPHA, None, None)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    server.drones.set(
+        ALPHA,
+        Drone {
+            claim: Err(RegistryError::PairingNotOpen),
+            paired_with_us: false,
+        },
+    );
+
+    let mut other_code = request(ALPHA, None, Some("알파"));
+    other_code["pairing_code"] = json!("ZZZZZ-ZZZZZ");
+    let (status, body) = server.enroll(other_code).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "enrollment_conflict");
+    assert_eq!(body["params"]["fields"], json!(["pairing_code"]));
+
+    let mut other_address = request(ALPHA, None, Some("알파"));
+    other_address["address"] = json!("192.0.2.99:8765");
+    let (status, body) = server.enroll(other_address).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["params"]["fields"], json!(["address"]));
+    assert_eq!(server.sysid_of(ALPHA), None);
+
+    let mut respelled = request(ALPHA, None, Some("알파"));
+    respelled["pairing_code"] = json!("abcde fghjk");
+    let (status, body) = server.enroll(respelled).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the same code however typed: {body}"
+    );
+    assert_eq!(server.drones.claims(), 1);
+    assert_eq!(server.sysid_of(ALPHA), Some(3));
+}
+
+#[tokio::test]
+async fn enrolling_a_paired_device_again_changes_no_vehicle() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, Some(7)));
+    let body = json!({
+        "device_id": ALPHA,
+        "address": "192.0.2.10:8765",
+        "pairing_code": "ABCDE-FGHJK",
+        "name": "알파",
+        "hardware": { "airframe": "quad", "flight_controller": "Pixhawk 6C" },
+    });
+    let (status, first) = server.enroll(body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+
+    let mut garbage = body.clone();
+    garbage["pairing_code"] = json!("garbage");
+    let (status, refused) = server.enroll(garbage).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["code"], "pairing_code_invalid");
+
+    let mut renamed = body.clone();
+    renamed["name"] = json!("브라보");
+    renamed["hardware"] = json!({ "airframe": "hexa" });
+    let (status, refused) = server.enroll(renamed).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "enrollment_conflict");
+    assert_eq!(refused["params"]["fields"], json!(["name", "hardware"]));
+    let vehicle = &server.registry.vehicles()[&Sysid::new(7).unwrap()];
+    assert_eq!(vehicle.name.as_str(), "알파");
+    assert_eq!(
+        serde_json::to_value(&vehicle.hardware).unwrap(),
+        first["vehicle"]["hardware"]
+    );
+    assert_eq!(server.audit_kinds().await, ["fleet.enrollment.enroll"]);
+
+    let (status, again) = server.enroll(body).await;
+    assert_eq!(status, StatusCode::OK, "the same values again: {again}");
+    assert_eq!(again["claimed"], false);
+    assert_eq!(again["vehicle"]["name"], "알파");
+    assert_eq!(server.drones.claims(), 1);
+}
+
+#[tokio::test]
 async fn sysid_reclaim_cases() {
     let server = server().await;
     server.drones.set(ALPHA, claimed("a", 1, Some(5)));

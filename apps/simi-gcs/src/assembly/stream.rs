@@ -8,12 +8,13 @@
 //! FLT-01) whole as `fleet`: each once after the first snapshot and again whenever it changes. A
 //! client that missed a change still gets the newest one.
 
-use std::time::Duration;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
-use fleet_agent::discovery::{Candidate, Candidates, Discovery};
+use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL};
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
 use futures_util::Stream;
 use futures_util::stream::{self, PollNext};
@@ -105,10 +106,11 @@ type Registered = watch::Receiver<RegisteredVehicles>;
 pub fn routes(
     states: &dyn VehicleStates,
     registry: &Registry,
-    discovery: &Discovery,
+    discovery: &Arc<Discovery>,
     reader: Reader,
     fences: watch::Receiver<Fences>,
 ) -> Routes {
+    spawn_sweeps(Arc::downgrade(discovery));
     let frames = Frames {
         snapshot: spawn_frames(states, registry.subscribe(), reader),
         fences,
@@ -163,6 +165,22 @@ fn spawn_frames(
         }
     });
     rx
+}
+
+/// Sweeps the candidates every [`PUBLISH_INTERVAL`], which expires quiet ones and publishes the
+/// list at most that often, until the discovery is dropped.
+fn spawn_sweeps(discovery: Weak<Discovery>) {
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(PUBLISH_INTERVAL);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            let Some(discovery) = discovery.upgrade() else {
+                return;
+            };
+            discovery.sweep(Instant::now());
+        }
+    });
 }
 
 /// Publishes the candidate list again whenever the candidates, the paired devices, or the hidden

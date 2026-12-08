@@ -334,6 +334,11 @@ async fn diagnostics_of_an_impostor_name_the_pin() {
     assert_eq!(body["health"], pin);
     assert_eq!(body["declarations"], pin);
     assert!(impostor.received().is_empty());
+    let (_, body) = identity_alert(&server.router).await;
+    assert_eq!(
+        body["alerts"][0]["code"], "response_authentication_failed",
+        "a certificate that is not the paired key raises the alert: {body}"
+    );
 }
 
 #[tokio::test]

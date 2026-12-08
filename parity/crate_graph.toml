@@ -93,7 +93,7 @@ allow = ["simi-wire", "simi-identity", "ops-api", "simi-http"]
 dev = ["simi-store"]
 
 [fleet-registry]
-allow = ["ops-api", "catalog-api", "design-api", "simi-store", "simi-http"]
+allow = ["ops-api", "catalog-api", "design-api", "simi-store", "simi-http", "simi-identity"]
 dev = []
 
 [fleet-config]

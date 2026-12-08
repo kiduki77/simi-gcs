@@ -1,5 +1,6 @@
-//! Device identity alerts (spec OPS-14, `backend/fleet/identity_alerts.py`): a paired device whose
-//! response signature failed, and a device whose encryption key a re-pairing replaced.
+//! Device identity alerts (spec OPS-14, `backend/fleet/identity_alerts.py`): a paired device that
+//! did not prove its paired key, by a response signature or by its TLS certificate, and a device
+//! whose encryption key a re-pairing replaced.
 //!
 //! An alert is evidence, not a decision. Acknowledging one records who saw it; it pins no new key
 //! and lets no unverified response through. The signature failure is a live condition kept in
@@ -15,7 +16,8 @@ use utoipa::ToSchema;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AlertCode {
-    /// A response was not signed by the paired key. Not proof the key changed.
+    /// A response was not signed by the paired key, or the agent's TLS certificate was not the
+    /// paired key. Not proof the key changed.
     ResponseAuthenticationFailed,
     /// A re-pairing replaced the device's encryption key with one of a later epoch.
     EncryptionKeyChanged,
@@ -55,7 +57,7 @@ pub struct AcknowledgeAlert {
     pub code: AlertCode,
 }
 
-/// Response signature failures by device id.
+/// Response signature and TLS pin failures by device id.
 #[derive(Default)]
 pub(crate) struct ResponseAuthentication(Mutex<HashMap<String, IdentityAlert>>);
 

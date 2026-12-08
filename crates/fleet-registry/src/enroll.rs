@@ -2,8 +2,10 @@
 //! (spec FLT-03, `backend/fleet/vehicle_enrollment_service.py`, `sysid_allocation.py`).
 //!
 //! Enrollment is idempotent by device id. The drone cannot take a claim back, so a claim whose
-//! enrollment did not commit is kept, and the same request sent again finishes with it. A device
-//! that is enrolled and still answers as paired with this GCS is not claimed again.
+//! enrollment did not commit is kept for [`PENDING_TTL`], and the same request sent again, with the
+//! same code to the same address, finishes with it. A device that is enrolled and still answers as
+//! paired with this GCS is not claimed again, and such a request changes no registered name or
+//! hardware: those change through `PATCH /vehicles/{sysid}`.
 //!
 //! Sysid rules (issue #435):
 //! - The sysid is the one the drone declares. A request may name it, and must then name the same
@@ -13,15 +15,19 @@
 //! - 0 and 251..=255 are never a vehicle's.
 
 use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use simi_http::{Actor, BoxFuture, EventKind, record_audit};
+use simi_identity::pairing::PairingCode;
 use simi_store::rusqlite::{self, Connection, Row, Transaction, params};
 use simi_store::{Durability, StoreError};
 use utoipa::ToSchema;
 
+use crate::error::ConflictField;
 use crate::vehicle::{Hardware, RegistryPatch, RegistryVehicle, VehicleName};
 use crate::{Registry, RegistryError, bad_column, now_ms, patched, write_vehicle};
 
@@ -119,9 +125,22 @@ pub struct Enrollment {
     pub encryption_key_changed: bool,
 }
 
-/// A claim the drone accepted, waiting for its enrollment to commit.
+/// How long a claim the drone accepted waits for its enrollment to commit.
+pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// A claim the drone accepted, waiting for its enrollment to commit. Only the request that made
+/// it, the same code to the same address, finishes it.
 #[derive(Debug, Clone)]
-pub(crate) struct Pending(ClaimedDevice);
+pub(crate) struct Pending {
+    claimed: ClaimedDevice,
+    code: [u8; 32],
+    address: SocketAddr,
+    claimed_at: Instant,
+}
+
+fn code_digest(code: &PairingCode) -> [u8; 32] {
+    Sha256::digest(code.as_str().as_bytes()).into()
+}
 
 /// `dx-` and 16 Crockford base32 digits, as `simi_wire::signing::device_id_for` writes them. Looser
 /// here: ASCII letters, digits and `-`, 3 to 64 characters, as the agent bounds it.
@@ -207,6 +226,30 @@ fn write_device(tx: &Transaction<'_>, device: &Device) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The fields of `current` that `patch` would change. A device that was not claimed again changes
+/// nothing about its vehicle.
+fn changed_fields(
+    current: &RegistryVehicle,
+    patch: &RegistryPatch,
+) -> Result<Vec<ConflictField>, RegistryError> {
+    let mut fields = Vec::new();
+    if let Some(name) = patch.name.as_deref().map(VehicleName::parse).transpose()?
+        && name != current.name
+    {
+        fields.push(ConflictField::Name);
+    }
+    if let Some(hardware) = patch
+        .hardware
+        .clone()
+        .map(Hardware::normalized)
+        .transpose()?
+        && hardware != current.hardware
+    {
+        fields.push(ConflictField::Hardware);
+    }
+    Ok(fields)
+}
+
 /// The paired device other than `device_id` that holds `sysid`.
 fn holder<'a>(devices: &'a crate::Devices, sysid: Sysid, device_id: &str) -> Option<&'a Device> {
     devices.values().find(|other| {
@@ -227,6 +270,8 @@ impl Registry {
         if !is_device_id(&request.device_id) {
             return Err(RegistryError::InvalidDeviceId);
         }
+        let code = PairingCode::parse(&request.pairing_code)
+            .map_err(|_| RegistryError::PairingCodeInvalid)?;
         let address: SocketAddr = request
             .address
             .trim()
@@ -259,7 +304,9 @@ impl Registry {
                 .transpose()?;
         }
 
-        let (claimed, fresh) = self.claim(&request, address, pairing).await?;
+        let (claimed, fresh) = self
+            .claim(&request, address, &code, pairing, Instant::now())
+            .await?;
         let committed = self
             .commit_enrollment(
                 &request.device_id,
@@ -286,18 +333,30 @@ impl Registry {
         &self,
         request: &EnrollRequest,
         address: SocketAddr,
+        code: &PairingCode,
         pairing: &dyn DevicePairing,
+        now: Instant,
     ) -> Result<(ClaimedDevice, bool), RegistryError> {
         let device_id = &request.device_id;
-        let pending = self
-            .inner
-            .pending
-            .lock()
-            .expect("pending lock")
-            .get(device_id)
-            .cloned();
-        if let Some(Pending(claimed)) = pending {
-            return Ok((claimed, true));
+        let digest = code_digest(code);
+        let pending = {
+            let mut pending = self.inner.pending.lock().expect("pending lock");
+            pending
+                .retain(|_, claim| now.saturating_duration_since(claim.claimed_at) < PENDING_TTL);
+            pending.get(device_id).cloned()
+        };
+        if let Some(pending) = pending {
+            let mut fields = Vec::new();
+            if pending.code != digest {
+                fields.push(ConflictField::PairingCode);
+            }
+            if pending.address != address {
+                fields.push(ConflictField::Address);
+            }
+            if !fields.is_empty() {
+                return Err(RegistryError::EnrollmentConflict { fields });
+            }
+            return Ok((pending.claimed, true));
         }
         let enrolled = self
             .devices()
@@ -315,14 +374,16 @@ impl Registry {
             };
             return Ok((claimed, false));
         }
-        let claimed = pairing
-            .pair(address, device_id, &request.pairing_code)
-            .await?;
-        self.inner
-            .pending
-            .lock()
-            .expect("pending lock")
-            .insert(device_id.clone(), Pending(claimed.clone()));
+        let claimed = pairing.pair(address, device_id, code.as_str()).await?;
+        self.inner.pending.lock().expect("pending lock").insert(
+            device_id.clone(),
+            Pending {
+                claimed: claimed.clone(),
+                code: digest,
+                address,
+                claimed_at: now,
+            },
+        );
         Ok((claimed, true))
     }
 
@@ -361,6 +422,12 @@ impl Registry {
                 sysid: sysid.get(),
                 device_id: other.device_id.clone(),
             });
+        }
+        if !fresh && let Some(current) = self.vehicles().get(&sysid) {
+            let fields = changed_fields(current, &patch)?;
+            if !fields.is_empty() {
+                return Err(RegistryError::EnrollmentConflict { fields });
+            }
         }
         let now = now_ms();
         let previous = devices.get(device_id);

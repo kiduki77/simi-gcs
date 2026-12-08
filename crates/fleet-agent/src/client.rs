@@ -199,10 +199,15 @@ impl AgentClient {
         let socket = TcpStream::connect(self.agent.address)
             .await
             .map_err(AgentError::Unreachable)?;
-        self.tls
+        let connected = self
+            .tls
             .connect(ServerName::from(self.agent.address.ip()), socket)
             .await
-            .map_err(handshake_error)
+            .map_err(handshake_error);
+        if let (Err(AgentError::TlsPinMismatch(_)), Some(alerts)) = (&connected, &self.alerts) {
+            alerts.observe(self.agent.device.device_id(), false, unix_now_ms());
+        }
+        connected
     }
 }
 

@@ -85,7 +85,33 @@ pub enum RegistryError {
         sysid: u8,
         device_id: String,
     },
+    /// The request differs from what the device's enrollment already holds: a pending claim made
+    /// with another code or address, or a registered vehicle's name or hardware, which change
+    /// through `PATCH /vehicles/{sysid}`. Nothing changed.
+    EnrollmentConflict {
+        fields: Vec<ConflictField>,
+    },
     Storage,
+}
+
+/// A request field that disagrees with an enrollment in progress or done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictField {
+    PairingCode,
+    Address,
+    Name,
+    Hardware,
+}
+
+impl ConflictField {
+    fn as_str(self) -> &'static str {
+        match self {
+            ConflictField::PairingCode => "pairing_code",
+            ConflictField::Address => "address",
+            ConflictField::Name => "name",
+            ConflictField::Hardware => "hardware",
+        }
+    }
 }
 
 impl DomainError for RegistryError {
@@ -123,6 +149,7 @@ impl DomainError for RegistryError {
             RegistryError::SysidRequired => "sysid_required",
             RegistryError::SysidMismatch { .. } => "sysid_mismatch",
             RegistryError::SysidTaken { .. } => "sysid_taken",
+            RegistryError::EnrollmentConflict { .. } => "enrollment_conflict",
             RegistryError::Storage => "internal_error",
         }
     }
@@ -157,7 +184,8 @@ impl DomainError for RegistryError {
             | RegistryError::EncryptionKeyUnavailable
             | RegistryError::ClockSkew
             | RegistryError::SysidMismatch { .. }
-            | RegistryError::SysidTaken { .. } => StatusCode::CONFLICT,
+            | RegistryError::SysidTaken { .. }
+            | RegistryError::EnrollmentConflict { .. } => StatusCode::CONFLICT,
             RegistryError::PairingLocked { .. } => StatusCode::TOO_MANY_REQUESTS,
             RegistryError::AgentUnreachable
             | RegistryError::NotAnAgent
@@ -195,6 +223,10 @@ impl DomainError for RegistryError {
                 put("sysid", (*sysid).into());
                 put("device_id", device_id.as_str().into());
             }
+            RegistryError::EnrollmentConflict { fields } => put(
+                "fields",
+                fields.iter().map(|field| field.as_str()).collect(),
+            ),
             RegistryError::DesignTooLarge => put("max_bytes", MAX_DESIGN_BYTES.into()),
             RegistryError::DesignVersionUnsupported(version) => {
                 put("version", (*version).into());
