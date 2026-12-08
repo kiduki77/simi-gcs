@@ -141,7 +141,7 @@ def test_enroll_with_pairing_code_matches_live_link(name, sitl, observer, gcs_ex
     try:
         gcs.first_admin()
         status, link = gcs.call("POST", "/api/ops/v1/links",
-                                {"endpoint": {"transport": "udp_listen", "bind": f"{UPLINK[0]}:{UPLINK[1]}"}})
+                                {"endpoint": {"transport": "udp_listen", "address": UPLINK[0], "port": UPLINK[1]}})
         assert status == 201, link
         _until(lambda: gcs.heard() == [expected], LINK_S, f"sysid {expected} live on the link")
 
