@@ -570,7 +570,7 @@
             "description": "ErrorEnvelope"
           }
         },
-        "summary": "Asks for an account. The answer is 201 whether or not the username is\ntaken, so the form cannot be used to find accounts; a request for a\ntaken name is dropped, and so is any request while the queue is full. A\nrequest replaces a pending one for the same name."
+        "summary": "Asks for an account. The answer is 201 whether or not the username is\ntaken, so the form cannot be used to find accounts; a request for a\ntaken name is dropped, and so is any request while the queue is full. A\nlater request for a name that already waits is dropped too, so nobody can\nswap their own password into someone else's pending request."
       }
     },
     "/api/auth/v1/signup-requests/{id}/approve": {

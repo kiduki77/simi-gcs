@@ -284,10 +284,14 @@ pub(crate) fn queue_signup_request(
          WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')",
         [],
     )?;
-    tx.execute(
-        "DELETE FROM signup_requests WHERE username = ?1",
+    let waiting: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM signup_requests WHERE username = ?1)",
         [&form.username],
+        |row| row.get(0),
     )?;
+    if waiting {
+        return Ok(None);
+    }
     let pending: i64 =
         tx.query_row("SELECT count(*) FROM signup_requests", [], |row| row.get(0))?;
     if pending >= MAX_PENDING_SIGNUPS {

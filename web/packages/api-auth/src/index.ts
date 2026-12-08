@@ -91,7 +91,8 @@ export interface paths {
          * Asks for an account. The answer is 201 whether or not the username is
          *     taken, so the form cannot be used to find accounts; a request for a
          *     taken name is dropped, and so is any request while the queue is full. A
-         *     request replaces a pending one for the same name.
+         *     later request for a name that already waits is dropped too, so nobody can
+         *     swap their own password into someone else's pending request.
          */
         post: operations["signup"];
         delete?: never;

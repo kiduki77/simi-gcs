@@ -155,7 +155,8 @@ fn user_id_of(actor: &Actor) -> Option<i64> {
 /// Asks for an account. The answer is 201 whether or not the username is
 /// taken, so the form cannot be used to find accounts; a request for a
 /// taken name is dropped, and so is any request while the queue is full. A
-/// request replaces a pending one for the same name.
+/// later request for a name that already waits is dropped too, so nobody can
+/// swap their own password into someone else's pending request.
 #[utoipa::path(post, path = "/signup", request_body = SignupRequest, responses(
     (status = 201),
     (status = 422, description = "`invalid_signup`; `params` holds the field errors", body = SignupFieldErrors),

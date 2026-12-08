@@ -558,20 +558,24 @@ fn pending_usernames(server: &TestServer) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_new_request_replaces_the_pending_one_for_the_same_name() {
+async fn a_pending_request_keeps_its_name() {
     let (server, admin) = with_admin().await;
     let router = &server.router;
     sign_up(router, "10.0.1.1:1", form("pilot")).await;
     let mut again = form("Pilot");
-    again["name"] = json!("Lee Pilot");
+    again["name"] = json!("Mallory");
     assert_eq!(
         sign_up(router, "10.0.2.1:1", again).await.status,
-        StatusCode::CREATED
+        StatusCode::CREATED,
+        "the same answer, so the form reveals nothing"
     );
     let requests = directory(router, &admin).await.signup_requests;
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].username, "Pilot");
-    assert_eq!(requests[0].name, "Lee Pilot");
+    assert_eq!(requests[0].username, "pilot");
+    assert_ne!(
+        requests[0].name, "Mallory",
+        "the first request is not replaced"
+    );
 }
 
 #[tokio::test]
@@ -607,11 +611,4 @@ async fn a_full_queue_drops_new_requests_with_the_same_answer() {
     let pending = pending_usernames(&server);
     assert_eq!(pending.len(), 200);
     assert!(!pending.iter().any(|name| name == "late"));
-    let resent = sign_up(&server.router, "10.0.5.1:1", form("waiting7")).await;
-    assert_eq!(resent.status, StatusCode::CREATED);
-    assert_eq!(
-        pending_usernames(&server).last().unwrap(),
-        "waiting7",
-        "a replacement still fits"
-    );
 }
