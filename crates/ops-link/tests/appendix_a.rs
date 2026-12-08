@@ -916,7 +916,7 @@ async fn a25_beacon_port_never_sends() {
     let (beacons, beacon_rx) = mpsc::channel(16);
     let _listener = listen_beacons(beacon_bind, beacons).await.unwrap();
     let manager = LinkManager::spawn(ManagerConfig {
-        stream_rate: rate(10),
+        stream_rates: ops_link::StreamRates::DEFAULT,
         discovery: Some(DiscoveryInput {
             beacons: beacon_rx,
             link_port: port(link_port),

@@ -1,6 +1,8 @@
 //! The composition root. Every domain's routes come together here, under
 //! one gate, one OpenAPI document, and one `Host` check.
 
+mod links;
+pub mod ops;
 mod stream;
 
 use std::collections::HashSet;
@@ -18,7 +20,8 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
-use ops_api::{SystemClock, VehicleStates};
+use ops::Ops;
+use ops_api::SystemClock;
 use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
@@ -44,20 +47,24 @@ pub fn assemble(
     accounts: &Accounts,
     catalog: &Catalog,
     models: &fleet_models::FleetModels,
-    vehicles: Arc<dyn VehicleStates>,
+    ops: &Ops,
     web_dir: &Path,
     hosts: AllowedHosts,
 ) -> (Router, OpenApi) {
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
     let reader = Reader::new(Arc::new(SystemClock));
+    let vehicles = Arc::clone(&ops.vehicles);
+    let records = ops_records::routes(store.clone());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
         .nest(GCS_API, stream::routes(vehicles.as_ref(), reader.clone()))
         .nest(FLEET_API, models.routes())
+        .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(OPS_API, records)
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));

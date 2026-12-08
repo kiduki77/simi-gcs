@@ -17,6 +17,7 @@ utoipa = "6.0.0"
 
 [dev-dependencies]
 ops-link = { path = "../ops-link" }
+proptest = { version = "1", default-features = false, features = ["std"] }
 serde_json = "1"
 tokio = { version = "1.54.1", features = ["macros", "rt", "test-util", "time"] }
 

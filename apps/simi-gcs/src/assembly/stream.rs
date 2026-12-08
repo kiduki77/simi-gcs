@@ -180,6 +180,7 @@ mod tests {
                 last_heartbeat: at,
             },
             IdentityState::Ok,
+            ops_api::Availabilities::from_fn(|_| ops_api::Availability::Allowed),
             at,
         );
         vehicle.armed = Fresh::observed((Armed::Armed, ArmedBasis::Telemetry), at);
@@ -355,9 +356,18 @@ mod tests {
                 accounts::MIGRATIONS,
                 catalog::MIGRATIONS,
                 fleet_models::MIGRATIONS,
+                ops_link::MIGRATIONS,
+                ops_records::MIGRATIONS,
             ])
             .await
             .unwrap();
+        let mut ops = crate::assembly::ops::Ops::start(
+            store.clone(),
+            crate::config::GcsConfig::default().mavlink_ports,
+        )
+        .await
+        .unwrap();
+        ops.vehicles = Arc::new(fleet);
         let install_token = dir.path().join("install-token");
         crate::install_token::ensure(&install_token).unwrap();
         let accounts = Accounts::new(
@@ -382,7 +392,7 @@ mod tests {
             &accounts,
             &Catalog::new(store),
             &models,
-            Arc::new(fleet),
+            &ops,
             dir.path(),
             AllowedHosts::new(&[]),
         );

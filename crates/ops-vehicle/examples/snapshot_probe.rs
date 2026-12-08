@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use ops_api::{
     Freshness, Host, LinkControl, LinkEndpoint, LinkOrigin, LinkRole, LinkSpec, VehicleStates,
 };
-use ops_link::{LinkManager, ManagerConfig, MemorySigningTimestamps, StreamRate, VehicleLinks};
+use ops_link::{LinkManager, ManagerConfig, MemorySigningTimestamps, StreamRates, VehicleLinks};
 use ops_vehicle::{Fleet, LinkView, LinkViews};
 
 fn views(links: &VehicleLinks) -> LinkViews {
@@ -44,7 +44,7 @@ async fn main() {
         .expect("seconds");
 
     let manager = LinkManager::spawn(ManagerConfig {
-        stream_rate: StreamRate::new(10).expect("rate"),
+        stream_rates: StreamRates::DEFAULT,
         discovery: None,
         signing_timestamps: Arc::new(MemorySigningTimestamps::default()),
     });

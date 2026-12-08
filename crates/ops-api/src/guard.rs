@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
 use crate::time::{Clock, Freshness};
-use crate::vehicle::{Armed, ArmedBasis, IdentityState, Sysid, VehicleSnapshot, VehicleStates};
+use crate::vehicle::{Armed, ArmedBasis, Sysid, VehicleSnapshot, VehicleStates};
 
 /// Config paths a push may change while armed, when every changed path is under one of them.
 pub const CONFIG_LIVE_PREFIXES: &[&str] = &["ai.", "payload.camera."];
@@ -22,13 +22,13 @@ pub const GROUND_RETRIEVAL_TRUST: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GuardPolicy {
-    /// Refuse armed, armed unknown, stale, link lost, and identity conflict.
+    /// Refuse armed, armed unknown, stale, link lost, and untrusted identity.
     Maintenance,
     /// `Maintenance`, except a change confined to these path prefixes is always allowed.
     AirborneKeys(&'static [&'static str]),
     /// The old flight log retrieval rule: trust a disarm for 120 s, and allow a vehicle whose link
     /// is lost and whose armed sample is no longer fresh, unless that sample came from an arm ACK.
-    /// Identity conflict still refuses.
+    /// An untrusted identity still refuses.
     GroundRetrieval,
 }
 
@@ -134,7 +134,8 @@ pub enum GuardScope {
 pub enum BlockReason {
     /// Last seen armed, however old that observation is.
     Armed,
-    /// Never observed, not known to the core, or observed through a sysid identity conflict.
+    /// Never observed, not known to the core, or observed through an identity state that does not
+    /// trust it (conflict, or a kept board heard on no trusted link).
     ArmedUnknown,
     /// Last seen disarmed, but too long ago to trust.
     Stale,
@@ -217,7 +218,8 @@ impl ArmedGuard {
 }
 
 /// Why `policy` refuses `vehicle` at `now`, or `None` when it may proceed. A vehicle the core does
-/// not know and an identity conflict are unknown under every policy.
+/// not know, and one whose observations its identity state does not trust, are unknown under every
+/// policy.
 fn refusal(
     policy: GuardPolicy,
     vehicle: Option<&VehicleSnapshot>,
@@ -226,7 +228,7 @@ fn refusal(
     let Some(vehicle) = vehicle else {
         return Some(BlockReason::ArmedUnknown);
     };
-    if let IdentityState::Conflict { .. } = vehicle.identity {
+    if !vehicle.identity.observations_trusted() {
         return Some(BlockReason::ArmedUnknown);
     }
     match policy {

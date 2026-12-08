@@ -9,7 +9,7 @@ use std::time::Duration;
 use ops_api::{
     Host, LinkControl, LinkEndpoint, LinkOrigin, LinkRole, LinkSpec, LinkState, TargetComponent,
 };
-use ops_link::{LinkManager, ManagerConfig, StreamRate};
+use ops_link::{LinkManager, ManagerConfig, StreamRates};
 use simi_mavlink::CommandLong;
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavMessage;
 
@@ -33,7 +33,7 @@ async fn main() {
         .expect("seconds");
 
     let manager = LinkManager::spawn(ManagerConfig {
-        stream_rate: StreamRate::new(4).expect("rate"),
+        stream_rates: StreamRates::DEFAULT,
         discovery: None,
         signing_timestamps: std::sync::Arc::new(ops_link::MemorySigningTimestamps::default()),
     });
