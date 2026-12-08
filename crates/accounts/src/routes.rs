@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use simi_http::{
-    Actor, ApiError, AssistantClass, Audit, Auth, EventKind, HttpError, Role, RouteSpec, Routes,
+    Actor, ApiError, AssistantClass, Audit, Auth, EventKind, HttpError, RouteSpec, Routes,
 };
 use simi_store::Durability;
 use subtle::ConstantTimeEq;
@@ -47,6 +47,12 @@ pub struct FirstAdminRequest {
     pub password: String,
     /// The contents of the install token file.
     pub install_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PasswordChange {
+    pub current_password: String,
+    pub new_password: String,
 }
 
 /// Whether the login screen should offer to create the first admin.
@@ -117,7 +123,7 @@ impl Accounts {
             .route(
                 simi_http::handler!(logout),
                 RouteSpec {
-                    auth: Auth::Session(Role::Operator),
+                    auth: Auth::OwnAccount,
                     audit: Audit::Audited(EventKind::setting("accounts.logout")),
                     assistant: AssistantClass::Forbidden,
                 },
@@ -125,9 +131,17 @@ impl Accounts {
             .route(
                 simi_http::handler!(me),
                 RouteSpec {
-                    auth: Auth::Session(Role::Operator),
+                    auth: Auth::OwnAccount,
                     audit: Audit::NotAudited("read only"),
                     assistant: AssistantClass::Read,
+                },
+            )
+            .route(
+                simi_http::handler!(change_password),
+                RouteSpec {
+                    auth: Auth::OwnAccount,
+                    audit: Audit::Audited(EventKind::setting("accounts.password_change")),
+                    assistant: AssistantClass::Forbidden,
                 },
             )
             .route(
@@ -267,6 +281,82 @@ async fn me(State(accounts): State<Accounts>, actor: Actor) -> Result<Json<Me>, 
         .read(move |conn| db::user_by_id(conn, id))
         .await?
         .ok_or(AuthError::SessionExpired)?;
+    Ok(Json(user.into()))
+}
+
+/// Changes the caller's password and clears `must_change`. The caller's
+/// other sessions end; this one goes on. Wrong current passwords count
+/// toward the same limits as failed logins.
+#[utoipa::path(post, path = "/me/password", request_body = PasswordChange, responses((status = 200, body = Me)))]
+async fn change_password(
+    State(accounts): State<Accounts>,
+    actor: Actor,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    SmallJson(change): SmallJson<PasswordChange>,
+) -> Result<Json<Me>, AuthError> {
+    let Actor::User { id, username, .. } = actor else {
+        return Err(AuthError::SessionExpired);
+    };
+    let key = Token::from_headers(&headers)
+        .ok_or(AuthError::SessionExpired)?
+        .key();
+    let PasswordChange {
+        current_password,
+        new_password,
+    } = change;
+    if new_password == current_password {
+        return Err(AuthError::PasswordUnchanged);
+    }
+    let length = new_password.chars().count();
+    if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&length) {
+        return Err(AuthError::WeakPassword);
+    }
+    let stored = accounts
+        .inner
+        .store
+        .read(move |conn| db::password_hash_of(conn, id))
+        .await?
+        .ok_or(AuthError::SessionExpired)?;
+    let queued = accounts.queue_hash()?;
+    let attempt = accounts
+        .inner
+        .throttle
+        .lock()
+        .expect("throttle lock")
+        .begin(
+            &username,
+            ClientNet::of(peer.ip()),
+            Some(&stored),
+            Instant::now(),
+        )
+        .map_err(|retry_after_s| AuthError::Locked { retry_after_s })?;
+    let verified_hash = stored.clone();
+    let new_hash = accounts
+        .hash(queued, move || {
+            (current_password.chars().count() <= MAX_PASSWORD_CHARS
+                && password::verify(&current_password, &stored))
+            .then(|| password::hash(&new_password))
+        })
+        .await
+        .ok_or(AuthError::CurrentPasswordIncorrect)?;
+    accounts
+        .inner
+        .throttle
+        .lock()
+        .expect("throttle lock")
+        .succeeded(&attempt);
+    let keep = key.clone();
+    let (user, ended) = accounts
+        .inner
+        .store
+        .write(Durability::Critical, move |tx| {
+            db::change_own_password(tx, id, &verified_hash, &new_hash, &keep)
+        })
+        .await?;
+    accounts.end_sessions(&ended);
+    accounts.inner.sessions.refresh(&key, user.clone());
+    tracing::info!(user = id, "password changed");
     Ok(Json(user.into()))
 }
 

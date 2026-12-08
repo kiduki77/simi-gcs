@@ -8,7 +8,7 @@ mod secrets;
 
 pub use error::ProfileError;
 pub use profiles::{
-    DEFAULT_NTRIP_PORT, NAMING_PLACEHOLDER, PasswordChange, Profiles, RtkDeleted, RtkProfile,
+    DEFAULT_NTRIP_PORT, NAMING_PLACEHOLDER, Profiles, RtkDeleted, RtkPasswordChange, RtkProfile,
     RtkProfileDraft, RtkProfileId, SiteDeleted, SiteProfile, SiteProfileDraft, SiteProfileId,
     VehicleSite, VehiclesGo,
 };

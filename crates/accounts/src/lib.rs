@@ -8,9 +8,12 @@
 //! A session is one cookie, [`SESSION_COOKIE`](simi_http::SESSION_COOKIE),
 //! set `HttpOnly; SameSite=Strict; Path=/api` (and `Secure` when the server
 //! speaks TLS). The value is 32 random bytes in hex; only its SHA-256 is
-//! stored. A session ends after 8 h unused or 24 h after login. Service
-//! tokens (`Authorization: Bearer`) come with G5-19; until then a bearer
-//! header identifies no one.
+//! stored. A session ends after 8 h unused or 24 h after login.
+//!
+//! A request with an `Authorization` header is judged by its service token
+//! alone (see [`service_token`]) and any session cookie it also carries is
+//! ignored, so a token never yields a user and a cookie never yields a
+//! service. A service token cannot hold a WebSocket open.
 //!
 //! The request path never waits on the store writer. A known session is
 //! answered from memory, an unknown one from a reader connection. Every
@@ -22,12 +25,20 @@
 //! out after 8 h; the 24 h limit still closes it.
 //!
 //! An admin changing a user's role or password, or deleting the user, ends
-//! that user's sessions in this process at once.
+//! that user's sessions in this process at once. A user changing their own
+//! password ends their other sessions.
+//!
+//! An account flagged `must_change` (after an admin or [`reset_password_locally`]
+//! reset) may only read `/me`, change its password, and log out. Every other
+//! route answers 403 `password_change_required` and a WebSocket closes with
+//! 4403.
 
 mod db;
 mod error;
+mod local;
 mod password;
 mod routes;
+pub mod service_token;
 mod session;
 mod signup;
 mod throttle;
@@ -45,17 +56,23 @@ use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use utoipa::ToSchema;
 
 pub use error::AuthError;
-pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me};
+pub use local::{LocalResetError, reset_password_locally};
+pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me, PasswordChange};
 pub use signup::{FieldError, FieldErrorCode, SignupField, SignupFieldErrors, SignupRequest};
 pub use users::{PasswordReset, PendingSignup, SignupNotice, User, UserDirectory, UserPatch};
 
-use session::{Lookup, SessionKey, Sessions, Token};
+use session::{Lookup, SessionKey, SessionUser, Sessions, Token};
 use throttle::LoginThrottle;
 
-/// The `users`, `sessions`, and `signup_requests` tables.
+/// The `users`, `sessions`, `signup_requests`, and `service_tokens` tables.
 pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
     "accounts",
-    ["0001_users", "0002_sessions", "0003_signup_requests"]
+    [
+        "0001_users",
+        "0002_sessions",
+        "0003_signup_requests",
+        "0004_service_tokens"
+    ]
 );
 
 /// How often the server rereads the session rows in production.
@@ -135,10 +152,10 @@ impl Accounts {
         self.inner.signups.subscribe()
     }
 
-    async fn session_actor(&self, key: SessionKey) -> Result<Actor, AuthError> {
+    async fn session_user(&self, key: SessionKey) -> Result<SessionUser, AuthError> {
         let inner = &self.inner;
         match inner.sessions.lookup(&key, Instant::now()) {
-            Lookup::Live(actor) => return Ok(actor),
+            Lookup::Live(user) => return Ok(user),
             Lookup::Ended => return Err(AuthError::SessionExpired),
             Lookup::Unknown => {}
         }
@@ -149,9 +166,33 @@ impl Accounts {
             .await?
             .ok_or(AuthError::SessionExpired)?;
         match inner.sessions.admit(key, stored, Instant::now()) {
-            Lookup::Live(actor) => Ok(actor),
+            Lookup::Live(user) => Ok(user),
             Lookup::Ended | Lookup::Unknown => Err(AuthError::SessionExpired),
         }
+    }
+
+    /// A service token in `Authorization` names its actor, whatever the
+    /// route; the gate then refuses it where the route wants a user. Otherwise
+    /// the session cookie's user, admitted by `admit`.
+    fn identify_with<'a>(
+        &'a self,
+        headers: &HeaderMap,
+        admit: fn(SessionUser) -> Result<Actor, AuthError>,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let bearer = service_token::bearer(headers);
+        let token = Token::from_headers(headers);
+        Box::pin(async move {
+            match bearer {
+                Ok(Some(hash)) => return Ok(Some(self.token_actor(hash).await?)),
+                Ok(None) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let Some(token) = token else {
+                return Ok(None);
+            };
+            let user = self.session_user(token.key()).await?;
+            Ok(Some(admit(user)?))
+        })
     }
 
     /// A place in the hashing queue, or `locked` for a second when it is
@@ -182,23 +223,31 @@ impl Accounts {
 }
 
 impl Authenticator for Accounts {
-    /// No cookie: `Ok(None)`, which the gate answers with 401
-    /// `unauthorized`. A cookie naming no live session: 401
+    /// An `Authorization` header: the service token's actor, or 401
+    /// `service_token_invalid` for one that is malformed, unknown, revoked,
+    /// or expired. Otherwise no cookie: `Ok(None)`, which the gate answers
+    /// with 401 `unauthorized`. A cookie naming no live session: 401
     /// `session_expired`. Storage failure: 503 `storage_unavailable`.
+    /// A user who must change their password: 403
+    /// `password_change_required`.
     fn identify<'a>(
         &'a self,
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
-        let token = Token::from_headers(headers);
-        Box::pin(async move {
-            let Some(token) = token else {
-                return Ok(None);
-            };
-            self.session_actor(token.key())
-                .await
-                .map(Some)
-                .map_err(ApiError::from)
+        self.identify_with(headers, |user| {
+            if user.must_change {
+                Err(AuthError::PasswordChangeRequired)
+            } else {
+                Ok(user.actor())
+            }
         })
+    }
+
+    fn identify_own_account<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        self.identify_with(headers, |user| Ok(user.actor()))
     }
 
     /// Resolves when the session in the request's cookie ends: logout,

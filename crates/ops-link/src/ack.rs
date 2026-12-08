@@ -26,9 +26,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ops_api::{LinkId, ParamName, SendError, Sysid, VehicleResult};
-use simi_mavlink::CommandLong;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{COMMAND_ACK_DATA, MavCmd, MavResult};
 use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
+use simi_mavlink::{MavCommand, Wire};
 use tokio::sync::oneshot;
 
 use crate::link_task::LINK_TASK_COMMANDS;
@@ -75,23 +75,17 @@ impl CommandKey {
 
 /// A command as it goes on the wire, compared bit for bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Sent {
-    command: u32,
-    params: [u32; 7],
-}
+pub(crate) struct Sent(Wire);
 
 impl Sent {
-    pub fn of(command: &CommandLong) -> Self {
-        Self {
-            command: command.command() as u32,
-            params: command.params().map(f32::to_bits),
-        }
+    pub fn of(command: &MavCommand) -> Self {
+        Self(command.wire())
     }
 
     pub fn emergency(self) -> bool {
         EMERGENCY_COMMANDS
             .iter()
-            .any(|command| *command as u32 == self.command)
+            .any(|command| *command as u32 == self.0.command())
     }
 }
 
@@ -343,6 +337,21 @@ impl CommandWaits {
         }
         if outstanding.is_empty() {
             self.keys.remove(&key);
+        }
+    }
+
+    /// Takes the `refused` links off the clean list of every command still waiting on `sysid`:
+    /// once the identity rule stops trusting a link, its ACK may be another device's (A-15).
+    pub fn distrust(&mut self, sysid: Sysid, refused: impl Fn(LinkId) -> bool) {
+        for (key, outstanding) in &mut self.keys {
+            if key.sysid != sysid {
+                continue;
+            }
+            for earlier in outstanding {
+                if let Stage::Awaiting { clean, .. } = &mut earlier.stage {
+                    clean.retain(|link| !refused(*link));
+                }
+            }
         }
     }
 

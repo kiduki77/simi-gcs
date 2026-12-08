@@ -37,6 +37,13 @@ struct Stored {
     hash: [u8; HASH_BYTES],
 }
 
+/// A password for the account CLI to hand out once: 80 random bits as hex.
+pub(crate) fn temporary() -> String {
+    let mut bytes = [0u8; 10];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    hex::encode(bytes)
+}
+
 pub(crate) fn hash(password: &str) -> String {
     let mut salt = [0u8; SALT_BYTES];
     getrandom::fill(&mut salt).expect("the OS random source is available");

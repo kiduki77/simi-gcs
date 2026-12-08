@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/fleet/v1/designs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_designs"];
+        put?: never;
+        /**
+         * Imports a `.simidesign` file, the request body as is. A file the registry already has
+         *     changes nothing. A refused file stores nothing.
+         */
+        post: operations["import_design"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/models": {
         parameters: {
             query?: never;
@@ -193,6 +213,24 @@ export interface paths {
         patch: operations["patch_vehicle"];
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/design": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The design linked to a vehicle, with the stations a payload can mount on. */
+        get: operations["get_vehicle_design"];
+        /** Links an imported design to a registered vehicle, or unlinks it. */
+        put: operations["put_vehicle_design"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/site-profile": {
         parameters: {
             query?: never;
@@ -225,6 +263,45 @@ export interface components {
             pairing_open: boolean;
             /** @description The Ed25519 key its TLS handshake proved, in base64url. Pairing pins this key. */
             public_key: string;
+        };
+        Airframe: {
+            /** @enum {string} */
+            class: "multicopter";
+            layout: components["schemas"]["MultirotorLayout"];
+        };
+        /**
+         * @description Studio's spec id. Every revision of one spec has the same id.
+         * @example x500-survey
+         */
+        DesignId: string;
+        DesignImport: {
+            /** @description False when the registry already had this file, and nothing was written. */
+            created: boolean;
+            design: components["schemas"]["DesignInfo"];
+        };
+        /** @description What screens show of an imported design. */
+        DesignInfo: {
+            airframe: components["schemas"]["Airframe"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            imported_at: number;
+            name: string;
+            reference: components["schemas"]["VehicleDesignRef"];
+            /** @description Where payloads mount on a vehicle linked to this design, in design order. */
+            stations: components["schemas"]["Station"][];
+            /** Format: double */
+            takeoff_mass_kg: number;
+        };
+        /** @description Which imported design a vehicle is built to. */
+        DesignLinkRequest: {
+            /** @description The design's digest, or null to unlink. */
+            content_hash?: string | null;
+        };
+        DesignList: {
+            /** @description By design id and revision. */
+            designs: components["schemas"]["DesignInfo"][];
         };
         DxmodelContents: {
             labels: string[];
@@ -279,6 +356,11 @@ export interface components {
             /** @description Newest first. */
             models: components["schemas"]["Model"][];
         };
+        /**
+         * @description PX4's reference airframes: quad 4001, hexa 6001, octo 8001.
+         * @enum {string}
+         */
+        MultirotorLayout: "quad_x" | "hexa_x" | "octo_x";
         /** @description What the admin does next follows from the outcome. */
         NtripOutcome: {
             /** @enum {string} */
@@ -335,18 +417,19 @@ export interface components {
             outputs: components["schemas"]["TensorInfo"][];
             producer?: string | null;
         };
-        /** @description What happens to the password on a create or replace. */
-        PasswordChange: {
-            /** @enum {string} */
-            action: "keep";
-        } | {
-            /** @enum {string} */
-            action: "set";
-            /** Format: password */
-            value: string;
-        } | {
-            /** @enum {string} */
-            action: "clear";
+        /**
+         * @description 1 to 100 characters of `a-z`, `0-9`, `-`, and `_`, starting with a
+         *     letter or digit. A part shipped in the binary has its catalog key with
+         *     `/` written as `__` (`sony/ilx-lr1` is `sony__ilx-lr1`), the same name
+         *     its photo file has, so the id fits in one URL path segment.
+         * @example sony__ilx-lr1-sel35f28z
+         */
+        PartId: string;
+        /** @description One revision of one part. Revisions count from 1. */
+        PartRef: {
+            id: components["schemas"]["PartId"];
+            /** Format: int32 */
+            revision: number;
         };
         /**
          * @description What a response may say about a stored password: that it exists, which change it is, and
@@ -360,6 +443,13 @@ export interface components {
              * @description 1 for the first password, one more for each change.
              */
             version: number;
+        };
+        /** @description WGS84 degrees. */
+        Position: {
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
         };
         /** @description Why the address did not answer as a drone agent this GCS can talk to. */
         ProbeError: {
@@ -416,6 +506,7 @@ export interface components {
         /** @description One registered vehicle. */
         RegistryVehicle: {
             color: components["schemas"]["VehicleColor"];
+            design?: components["schemas"]["VehicleDesignRef"] | null;
             name: components["schemas"]["VehicleName"];
             notes: string;
             /**
@@ -436,6 +527,19 @@ export interface components {
         RtkDeleted: {
             /** @description The sites that used the profile and now have none. */
             released_sites: components["schemas"]["SiteProfileId"][];
+        };
+        /** @description What happens to the password on a create or replace. */
+        RtkPasswordChange: {
+            /** @enum {string} */
+            action: "keep";
+        } | {
+            /** @enum {string} */
+            action: "set";
+            /** Format: password */
+            value: string;
+        } | {
+            /** @enum {string} */
+            action: "clear";
         };
         RtkProfile: {
             caster: string;
@@ -462,7 +566,7 @@ export interface components {
             mountpoint: string;
             name: string;
             /** @description Write only. Left out, the stored password stays. */
-            password?: components["schemas"]["PasswordChange"];
+            password?: components["schemas"]["RtkPasswordChange"];
             /** Format: int32 */
             port?: number;
             username?: string;
@@ -521,6 +625,18 @@ export interface components {
             /** @description By name. */
             profiles: components["schemas"]["SiteProfile"][];
         };
+        Station: {
+            id: components["schemas"]["StationId"];
+            /** @description What screens call it. */
+            label: string;
+            part?: components["schemas"]["PartRef"] | null;
+            position: components["schemas"]["Position"];
+        };
+        /**
+         * @description Where on the airframe a payload mounts, such as `primary`. Mount records name it.
+         * @example primary
+         */
+        StationId: string;
         /** @enum {string} */
         Step: "connect" | "response";
         TensorInfo: {
@@ -557,6 +673,19 @@ export interface components {
          * @enum {string}
          */
         VehicleColor: "blue" | "emerald" | "purple" | "orange" | "pink" | "cyan" | "yellow" | "red";
+        VehicleDesignLink: {
+            design?: components["schemas"]["DesignInfo"] | null;
+        };
+        /**
+         * @description Which design, at which revision, with which content. `content_hash` is the file's
+         *     `digest`, the [`ContentHash`] of everything in the file but the digest.
+         */
+        VehicleDesignRef: {
+            content_hash: string;
+            id: components["schemas"]["DesignId"];
+            /** Format: int32 */
+            revision: number;
+        };
         /**
          * @description What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is
          *     the drone config's `vehicle.name` limit.
@@ -576,6 +705,85 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_designs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesignList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_design: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A .simidesign file */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesignImport"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: never;
@@ -1236,6 +1444,88 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RegistryPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryVehicle"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_vehicle_design: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleDesignLink"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_vehicle_design: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesignLinkRequest"];
             };
         };
         responses: {

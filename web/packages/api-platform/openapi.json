@@ -56,6 +56,30 @@
         "description": "The document of a section whose owner has not added fields yet: `{}`.",
         "type": "object"
       },
+      "PairingCodeView": {
+        "description": "A freshly opened pairing code. It is shown to the admin and never\nstored or logged. `Debug` does not print the code.",
+        "properties": {
+          "code": {
+            "description": "`XXXXX-XXXXX`, Crockford base32.",
+            "type": "string"
+          },
+          "expires_in_s": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gcs_fingerprint": {
+            "description": "Hex SHA-256 of the GCS certificate, for the engineer to compare with\nwhat the Studio shows.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "expires_in_s",
+          "gcs_fingerprint"
+        ],
+        "type": "object"
+      },
       "SectionSettings": {
         "description": "One section's document, tagged with its section.",
         "oneOf": [
@@ -277,6 +301,57 @@
           }
         ]
       },
+      "ServiceToken": {
+        "description": "A token as the security screen lists it. Never carries the value.",
+        "properties": {
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by": {
+            "description": "The audit name of the admin whose pairing code issued it.",
+            "type": "string"
+          },
+          "expires_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "description": "Audit rows name the caller `service:<name>`.",
+            "type": "string"
+          },
+          "peer_fingerprint": {
+            "description": "Hex SHA-256 of the paired Studio's certificate.",
+            "type": "string"
+          },
+          "revoked_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/TokenScope"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "scope",
+          "peer_fingerprint",
+          "created_by",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
       "SettingsChange": {
         "description": "A field whose value the change sets: its path, as in [`SettingsFieldError`], and both values.\n`before` is `null` for a field the saved document did not have.",
         "properties": {
@@ -386,6 +461,13 @@
           "settings"
         ],
         "type": "object"
+      },
+      "TokenScope": {
+        "description": "What a token may call. Only `sim_attach` exists.",
+        "enum": [
+          "sim_attach"
+        ],
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -406,6 +488,104 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/platform/v1/service-tokens": {
+      "get": {
+        "operationId": "list_tokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceToken"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every token, newest first, revoked ones included."
+      }
+    },
+    "/api/platform/v1/service-tokens/{id}/revoke": {
+      "post": {
+        "operationId": "revoke_token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceToken"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Revokes a token. Its next request is refused. Revoking a revoked token\nchanges nothing and answers the same row."
+      }
+    },
     "/api/platform/v1/settings/{section}": {
       "get": {
         "operationId": "get_settings",
@@ -639,6 +819,48 @@
           }
         ],
         "summary": "What saving the section would change, and the fields that are not valid, without saving."
+      }
+    },
+    "/api/platform/v1/studio-link/code": {
+      "post": {
+        "operationId": "open_code",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingCodeView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Opens a 10-character pairing code for 10 minutes, replacing any open one."
       }
     }
   }

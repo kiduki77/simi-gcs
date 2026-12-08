@@ -6,6 +6,7 @@ mod links;
 pub mod ops;
 pub mod platform;
 mod stream;
+pub mod studio_link;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -32,6 +33,7 @@ use simi_http::{
     Routes,
 };
 use simi_store::Store;
+use studio_link::StudioLink;
 use tower::ServiceExt;
 use tower::util::service_fn;
 use tower_http::services::{ServeDir, ServeFile};
@@ -55,6 +57,7 @@ pub struct Domains<'a> {
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     pub ops: &'a Ops,
+    pub studio_link: &'a StudioLink,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -73,6 +76,7 @@ pub fn assemble(
         registry,
         agent,
         ops,
+        studio_link,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -95,9 +99,15 @@ pub fn assemble(
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(
+            OPS_API,
+            ops_vehicle::command::http::routes(ops.commander.clone()),
+        )
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
         .nest(PLATFORM_API, platform::settings::routes(settings))
+        .nest(PLATFORM_API, accounts.service_token_routes())
+        .nest(PLATFORM_API, studio_link.admin_routes())
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
@@ -109,6 +119,12 @@ pub fn assemble(
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
     (router, openapi)
+}
+
+/// The router the studio-link TLS listener serves. Same store, accounts,
+/// and audit table as [`assemble`]'s; none of its routes.
+pub fn studio_link_router(store: Store, accounts: &Accounts, studio_link: &StudioLink) -> Router {
+    studio_link.router(ApiContext::new(store, Arc::new(accounts.clone())))
 }
 
 /// Which device is paired for a sysid. No registry exists yet (G5-04), so

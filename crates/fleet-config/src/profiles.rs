@@ -130,7 +130,7 @@ pub struct SiteProfile {
 /// What happens to the password on a create or replace.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
-pub enum PasswordChange {
+pub enum RtkPasswordChange {
     #[default]
     Keep,
     Set {
@@ -156,7 +156,7 @@ pub struct RtkProfileDraft {
     pub description: String,
     /// Write only. Left out, the stored password stays.
     #[serde(default)]
-    pub password: PasswordChange,
+    pub password: RtkPasswordChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -319,7 +319,7 @@ impl RtkProfileDraft {
         if self.description.chars().count() > MAX_NOTES_CHARS {
             return invalid("description");
         }
-        if let PasswordChange::Set { value } = &self.password
+        if let RtkPasswordChange::Set { value } = &self.password
             && !text_ok(value.expose(), 1, MAX_PASSWORD_CHARS)
         {
             return invalid("password");
@@ -737,7 +737,7 @@ impl Profiles {
         let key = secret_key(&id);
         {
             let mut secrets = self.inner.secrets.lock().await;
-            if let PasswordChange::Set { value } = &draft.password {
+            if let RtkPasswordChange::Set { value } = &draft.password {
                 secrets
                     .set_password(&key, value, now_ms())
                     .map_err(secrets_failed)?;
@@ -774,13 +774,13 @@ impl Profiles {
             let key = secret_key(id);
             let before = secrets.snapshot();
             let keeps_password =
-                draft.password == PasswordChange::Keep && secrets.info(&key).is_some();
+                draft.password == RtkPasswordChange::Keep && secrets.info(&key).is_some();
             match &draft.password {
-                PasswordChange::Keep => {}
-                PasswordChange::Set { value } => secrets
+                RtkPasswordChange::Keep => {}
+                RtkPasswordChange::Set { value } => secrets
                     .set_password(&key, value, now_ms())
                     .map_err(secrets_failed)?,
-                PasswordChange::Clear => secrets.remove(&[key]).map_err(secrets_failed)?,
+                RtkPasswordChange::Clear => secrets.remove(&[key]).map_err(secrets_failed)?,
             }
             let updated = id.clone();
             let written = self

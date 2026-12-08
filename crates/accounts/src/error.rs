@@ -22,6 +22,14 @@ pub enum AuthError {
     /// The request carries a session cookie that is unknown, revoked, or
     /// past its idle or absolute lifetime.
     SessionExpired,
+    /// The account must set a new password before anything else. Every
+    /// route but `/me`, `/me/password`, and `/logout` answers this, and a
+    /// WebSocket closes with 4403.
+    PasswordChangeRequired,
+    /// The current password given with a password change is wrong.
+    CurrentPasswordIncorrect,
+    /// The new password is the current one.
+    PasswordUnchanged,
     /// The new password is shorter than 8 or longer than 128 characters.
     WeakPassword,
     /// The username is empty, longer than 64 characters, or has control
@@ -38,6 +46,17 @@ pub enum AuthError {
     CannotResetSelf,
     UserNotFound,
     SignupRequestNotFound,
+    /// The `Authorization` header is not one `Bearer` service token, or the
+    /// token is unknown, revoked, or expired.
+    ServiceTokenInvalid,
+    ServiceTokenNotFound,
+    /// A live token already has this name.
+    ServiceTokenNameTaken,
+    /// The name is empty, longer than 64 characters, or has control
+    /// characters.
+    InvalidServiceTokenName,
+    /// The admin who opened the pairing code is gone or no longer an admin.
+    IssuerNotAdmin,
     /// The accounts tables could not be read or written.
     StorageUnavailable,
 }
@@ -50,6 +69,9 @@ impl DomainError for AuthError {
             AuthError::FirstAdminExists => "first_admin_exists",
             AuthError::InstallTokenInvalid => "install_token_invalid",
             AuthError::SessionExpired => "session_expired",
+            AuthError::PasswordChangeRequired => "password_change_required",
+            AuthError::CurrentPasswordIncorrect => "current_password_incorrect",
+            AuthError::PasswordUnchanged => "password_unchanged",
             AuthError::WeakPassword => "weak_password",
             AuthError::InvalidUsername => "invalid_username",
             AuthError::UsernameTaken => "username_taken",
@@ -58,23 +80,37 @@ impl DomainError for AuthError {
             AuthError::CannotResetSelf => "cannot_reset_self",
             AuthError::UserNotFound => "user_not_found",
             AuthError::SignupRequestNotFound => "signup_request_not_found",
+            AuthError::ServiceTokenInvalid => "service_token_invalid",
+            AuthError::ServiceTokenNotFound => "service_token_not_found",
+            AuthError::ServiceTokenNameTaken => "service_token_name_taken",
+            AuthError::InvalidServiceTokenName => "invalid_service_token_name",
+            AuthError::IssuerNotAdmin => "issuer_not_admin",
             AuthError::StorageUnavailable => "storage_unavailable",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            AuthError::InvalidCredentials | AuthError::SessionExpired => StatusCode::UNAUTHORIZED,
+            AuthError::InvalidCredentials
+            | AuthError::SessionExpired
+            | AuthError::ServiceTokenInvalid => StatusCode::UNAUTHORIZED,
+            AuthError::ServiceTokenNotFound => StatusCode::NOT_FOUND,
+            AuthError::ServiceTokenNameTaken => StatusCode::CONFLICT,
             AuthError::Locked { .. } => StatusCode::TOO_MANY_REQUESTS,
             AuthError::FirstAdminExists
             | AuthError::UsernameTaken
             | AuthError::LastAdmin
             | AuthError::CannotResetSelf => StatusCode::CONFLICT,
             AuthError::UserNotFound | AuthError::SignupRequestNotFound => StatusCode::NOT_FOUND,
-            AuthError::InstallTokenInvalid => StatusCode::FORBIDDEN,
-            AuthError::WeakPassword | AuthError::InvalidUsername | AuthError::InvalidSignup(_) => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
+            AuthError::InstallTokenInvalid
+            | AuthError::IssuerNotAdmin
+            | AuthError::PasswordChangeRequired => StatusCode::FORBIDDEN,
+            AuthError::CurrentPasswordIncorrect => StatusCode::BAD_REQUEST,
+            AuthError::WeakPassword
+            | AuthError::PasswordUnchanged
+            | AuthError::InvalidUsername
+            | AuthError::InvalidSignup(_)
+            | AuthError::InvalidServiceTokenName => StatusCode::UNPROCESSABLE_ENTITY,
             AuthError::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -101,9 +137,8 @@ impl DomainError for AuthError {
         params
     }
 
-    /// The rows for login, the session check, the first admin, signup, and
-    /// user management. Password change and preferences come with G3-02 and
-    /// G3-03.
+    /// The rows for login, the session check, the first admin, signup, user
+    /// management, and password change. Preferences come with G3-03.
     fn situations() -> &'static [&'static str] {
         &[
             "auth_invalid_credentials",
@@ -129,6 +164,9 @@ impl DomainError for AuthError {
             "auth_cannot_remove_final_admin",
             "auth_cannot_reset_self",
             "auth_unknown_account",
+            "auth_dependencies_current_account_password_change_required",
+            "auth_current_password_incorrect",
+            "auth_password_unchanged",
         ]
     }
 }

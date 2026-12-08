@@ -14,24 +14,32 @@ use fleet_agent::FleetAgent;
 use fleet_config::Profiles;
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
+use simi_identity::GcsIdentity;
 use simi_store::Store;
+use tokio::sync::watch;
 
 use crate::assembly::ops::Ops;
+use crate::assembly::studio_link::{self, StudioLink};
 use crate::assembly::{AllowedHosts, Domains, NoRegistry};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
+       simi-gcs reset-password <username> [--root <dir>]
        simi-gcs openapi
 
-serve    Serves the GCS. <dir> (default: the current directory) holds
-         var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
-         var/install-token, and logs/.
-openapi  Prints the OpenAPI document of every route and exits.";
+serve           Serves the GCS. <dir> (default: the current directory) holds
+                var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
+                var/install-token, and logs/.
+reset-password  Gives <username> a temporary password, printed once, to be
+                changed at next login. Ends their sessions, within 30 s when
+                the server is running. Run it at the server's console.
+openapi         Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
 
 enum Command {
     Serve { root: PathBuf },
+    ResetPassword { username: String, root: PathBuf },
     OpenApi,
 }
 
@@ -43,6 +51,16 @@ fn parse(args: &[String]) -> Option<Command> {
         [command, flag, root] if command == "serve" && flag == "--root" => Some(Command::Serve {
             root: PathBuf::from(root),
         }),
+        [command, username] if command == "reset-password" => Some(Command::ResetPassword {
+            username: username.clone(),
+            root: PathBuf::from("."),
+        }),
+        [command, username, flag, root] if command == "reset-password" && flag == "--root" => {
+            Some(Command::ResetPassword {
+                username: username.clone(),
+                root: PathBuf::from(root),
+            })
+        }
         [command] if command == "openapi" => Some(Command::OpenApi),
         _ => None,
     }
@@ -53,6 +71,7 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&args) {
         Some(Command::Serve { root }) => serve(&root).await,
+        Some(Command::ResetPassword { username, root }) => reset_password(&root, &username),
         Some(Command::OpenApi) => print_openapi().await,
         None => {
             eprintln!("{USAGE}");
@@ -112,12 +131,14 @@ async fn serve(root: &Path) -> Result<(), Error> {
             resync_every: accounts::RESYNC_EVERY,
         },
     );
+    let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
+    let link = StudioLink::new(&identity, accounts.clone());
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
     }
     let (router, _) = assembly::assemble(
-        store,
+        store.clone(),
         &Domains {
             accounts: &accounts,
             catalog: &catalog,
@@ -126,6 +147,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
             registry: &registry,
             agent: &agent,
             ops: &ops,
+            studio_link: &link,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -137,16 +159,79 @@ async fn serve(root: &Path) -> Result<(), Error> {
     let addr = SocketAddr::new(config.listen, config.http_port);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "serving");
-    axum::serve(
+    let (stop, stopped) = watch::channel(false);
+    let link_task = serve_studio_link(
+        &config,
+        &link,
+        assembly::studio_link_router(store, &accounts, &link),
+        stopped.clone(),
+    )
+    .await;
+    let http = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
+    .with_graceful_shutdown(until_stopped(stopped));
+    let signal = async move {
         let _ = tokio::signal::ctrl_c().await;
-    })
-    .await?;
+        let _ = stop.send(true);
+    };
+    let (served, ()) = tokio::join!(http.into_future(), signal);
+    served?;
+    if let Some(task) = link_task {
+        let _ = task.await;
+    }
     ops.recorder.flush().await;
     tracing::info!("stopped");
+    Ok(())
+}
+
+async fn until_stopped(mut stopped: watch::Receiver<bool>) {
+    let _ = stopped.wait_for(|stopped| *stopped).await;
+}
+
+/// Starts the studio-link listener and, unless it listens on loopback only,
+/// its mDNS advert. A port that cannot be bound leaves the GCS serving
+/// operators without Studio pairing.
+async fn serve_studio_link(
+    config: &GcsConfig,
+    link: &StudioLink,
+    router: axum::Router,
+    stopped: watch::Receiver<bool>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let addr = SocketAddr::new(config.studio_link_listen, config.studio_link_port);
+    let listener = match link.bind(addr).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::error!(%addr, %error, "studio-link listener not started; Studio cannot pair");
+            return None;
+        }
+    };
+    tracing::info!(addr = %listener.bound_to(), fingerprint = %link.fingerprint().hex(), "studio link serving");
+    // A loopback listener has no one on the network to tell.
+    let mdns = if addr.ip().is_loopback() {
+        None
+    } else {
+        link.advertise(listener.bound_to().port())
+    };
+    Some(tokio::spawn(async move {
+        if let Err(error) = studio_link::serve(router, listener, until_stopped(stopped)).await {
+            tracing::error!(%error, "studio-link listener stopped");
+        }
+        if let Some(mdns) = mdns {
+            let _ = mdns.shutdown();
+        }
+    }))
+}
+
+fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .init();
+    let temporary = accounts::reset_password_locally(&root.join("var/gcs.db"), username)?;
+    println!("temporary password for {username}: {temporary}");
+    println!("It must be changed at next login. The account's sessions end within 30 s.");
     Ok(())
 }
 
@@ -195,6 +280,7 @@ async fn print_openapi() -> Result<(), Error> {
     )
     .await?;
     let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
+    let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -205,6 +291,7 @@ async fn print_openapi() -> Result<(), Error> {
             registry: &registry,
             agent: &agent,
             ops: &ops,
+            studio_link: &StudioLink::new(&identity, accounts.clone()),
         },
         dir.path(),
         AllowedHosts::new(&[]),

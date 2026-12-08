@@ -93,6 +93,16 @@ pub trait Authenticator: Send + Sync + 'static {
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>>;
 
+    /// Like [`identify`](Authenticator::identify), but admits a user who
+    /// must change their password first. The gate calls it only for
+    /// [`Auth::OwnAccount`] routes.
+    fn identify_own_account<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        self.identify(headers)
+    }
+
     /// Resolves when the session or token that `headers` carry, and that
     /// [`identify`](Authenticator::identify) found to be `actor`, stops
     /// being valid. An open WebSocket closes with 4401 then. The future is
@@ -106,15 +116,17 @@ pub(crate) async fn authorize(
     authenticator: &Arc<dyn Authenticator>,
     headers: &HeaderMap,
 ) -> Result<Option<Actor>, ApiError> {
-    if auth == Auth::Public {
-        return Ok(None);
-    }
-    let actor = authenticator.identify(headers).await?;
+    let actor = match auth {
+        Auth::Public => return Ok(None),
+        Auth::OwnAccount => authenticator.identify_own_account(headers).await?,
+        Auth::Session(_) | Auth::ServiceToken(_) => authenticator.identify(headers).await?,
+    };
     match (auth, actor) {
         (_, None) => Err(HttpError::Unauthorized.into()),
         (Auth::Session(needed), Some(actor @ Actor::User { role, .. })) if role >= needed => {
             Ok(Some(actor))
         }
+        (Auth::OwnAccount, Some(actor @ Actor::User { .. })) => Ok(Some(actor)),
         (Auth::ServiceToken(needed), Some(actor @ Actor::Service { scope, .. }))
             if scope == needed =>
         {

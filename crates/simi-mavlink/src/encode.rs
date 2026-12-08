@@ -428,6 +428,81 @@ impl CommandInt {
     }
 }
 
+/// One command as it goes on the wire, in whichever message carries it.
+#[derive(Debug, Clone, Copy)]
+pub enum MavCommand {
+    Long(CommandLong),
+    Int(CommandInt),
+}
+
+/// A command's bytes, compared bit for bit: two commands with equal wires say the same thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Wire {
+    command: u32,
+    frame: Option<u8>,
+    params: [u32; 7],
+}
+
+impl MavCommand {
+    pub fn command(&self) -> MavCmd {
+        match self {
+            Self::Long(long) => long.command,
+            Self::Int(int) => int.command,
+        }
+    }
+
+    pub fn to_message(&self, target: Target) -> MavMessage {
+        match self {
+            Self::Long(long) => long.to_message(target),
+            Self::Int(int) => int.to_message(target),
+        }
+    }
+
+    pub fn wire(&self) -> Wire {
+        match self {
+            Self::Long(long) => Wire {
+                command: long.command as u32,
+                frame: None,
+                params: long.params.map(f32::to_bits),
+            },
+            Self::Int(int) => {
+                let [p1, p2, p3, p4] = int.params.map(f32::to_bits);
+                Wire {
+                    command: int.command as u32,
+                    frame: Some(int.frame as u8),
+                    params: [
+                        p1,
+                        p2,
+                        p3,
+                        p4,
+                        int.at.lat_e7 as u32,
+                        int.at.lon_e7 as u32,
+                        int.z.to_bits(),
+                    ],
+                }
+            }
+        }
+    }
+}
+
+impl Wire {
+    pub fn command(&self) -> u32 {
+        self.command
+    }
+}
+
+impl From<CommandLong> for MavCommand {
+    fn from(command: CommandLong) -> Self {
+        Self::Long(command)
+    }
+}
+
+impl From<CommandInt> for MavCommand {
+    fn from(command: CommandInt) -> Self {
+        Self::Int(command)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

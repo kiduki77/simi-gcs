@@ -45,6 +45,14 @@ export const API_ERROR_CODES = [
   'cannot_reset_self',
   'user_not_found',
   'signup_request_not_found',
+  'service_token_invalid',
+  'service_token_not_found',
+  'service_token_name_taken',
+  'invalid_service_token_name',
+  // apps/simi-gcs StudioLinkError
+  'pairing_code_invalid',
+  'peer_mismatch',
+  'invalid_slot',
   // catalog CatalogError
   'part_not_found',
   'part_photo_not_found',

@@ -7,8 +7,10 @@ use ops_api::{
     LinkAdminError, LinkControl, LinkRole, LinkState, LinkUnavailable, ParamError, ParamName,
     SendError, TargetComponent,
 };
-use simi_mavlink::mavlink::dialects::ardupilotmega::{MavMessage, MavParamType};
-use simi_mavlink::{CommandLong, ParamType, ParamValue};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{MavCmd, MavMessage, MavParamType, MavResult};
+use simi_mavlink::{
+    CommandAltitude, CommandInt, CommandLong, Firmware, GlobalPoint, ParamType, ParamValue,
+};
 use support::fleet::*;
 use support::*;
 
@@ -127,7 +129,11 @@ async fn removed_link_takes_its_routes_and_frees_its_endpoint() {
         Some(LinkState::Lost { .. })
     ));
     let refused = manager
-        .send_command_long(sysid(11), TargetComponent::Autopilot, CommandLong::rtl())
+        .send_command(
+            sysid(11),
+            TargetComponent::Autopilot,
+            CommandLong::rtl().into(),
+        )
         .await;
     assert_eq!(
         refused,
@@ -174,4 +180,46 @@ async fn link_status_carries_the_radio_rssi() {
     assert_eq!(status.rssi, Some(180));
     assert_eq!(status.remote_rssi, None, "255 means unknown");
     assert_eq!((status.noise, status.remote_noise), (Some(40), Some(38)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_int_goes_out_whole_and_its_ack_answers_it() {
+    let (_net, manager, fake) = one_vehicle().await;
+    let at = GlobalPoint::from_degrees(34.6112345, 127.2054321).unwrap();
+    let alt = CommandAltitude::above_home(Firmware::ArduPilot, 25.0, None).unwrap();
+    let send = {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            manager
+                .send_command(
+                    sysid(11),
+                    TargetComponent::Autopilot,
+                    CommandInt::reposition(at, alt).into(),
+                )
+                .await
+        })
+    };
+    settle_all().await;
+    let sent: Vec<_> = fake
+        .sent()
+        .into_iter()
+        .filter_map(|(_, _, message)| match message {
+            MavMessage::COMMAND_INT(int) => Some(int),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0].x, sent[0].y, sent[0].z, sent[0].target_system),
+        (346_112_345, 1_272_054_321, 25.0, 11)
+    );
+    fake.deliver(command_ack(
+        11,
+        1,
+        MavCmd::MAV_CMD_DO_REPOSITION,
+        MavResult::MAV_RESULT_ACCEPTED,
+        (255, 0),
+    ));
+    settle_all().await;
+    assert_eq!(send.await.unwrap(), Ok(()));
 }
