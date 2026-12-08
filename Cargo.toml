@@ -10,6 +10,7 @@ members = [
     "crates/ops-link",
     "crates/ops-records",
     "crates/ops-vehicle",
+    "crates/simi-geo",
     "crates/simi-http",
     "crates/simi-identity",
     "crates/simi-mavlink",

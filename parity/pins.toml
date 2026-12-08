@@ -16,7 +16,7 @@ px4 = "px4io/px4-sitl:v1.18.0@sha256:2d6aedd3dd89f238b08afc64bcbbcba9150e579549f
 mavp2p = "bluenviron/mavp2p:1.3.3@sha256:923290e048df39021b63ebe7fadbeb503b0d955ac02ab19d67035e69eda826fd"
 mediamtx = "bluenviron/mediamtx:1.22.1-ffmpeg@sha256:60dfca38d79bdf40b608011396ef4f0ed8435c8d5419d99776dee0d0964d180e"
 
-# Drone wire vectors, byte for byte: crates/simi-wire/vectors/<name> and its sha256.
+# Drone wire vectors, byte for byte: crates/simi-wire/vectors/<name> (or `dir`/<name>) and its sha256.
 # `drone` is the file's path in dx-sky_drone at drone_commit, `gcs` its byte-identical copy in dx-sky_gcs
 # at old_gcs_commit. parity/check_vectors.py compares all three.
 [vectors."contract-vectors.json"]
@@ -40,4 +40,5 @@ gcs = "tests/fleet/vectors-collect-live.json"
 
 [vectors."vectors-geo.json"]
 sha256 = "058a62a4275873f614eb613a4fcc96816e1abff30d824800ab869c14f58da14a"
+dir = "crates/simi-geo/vectors"
 drone = "tests/vectors-geo.json"

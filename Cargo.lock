@@ -1801,6 +1801,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "simi-geo"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simi-http"
 version = "0.0.0"
 dependencies = [

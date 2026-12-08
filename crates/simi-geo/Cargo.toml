@@ -1,0 +1,16 @@
+[package]
+name = "simi-geo"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# float_roundtrip parses every coordinate to the nearest f64, as Python's float() does.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

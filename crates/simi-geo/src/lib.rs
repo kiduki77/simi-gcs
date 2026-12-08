@@ -1,0 +1,16 @@
+//! Geometry Simi shares across its products.
+//!
+//! - [`tm`]: WGS84 to and from UTM-K (EPSG:5179), the one metric plane GCS fences and distances use.
+//! - [`polygon`]: a polygon that is known to be valid, with exact planar queries on it.
+//! - [`datum`]: horizontal CRS, vertical datum and altitude reference, carried by every altitude.
+//! - [`drone`]: the drone's pixel to ground and gimbal pointing geometry.
+
+pub mod datum;
+pub mod drone;
+pub mod polygon;
+mod spans;
+pub mod tm;
+
+pub use polygon::{PolygonError, ValidPolygon};
+pub use spans::Spans;
+pub use tm::{LonLat, Utmk, from_utmk, to_utmk};

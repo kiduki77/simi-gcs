@@ -9,12 +9,14 @@ use simi_wire::{
     to_canonical, to_jcs,
 };
 
+/// Every drone wire vector file, relative to this crate. The geometry vectors live in simi-geo
+/// with the code they test.
 const VECTOR_FILES: [&str; 5] = [
-    "contract-vectors.json",
-    "vectors-ai.json",
-    "vectors-collect-live.json",
-    "vectors-collect.json",
-    "vectors-geo.json",
+    "vectors/contract-vectors.json",
+    "vectors/vectors-ai.json",
+    "vectors/vectors-collect-live.json",
+    "vectors/vectors-collect.json",
+    "../simi-geo/vectors/vectors-geo.json",
 ];
 
 const DRONE_RULE: &str = "json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False) -> UTF-8 -> sha256 hex";
@@ -119,7 +121,7 @@ fn canonical_strings(value: &Value, key: &str, out: &mut Vec<String>) {
 fn every_vector_canonical_string_is_a_fixed_point() {
     let mut strings = Vec::new();
     for file in VECTOR_FILES {
-        canonical_strings(&vector(file), "", &mut strings);
+        canonical_strings(&read_json(&crate_file(file)), "", &mut strings);
     }
     assert_eq!(strings.len(), 27);
     for text in strings {
