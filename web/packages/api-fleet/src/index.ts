@@ -56,8 +56,10 @@ export interface paths {
         post?: never;
         /**
          * Releases a companion device from its vehicle, then tells its agent to forget this GCS. The
-         *     vehicle stays registered. Refused while the vehicle is armed or not known to be disarmed.
-         *     A released device changes nothing, and its agent is told again.
+         *     vehicle stays registered. Refused while the vehicle is armed, or live but last seen disarmed
+         *     too long ago. A vehicle with no live link or never seen first gets 409 `confirm_required`
+         *     with `vehicle_name`, and the same call with `?confirm=<vehicle_name>` unpairs it. A released
+         *     device changes nothing, and its agent is told again.
          */
         delete: operations["unpair_device"];
         options?: never;
@@ -320,7 +322,9 @@ export interface paths {
         /**
          * Deletes a vehicle from the registry in one transaction: its device is released, its open
          *     mounts end, it leaves its site, and the audit row is written. History stays readable.
-         *     Refused while the vehicle is armed or not known to be disarmed.
+         *     Refused while the vehicle is armed, or live but last seen disarmed too long ago. A vehicle with
+         *     no live link or never seen first gets 409 `confirm_required` with `vehicle_name`, and the same
+         *     call with `?confirm=<vehicle_name>` deletes it.
          */
         delete: operations["delete_vehicle"];
         options?: never;
@@ -1253,7 +1257,13 @@ export interface operations {
     };
     unpair_device: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The `vehicle_name` a `confirm_required` answer named, to remove a vehicle that has no live
+                 *     link or was never seen.
+                 */
+                confirm?: string;
+            };
             header?: never;
             path: {
                 device_id: string;
@@ -1277,7 +1287,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `maintenance_blocked`; `params.blockers` lists the vehicle and why */
+            /** @description `maintenance_blocked`, where `params.blockers` lists the vehicle and why; or `confirm_required`, where `params` has `vehicle_name` and `reason` (`link_lost` or `armed_unknown`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2194,7 +2204,13 @@ export interface operations {
     };
     delete_vehicle: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The `vehicle_name` a `confirm_required` answer named, to remove a vehicle that has no live
+                 *     link or was never seen.
+                 */
+                confirm?: string;
+            };
             header?: never;
             path: {
                 sysid: number;
@@ -2218,7 +2234,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `maintenance_blocked`; `params.blockers` lists the vehicle and why */
+            /** @description `maintenance_blocked`, where `params.blockers` lists the vehicle and why; or `confirm_required`, where `params` has `vehicle_name` and `reason` (`link_lost` or `armed_unknown`) */
             409: {
                 headers: {
                     [name: string]: unknown;

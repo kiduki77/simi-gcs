@@ -1,8 +1,12 @@
 //! Unpairing a companion device (spec FLT-04) and deleting a vehicle from the registry (FLT-06).
 //! Each runs appendix B's guard (`Unpair`, `RegistryDelete`) inside its one transaction, right
-//! before the first write, so an armed vehicle or one whose state is not known is refused and
-//! nothing changes. Telling the drone's agent comes after the commit: the agent cannot take part
-//! in the transaction, and a refused or failed change must never reach the drone.
+//! before the first write. An armed vehicle, and a live one last seen disarmed too long ago, are
+//! refused and nothing changes. A vehicle with no live link or never seen may be powered off,
+//! sold or scrapped, so the admin may still remove it by typing its name: the first call answers
+//! `confirm_required`, and the same call with `confirm` set to the name goes through, audited
+//! with why it needed one. The retry is judged again, so a vehicle that armed in between is
+//! refused. Telling the drone's agent comes after the commit: the agent cannot take part in the
+//! transaction, and a refused or failed change must never reach the drone.
 //!
 //! What a delete does with each thing kept about the vehicle:
 //! - Its registry row goes, and with it the design link. Design files stay, as every import does.
@@ -24,9 +28,11 @@
 
 use std::sync::Arc;
 
-use ops_api::{ArmedGuard, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet};
+use ops_api::{
+    ArmedGuard, BlockReason, Confirmation, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet,
+};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use simi_http::{Actor, BoxFuture, EventKind, record_audit};
 use simi_store::rusqlite::{self, Transaction, params};
 use simi_store::{Durability, StoreError};
@@ -99,15 +105,39 @@ pub struct VehicleDeleted {
     pub deletion: i64,
 }
 
-fn cleared(decision: GuardDecision) -> Result<(), RegistryError> {
-    match decision {
-        GuardDecision::Clear => Ok(()),
-        GuardDecision::Blocked(blockers) => Err(RegistryError::MaintenanceBlocked(blockers)),
+/// Appendix B's verdict on removing `sysid` now: clear, confirmed by name, or refused.
+fn judge(
+    guard: &ArmedGuard,
+    site: GuardSite,
+    sysid: Sysid,
+    vehicle_name: String,
+    confirm: Option<&str>,
+) -> Result<Option<Confirmation>, RegistryError> {
+    let blockers = match guard.check(site, &GuardScope::Vehicles(SysidSet::one(sysid))) {
+        GuardDecision::Clear => return Ok(None),
+        GuardDecision::Blocked(blockers) => blockers,
+    };
+    let unseen = |reason| matches!(reason, BlockReason::LinkLost | BlockReason::ArmedUnknown);
+    match blockers.first() {
+        Some(blocker) if blockers.iter().all(|b| unseen(b.reason)) => Confirmation {
+            vehicle_name,
+            reason: blocker.reason,
+        }
+        .given(confirm)
+        .map(Some)
+        .map_err(RegistryError::ConfirmRequired),
+        _ => Err(RegistryError::MaintenanceBlocked(blockers)),
     }
 }
 
-fn one(sysid: Sysid) -> GuardScope {
-    GuardScope::Vehicles(SysidSet::one(sysid))
+/// The confirmation, if any, in an audit row, with the keys every confirmed guard site uses.
+fn confirmation(audited: &mut Value, site: &str, confirmed: Option<&Confirmation>) {
+    audited["confirmed"] = confirmed.is_some().into();
+    if let Some(confirmed) = confirmed {
+        audited["guard_site"] = site.into();
+        audited["vehicle_name"] = confirmed.vehicle_name.as_str().into();
+        audited["reason"] = confirmed.reason.as_str().into();
+    }
 }
 
 fn release_device(tx: &Transaction<'_>, device_id: &str, at: i64) -> rusqlite::Result<usize> {
@@ -120,10 +150,12 @@ fn release_device(tx: &Transaction<'_>, device_id: &str, at: i64) -> rusqlite::R
 impl Registry {
     /// Releases `device_id` from its sysid, audited in the same transaction, then tells its
     /// agent. A released device changes nothing and its agent is told again, so sending this
-    /// once the drone is reachable finishes an unpair that could not reach it.
+    /// once the drone is reachable finishes an unpair that could not reach it. `confirm` is the
+    /// name a `confirm_required` answer asked for.
     pub async fn unpair(
         &self,
         device_id: &str,
+        confirm: Option<String>,
         removal: &Removal,
         actor: Actor,
     ) -> Result<Unpaired, RegistryError> {
@@ -143,19 +175,28 @@ impl Registry {
             device.device_id.clone(),
             device.sysid,
         );
+        let vehicle_name = self.name_of(sysid);
         self.inner
             .store
             .write(Durability::Normal, move |tx| {
-                if let Err(refused) = cleared(guard.check(GuardSite::Unpair, &one(sysid))) {
-                    return Ok(Written::Refused(refused));
-                }
+                let confirmed = match judge(
+                    &guard,
+                    GuardSite::Unpair,
+                    sysid,
+                    vehicle_name,
+                    confirm.as_deref(),
+                ) {
+                    Ok(confirmed) => confirmed,
+                    Err(refused) => return Ok(Written::Refused(refused)),
+                };
                 release_device(tx, &id, now)?;
                 let target = format!("/api/fleet/v1/devices/{id}/pairing");
-                let audited = json!({
+                let mut audited = json!({
                     "device_id": id,
                     "sysid": sysid.get(),
                     "released_now": released_now,
                 });
+                confirmation(&mut audited, "unpair", confirmed.as_ref());
                 record_audit(tx, &actor, UNPAIR, &target, &audited)?;
                 Ok::<_, StoreError>(Written::Done(()))
             })
@@ -176,10 +217,12 @@ impl Registry {
     }
 
     /// Deletes `sysid` from the registry with everything the module doc lists, in one
-    /// transaction with its audit row, then tells the released device's agent.
+    /// transaction with its audit row, then tells the released device's agent. `confirm` is the
+    /// name a `confirm_required` answer asked for.
     pub async fn delete_vehicle(
         &self,
         sysid: Sysid,
+        confirm: Option<String>,
         removal: &Removal,
         actor: Actor,
     ) -> Result<VehicleDeleted, RegistryError> {
@@ -201,9 +244,16 @@ impl Registry {
             .inner
             .store
             .write(Durability::Normal, move |tx| {
-                if let Err(refused) = cleared(guard.check(GuardSite::RegistryDelete, &one(sysid))) {
-                    return Ok(Written::Refused(refused));
-                }
+                let confirmed = match judge(
+                    &guard,
+                    GuardSite::RegistryDelete,
+                    sysid,
+                    name.clone(),
+                    confirm.as_deref(),
+                ) {
+                    Ok(confirmed) => confirmed,
+                    Err(refused) => return Ok(Written::Refused(refused)),
+                };
                 if let Some(id) = &device_id {
                     release_device(tx, id, now)?;
                 }
@@ -214,13 +264,14 @@ impl Registry {
                 let site = release_site(tx, sysid)?;
                 let open = open_mounts(tx, sysid)?;
                 let target = format!("/api/fleet/v1/vehicles/{}", sysid.get());
-                let audited = json!({
+                let mut audited = json!({
                     "sysid": sysid.get(),
                     "name": name,
                     "device_id": device_id,
                     "mounts": open.iter().map(|mount| mount.id.as_str()).collect::<Vec<_>>(),
                     "site_profile": site,
                 });
+                confirmation(&mut audited, "registry_delete", confirmed.as_ref());
                 let AuditRow { id, at, by } = audit(tx, &actor, VEHICLE_DELETE, &target, &audited)?;
                 let closed = open
                     .iter()

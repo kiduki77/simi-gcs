@@ -36,8 +36,8 @@
 | `LinkRemoveSoleRoute` | 시동 기체의 유일한 경로인 링크 지우기 | `Maintenance` | 판정을 읽기만 한다. 막히면 409 `confirm_required { vehicle_name }`, 기체 이름으로 재확인하면 지우고 감사 | 검사 없음 | `b_site_link_remove_sole_route` | G2-09 |
 | `OnboardFenceUpload` | 온보드 펜스 올리기 | `Maintenance` | 막히면 먼저 신선한 위치를 본다. 올릴 펜스 중 하나라도 바깥(keep-in) 또는 안(keep-out)이거나 경계에서 3 m 안이면 409 `vehicle_would_breach { fences, reason: wrong_side }`, 위치를 모르거나 stale이면 `reason: position_unknown`. 재확인으로도 풀리지 않고 기체에 아무것도 쓰지 않는다. 위치가 괜찮으면 409 `confirm_required { vehicle_name, reason }`, 기체 이름으로 재확인하면 올리고 감사. 쓰기마다 바로 전에 다시 판정 | `api/routers/vehicle_fences.py` 올리기 검사 없음 | `b_site_onboard_fence_upload` | G2-17 |
 | `OnboardFenceClear` | 온보드 펜스 지우기 | `Maintenance` | 판정을 읽기만 한다. 막히면 409 `confirm_required`, 재확인하면 지우고 감사 | `api/routers/vehicle_fences.py:164` 검사 없음 | `b_site_onboard_fence_clear` | G2-17 |
-| `Unpair` | 페어링 해제 | `Maintenance` | 거부 | `api/routers/vehicle_enrollment.py:369` 검사 없음 | `b_site_unpair` | G5-07 |
-| `RegistryDelete` | 등록부에서 지우기 | `Maintenance` | 거부 | `api/routers/vehicle_registry.py:200` 검사 없음 | `b_site_registry_delete` | G5-07 |
+| `Unpair` | 페어링 해제 | `Maintenance` | 시동(신선하든 stale이든)과 stale disarmed는 거부. 막은 사유가 모두 `LinkLost`나 `ArmedUnknown`이면 409 `confirm_required { vehicle_name, reason }`, 기체 이름으로 재확인하면 해제하고 재확인 사유와 함께 감사. 재확인도 트랜잭션 안 첫 쓰기 바로 전에 다시 판정(결정(2026-12-09 둘째) 1) | `api/routers/vehicle_enrollment.py:369` 검사 없음 | `b_site_unpair` | G5-07 |
+| `RegistryDelete` | 등록부에서 지우기 | `Maintenance` | `Unpair`와 같다. 막은 사유가 모두 `LinkLost`나 `ArmedUnknown`이면 409 `confirm_required`, 기체 이름으로 재확인하면 지우고 감사(결정(2026-12-09 둘째) 1) | `api/routers/vehicle_registry.py:200` 검사 없음 | `b_site_registry_delete` | G5-07 |
 | `ConfigPush` | 설정 Push | `AirborneKeys(ai., payload.camera.)` | 거부, 접두 예외 | `fleet/vehicle_config_push.py:275-291`(`_refuse_if_armed`), `:399-401`, `:439`, `:533`, `:563`. armed·모름 모두 `vehicle_armed`. 접두만 바뀌고 비밀이 맞으면 상태 무관 통과(`:186-188`, `fleet/vehicle_desired_config.py:420-422`, `contracts/vehicle_config.py:540`). 상태 없는 기체 통과(`armed_of`). `7fe09a7edd`, 접두 `600e2987` | `b_site_config_push` | G5-12 |
 | `ProfileFanOut` | 설정 일괄 적용 | `Maintenance` | 거부 | `fleet/vehicle_config_fanout.py:605-607`. `is_armed`(`vehicle_config_push.py:270-273`)가 모름을 시동 아님으로 읽어 모름 기체가 다음 단계로 간다 | `b_site_profile_fan_out` | G5-13 |
 | `SigningStage` | 서명 키 단계 적용 | `Maintenance` | 거부 | `fleet/mavlink_signing_stage.py:253-284`(`_grounded`), `fleet/mavlink_signing_operations.py:282-297`. armed·모름 모두 `vehicle_armed`, 상태 없는 기체 통과. `82b5fb7abe` | `b_site_signing_stage` | G5-13 |
@@ -97,3 +97,13 @@
 5. 항목을 보내기 바로 전, 동작·켜기 파라미터를 쓰기 바로 전마다 3과 4를 다시 판정한다. 지우기의 재판정과 같다.
 6. 쓰기 순서. ArduPilot은 `FENCE_ACTION`, 항목, `FENCE_TYPE`, `FENCE_ENABLE=1` 순이다. 켜져 있는 펜스에 다시 올려도 새 폴리곤을 옛 동작으로 집행하는 순간이 없다. PX4는 `GF_ACTION`을 항목보다 먼저 쓴다.
 7. 첫 쓰기 뒤의 실패는 모두 `onboard: unknown`으로 답하고 결과와 함께 감사한다. 지우기도 미리 감사하지 않고 결과(`done`, `blocked`, `failed`)를 감사한다.
+
+### 결정(2026-12-09 둘째)
+
+- 조정자가 G5-07 뒤에 정했다. `Unpair`와 `RegistryDelete`를 그냥 거부하면 링크 끊김(`LinkLost`)과 코어가 본 적 없는 sysid(`ArmedUnknown`)도 막힌다. 팔았거나 폐기했거나 한 번도 켜지 않은 기체를 영영 지울 수 없다.
+
+1. 이 두 위치만 판정의 막은 사유가 모두 `LinkLost`나 `ArmedUnknown`이면 409 `confirm_required { vehicle_name, reason }`로 답한다. `reason`은 `link_lost` 또는 `armed_unknown`이다.
+2. `?confirm=<기체 이름>`으로 다시 보내면 진행하고, 감사에 `confirmed`, `guard_site`, `vehicle_name`, `reason`을 남긴다. 응답 모양과 감사 키는 `LinkRemoveSoleRoute`, `OnboardFenceClear`와 같다(`ops_api::Confirmation`).
+3. `Armed`(신선하든 stale이든, 시동을 먼저 본다)와 `Stale`(링크는 살아 있고 disarmed 관측이 3 s를 넘었다)은 그대로 `maintenance_blocked`로 거부한다. 재확인으로 풀리지 않는다.
+4. 재확인 요청도 트랜잭션 안 첫 쓰기 바로 전에 다시 판정한다. 409와 재확인 사이에 시동한 기체는 거부된다.
+5. 해제 뒤 드론 에이전트 알림은 그대로다. 꺼진 기체는 `unreachable`로 답한다.

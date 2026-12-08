@@ -19,7 +19,7 @@ use utoipa::ToSchema;
 use super::http::fence_name;
 use super::onboard::{
     BreachAction, BreachRisk, OnboardError, OnboardFences, OnboardRecord, ParamStep, Readback,
-    Uploaded, Verification, block_reason_name, onboard_name,
+    Uploaded, Verification, onboard_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -370,7 +370,7 @@ impl DomainError for OnboardError {
                 reason,
             } => {
                 put("vehicle_name", vehicle_name.as_str().into());
-                put("reason", block_reason_name(*reason).into());
+                put("reason", reason.as_str().into());
             }
             Self::WouldBreach { fences, risk } => {
                 let names: Vec<&str> = fences.iter().map(FenceName::as_str).collect();
