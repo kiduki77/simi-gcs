@@ -2,7 +2,7 @@
 //! database, so the same links come back after a restart.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ops_api::{
     ArmedGuard, GuardDecision, GuardScope, GuardSite, IdentityState, LinkAdminError, LinkControl,
@@ -55,16 +55,14 @@ impl From<StoreError> for BookError {
     }
 }
 
-/// The name an operator types to confirm a vehicle. The sysid until the registry names vehicles
-/// (G5-04).
-pub fn vehicle_name(sysid: Sysid) -> String {
-    sysid.get().to_string()
-}
+/// The name an operator knows a vehicle by, and types to confirm it.
+pub type VehicleNamer = Arc<dyn Fn(Sysid) -> String + Send + Sync>;
 
 pub struct LinkBook {
     manager: LinkManager,
     store: LinkStore,
     guard: ArmedGuard,
+    names: VehicleNamer,
     saved: Mutex<BTreeMap<LinkId, SavedLinkId>>,
 }
 
@@ -75,6 +73,7 @@ impl LinkBook {
         manager: LinkManager,
         store: LinkStore,
         guard: ArmedGuard,
+        names: VehicleNamer,
     ) -> Result<Self, BookError> {
         let mut saved = BTreeMap::new();
         for link in store.links().await? {
@@ -100,6 +99,7 @@ impl LinkBook {
             manager,
             store,
             guard,
+            names,
             saved: Mutex::new(saved),
         })
     }
@@ -243,7 +243,7 @@ impl LinkBook {
         Some(
             refused
                 .into_iter()
-                .map(vehicle_name)
+                .map(|sysid| (self.names)(sysid))
                 .collect::<Vec<_>>()
                 .join(", "),
         )

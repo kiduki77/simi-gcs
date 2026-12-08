@@ -3,6 +3,8 @@ use axum::response::{IntoResponse, Response};
 use simi_http::{ApiError, DomainError, Params};
 use simi_store::{ConstraintKind, StoreError};
 
+use crate::signup::{FieldError, SignupFieldErrors};
+
 /// Every refusal the accounts routes and the session check make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -26,6 +28,16 @@ pub enum AuthError {
     /// characters.
     InvalidUsername,
     UsernameTaken,
+    /// The signup form broke a field rule. `params.errors` lists each field
+    /// and why ([`SignupFieldErrors`]).
+    InvalidSignup(Vec<FieldError>),
+    /// The change would leave no admin.
+    LastAdmin,
+    /// An admin resets their own password with the password change, which
+    /// asks for the current one.
+    CannotResetSelf,
+    UserNotFound,
+    SignupRequestNotFound,
     /// The `Authorization` header is not one `Bearer` service token, or the
     /// token is unknown, revoked, or expired.
     ServiceTokenInvalid,
@@ -52,6 +64,11 @@ impl DomainError for AuthError {
             AuthError::WeakPassword => "weak_password",
             AuthError::InvalidUsername => "invalid_username",
             AuthError::UsernameTaken => "username_taken",
+            AuthError::InvalidSignup(_) => "invalid_signup",
+            AuthError::LastAdmin => "last_admin",
+            AuthError::CannotResetSelf => "cannot_reset_self",
+            AuthError::UserNotFound => "user_not_found",
+            AuthError::SignupRequestNotFound => "signup_request_not_found",
             AuthError::ServiceTokenInvalid => "service_token_invalid",
             AuthError::ServiceTokenNotFound => "service_token_not_found",
             AuthError::ServiceTokenNameTaken => "service_token_name_taken",
@@ -69,10 +86,15 @@ impl DomainError for AuthError {
             AuthError::ServiceTokenNotFound => StatusCode::NOT_FOUND,
             AuthError::ServiceTokenNameTaken => StatusCode::CONFLICT,
             AuthError::Locked { .. } => StatusCode::TOO_MANY_REQUESTS,
-            AuthError::FirstAdminExists | AuthError::UsernameTaken => StatusCode::CONFLICT,
+            AuthError::FirstAdminExists
+            | AuthError::UsernameTaken
+            | AuthError::LastAdmin
+            | AuthError::CannotResetSelf => StatusCode::CONFLICT,
+            AuthError::UserNotFound | AuthError::SignupRequestNotFound => StatusCode::NOT_FOUND,
             AuthError::InstallTokenInvalid | AuthError::IssuerNotAdmin => StatusCode::FORBIDDEN,
             AuthError::WeakPassword
             | AuthError::InvalidUsername
+            | AuthError::InvalidSignup(_)
             | AuthError::InvalidServiceTokenName => StatusCode::UNPROCESSABLE_ENTITY,
             AuthError::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
@@ -80,14 +102,29 @@ impl DomainError for AuthError {
 
     fn params(&self) -> Params {
         let mut params = Params::new();
-        if let AuthError::Locked { retry_after_s } = self {
-            params.insert("retry_after_s".to_owned(), (*retry_after_s).into());
+        match self {
+            AuthError::Locked { retry_after_s } => {
+                params.insert("retry_after_s".to_owned(), (*retry_after_s).into());
+            }
+            AuthError::InvalidSignup(errors) => {
+                let errors = SignupFieldErrors {
+                    errors: errors.clone(),
+                };
+                let serde_json::Value::Object(fields) =
+                    serde_json::to_value(errors).expect("field errors serialize")
+                else {
+                    unreachable!("a struct serializes to an object")
+                };
+                params = fields;
+            }
+            _ => {}
         }
         params
     }
 
-    /// The rows for login, the session check, and the first admin. Signup,
-    /// user management, password change, and preferences come with G3.
+    /// The rows for login, the session check, the first admin, signup, and
+    /// user management. Password change and preferences come with G3-02 and
+    /// G3-03.
     fn situations() -> &'static [&'static str] {
         &[
             "auth_invalid_credentials",
@@ -107,6 +144,12 @@ impl DomainError for AuthError {
             "auth_storage_unavailable",
             "auth_dependencies_current_account_pending_password_change_storage_unavailable",
             "auth_dependencies_current_account_pending_password_change_storage_unavailable_2",
+            // The seed admin is gone, so "cannot delete admin" and "cannot
+            // remove final admin" are one rule, `last_admin`.
+            "auth_cannot_delete_admin",
+            "auth_cannot_remove_final_admin",
+            "auth_cannot_reset_self",
+            "auth_unknown_account",
         ]
     }
 }

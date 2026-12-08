@@ -43,22 +43,33 @@ pub const OPS_API: &str = "/api/ops/v1";
 pub const PLATFORM_API: &str = "/api/platform/v1";
 pub const APP: &str = "/gcs";
 
+/// Every domain whose routes the server serves.
+#[derive(Clone, Copy)]
+pub struct Domains<'a> {
+    pub accounts: &'a Accounts,
+    pub catalog: &'a Catalog,
+    pub models: &'a fleet_models::FleetModels,
+    pub registry: &'a fleet_registry::Registry,
+    pub ops: &'a Ops,
+    pub studio_link: &'a StudioLink,
+}
+
 /// The router to serve and the OpenAPI document it serves at
 /// `/api/gcs/v1/openapi.json`. `web_dir` holds the built GCS app.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the composition root takes every domain"
-)]
 pub fn assemble(
     store: Store,
-    accounts: &Accounts,
-    catalog: &Catalog,
-    models: &fleet_models::FleetModels,
-    ops: &Ops,
-    studio_link: &StudioLink,
+    domains: &Domains<'_>,
     web_dir: &Path,
     hosts: AllowedHosts,
 ) -> (Router, OpenApi) {
+    let Domains {
+        accounts,
+        catalog,
+        models,
+        registry,
+        ops,
+        studio_link,
+    } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
     let reader = Reader::new(Arc::new(SystemClock));
@@ -68,8 +79,12 @@ pub fn assemble(
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
-        .nest(GCS_API, stream::routes(vehicles.as_ref(), reader.clone()))
+        .nest(
+            GCS_API,
+            stream::routes(vehicles.as_ref(), registry.subscribe(), reader.clone()),
+        )
         .nest(FLEET_API, models.routes())
+        .nest(FLEET_API, registry.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(OPS_API, records)

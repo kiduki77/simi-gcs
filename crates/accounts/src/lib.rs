@@ -23,6 +23,9 @@
 //! back when each session was last used, and deletes dead rows. An open
 //! WebSocket counts as use, so an operator watching a flight is not logged
 //! out after 8 h; the 24 h limit still closes it.
+//!
+//! An admin changing a user's role or password, or deleting the user, ends
+//! that user's sessions in this process at once.
 
 mod db;
 mod error;
@@ -30,7 +33,9 @@ mod password;
 mod routes;
 pub mod service_token;
 mod session;
+mod signup;
 mod throttle;
+mod users;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -40,19 +45,26 @@ use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use simi_http::{Actor, ApiError, Authenticator, BoxFuture, Role};
 use simi_store::{Durability, MigrationSet, Store};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use utoipa::ToSchema;
 
 pub use error::AuthError;
 pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me};
+pub use signup::{FieldError, FieldErrorCode, SignupField, SignupFieldErrors, SignupRequest};
+pub use users::{PasswordReset, PendingSignup, SignupNotice, User, UserDirectory, UserPatch};
 
 use session::{Lookup, SessionKey, Sessions, Token};
 use throttle::LoginThrottle;
 
-/// The `users`, `sessions`, and `service_tokens` tables.
+/// The `users`, `sessions`, `signup_requests`, and `service_tokens` tables.
 pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
     "accounts",
-    ["0001_users", "0002_sessions", "0003_service_tokens"]
+    [
+        "0001_users",
+        "0002_sessions",
+        "0003_signup_requests",
+        "0004_service_tokens"
+    ]
 );
 
 /// How often the server rereads the session rows in production.
@@ -63,6 +75,8 @@ const CONCURRENT_HASHES: usize = 2;
 /// Hashes running or waiting. A request past this is refused with `locked`
 /// rather than queued, so a flood of logins cannot pile up without bound.
 const QUEUED_HASHES: usize = 16;
+/// Signup notices a slow subscriber may fall behind by before it misses some.
+const SIGNUP_NOTICES: usize = 64;
 
 pub struct Config {
     /// The install token file (`var/install-token`). `POST /first-admin`
@@ -104,6 +118,7 @@ struct Inner {
     throttle: Mutex<LoginThrottle>,
     hash_queue: Semaphore,
     hashing: Semaphore,
+    signups: broadcast::Sender<users::SignupNotice>,
 }
 
 impl Accounts {
@@ -118,9 +133,15 @@ impl Accounts {
             throttle: Mutex::new(LoginThrottle::new()),
             hash_queue: Semaphore::new(QUEUED_HASHES),
             hashing: Semaphore::new(CONCURRENT_HASHES),
+            signups: broadcast::Sender::new(SIGNUP_NOTICES),
         });
         tokio::spawn(resync_loop(Arc::downgrade(&inner), every));
         Accounts { inner }
+    }
+
+    /// A notice for each signup request stored from now on.
+    pub fn signups(&self) -> broadcast::Receiver<users::SignupNotice> {
+        self.inner.signups.subscribe()
     }
 
     async fn session_actor(&self, key: SessionKey) -> Result<Actor, AuthError> {
