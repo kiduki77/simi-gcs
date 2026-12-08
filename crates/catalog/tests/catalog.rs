@@ -112,7 +112,6 @@ async fn embedded_catalog_loads() {
             added: SHIPPED_PARTS,
             revised: 0,
             unchanged: 0,
-            photos_written: SHIPPED_PARTS,
         }
     );
 
@@ -176,7 +175,6 @@ async fn embedded_catalog_loads() {
             added: 0,
             revised: 0,
             unchanged: SHIPPED_PARTS,
-            photos_written: 0,
         }
     );
     let rows: i64 = server

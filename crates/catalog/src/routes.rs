@@ -1,16 +1,20 @@
-//! `/api/catalog/v1`. Every route is a read for a logged-in user.
+//! `/api/catalog/v1`. Reads for a logged-in user and snapshot import for
+//! an admin.
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use catalog_api::{PartDetail, PartId, PartKind, PartSummary};
+use catalog_api::{
+    CatalogSnapshot, MAX_SNAPSHOT_BYTES, PartDetail, PartId, PartKind, PartSummary, SnapshotError,
+};
 use serde::Deserialize;
-use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
+use simi_http::{Actor, AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
 use utoipa::IntoParams;
 
 use crate::db::{self, PhotoLookup};
-use crate::{Catalog, CatalogError};
+use crate::{Catalog, CatalogError, SnapshotImport};
 
 /// Photos change only when a new catalog is seeded or imported, so the
 /// browser keeps its copy and asks with its ETag whether it is still good.
@@ -32,6 +36,16 @@ impl Catalog {
                 RouteSpec {
                     assistant: AssistantClass::Forbidden,
                     ..read
+                },
+            )
+            .route(
+                simi_http::handler!(import_snapshot),
+                RouteSpec {
+                    auth: Auth::Session(Role::Admin),
+                    audit: Audit::NotAudited(
+                        "audited in the import's own transaction, with the file digest and                          counts, so the row exists exactly when the import committed",
+                    ),
+                    assistant: AssistantClass::Forbidden,
                 },
             )
             .with_state(self.clone())
@@ -133,4 +147,44 @@ async fn part_photo(
         photo.bytes,
     )
         .into_response())
+}
+
+/// A `.simicatalog` file's bytes.
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+#[expect(dead_code, reason = "only describes the request body")]
+struct SnapshotFile(Vec<u8>);
+
+/// Imports a `.simicatalog` file, the request body as is. A part new to the
+/// catalog gets revision 1 and a part whose content differs from its latest
+/// revision gets the next one. Earlier revisions never change. A refused
+/// file imports nothing.
+#[utoipa::path(
+    post,
+    path = "/snapshots",
+    request_body(
+        content = inline(SnapshotFile),
+        content_type = "application/octet-stream",
+        description = "A .simicatalog file"
+    ),
+    responses((status = 200, body = SnapshotImport))
+)]
+async fn import_snapshot(
+    actor: Actor,
+    State(catalog): State<Catalog>,
+    body: Body,
+) -> Result<Json<SnapshotImport>, CatalogError> {
+    let bytes = axum::body::to_bytes(body, MAX_SNAPSHOT_BYTES)
+        .await
+        .map_err(|_| CatalogError::SnapshotTooLarge)?;
+    let file_bytes = bytes.len();
+    // Parsing and hashing a file near the cap takes long enough to stall an
+    // async worker.
+    let snapshot = tokio::task::spawn_blocking(move || CatalogSnapshot::read(&bytes))
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+        .inspect_err(|error: &SnapshotError| {
+            tracing::warn!(?actor, %error, "catalog snapshot refused");
+        })?;
+    Ok(Json(catalog.import(&actor, snapshot, file_bytes).await?))
 }

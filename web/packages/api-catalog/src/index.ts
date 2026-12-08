@@ -58,6 +58,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/catalog/v1/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imports a `.simicatalog` file, the request body as is. A part new to the
+         *     catalog gets revision 1 and a part whose content differs from its latest
+         *     revision gets the next one. Earlier revisions never change. A refused
+         *     file imports nothing.
+         */
+        post: operations["import_snapshot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -211,6 +233,23 @@ export interface components {
         };
         /** @enum {string} */
         Shutter: "global" | "mechanical" | "rolling";
+        /** @description What one import wrote. */
+        SnapshotImport: {
+            /** @description Parts the catalog did not have, each at revision 1. */
+            added: components["schemas"]["PartRef"][];
+            /** @description The snapshot's digest, 64 lowercase hex digits. */
+            digest: string;
+            /**
+             * @description Parts whose content differed from their latest revision, each at
+             *     its new revision. Earlier revisions are untouched.
+             */
+            revised: components["schemas"]["PartRef"][];
+            /**
+             * Format: int32
+             * @description Parts whose latest revision already had this content.
+             */
+            unchanged: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -325,6 +364,48 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_snapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A .simicatalog file */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotImport"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

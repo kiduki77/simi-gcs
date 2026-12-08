@@ -1,6 +1,6 @@
 //! The parts catalog as the GCS holds it: read only, seeded from the
-//! catalog files shipped in the binary, and later grown by snapshot files
-//! Studio exports (G5-02).
+//! catalog files shipped in the binary, and grown by the `.simicatalog`
+//! snapshot files Studio exports.
 //!
 //! The binary applies [`MIGRATIONS`], builds one [`Catalog`], calls
 //! [`Catalog::seed_shipped`] before serving, nests [`Catalog::routes`]
@@ -9,14 +9,21 @@
 //!
 //! The shipped files are the old GCS's catalog (`assets/*.json`, catalog
 //! format 1, and `assets/photos/`), copied unchanged. A part's id is its
-//! catalog key with `/` written as `__`. Seeding runs at every start and
-//! writes only what differs from the tables: a new part gets revision 1, a
-//! changed entry the next revision, a changed photo replaces the old one.
-//! Revisions are never rewritten or deleted.
+//! catalog key with `/` written as `__`. A revision is a [`PartEntry`],
+//! its photo included, and revisions are never rewritten or deleted.
+//!
+//! Seeding runs at every start and writes a shipped entry only when no
+//! revision of the part has its content: a new part gets revision 1, new
+//! content the next revision. An import ([`Catalog::import`]) writes a part
+//! whose content differs from its latest revision as the next revision. So
+//! a restart never puts shipped values back over an imported revision.
+//!
+//! [`PartEntry`]: catalog_api::PartEntry
 
 mod bundle;
 mod db;
 mod error;
+mod import;
 mod routes;
 
 use catalog_api::{
@@ -24,15 +31,19 @@ use catalog_api::{
 };
 use simi_store::{Durability, MigrationSet, Store};
 
+use crate::db::{Compare, Outcome, PutError};
+
 pub use bundle::BundleError;
 pub use error::{CatalogError, SeedError};
+pub use import::SnapshotImport;
 
 mod shipped {
     include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 }
 
 /// The `catalog_parts` and `catalog_photos` tables.
-pub const MIGRATIONS: MigrationSet = simi_store::migrations!("catalog", ["0001_catalog"]);
+pub const MIGRATIONS: MigrationSet =
+    simi_store::migrations!("catalog", ["0001_catalog", "0002_revision_photos"]);
 
 /// What one seeding run wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,7 +51,6 @@ pub struct SeedSummary {
     pub added: usize,
     pub revised: usize,
     pub unchanged: usize,
-    pub photos_written: usize,
 }
 
 /// Cheap to clone.
@@ -68,7 +78,18 @@ impl Catalog {
         let summary = self
             .store
             .write(Durability::Normal, move |tx| {
-                db::seed(tx, &parts).map_err(SeedError::from)
+                let mut summary = SeedSummary::default();
+                for part in &parts {
+                    let photo = part.photo.as_ref();
+                    match db::put_revision(tx, &part.entry, photo, Compare::AnyRevision) {
+                        Ok(Outcome::Added(_)) => summary.added += 1,
+                        Ok(Outcome::Revised(_)) => summary.revised += 1,
+                        Ok(Outcome::Unchanged) => summary.unchanged += 1,
+                        Err(PutError::KindChanged(id)) => return Err(SeedError::KindChanged(id)),
+                        Err(PutError::Sql(error)) => return Err(error.into()),
+                    }
+                }
+                Ok(summary)
             })
             .await?;
         tracing::info!(?summary, "catalog seeded");
@@ -176,7 +197,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_changed_photo_replaces_the_old_one() {
+    async fn a_changed_photo_adds_a_revision() {
         let (catalog, _dir) = seeded().await;
         let other = shipped::EMBEDDED
             .iter()
@@ -185,7 +206,8 @@ mod tests {
             .1;
         let changed = shipped_with("photos/sony__ilx-lr1-sel35f28z.webp", |_| other.to_vec());
         let summary = catalog.seed(changed).await.unwrap();
-        assert_eq!((summary.photos_written, summary.unchanged), (1, 168));
+        assert_eq!((summary.revised, summary.unchanged), (1, 167));
+        assert!(catalog.resolve(sony_ref(2)).await.unwrap().is_some());
         let id = PartId::parse(SONY).unwrap();
         let photo = catalog
             .store
