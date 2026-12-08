@@ -253,3 +253,244 @@ async fn the_registry_survives_a_restart_and_names_vehicles() {
     assert_eq!(list["vehicles"][0]["color"], "cyan");
     assert_eq!(reopened.registry.name_of(four), "Delta");
 }
+
+const QUAD_X: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../design-api/tests/fixtures/quad_x.simidesign"
+);
+
+fn quad_x() -> Vec<u8> {
+    std::fs::read(QUAD_X).unwrap()
+}
+
+impl Server {
+    async fn import(&self, actor: &str, file: Vec<u8>) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("{PREFIX}/designs"))
+            .header(header::HOST, "localhost")
+            .header("x-test-actor", actor)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(file))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn link(&self, sysid: u32, hash: Value) -> (StatusCode, Value) {
+        self.call(
+            "PUT",
+            &format!("/vehicles/{sysid}/design"),
+            ADMIN,
+            Some(json!({ "content_hash": hash })),
+        )
+        .await
+    }
+
+    async fn audit_kinds(&self) -> Vec<String> {
+        self.audit()
+            .await
+            .into_iter()
+            .map(|(kind, _, _)| kind)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn design_import_verifies_hash() {
+    let (server, _dir) = server().await;
+    let tampered = String::from_utf8(quad_x())
+        .unwrap()
+        .replace("\"takeoff_mass_kg\":2.1", "\"takeoff_mass_kg\":1.6");
+    assert_ne!(tampered.as_bytes(), quad_x());
+    let (status, body) = server.import(ADMIN, tampered.into_bytes()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "design_invalid");
+    assert_eq!(body["params"]["problem"], "digest_mismatch");
+    let (_, list) = server.call("GET", "/designs", OPERATOR, None).await;
+    assert_eq!(list["designs"], json!([]), "a refused file stores nothing");
+    assert!(server.audit().await.is_empty());
+
+    let (status, imported) = server.import(ADMIN, quad_x()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(imported["created"], true);
+    let design = &imported["design"];
+    assert_eq!(design["reference"]["id"], "x500-survey");
+    assert_eq!(design["reference"]["revision"], 3);
+    assert_eq!(design["name"], "X500 측량형");
+    assert_eq!(
+        design["airframe"],
+        json!({ "class": "multicopter", "layout": "quad_x" })
+    );
+    assert_eq!(design["takeoff_mass_kg"], 2.1);
+
+    let (status, again) = server.import(ADMIN, quad_x()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["created"], false);
+    assert_eq!(again["design"], imported["design"]);
+    assert_eq!(server.audit_kinds().await, ["fleet.design.import"]);
+}
+
+#[tokio::test]
+async fn a_revision_has_one_file() {
+    let (server, _dir) = server().await;
+    server.import(ADMIN, quad_x()).await;
+    let mut design = design_api::read_design(&quad_x()).unwrap().design().clone();
+    design.name = "X500 측량형 고친 것".to_owned();
+    let changed = design_api::DesignFile::new(design.clone())
+        .unwrap()
+        .to_bytes();
+    let (status, body) = server.import(ADMIN, changed).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "design_revision_conflict");
+    assert_eq!(
+        body["params"],
+        json!({ "design": "x500-survey", "revision": 3 })
+    );
+
+    design.revision = 4;
+    let next = design_api::DesignFile::new(design).unwrap().to_bytes();
+    let (status, _) = server.import(ADMIN, next).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = server.call("GET", "/designs", OPERATOR, None).await;
+    let revisions: Vec<&Value> = list["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|design| &design["reference"]["revision"])
+        .collect();
+    assert_eq!(revisions, [3, 4]);
+}
+
+#[tokio::test]
+async fn bad_design_files_are_refused() {
+    let (server, _dir) = server().await;
+    let (status, body) = server
+        .import(ADMIN, vec![b' '; design_api::MAX_DESIGN_BYTES + 1])
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "design_too_large");
+    let (status, body) = server.import(ADMIN, b"{}".to_vec()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["params"]["problem"], "not_a_design");
+    let (status, _) = server.import(OPERATOR, quad_x()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(server.audit().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_linked_vehicle_takes_its_stations_from_the_design() {
+    let (server, _dir) = server().await;
+    server.patch(3, json!({ "name": "Alpha" })).await;
+    let (_, imported) = server.import(ADMIN, quad_x()).await;
+    let reference = imported["design"]["reference"].clone();
+    let hash = reference["content_hash"].clone();
+
+    let (_, none) = server
+        .call("GET", "/vehicles/3/design", OPERATOR, None)
+        .await;
+    assert_eq!(none, json!({ "design": null }), "no design, no stations");
+
+    let (status, vehicle) = server.link(3, hash.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(vehicle["design"], reference);
+    assert_eq!(vehicle["name"], "Alpha");
+
+    let (status, linked) = server
+        .call("GET", "/vehicles/3/design", OPERATOR, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let stations = &linked["design"]["stations"];
+    assert_eq!(stations.as_array().unwrap().len(), 1);
+    assert_eq!(stations[0]["id"], "primary");
+    assert_eq!(stations[0]["label"], "기체 아래 짐벌 자리");
+    assert_eq!(
+        stations[0]["part"],
+        json!({ "id": "simi-test__cam-1", "revision": 1 })
+    );
+    let (file, _) = server
+        .registry
+        .design_of(Sysid::new(3).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        file.to_bytes(),
+        quad_x(),
+        "the stored copy is the imported file"
+    );
+
+    let reopened = open(&server.store).await;
+    let (_, list) = reopened.call("GET", "/vehicles", ADMIN, None).await;
+    assert_eq!(list["vehicles"][0]["design"], reference);
+    let (_, renamed) = reopened.patch(3, json!({ "name": "Alpha 2" })).await;
+    assert_eq!(renamed["design"], reference, "a patch keeps the design");
+
+    let (status, unlinked) = reopened.link(3, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unlinked["design"], Value::Null);
+    let (_, none) = reopened
+        .call("GET", "/vehicles/3/design", OPERATOR, None)
+        .await;
+    assert_eq!(none["design"], Value::Null);
+
+    let audit = reopened.audit().await;
+    let kinds: Vec<&str> = audit.iter().map(|(kind, _, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "fleet.registry.register",
+            "fleet.design.import",
+            "fleet.registry.design",
+            "fleet.registry.update",
+            "fleet.registry.design",
+        ]
+    );
+    assert_eq!(audit[2].1, "/api/fleet/v1/vehicles/3/design");
+    let params: Value = serde_json::from_str(&audit[2].2).unwrap();
+    assert_eq!(params["content_hash"], hash);
+    assert_eq!(params["revision"], 3);
+}
+
+#[tokio::test]
+async fn linking_needs_a_registered_vehicle_and_an_imported_design() {
+    let (server, _dir) = server().await;
+    let (_, imported) = server.import(ADMIN, quad_x()).await;
+    let hash = imported["design"]["reference"]["content_hash"].clone();
+
+    let (status, body) = server.link(3, hash.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "vehicle_not_registered");
+    let (_, body) = server
+        .call("GET", "/vehicles/3/design", OPERATOR, None)
+        .await;
+    assert_eq!(body["code"], "vehicle_not_registered");
+
+    server.patch(3, json!({ "name": "Alpha" })).await;
+    let (status, body) = server.link(3, json!("0".repeat(64))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "design_not_found");
+    let (status, body) = server.link(3, json!("ABC")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "invalid_content_hash");
+    let (status, _) = server
+        .call(
+            "PUT",
+            "/vehicles/3/design",
+            OPERATOR,
+            Some(json!({ "content_hash": hash })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        server.audit_kinds().await,
+        ["fleet.design.import", "fleet.registry.register"]
+    );
+}
