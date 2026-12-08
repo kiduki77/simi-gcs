@@ -9,7 +9,8 @@ use std::time::Duration;
 use ops_api::{Host, LinkEndpoint, LinkPhase};
 use ops_link::{EndpointConnector, GCS_SYSTEM_ID, LinkEvent, spawn_link};
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavMessage;
-use support::{LINK, autopilot_heartbeat, decode, rate};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{MavAutopilot, MavType};
+use support::{LINK, attitude, autopilot_heartbeat, decode, frame, heartbeat_from, rate};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
@@ -108,17 +109,7 @@ async fn udp_listen_link_answers_every_peer() {
     expect_vehicle_up(&mut rx, 12).await;
 
     for vehicle in [&first, &second] {
-        timeout(WAIT, async {
-            let mut buffer = [0; 2048];
-            loop {
-                let len = vehicle.recv(&mut buffer).await.unwrap();
-                if is_gcs_heartbeat(&buffer[..len]) {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("GCS heartbeat reached each vehicle");
+        hears_gcs_heartbeat(vehicle).await;
     }
     link.close().await;
 }
@@ -151,4 +142,101 @@ async fn udp_client_link_survives_an_unreachable_peer() {
     vehicle.send_to(&autopilot_heartbeat(4), gcs).await.unwrap();
     expect_vehicle_up(&mut rx, 4).await;
     link.close().await;
+}
+
+async fn hears_gcs_heartbeat(vehicle: &UdpSocket) {
+    timeout(WAIT, async {
+        let mut buffer = [0; 2048];
+        loop {
+            let len = vehicle.recv(&mut buffer).await.unwrap();
+            if is_gcs_heartbeat(&buffer[..len]) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("GCS heartbeat reached the vehicle");
+}
+
+#[tokio::test]
+async fn udp_listen_link_answers_only_autopilots() {
+    let bind = free_udp_port().await;
+    let (events, mut rx) = mpsc::channel(256);
+    let endpoint = LinkEndpoint::UdpListen { bind };
+    let link = spawn_link(LINK, EndpointConnector::new(endpoint), rate(10), events);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let stranger = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let another_gcs = frame(
+        9,
+        1,
+        &heartbeat_from(
+            MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            MavType::MAV_TYPE_GCS,
+        ),
+    );
+    for bytes in [vec![0x42], attitude(9), another_gcs] {
+        stranger.send_to(&bytes, bind).await.unwrap();
+    }
+    let vehicle = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    vehicle
+        .send_to(&autopilot_heartbeat(11), bind)
+        .await
+        .unwrap();
+    expect_vehicle_up(&mut rx, 11).await;
+    hears_gcs_heartbeat(&vehicle).await;
+
+    let mut buffer = [0; 2048];
+    let heard = timeout(Duration::from_millis(2_500), stranger.recv(&mut buffer)).await;
+    assert!(heard.is_err(), "the stranger heard nothing: {heard:?}");
+    link.close().await;
+}
+
+/// Sends the link more than a one-slot event channel holds.
+async fn fill_events(bind: SocketAddr) {
+    let vehicle = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    for _ in 0..20 {
+        vehicle
+            .send_to(&autopilot_heartbeat(11), bind)
+            .await
+            .unwrap();
+        vehicle.send_to(&attitude(11), bind).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+#[tokio::test]
+async fn close_with_a_full_event_channel_frees_the_port() {
+    let bind = free_udp_port().await;
+    let (events, rx) = mpsc::channel(1);
+    let endpoint = LinkEndpoint::UdpListen { bind };
+    let link = spawn_link(LINK, EndpointConnector::new(endpoint), rate(10), events);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    fill_events(bind).await;
+
+    timeout(WAIT, link.close())
+        .await
+        .expect("close returned with the event channel full");
+    UdpSocket::bind(bind).await.expect("the port is free again");
+    drop(rx);
+}
+
+#[tokio::test]
+async fn dropped_handle_with_a_full_event_channel_frees_the_port() {
+    let bind = free_udp_port().await;
+    let (events, rx) = mpsc::channel(1);
+    let endpoint = LinkEndpoint::UdpListen { bind };
+    let link = spawn_link(LINK, EndpointConnector::new(endpoint), rate(10), events);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    fill_events(bind).await;
+
+    drop(link);
+    timeout(WAIT, async {
+        while UdpSocket::bind(bind).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the port is free again");
+    drop(rx);
 }

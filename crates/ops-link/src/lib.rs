@@ -7,6 +7,6 @@ mod route_expiry;
 
 pub use link_task::{
     Connect, EndpointConnector, EndpointTransport, FIRST_HEARTBEAT_TIMEOUT, GCS_COMPONENT_ID,
-    GCS_SYSTEM_ID, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, LinkEvent, LinkHandle, QueueError,
-    STREAM_REQUEST_INTERVAL, StreamRate, Transport, spawn_link,
+    GCS_SYSTEM_ID, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, Inbound, LinkEvent, LinkHandle,
+    QueueError, STREAM_REQUEST_INTERVAL, StreamRate, Transport, spawn_link,
 };

@@ -3,12 +3,18 @@
 //! evidence: a UDP send succeeds into nothing, and a radio can lose the uplink while the downlink
 //! still works.
 //!
+//! The task never waits on its manager. Phase and route events queue inside the task until the
+//! event channel has room; frames that find the channel full are dropped and counted. A stalled
+//! manager therefore cannot stop the GCS HEARTBEAT, delay a death, or cause a false one.
+//!
 //! All timing reads tokio's clock, so a test with paused time drives every deadline exactly.
 
 use std::collections::VecDeque;
-use std::future::{Future, pending};
+use std::future::{Future, pending, ready};
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use ops_api::link::BoxFuture;
@@ -21,6 +27,7 @@ use simi_mavlink::mavlink::error::MessageReadError;
 use simi_mavlink::mavlink::{self, MavHeader, MavlinkReader, MessageData};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket, lookup_host};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, timeout};
@@ -33,14 +40,18 @@ pub const STREAM_REQUEST_INTERVAL: Duration = Duration::from_secs(30);
 /// Silence after the last autopilot HEARTBEAT that kills a link, and on a shared link one
 /// vehicle's route.
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Silence after opening, before any HEARTBEAT, that kills a link. Longer because a vehicle that
-/// is still booting looks the same as a dead one.
+/// Silence after the transport first opens, before any HEARTBEAT, that kills a link. Longer
+/// because a vehicle that is still booting looks the same as a dead one.
 pub const FIRST_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Our identity on every link. Gimbal manager commands carry these values as parameters, and PX4
 /// takes component 0 as primary control.
 pub const GCS_SYSTEM_ID: u8 = 255;
 pub const GCS_COMPONENT_ID: u8 = 0;
+
+/// The component every autopilot is addressed at. An autopilot that sends from component 0 is
+/// answered here too.
+const AUTOPILOT_COMPONENT: u8 = 1;
 
 const REOPEN_DELAY: Duration = Duration::from_secs(1);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -50,6 +61,11 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(1);
 const CONTROL_QUEUE: usize = 256;
 const DATAGRAM_MAX: usize = 65_536;
 const STREAM_READ_MAX: usize = 4_096;
+/// One UDP listen socket answers at most this many vehicles, one per valid sysid.
+const UDP_PEER_MAX: usize = 250;
+/// Reads already waiting that a deadline check takes in first, so a HEARTBEAT that arrived while
+/// the task was not scheduled still counts.
+const DRAIN_MAX: usize = 256;
 
 /// Requested telemetry rate for MAV_DATA_STREAM_ALL, 1 to 50 Hz. ArduPilot follows it; PX4
 /// streams by its own MAVLink instance settings.
@@ -76,12 +92,13 @@ impl StreamRate {
     reason = "nearly every event is a frame; boxing would allocate once per frame"
 )]
 pub enum LinkEvent {
-    /// Every decoded frame, after the phase and route events it caused.
+    /// A decoded frame, after the phase and route events it caused. Dropped, never delayed, when
+    /// the event channel is full; [`LinkHandle::dropped_frames`] counts them.
     Frame(MavlinkFrame),
     /// Sent whenever the phase value changes, so `Alive` repeats with each autopilot HEARTBEAT.
+    /// While the manager lags, queued `Alive` events collapse into the newest one.
     Phase { link: LinkId, phase: LinkPhase },
-    /// A vehicle's autopilot was heard on this link for the first time since it last expired, or
-    /// now answers from another component.
+    /// A vehicle's autopilot was heard on this link for the first time since it last expired.
     VehicleHeard {
         link: LinkId,
         sysid: Sysid,
@@ -98,14 +115,26 @@ pub enum LinkEvent {
     },
 }
 
+/// What one receive brought. A datagram is parsed on its own; stream bytes continue the frame
+/// the previous read left unfinished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inbound {
+    Stream(Vec<u8>),
+    Datagram { bytes: Vec<u8>, from: SocketAddr },
+}
+
 /// A byte pipe to vehicles. The link task frames and parses; the transport only moves bytes.
 pub trait Transport: Send + 'static {
     /// The next bytes received, never empty. Must be cancel safe. An error means the transport is
     /// down and the task will reopen it; errors a transport can live through are its own business.
-    fn recv(&mut self) -> impl Future<Output = io::Result<Vec<u8>>> + Send;
+    fn recv(&mut self) -> impl Future<Output = io::Result<Inbound>> + Send;
 
     /// Sends bytes holding whole frames. The task ignores the result apart from logging it.
     fn send(&mut self, bytes: &[u8]) -> impl Future<Output = io::Result<()>> + Send;
+
+    /// The datagram source `from` just sent a valid autopilot HEARTBEAT. A transport that answers
+    /// many sources on one socket answers it until it stays silent for [`HEARTBEAT_TIMEOUT`].
+    fn admit_peer(&mut self, _from: SocketAddr) {}
 }
 
 /// Opens a fresh transport. Called at start, after the transport fails, and when a dead link is
@@ -143,15 +172,51 @@ pub struct EndpointTransport {
 
 #[derive(Debug)]
 enum EndpointIo {
-    /// Replies go to every address heard since the socket opened. A swarm shares one listen port
-    /// from many source ports. Reopening a dead link forgets them.
+    /// A swarm shares one listen port from many source ports, so replies go to every admitted
+    /// peer.
     UdpListen {
         socket: UdpSocket,
-        peers: Vec<SocketAddr>,
+        peers: UdpPeers,
     },
-    UdpClient(UdpSocket),
+    UdpClient {
+        socket: UdpSocket,
+        remote: SocketAddr,
+    },
     Tcp(TcpStream),
     Serial(SerialStream),
+}
+
+/// Sources on a UDP listen socket that sent a valid autopilot HEARTBEAT within
+/// [`HEARTBEAT_TIMEOUT`]. Anything else that reaches the port hears nothing back. A full table
+/// refuses newcomers rather than cut off a vehicle it already answers.
+#[derive(Debug, Default)]
+struct UdpPeers {
+    last_heard: Vec<(SocketAddr, Instant)>,
+}
+
+impl UdpPeers {
+    fn admit(&mut self, from: SocketAddr, now: Instant) {
+        self.expire(now);
+        if let Some((_, at)) = self.last_heard.iter_mut().find(|(addr, _)| *addr == from) {
+            *at = now;
+        } else if self.last_heard.len() < UDP_PEER_MAX {
+            self.last_heard.push((from, now));
+        }
+    }
+
+    fn live(&mut self, now: Instant) -> Vec<SocketAddr> {
+        self.expire(now);
+        self.last_heard.iter().map(|(addr, _)| *addr).collect()
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.last_heard
+            .retain(|(_, at)| now.saturating_duration_since(*at) < HEARTBEAT_TIMEOUT);
+    }
+}
+
+fn clock() -> Instant {
+    tokio::time::Instant::now().into_std()
 }
 
 impl EndpointTransport {
@@ -159,7 +224,7 @@ impl EndpointTransport {
         let (io, buffer_len) = match endpoint {
             LinkEndpoint::UdpListen { bind } => {
                 let socket = UdpSocket::bind(bind).await?;
-                let peers = Vec::new();
+                let peers = UdpPeers::default();
                 (EndpointIo::UdpListen { socket, peers }, DATAGRAM_MAX)
             }
             LinkEndpoint::UdpClient { host, port } => {
@@ -176,7 +241,7 @@ impl EndpointTransport {
                 .expect("unspecified address literal");
                 let socket = UdpSocket::bind(local).await?;
                 socket.connect(remote).await?;
-                (EndpointIo::UdpClient(socket), DATAGRAM_MAX)
+                (EndpointIo::UdpClient { socket, remote }, DATAGRAM_MAX)
             }
             LinkEndpoint::TcpClient { host, port } => {
                 let stream = TcpStream::connect((host.as_str(), port.get())).await?;
@@ -184,9 +249,13 @@ impl EndpointTransport {
                 (EndpointIo::Tcp(stream), STREAM_READ_MAX)
             }
             LinkEndpoint::Serial { device, baud } => {
-                let port = tokio_serial::new(device.as_str(), baud.get())
-                    .open_native_async()
-                    .map_err(io::Error::from)?;
+                // Opening a serial device blocks, for seconds on some USB drivers.
+                let port = tokio::task::spawn_blocking(move || {
+                    tokio_serial::new(device.as_str(), baud.get()).open_native_async()
+                })
+                .await
+                .map_err(io::Error::other)?
+                .map_err(io::Error::from)?;
                 (EndpointIo::Serial(port), STREAM_READ_MAX)
             }
         };
@@ -211,32 +280,35 @@ fn closed() -> io::Error {
 }
 
 impl Transport for EndpointTransport {
-    async fn recv(&mut self) -> io::Result<Vec<u8>> {
+    async fn recv(&mut self) -> io::Result<Inbound> {
         let buffer = &mut self.buffer;
         loop {
             let received = match &mut self.io {
-                EndpointIo::UdpListen { socket, peers } => match socket.recv_from(buffer).await {
-                    Ok((len, from)) => {
-                        if !peers.contains(&from) {
-                            peers.push(from);
-                        }
-                        Ok(len)
-                    }
-                    Err(error) => Err(error),
-                },
-                EndpointIo::UdpClient(socket) => socket.recv(buffer).await,
+                EndpointIo::UdpListen { socket, .. } => socket
+                    .recv_from(buffer)
+                    .await
+                    .map(|(len, from)| (len, Some(from))),
+                EndpointIo::UdpClient { socket, remote } => {
+                    socket.recv(buffer).await.map(|len| (len, Some(*remote)))
+                }
                 EndpointIo::Tcp(stream) => match stream.read(buffer).await? {
                     0 => return Err(closed()),
-                    len => Ok(len),
+                    len => Ok((len, None)),
                 },
                 EndpointIo::Serial(port) => match port.read(buffer).await? {
                     0 => return Err(closed()),
-                    len => Ok(len),
+                    len => Ok((len, None)),
                 },
             };
             match received {
-                Ok(0) => {}
-                Ok(len) => return Ok(buffer[..len].to_vec()),
+                Ok((0, _)) => {}
+                Ok((len, from)) => {
+                    let bytes = buffer[..len].to_vec();
+                    return Ok(match from {
+                        Some(from) => Inbound::Datagram { bytes, from },
+                        None => Inbound::Stream(bytes),
+                    });
+                }
                 Err(error) if udp_survivable(&error) => {}
                 Err(error) => return Err(error),
             }
@@ -247,26 +319,34 @@ impl Transport for EndpointTransport {
         match &mut self.io {
             EndpointIo::UdpListen { socket, peers } => {
                 let mut result = Ok(());
-                for peer in peers.iter() {
+                for peer in peers.live(clock()) {
                     if let Err(error) = socket.send_to(bytes, peer).await {
                         result = Err(error);
                     }
                 }
                 result
             }
-            EndpointIo::UdpClient(socket) => socket.send(bytes).await.map(drop),
+            EndpointIo::UdpClient { socket, .. } => socket.send(bytes).await.map(drop),
             EndpointIo::Tcp(stream) => stream.write_all(bytes).await,
             EndpointIo::Serial(port) => port.write_all(bytes).await,
         }
     }
+
+    fn admit_peer(&mut self, from: SocketAddr) {
+        if let EndpointIo::UdpListen { peers, .. } = &mut self.io {
+            peers.admit(from, clock());
+        }
+    }
 }
 
-/// The manager's side of a running link task. Dropping it stops the task.
+/// The manager's side of a running link task. Dropping it stops the task and closes its socket
+/// or port.
 #[derive(Debug)]
 pub struct LinkHandle {
     id: LinkId,
     outbound: mpsc::Sender<MavMessage>,
     stream_rate: watch::Sender<StreamRate>,
+    dropped_frames: Arc<AtomicU64>,
     task: JoinHandle<()>,
 }
 
@@ -289,8 +369,8 @@ impl LinkHandle {
         self.outbound
             .try_send(message)
             .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => QueueError::Full,
-                mpsc::error::TrySendError::Closed(_) => QueueError::Closed,
+                TrySendError::Full(_) => QueueError::Full,
+                TrySendError::Closed(_) => QueueError::Closed,
             })
     }
 
@@ -299,23 +379,28 @@ impl LinkHandle {
         self.stream_rate.send_replace(rate);
     }
 
+    /// Frames this link dropped because the event channel was full.
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped_frames.load(Ordering::Relaxed)
+    }
+
     /// Stops the task and waits until its socket or port is closed, so the endpoint can be
-    /// opened again at once.
-    pub async fn close(self) {
-        let Self {
-            outbound,
-            stream_rate,
-            task,
-            ..
-        } = self;
-        drop((outbound, stream_rate));
-        // The task never panics on purpose; a panic already reached the panic hook.
-        let _ = task.await;
+    /// opened again at once. A serial open still running on the blocking pool releases the port
+    /// when it finishes.
+    pub async fn close(mut self) {
+        self.task.abort();
+        // Cancelled, or a panic that already reached the panic hook.
+        let _ = (&mut self.task).await;
     }
 }
 
-/// Starts a link task on the current tokio runtime. `events` must keep up: the task waits for room
-/// before it reads more.
+impl Drop for LinkHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Starts a link task on the current tokio runtime. Several links may share one `events` sender.
 pub fn spawn_link<C: Connect>(
     id: LinkId,
     connector: C,
@@ -324,12 +409,14 @@ pub fn spawn_link<C: Connect>(
 ) -> LinkHandle {
     let (outbound, outbound_rx) = mpsc::channel(CONTROL_QUEUE);
     let (rate_tx, rate_rx) = watch::channel(stream_rate);
-    let task = LinkTask::new(id, connector, rate_rx, events);
+    let dropped_frames = Arc::new(AtomicU64::new(0));
+    let task = LinkTask::new(id, connector, rate_rx, events, dropped_frames.clone());
     let task = tokio::spawn(task.run(outbound_rx));
     LinkHandle {
         id,
         outbound,
         stream_rate: rate_tx,
+        dropped_frames,
         task,
     }
 }
@@ -345,7 +432,7 @@ enum Slot<T> {
 
 enum TransportWake<T> {
     Opened(io::Result<T>),
-    Received(io::Result<Vec<u8>>),
+    Received(io::Result<Inbound>),
 }
 
 impl<T: Transport> Slot<T> {
@@ -365,6 +452,7 @@ impl<T: Transport> Slot<T> {
 enum Wake<T> {
     Timer,
     Outbound(Option<MavMessage>),
+    Room(Result<mpsc::OwnedPermit<LinkEvent>, mpsc::error::SendError<()>>),
     Transport(TransportWake<T>),
 }
 
@@ -372,8 +460,13 @@ struct LinkTask<C: Connect> {
     id: LinkId,
     connector: C,
     events: mpsc::Sender<LinkEvent>,
+    /// Phase and route events waiting for room in `events`, oldest first. Frames never queue.
+    backlog: VecDeque<LinkEvent>,
+    dropped_frames: Arc<AtomicU64>,
     stream_rate: watch::Receiver<StreamRate>,
     phase: LinkPhase,
+    /// When the transport first opened. The first-HEARTBEAT deadline counts from here.
+    first_open: Option<Instant>,
     routes: VehicleRoutes,
     slot: Slot<C::Transport>,
     parser: FrameParser,
@@ -385,7 +478,16 @@ struct LinkTask<C: Connect> {
 fn now() -> Stamp {
     Stamp {
         wall: SystemTime::now(),
-        mono: tokio::time::Instant::now().into_std(),
+        mono: clock(),
+    }
+}
+
+/// The stamp of an earlier monotonic instant, with wall time moved back by the same amount.
+fn stamp_at(at: Stamp, mono: Instant) -> Stamp {
+    let ago = at.mono.saturating_duration_since(mono);
+    Stamp {
+        wall: at.wall.checked_sub(ago).unwrap_or(at.wall),
+        mono,
     }
 }
 
@@ -395,14 +497,18 @@ impl<C: Connect> LinkTask<C> {
         connector: C,
         stream_rate: watch::Receiver<StreamRate>,
         events: mpsc::Sender<LinkEvent>,
+        dropped_frames: Arc<AtomicU64>,
     ) -> Self {
         let start = now();
         Self {
             id,
             connector,
             events,
+            backlog: VecDeque::new(),
+            dropped_frames,
             stream_rate,
             phase: LinkPhase::Opening { since: start },
+            first_open: None,
             routes: VehicleRoutes::default(),
             slot: Slot::Down {
                 retry_at: start.mono,
@@ -416,33 +522,37 @@ impl<C: Connect> LinkTask<C> {
 
     async fn run(mut self, mut outbound: mpsc::Receiver<MavMessage>) {
         let phase = self.phase;
-        if self
-            .emit(LinkEvent::Phase {
-                link: self.id,
-                phase,
-            })
-            .await
-            .is_err()
-        {
-            return;
-        }
+        self.report(LinkEvent::Phase {
+            link: self.id,
+            phase,
+        });
         loop {
+            if self.flush().is_err() {
+                return;
+            }
             let wake_at = tokio::time::Instant::from_std(self.next_wake());
-            // Timers first: steady inbound traffic must not starve a death deadline.
+            let backlogged = !self.backlog.is_empty();
+            // Timers first: steady inbound traffic must not delay the GCS HEARTBEAT or a death.
             let wake = tokio::select! {
                 biased;
                 () = sleep_until(wake_at) => Wake::Timer,
                 message = outbound.recv() => Wake::Outbound(message),
+                permit = self.events.clone().reserve_owned(), if backlogged => Wake::Room(permit),
                 woke = self.slot.next() => Wake::Transport(woke),
             };
             let at = now();
             let handled = match wake {
                 Wake::Timer => self.on_timers(at).await,
                 Wake::Outbound(Some(message)) => {
-                    self.transmit(&message, at.mono).await;
+                    self.transmit(&message).await;
                     Ok(())
                 }
                 Wake::Outbound(None) => return,
+                Wake::Room(Ok(permit)) => {
+                    permit.send(self.backlog.pop_front().expect("backlog was not empty"));
+                    Ok(())
+                }
+                Wake::Room(Err(_)) => return,
                 Wake::Transport(TransportWake::Opened(Ok(transport))) => {
                     tracing::debug!(link = self.id.get(), "link transport open");
                     self.parser = FrameParser::new();
@@ -450,6 +560,7 @@ impl<C: Connect> LinkTask<C> {
                         transport,
                         opened_at: at.mono,
                     };
+                    self.first_open.get_or_insert(at.mono);
                     self.heartbeat_due = at.mono;
                     Ok(())
                 }
@@ -458,13 +569,8 @@ impl<C: Connect> LinkTask<C> {
                     self.close_transport(at.mono + REOPEN_DELAY);
                     Ok(())
                 }
-                Wake::Transport(TransportWake::Received(Ok(bytes))) => {
-                    self.on_bytes(&bytes, at).await
-                }
-                Wake::Transport(TransportWake::Received(Err(error))) => {
-                    tracing::debug!(link = self.id.get(), %error, "link transport failed");
-                    self.close_transport(at.mono + REOPEN_DELAY);
-                    Ok(())
+                Wake::Transport(TransportWake::Received(received)) => {
+                    self.on_received(received, at).await
                 }
             };
             if handled.is_err() {
@@ -475,7 +581,9 @@ impl<C: Connect> LinkTask<C> {
 
     fn death_deadline(&self) -> Option<Instant> {
         match self.phase {
-            LinkPhase::Opening { since } => Some(since.mono + FIRST_HEARTBEAT_TIMEOUT),
+            LinkPhase::Opening { .. } => self
+                .first_open
+                .map(|opened| opened + FIRST_HEARTBEAT_TIMEOUT),
             LinkPhase::Alive { last_heartbeat } => Some(last_heartbeat.mono + HEARTBEAT_TIMEOUT),
             LinkPhase::Dead { .. } => None,
         }
@@ -512,21 +620,25 @@ impl<C: Connect> LinkTask<C> {
     }
 
     async fn on_timers(&mut self, at: Stamp) -> Result<(), ManagerGone> {
+        let silence_due = [self.routes.next_expiry(), self.death_deadline()]
+            .into_iter()
+            .flatten()
+            .any(|deadline| deadline <= at.mono);
+        if silence_due {
+            self.drain_ready(at).await?;
+        }
         let link = self.id;
         for (sysid, seen) in self.routes.expire(at.mono) {
-            let last_heartbeat = seen.last_heartbeat;
-            self.emit(LinkEvent::VehicleExpired {
+            self.report(LinkEvent::VehicleExpired {
                 link,
                 sysid,
-                last_heartbeat,
-            })
-            .await?;
+                last_heartbeat: seen.last_heartbeat,
+            });
         }
-        if self
-            .death_deadline()
-            .is_some_and(|deadline| deadline <= at.mono)
-        {
-            self.set_phase(LinkPhase::Dead { since: at }).await?;
+        if let Some(deadline) = self.death_deadline().filter(|due| *due <= at.mono) {
+            self.set_phase(LinkPhase::Dead {
+                since: stamp_at(at, deadline),
+            });
             self.close_transport(at.mono);
         }
         if self.dead_reopen_at().is_some_and(|due| due <= at.mono) {
@@ -544,74 +656,162 @@ impl<C: Connect> LinkTask<C> {
         }
         if self.heartbeat_due <= at.mono {
             self.heartbeat_due = at.mono + HEARTBEAT_INTERVAL;
-            self.transmit(&gcs_heartbeat(), at.mono).await;
+            self.transmit(&gcs_heartbeat()).await;
         }
         if self.streams_due <= at.mono {
             self.streams_due = at.mono + STREAM_REQUEST_INTERVAL;
-            let heard: Vec<_> = self.routes.iter().collect();
-            for (sysid, seen) in heard {
-                self.request_streams(sysid, seen.autopilot_component, at.mono)
-                    .await;
+            let heard: Vec<_> = self.routes.iter().map(|(sysid, _)| sysid).collect();
+            for sysid in heard {
+                self.request_streams(sysid).await;
             }
         }
         Ok(())
     }
 
-    async fn on_bytes(&mut self, bytes: &[u8], at: Stamp) -> Result<(), ManagerGone> {
-        for (header, message) in self.parser.push(bytes) {
-            if let Some((sysid, component)) = autopilot_heartbeat(&header, &message) {
-                self.set_phase(LinkPhase::Alive { last_heartbeat: at })
-                    .await?;
-                if self.routes.heartbeat(sysid, component, at) {
-                    self.emit(LinkEvent::VehicleHeard {
+    /// Takes in what the transport already holds, without waiting.
+    async fn drain_ready(&mut self, at: Stamp) -> Result<(), ManagerGone> {
+        for _ in 0..DRAIN_MAX {
+            let Slot::Up { transport, .. } = &mut self.slot else {
+                return Ok(());
+            };
+            let waiting = tokio::select! {
+                biased;
+                received = transport.recv() => Some(received),
+                () = ready(()) => None,
+            };
+            let Some(received) = waiting else {
+                return Ok(());
+            };
+            self.on_received(received, at).await?;
+        }
+        Ok(())
+    }
+
+    async fn on_received(
+        &mut self,
+        received: io::Result<Inbound>,
+        at: Stamp,
+    ) -> Result<(), ManagerGone> {
+        match received {
+            Ok(inbound) => self.on_inbound(inbound, at).await,
+            Err(error) => {
+                tracing::debug!(link = self.id.get(), %error, "link transport failed");
+                self.close_transport(at.mono + REOPEN_DELAY);
+                Ok(())
+            }
+        }
+    }
+
+    async fn on_inbound(&mut self, inbound: Inbound, at: Stamp) -> Result<(), ManagerGone> {
+        let frames = match inbound {
+            Inbound::Stream(bytes) => self.parser.push(&bytes),
+            Inbound::Datagram { bytes, from } => {
+                let frames = FrameParser::new().push(&bytes);
+                let from_autopilot = frames
+                    .iter()
+                    .any(|(header, message)| autopilot_heartbeat(header, message).is_some());
+                if from_autopilot && let Slot::Up { transport, .. } = &mut self.slot {
+                    transport.admit_peer(from);
+                }
+                frames
+            }
+        };
+        for (header, message) in frames {
+            if let Some(sysid) = autopilot_heartbeat(&header, &message) {
+                self.set_phase(LinkPhase::Alive { last_heartbeat: at });
+                if self.routes.heartbeat(sysid, at) {
+                    self.report(LinkEvent::VehicleHeard {
                         link: self.id,
                         sysid,
-                        autopilot_component: component,
+                        autopilot_component: AUTOPILOT_COMPONENT,
                         at,
-                    })
-                    .await?;
-                    self.request_streams(sysid, component, at.mono).await;
+                    });
+                    self.request_streams(sysid).await;
                 }
             }
-            self.emit(LinkEvent::Frame(MavlinkFrame {
+            self.frame(MavlinkFrame {
                 link: self.id,
                 header,
                 message,
                 received: at,
-            }))
-            .await?;
+            })?;
         }
         Ok(())
     }
 
-    async fn set_phase(&mut self, phase: LinkPhase) -> Result<(), ManagerGone> {
+    fn set_phase(&mut self, phase: LinkPhase) {
         if self.phase == phase {
-            return Ok(());
+            return;
         }
         self.phase = phase;
-        self.emit(LinkEvent::Phase {
+        self.report(LinkEvent::Phase {
             link: self.id,
             phase,
-        })
-        .await
+        });
     }
 
-    async fn emit(&mut self, event: LinkEvent) -> Result<(), ManagerGone> {
-        self.events.send(event).await.map_err(|_| ManagerGone)
+    /// Queues an event the manager must not miss.
+    fn report(&mut self, event: LinkEvent) {
+        let alive = |event: &LinkEvent| {
+            matches!(
+                event,
+                LinkEvent::Phase {
+                    phase: LinkPhase::Alive { .. },
+                    ..
+                }
+            )
+        };
+        match self.backlog.back_mut() {
+            Some(last) if alive(last) && alive(&event) => *last = event,
+            _ => self.backlog.push_back(event),
+        }
+    }
+
+    /// Sends a frame now if the channel has room and nothing waits ahead of it, else drops it.
+    fn frame(&mut self, frame: MavlinkFrame) -> Result<(), ManagerGone> {
+        self.flush()?;
+        let sent = if self.backlog.is_empty() {
+            match self.events.try_send(LinkEvent::Frame(frame)) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => false,
+                Err(TrySendError::Closed(_)) => return Err(ManagerGone),
+            }
+        } else {
+            false
+        };
+        if !sent {
+            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Moves queued events into the channel while it has room.
+    fn flush(&mut self) -> Result<(), ManagerGone> {
+        while let Some(event) = self.backlog.pop_front() {
+            match self.events.try_send(event) {
+                Ok(()) => {}
+                Err(TrySendError::Full(event)) => {
+                    self.backlog.push_front(event);
+                    return Ok(());
+                }
+                Err(TrySendError::Closed(_)) => return Err(ManagerGone),
+            }
+        }
+        Ok(())
     }
 
     fn close_transport(&mut self, retry_at: Instant) {
         self.slot = Slot::Down { retry_at };
     }
 
-    async fn request_streams(&mut self, sysid: Sysid, component: u8, now: Instant) {
+    async fn request_streams(&mut self, sysid: Sysid) {
         let rate = *self.stream_rate.borrow();
-        for message in stream_requests(sysid.get(), component, rate) {
-            self.transmit(&message, now).await;
+        for message in stream_requests(sysid.get(), AUTOPILOT_COMPONENT, rate) {
+            self.transmit(&message).await;
         }
     }
 
-    async fn transmit(&mut self, message: &MavMessage, now: Instant) {
+    async fn transmit(&mut self, message: &MavMessage) {
         let Slot::Up { transport, .. } = &mut self.slot else {
             return;
         };
@@ -633,28 +833,26 @@ impl<C: Connect> LinkTask<C> {
             }
             Err(_) => {
                 tracing::debug!(link = self.id.get(), "send stuck, reopening transport");
-                self.close_transport(now + REOPEN_DELAY);
+                self.close_transport(clock() + REOPEN_DELAY);
             }
         }
     }
 }
 
-/// A HEARTBEAT that keeps a link and a route alive: from an autopilot (not MAV_AUTOPILOT_INVALID)
-/// at component 0 or 1, from a valid sysid. A companion computer that reports itself as a generic
-/// autopilot from component 191 does not count. Component 0 is answered at component 1.
-fn autopilot_heartbeat(header: &MavHeader, message: &MavMessage) -> Option<(Sysid, u8)> {
+/// A HEARTBEAT that keeps a link and a route alive: from an autopilot (not MAV_AUTOPILOT_INVALID,
+/// not a GCS) at component 0 or 1, from a valid sysid. A companion computer that reports itself
+/// as a generic autopilot from component 191 does not count.
+fn autopilot_heartbeat(header: &MavHeader, message: &MavMessage) -> Option<Sysid> {
     let MavMessage::HEARTBEAT(heartbeat) = message else {
         return None;
     };
-    if heartbeat.autopilot == MavAutopilot::MAV_AUTOPILOT_INVALID {
+    if heartbeat.autopilot == MavAutopilot::MAV_AUTOPILOT_INVALID
+        || heartbeat.mavtype == MavType::MAV_TYPE_GCS
+        || !matches!(header.component_id, 0 | 1)
+    {
         return None;
     }
-    let component = match header.component_id {
-        0 | 1 => 1,
-        _ => return None,
-    };
-    let sysid = u8::try_from(header.system_id).ok().and_then(Sysid::new)?;
-    Some((sysid, component))
+    u8::try_from(header.system_id).ok().and_then(Sysid::new)
 }
 
 fn gcs_heartbeat() -> MavMessage {
@@ -787,9 +985,10 @@ mod tests {
 
     #[test]
     fn only_autopilot_heartbeats_count() {
-        let heartbeat = |autopilot| {
+        let heartbeat = |autopilot, mavtype| {
             MavMessage::HEARTBEAT(HEARTBEAT_DATA {
                 autopilot,
+                mavtype,
                 ..HEARTBEAT_DATA::DEFAULT
             })
         };
@@ -798,20 +997,52 @@ mod tests {
             component_id,
             sequence: 0,
         };
-        let ardupilot = heartbeat(MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA);
-        let sysid = Sysid::new(3).unwrap();
-        assert_eq!(
-            autopilot_heartbeat(&from(3, 1), &ardupilot),
-            Some((sysid, 1))
+        let ardupilot = heartbeat(
+            MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            MavType::MAV_TYPE_QUADROTOR,
         );
-        assert_eq!(
-            autopilot_heartbeat(&from(3, 0), &ardupilot),
-            Some((sysid, 1))
-        );
+        let sysid = Sysid::new(3);
+        assert_eq!(autopilot_heartbeat(&from(3, 1), &ardupilot), sysid);
+        assert_eq!(autopilot_heartbeat(&from(3, 0), &ardupilot), sysid);
         assert_eq!(autopilot_heartbeat(&from(3, 191), &ardupilot), None);
         assert_eq!(autopilot_heartbeat(&from(0, 1), &ardupilot), None);
         assert_eq!(autopilot_heartbeat(&from(255, 1), &ardupilot), None);
-        let gcs = heartbeat(MavAutopilot::MAV_AUTOPILOT_INVALID);
+        let gcs = heartbeat(MavAutopilot::MAV_AUTOPILOT_INVALID, MavType::MAV_TYPE_GCS);
         assert_eq!(autopilot_heartbeat(&from(3, 1), &gcs), None);
+        let gcs_claiming_autopilot = heartbeat(
+            MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            MavType::MAV_TYPE_GCS,
+        );
+        assert_eq!(
+            autopilot_heartbeat(&from(3, 1), &gcs_claiming_autopilot),
+            None
+        );
+    }
+
+    #[test]
+    fn udp_peers_expire_after_silence_and_are_capped() {
+        let start = Instant::now();
+        let addr = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
+        let mut peers = UdpPeers::default();
+        peers.admit(addr(1), start);
+        peers.admit(addr(2), start + Duration::from_secs(3));
+        peers.admit(addr(1), start + Duration::from_secs(4));
+        assert_eq!(
+            peers.live(start + Duration::from_secs(4)),
+            [addr(1), addr(2)]
+        );
+        let just_after = start + Duration::from_secs(4) + HEARTBEAT_TIMEOUT;
+        assert_eq!(peers.live(just_after - Duration::from_millis(1)), [addr(1)]);
+        assert_eq!(peers.live(just_after), []);
+
+        for port in 0..=u16::try_from(UDP_PEER_MAX).unwrap() {
+            peers.admit(addr(1000 + port), just_after);
+        }
+        let live = peers.live(just_after);
+        assert_eq!(live.len(), UDP_PEER_MAX);
+        assert!(
+            !live.contains(&addr(1000 + 250)),
+            "a full table refuses a newcomer"
+        );
     }
 }

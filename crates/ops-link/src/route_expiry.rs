@@ -15,22 +15,16 @@ pub(crate) struct VehicleRoutes {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeardVehicle {
-    pub autopilot_component: u8,
     pub last_heartbeat: Stamp,
 }
 
 impl VehicleRoutes {
-    /// Records an autopilot HEARTBEAT. True when the vehicle was not heard on this link before,
-    /// or now answers from a different autopilot component.
-    pub fn heartbeat(&mut self, sysid: Sysid, autopilot_component: u8, at: Stamp) -> bool {
-        let previous = self.heard.insert(
-            sysid,
-            HeardVehicle {
-                autopilot_component,
-                last_heartbeat: at,
-            },
-        );
-        previous.is_none_or(|seen| seen.autopilot_component != autopilot_component)
+    /// Records an autopilot HEARTBEAT. True when the vehicle was not heard on this link since it
+    /// last expired.
+    pub fn heartbeat(&mut self, sysid: Sysid, at: Stamp) -> bool {
+        self.heard
+            .insert(sysid, HeardVehicle { last_heartbeat: at })
+            .is_none()
     }
 
     /// Removes and returns every vehicle silent for [`HEARTBEAT_TIMEOUT`] or longer at `now`.
@@ -78,9 +72,9 @@ mod tests {
         let start = Instant::now();
         let (a, b) = (Sysid::new(11).unwrap(), Sysid::new(12).unwrap());
         let mut routes = VehicleRoutes::default();
-        assert!(routes.heartbeat(a, 1, stamp(start)));
-        assert!(routes.heartbeat(b, 1, stamp(start)));
-        assert!(!routes.heartbeat(a, 1, stamp(start + Duration::from_secs(3))));
+        assert!(routes.heartbeat(a, stamp(start)));
+        assert!(routes.heartbeat(b, stamp(start)));
+        assert!(!routes.heartbeat(a, stamp(start + Duration::from_secs(3))));
 
         let just_before = start + HEARTBEAT_TIMEOUT - Duration::from_millis(1);
         assert!(routes.expire(just_before).is_empty());
@@ -90,15 +84,5 @@ mod tests {
             routes.next_expiry(),
             Some(start + Duration::from_secs(3) + HEARTBEAT_TIMEOUT)
         );
-    }
-
-    #[test]
-    fn component_change_counts_as_newly_heard() {
-        let at = stamp(Instant::now());
-        let sysid = Sysid::new(1).unwrap();
-        let mut routes = VehicleRoutes::default();
-        assert!(routes.heartbeat(sysid, 0, at));
-        assert!(routes.heartbeat(sysid, 1, at));
-        assert!(!routes.heartbeat(sysid, 1, at));
     }
 }

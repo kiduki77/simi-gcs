@@ -227,3 +227,40 @@ async fn a20_route_expires_per_vehicle() {
         "a returning vehicle is asked for its streams again"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a20_first_heartbeat_deadline_counts_from_transport_open() {
+    let fake = FakeLink::default();
+    fake.refuse_connects(3);
+    let (_link, mut rx) = spawn(&fake);
+
+    // Connects at 0, 1 and 2 s fail; the transport opens at 3 s and stays silent.
+    let timeline = script(&fake, &mut rx, secs_u(20), |_| Vec::new()).await;
+    assert_eq!(first_dead(&timeline), Some(secs_u(18)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a20_death_gets_a_fresh_transport_at_once() {
+    let fake = FakeLink::default();
+    let (_link, mut rx) = spawn(&fake);
+    let broken = fake.clone();
+
+    // The transport fails at 2.5 s and reopens at 3.5 s. The autopilot beats 0..=4 s, then stops.
+    let timeline = script(&fake, &mut rx, secs_u(9), |offset| {
+        if offset == secs(2.5) {
+            broken.break_transport();
+        }
+        match whole_second(offset) {
+            Some(s) if s <= 4 => vec![autopilot_heartbeat(1)],
+            _ => Vec::new(),
+        }
+    })
+    .await;
+
+    assert_eq!(first_dead(&timeline), Some(secs_u(9)));
+    assert_eq!(
+        fake.connects(),
+        3,
+        "the dead link reopened at the moment it died"
+    );
+}
