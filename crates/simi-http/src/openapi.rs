@@ -178,7 +178,7 @@ fn document(mut operation: Operation, auth: Auth) -> Operation {
     }
     operation.security = match auth {
         Auth::Public => None,
-        Auth::Session(_) => Some(vec![SecurityRequirement::new(
+        Auth::Session(_) | Auth::OwnAccount => Some(vec![SecurityRequirement::new(
             SESSION_SCHEME,
             Vec::<String>::new(),
         )]),

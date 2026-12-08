@@ -244,9 +244,11 @@ async fn admin_changes_end_the_users_sessions_and_streams() {
     ];
     let mut password = PASSWORD;
     for (method, path, body, next_password) in changes {
-        let cookie = login(router, "10.0.0.40:1", "pilot", password)
-            .await
-            .session_cookie();
+        let reply = login(router, "10.0.0.40:1", "pilot", password).await;
+        let cookie = reply.session_cookie();
+        if reply.json::<accounts::Me>().must_change {
+            change_password(router, &cookie, password, "a new password").await;
+        }
         let mut stream = open_stream(addr, &cookie).await;
         let out = call(router, method, &path, HOME, Some(&admin), body).await;
         assert!(out.status.is_success(), "{method} {path}: {}", out.status);
@@ -264,4 +266,54 @@ async fn admin_changes_end_the_users_sessions_and_streams() {
         quiet.is_err(),
         "the admin's own stream stays open, got {quiet:?}"
     );
+}
+
+async fn change_password(router: &axum::Router, cookie: &str, current: &str, new: &str) {
+    let changed = call(
+        router,
+        "POST",
+        "/api/auth/v1/me/password",
+        HOME,
+        Some(cookie),
+        Some(serde_json::json!({ "current_password": current, "new_password": new })),
+    )
+    .await;
+    assert_eq!(changed.status, axum::http::StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_must_change_its_password_gets_4403_until_it_does() {
+    let (server, addr) = served(accounts::RESYNC_EVERY).await;
+    let router = &server.router;
+    let admin = login(router, HOME, "admin", PASSWORD)
+        .await
+        .session_cookie();
+    let id = add_operator(&server, &admin).await;
+    call(
+        router,
+        "POST",
+        &format!("/api/auth/v1/users/{id}/reset-password"),
+        HOME,
+        Some(&admin),
+        Some(serde_json::json!({ "password": "temporary pass" })),
+    )
+    .await;
+    let cookie = login(router, "10.0.0.40:1", "pilot", "temporary pass")
+        .await
+        .session_cookie();
+
+    let mut request = format!("ws://{addr}/api/test/v1/stream")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    let mut refused = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    assert_eq!(
+        closes_with(&mut refused, Duration::from_secs(2)).await,
+        4403
+    );
+
+    change_password(router, &cookie, "temporary pass", "a new password").await;
+    open_stream(addr, &cookie).await;
 }

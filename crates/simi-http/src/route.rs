@@ -25,8 +25,13 @@ pub struct RouteSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth {
     Public,
-    /// A logged-in user with at least this role.
+    /// A logged-in user with at least this role. A user who must change
+    /// their password first is refused (403 `password_change_required`).
     Session(Role),
+    /// Any logged-in user, including one who must change their password
+    /// first. Only for the routes that user still needs: who am I, change
+    /// my password, log out.
+    OwnAccount,
     /// A service token with this scope.
     ServiceToken(Scope),
 }

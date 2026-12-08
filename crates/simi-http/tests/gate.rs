@@ -98,6 +98,11 @@ async fn get_thing(State(probe): State<Probe>) -> &'static str {
     "{}"
 }
 
+#[utoipa::path(get, path = "/me")]
+async fn whoami(actor: Actor) -> String {
+    format!("{actor:?}")
+}
+
 #[utoipa::path(post, path = "/explode")]
 async fn explode() -> StatusCode {
     panic!("handler bug");
@@ -143,6 +148,14 @@ fn routes(probe: Probe) -> Routes {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::Audited(EventKind::flight_command("test.vehicle.command")),
                 assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(whoami),
+            RouteSpec {
+                auth: Auth::OwnAccount,
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
             },
         )
         .route(
@@ -299,6 +312,30 @@ async fn route_auth_refuses_missing_and_insufficient_credentials() {
             .0,
         StatusCode::NO_CONTENT
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_who_must_change_their_password_reaches_only_own_account_routes() {
+    let (api, _) = api().await;
+    let cases = [
+        ("/api/test/v1/me", Some("must_change"), StatusCode::OK),
+        (
+            "/api/test/v1/things",
+            Some("must_change"),
+            StatusCode::FORBIDDEN,
+        ),
+        ("/api/test/v1/me", Some("operator"), StatusCode::OK),
+        ("/api/test/v1/me", Some("service"), StatusCode::FORBIDDEN),
+        ("/api/test/v1/me", None, StatusCode::UNAUTHORIZED),
+    ];
+    for (path, actor, status) in cases {
+        let mut builder = request("GET", path);
+        if let Some(actor) = actor {
+            builder = builder.header("x-test-actor", actor);
+        }
+        let (got, _) = send(&api.router, builder.body(Body::empty()).unwrap()).await;
+        assert_eq!(got, status, "GET {path} as {actor:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
