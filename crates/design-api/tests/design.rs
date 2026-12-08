@@ -263,6 +263,43 @@ fn an_integer_where_a_float_belongs_is_not_canonical() {
 }
 
 #[test]
+fn negative_zero_is_not_canonical() {
+    let bytes = tampered(|object| {
+        design_of(object)["summary"]["inertia_kg_m2"]["xy"] = json!(-0.0);
+    });
+    assert_eq!(read_design(&bytes), Err(DesignError::NotCanonical));
+    let bytes = tampered(|object| {
+        design_of(object)["values"]["arm_length_m"]["value"] = json!(-0.0);
+    });
+    assert_eq!(read_design(&bytes), Err(DesignError::NotCanonical));
+    let bytes = tampered(|object| {
+        design_of(object)["parts"][4]["entry"]["items"]["sensor_width_m"]["value"] = json!(-0.0);
+    });
+    assert_eq!(read_design(&bytes), Err(DesignError::NotCanonical));
+}
+
+#[test]
+fn new_normalizes_negative_zero() {
+    let with_zero = |zero: f64| {
+        let mut design = quad_x();
+        design.summary.inertia_kg_m2.as_mut().unwrap().xy = zero;
+        design.values = serde_json::from_value(json!({
+            "arm_length_m": { "value": 0.25, "basis": "datasheet" },
+            "offset_m": { "value": zero, "basis": "estimated" },
+        }))
+        .unwrap();
+        DesignFile::new(design).unwrap()
+    };
+    let negative = with_zero(-0.0);
+    let positive = with_zero(0.0);
+    assert_eq!(negative.reference(), positive.reference());
+    assert_eq!(negative.to_bytes(), positive.to_bytes());
+    let read = read_design(&negative.to_bytes()).unwrap();
+    let xy = read.design().summary.inertia_kg_m2.as_ref().unwrap().xy;
+    assert!(xy.is_sign_positive());
+}
+
+#[test]
 fn unknown_fields_are_refused() {
     let bytes = tampered(|object| {
         design_of(object).insert("archived".to_owned(), json!(true));

@@ -28,8 +28,11 @@ Studio가 기체 사양 버전마다 만들고 GCS가 들여와 실기체에 연
 
 - 파일은 자기 설계를 다시 쓴 정규형과 같은 내용이어야 한다. 다르면 `not_canonical`로 거절한다. 그래서 한 설계에 digest가 둘일 수 없다.
 - 실수 칸에는 실수를 쓴다. `2`가 아니라 `2.0`이다. 정수 칸(`revision`, `quantity`)에는 정수를 쓴다.
+- 실수 0은 `0.0`으로 쓴다. `-0.0`은 어디에도 쓰지 않는다. 대칭 프레임의 관성곱(`-Σ m·a·b`)처럼 계산이 `-0.0`을 내기 쉬워서 `DesignFile::new`는 열린 객체까지 모든 `-0.0`을 `0.0`으로 바꾼 뒤 digest를 낸다. `read_design`은 `-0.0`이 하나라도 있으면 `not_canonical`로 거절한다.
 - `null`을 빼지 않는다. 모르는 값은 키를 두고 `null`을 적는다.
 - 공백과 키 순서는 digest에 들어가지 않는다. `to_bytes`는 키를 정렬하고 공백 없이 쓴다.
+- 정규 JSON은 키를 유니코드 코드 포인트 순(UTF-8 바이트 순과 같다)으로 정렬한다. UTF-16 단위 순이 아니다. 둘은 BMP 밖 글자에서 갈린다. 그래서 JS 쓰기는 열린 객체 키를 기본 `sort()`로 정렬하면 안 된다.
+- 한 리비전의 파일은 한 번 만들어 저장하고 다시 내보낼 때 그 바이트를 그대로 쓴다. 다시 만들지 않는다. 다시 만들면 `code.git_sha`가 바뀌어 digest가 달라지고 GCS는 같은 리비전의 다른 파일로 보고 409를 준다.
 - 열린 객체(`values`, 부품 사본의 `items`)는 적힌 그대로 해시에 들어간다. 그 안에서는 `1`과 `1.0`이 다른 값이다.
 
 ## 설계 (`VehicleDesign`)
@@ -97,7 +100,7 @@ Studio가 기체 사양 버전마다 만들고 GCS가 들여와 실기체에 연
 3. `format`(`not_a_design`)과 `version`(`unsupported_version`).
 4. `digest`(`digest_mismatch`). digest가 맞기 전에는 내용을 믿지 않는다.
 5. 모양. 필드 이름과 타입, id 규칙(`unreadable`).
-6. 정규형(`not_canonical`).
+6. 정규형(`not_canonical`). 실수 `-0.0`이 있거나 다시 쓴 설계가 같은 digest를 내지 않는 경우다.
 7. 설계 규칙. `revision`, `name`, `summary`, 부품표(`too_many_parts`, `part_ref`, `part_quantity`, `part_invalid`, `part_duplicate`), `rotor_count`, 로터 값(`rotor`), 참조(`part_missing`, `part_kind`), 탑재 자리(`too_many_stations`, `station_duplicate`, `station_label`), `value`, `environment`, `code`, `catalog`.
 
 `verify(bytes, reference)`는 `read_design`에 더해 파일이 `reference`가 가리키는 설계(id, 리비전, digest 모두)인지 본다. 아니면 `reference_mismatch`다. GCS는 저장한 사본을 읽을 때마다 이것으로 다시 확인한다.

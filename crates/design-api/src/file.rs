@@ -4,7 +4,7 @@
 
 use catalog_api::{PartProblem, PartRef};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Number, Value};
 use simi_wire::{ContentHash, StrictJsonError, canonical_json, strict_text};
 
 use crate::{StationId, VehicleDesign, VehicleDesignRef};
@@ -49,11 +49,42 @@ fn digest_of(body: &Body) -> Result<ContentHash, DesignError> {
     ContentHash::of(body).map_err(|error| DesignError::Unreadable(error.to_string()))
 }
 
+/// `-0.0` and `0.0` read as the same float but write differently, so a design that computes a
+/// zero both ways would have two digests.
+fn is_negative_zero(number: &Number) -> bool {
+    number.is_f64()
+        && number
+            .as_f64()
+            .is_some_and(|float| float == 0.0 && float.is_sign_negative())
+}
+
+fn has_negative_zero(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => is_negative_zero(number),
+        Value::Array(items) => items.iter().any(has_negative_zero),
+        Value::Object(object) => object.values().any(has_negative_zero),
+        _ => false,
+    }
+}
+
+fn zero_negative_zeros(value: &mut Value) {
+    match value {
+        Value::Number(number) if is_negative_zero(number) => *value = Value::from(0.0),
+        Value::Array(items) => items.iter_mut().for_each(zero_negative_zeros),
+        Value::Object(object) => object.values_mut().for_each(zero_negative_zeros),
+        _ => {}
+    }
+}
+
 impl DesignFile {
-    /// The file a writer such as Studio means to export.
+    /// The file a writer such as Studio means to export. Every `-0.0` becomes `0.0`.
     pub fn new(design: VehicleDesign) -> Result<DesignFile, DesignError> {
-        design.check().map_err(DesignError::Invalid)?;
-        let body = Body::of(design);
+        let mut body = serde_json::to_value(Body::of(design))
+            .map_err(|error| DesignError::Unreadable(error.to_string()))?;
+        zero_negative_zeros(&mut body);
+        let body: Body = serde_json::from_value(body)
+            .map_err(|error| DesignError::Unreadable(error.to_string()))?;
+        body.design.check().map_err(DesignError::Invalid)?;
         let content_hash = digest_of(&body)?;
         Ok(DesignFile {
             reference: VehicleDesignRef {
@@ -85,8 +116,8 @@ impl DesignFile {
 }
 
 /// Checks, in this order, the size, strict JSON, `format` and `version`, the digest against
-/// the content, the shape, that the file is the canonical form of its design, and the design's
-/// own rules. Nothing is trusted before the digest matches.
+/// the content, that no float is `-0.0`, the shape, that the file is the canonical form of its
+/// design, and the design's own rules. Nothing is trusted before the digest matches.
 pub fn read_design(bytes: &[u8]) -> Result<DesignFile, DesignError> {
     if bytes.len() > MAX_DESIGN_BYTES {
         return Err(DesignError::TooLarge);
@@ -120,6 +151,9 @@ pub fn read_design(bytes: &[u8]) -> Result<DesignFile, DesignError> {
         ContentHash::of_value(&body).map_err(|error| DesignError::Unreadable(error.to_string()))?;
     if computed != digest {
         return Err(DesignError::DigestMismatch);
+    }
+    if has_negative_zero(&body) {
+        return Err(DesignError::NotCanonical);
     }
     let body: Body =
         serde_json::from_value(body).map_err(|error| DesignError::Unreadable(error.to_string()))?;
@@ -165,7 +199,7 @@ pub enum DesignError {
     #[error("design digest does not match its content")]
     DigestMismatch,
     /// The content reads as a design but is not the form the design writes, such as `2` for
-    /// the float `2.0` or a `null` left out.
+    /// the float `2.0`, `-0.0` for `0.0`, or a `null` left out.
     #[error("design file is not the canonical form of its design")]
     NotCanonical,
     #[error("design is invalid: {0}")]
