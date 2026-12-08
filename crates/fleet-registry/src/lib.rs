@@ -1,10 +1,18 @@
 //! The vehicle registry (spec FLT-05): the vehicles an admin registered, with the name and color
-//! every screen shows for them and the design each is built to (FLT-16). The database is the
-//! record; a copy in memory follows each committed write, so the app stream and the link
-//! confirmations read names without a query.
+//! every screen shows for them, the design each is built to (FLT-16), and the payloads mounted
+//! on them (FLT-13 to FLT-15). The database is the record; a copy of the vehicles in memory
+//! follows each committed write, so the app stream and the link confirmations read names
+//! without a query.
+//!
+//! Every audit row about one vehicle names it as `sysid` in its params, and a row about several
+//! names them in `sysids`. That is how a vehicle's history finds its rows, whichever domain
+//! wrote them.
 
 mod design_link;
 mod error;
+mod mount;
+mod payload;
+mod payload_routes;
 mod routes;
 mod vehicle;
 
@@ -22,11 +30,22 @@ use tokio::sync::{Mutex, watch};
 
 pub use design_link::{DesignImport, DesignInfo};
 pub use error::RegistryError;
+pub use mount::{
+    AuditTime, MavComponent, Mount, MountChange, MountRequest, OfferedStation, Unmounted,
+    VehicleMounts, mounted_at,
+};
+pub use payload::{
+    MAX_SERIAL_CHARS, MountId, PayloadUnit, PayloadUnitId, PayloadUnitInput, Payloads,
+};
 pub use vehicle::{MAX_NOTES_CHARS, RegistryPatch, RegistryVehicle, VehicleColor, VehicleName};
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "fleet_registry",
-    ["0001_registry_vehicles", "0002_vehicle_designs"]
+    [
+        "0001_registry_vehicles",
+        "0002_vehicle_designs",
+        "0003_payloads"
+    ]
 );
 
 const REGISTER: EventKind = EventKind::setting("fleet.registry.register");
@@ -197,6 +216,7 @@ impl Registry {
         };
         let row = vehicle.clone();
         let audited = json!({
+            "sysid": sysid.get(),
             "name": patch.name.as_ref().map(|_| row.name.as_str()),
             "color": patch.color.map(VehicleColor::as_str),
             "visible": patch.visible,

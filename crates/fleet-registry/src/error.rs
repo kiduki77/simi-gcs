@@ -1,5 +1,6 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use catalog_api::PartKind;
 use design_api::{DESIGN_VERSION, DesignError, DesignId, MAX_DESIGN_BYTES};
 use simi_http::{ApiError, DomainError, Params};
 use simi_store::StoreError;
@@ -31,6 +32,29 @@ pub enum RegistryError {
         design: DesignId,
         revision: u32,
     },
+    PayloadUnitNotFound,
+    /// The catalog has no such part revision.
+    PartNotFound,
+    /// Only cameras, gimbals, gimbal cameras and misc payloads mount on a station.
+    NotAPayloadPart(PartKind),
+    CatalogUnavailable,
+    InvalidSerial,
+    /// Another unit in use has this part and serial.
+    SerialTaken,
+    PayloadNotesTooLong,
+    /// The unit is on a vehicle. Unmount it first.
+    PayloadUnitMounted {
+        sysid: u8,
+        station: String,
+    },
+    /// The vehicle has no such station: not in its design, or not one of the two defaults
+    /// when it has none.
+    StationNotOffered,
+    /// A payload's MAVLink component id is 1 to 255.
+    InvalidComponent,
+    MountNotFound,
+    /// Not an RFC 3339 time.
+    InvalidTime,
     Storage,
 }
 
@@ -61,6 +85,18 @@ impl DomainError for RegistryError {
             RegistryError::DesignVersionUnsupported(_) => "design_version_unsupported",
             RegistryError::DesignInvalid(_) => "design_invalid",
             RegistryError::DesignRevisionConflict { .. } => "design_revision_conflict",
+            RegistryError::PayloadUnitNotFound => "payload_unit_not_found",
+            RegistryError::PartNotFound => "part_not_found",
+            RegistryError::NotAPayloadPart(_) => "not_a_payload_part",
+            RegistryError::CatalogUnavailable => "catalog_unavailable",
+            RegistryError::InvalidSerial => "invalid_serial",
+            RegistryError::SerialTaken => "serial_taken",
+            RegistryError::PayloadNotesTooLong => "payload_notes_too_long",
+            RegistryError::PayloadUnitMounted { .. } => "payload_unit_mounted",
+            RegistryError::StationNotOffered => "station_not_offered",
+            RegistryError::InvalidComponent => "invalid_component",
+            RegistryError::MountNotFound => "mount_not_found",
+            RegistryError::InvalidTime => "invalid_time",
             RegistryError::Storage => "internal_error",
         }
     }
@@ -73,13 +109,23 @@ impl DomainError for RegistryError {
             | RegistryError::NotesTooLong
             | RegistryError::InvalidContentHash
             | RegistryError::DesignVersionUnsupported(_)
-            | RegistryError::DesignInvalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            RegistryError::NameTaken | RegistryError::DesignRevisionConflict { .. } => {
-                StatusCode::CONFLICT
-            }
-            RegistryError::VehicleNotRegistered | RegistryError::DesignNotFound => {
-                StatusCode::NOT_FOUND
-            }
+            | RegistryError::DesignInvalid(_)
+            | RegistryError::PartNotFound
+            | RegistryError::NotAPayloadPart(_)
+            | RegistryError::InvalidSerial
+            | RegistryError::PayloadNotesTooLong
+            | RegistryError::StationNotOffered
+            | RegistryError::InvalidComponent => StatusCode::UNPROCESSABLE_ENTITY,
+            RegistryError::InvalidTime => StatusCode::BAD_REQUEST,
+            RegistryError::NameTaken
+            | RegistryError::DesignRevisionConflict { .. }
+            | RegistryError::SerialTaken
+            | RegistryError::PayloadUnitMounted { .. } => StatusCode::CONFLICT,
+            RegistryError::VehicleNotRegistered
+            | RegistryError::DesignNotFound
+            | RegistryError::PayloadUnitNotFound
+            | RegistryError::MountNotFound => StatusCode::NOT_FOUND,
+            RegistryError::CatalogUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             RegistryError::DesignTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             RegistryError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -107,15 +153,32 @@ impl DomainError for RegistryError {
                 params.insert("design".to_owned(), design.as_str().into());
                 params.insert("revision".to_owned(), (*revision).into());
             }
+            RegistryError::NotAPayloadPart(kind) => {
+                params.insert(
+                    "kind".to_owned(),
+                    serde_json::to_value(kind).unwrap_or_default(),
+                );
+            }
+            RegistryError::PayloadUnitMounted { sysid, station } => {
+                params.insert("sysid".to_owned(), (*sysid).into());
+                params.insert("station".to_owned(), station.as_str().into());
+            }
             _ => {}
         }
         params
     }
 
-    /// Linking a vehicle to a design the GCS does not have. The old server's other spec
-    /// situations belong to Studio, which edits designs.
+    /// Linking a vehicle to a design the GCS does not have, and the payload registry's
+    /// refusals. The old server's other spec situations belong to Studio, which edits designs.
     fn situations() -> &'static [&'static str] {
-        &["postgres_vehicle_spec_store_assign_version_vehicle_spec_version_not_found"]
+        &[
+            "postgres_vehicle_spec_store_assign_version_vehicle_spec_version_not_found",
+            "payload_registry_delete_unit_unknown_payload_unit",
+            "payload_registry_update_unit_unknown_payload_unit",
+            "payload_registry_unmount_payload_station_empty",
+            "payload_registry_invalid_payload",
+            "payload_registry_unknown_vehicle",
+        ]
     }
 }
 

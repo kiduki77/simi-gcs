@@ -60,6 +60,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/mounts/{id}/unmount": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ends a mount now. An ended mount is answered as it is. */
+        post: operations["unmount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/payload-units": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_units"];
+        put?: never;
+        post: operations["create_unit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/payload-units/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replaces a unit's part, serial and notes. A mounted unit's part cannot change. */
+        put: operations["update_unit"];
+        post?: never;
+        /** Takes a unit out of use. Its mount history stays. A mounted unit is refused. */
+        delete: operations["remove_unit"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/probe": {
         parameters: {
             query?: never;
@@ -231,6 +282,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Everything audited about one vehicle, newest first: registration, design, mounts, and any
+         *     other change whose row names the vehicle in `sysid` or `sysids`.
+         */
+        get: operations["vehicle_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/mounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What was mounted on a vehicle at a time, with the stations it offers now. */
+        get: operations["vehicle_mounts"];
+        put?: never;
+        /**
+         * Mounts a unit on one of the vehicle's stations. A unit on another station or vehicle is
+         *     refused; a station that holds another unit gets the new one, and the old mount ends.
+         *     Mounting the same unit again changes nothing.
+         */
+        post: operations["mount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/site-profile": {
         parameters: {
             query?: never;
@@ -269,6 +362,32 @@ export interface components {
             class: "multicopter";
             layout: components["schemas"]["MultirotorLayout"];
         };
+        AuditEvent: {
+            actor: string;
+            /** @description UTC, `2026-12-08T00:00:00.000Z`. */
+            at: string;
+            /** Format: int64 */
+            id: number;
+            kind: string;
+            /** @description Path parameters, and a flight command's body. Never a password, token or settings body. */
+            params: Record<string, unknown>;
+            result: components["schemas"]["AuditResult"];
+            /** @description The request path. */
+            target: string;
+        };
+        /** @description Newest first. `next_cursor` is absent on the last page. */
+        AuditPage: {
+            events: components["schemas"]["AuditEvent"][];
+            next_cursor?: string | null;
+        };
+        /** @enum {string} */
+        AuditResult: "accepted" | "rejected" | "result_unknown";
+        /**
+         * @description A time as the audit log writes it: UTC with milliseconds, `2026-12-08T09:00:00.000Z`.
+         *     The fixed width makes text order time order.
+         * @example 2026-12-08T09:00:00.000Z
+         */
+        AuditTime: string;
         BodyPosition: {
             /** Format: double */
             down_m: number;
@@ -323,6 +442,11 @@ export interface components {
             status: number;
         };
         /**
+         * Format: int32
+         * @description A payload's MAVLink component id. 0 addresses every component, so a payload never has it.
+         */
+        MavComponent: number;
+        /**
          * @description What the list shows from inside the file. Formats the GCS does not read
          *     have none.
          */
@@ -363,6 +487,41 @@ export interface components {
         ModelList: {
             /** @description Newest first. */
             models: components["schemas"]["Model"][];
+        };
+        /** @description One unit on one station of one vehicle, from mounting to unmounting. */
+        Mount: {
+            component: components["schemas"]["MavComponent"];
+            id: components["schemas"]["MountId"];
+            mounted_at: components["schemas"]["AuditTime"];
+            /** @description The audit log's actor: `user:<name>`. */
+            mounted_by: string;
+            /** @description The unit's part when it was mounted. */
+            part: components["schemas"]["PartRef"];
+            station: components["schemas"]["StationId"];
+            /** Format: int32 */
+            sysid: number;
+            unit: components["schemas"]["PayloadUnitId"];
+            unmounted?: components["schemas"]["Unmounted"] | null;
+        };
+        MountChange: {
+            mount: components["schemas"]["Mount"];
+            replaced?: components["schemas"]["Mount"] | null;
+        };
+        /** @description A random lowercase UUID, never reused. */
+        MountId: string;
+        /**
+         * @description Mounting `unit` on a station. Mounting on a station that holds another unit unmounts that
+         *     unit in the same transaction.
+         */
+        MountRequest: {
+            /**
+             * Format: int32
+             * @description 1 to 255. Default 100, `MAV_COMP_ID_CAMERA`.
+             */
+            component?: number | null;
+            /** @description One of the vehicle's stations. */
+            station: string;
+            unit: string;
         };
         /**
          * @description PX4's reference airframes: quad 4001, hexa 6001, octo 8001.
@@ -412,6 +571,12 @@ export interface components {
             status_line?: string | null;
             tested_from: components["schemas"]["TestedFrom"];
         };
+        /** @description A station a vehicle offers now. */
+        OfferedStation: {
+            id: components["schemas"]["StationId"];
+            label: string;
+            part?: components["schemas"]["PartRef"] | null;
+        };
         OnnxMetadata: {
             /** @description Graph inputs that are not initializers. */
             inputs: components["schemas"]["TensorInfo"][];
@@ -433,11 +598,49 @@ export interface components {
          * @example sony__ilx-lr1-sel35f28z
          */
         PartId: string;
+        /** @enum {string} */
+        PartKind: "motor" | "propeller" | "frame" | "battery" | "esc" | "misc_payload" | "camera" | "gimbal" | "gimbal_camera";
         /** @description One revision of one part. Revisions count from 1. */
         PartRef: {
             id: components["schemas"]["PartId"];
             /** Format: int32 */
             revision: number;
+        };
+        /** @description One physical payload. */
+        PayloadUnit: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            id: components["schemas"]["PayloadUnitId"];
+            kind: components["schemas"]["PartKind"];
+            notes: string;
+            /** @description The catalog revision this unit is. */
+            part: components["schemas"]["PartRef"];
+            serial?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at: number;
+        };
+        /** @description A random lowercase UUID, never reused. */
+        PayloadUnitId: string;
+        /** @description What an admin sets on a unit. Creating and changing take the whole unit. */
+        PayloadUnitInput: {
+            /** @description At most 2000 characters. */
+            notes?: string;
+            /** @description A camera, gimbal, gimbal camera or misc payload revision in the catalog. */
+            part: components["schemas"]["PartRef"];
+            /** @description Empty or absent for none. Unique per part among units in use. */
+            serial?: string | null;
+        };
+        PayloadUnitList: {
+            /** @description The caller may change units and mounts. Screens lock their edit controls when false. */
+            can_edit: boolean;
+            /** @description Units in use, oldest first. */
+            units: components["schemas"]["PayloadUnit"][];
         };
         /** @description Why the address did not answer as a drone agent this GCS can talk to. */
         ProbeError: {
@@ -511,6 +714,9 @@ export interface components {
             updated_at: number;
             /** @description Shown on the operations map. */
             visible: boolean;
+        };
+        Removed: {
+            removed: boolean;
         };
         RtkDeleted: {
             /** @description The sites that used the profile and now have none. */
@@ -655,6 +861,11 @@ export interface components {
          * @enum {string}
          */
         TestedFrom: "gcs";
+        Unmounted: {
+            at: components["schemas"]["AuditTime"];
+            /** @description The audit log's actor: `user:<name>`. */
+            by: string;
+        };
         /** @enum {string} */
         UnreachableReason: "unknown_host" | "connection_refused" | "network_error";
         /** @description The multipart form of an upload. Only `file` is required. */
@@ -689,6 +900,13 @@ export interface components {
             id: components["schemas"]["DesignId"];
             /** Format: int32 */
             revision: number;
+        };
+        /** @description What was on a vehicle at one time, with the stations it offers now. */
+        VehicleMounts: {
+            at: components["schemas"]["AuditTime"];
+            /** @description By station. */
+            mounts: components["schemas"]["Mount"][];
+            stations: components["schemas"]["OfferedStation"][];
         };
         /**
          * @description What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is
@@ -891,6 +1109,205 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Model"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    unmount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Mount"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_units: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayloadUnitList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayloadUnitInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayloadUnit"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayloadUnitInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayloadUnit"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Removed"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -1539,6 +1956,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RegistryVehicle"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_history: {
+        parameters: {
+            query?: {
+                /** @description Earliest time, inclusive, RFC 3339. */
+                from?: string;
+                /** @description Latest time, exclusive, RFC 3339. */
+                to?: string;
+                /** @description A kind, or a dotted prefix of kinds: `fleet.payload` matches mounts and unmounts. */
+                kind?: string;
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                /** @description Rows per page, 1 to 500. Default 100. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_mounts: {
+        parameters: {
+            query?: {
+                /** @description RFC 3339 (`2026-12-08T09:00:00+09:00`), on the audit log's clock. Default now. */
+                at?: string;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleMounts"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    mount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MountRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MountChange"];
                 };
             };
             /** @description ErrorEnvelope */

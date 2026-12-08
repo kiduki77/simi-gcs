@@ -89,6 +89,8 @@ pub fn assemble(
     let records = ops_records::routes(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let audit = platform::audit::routes(store.clone());
+    let history = platform::audit::vehicle_history_routes(store.clone());
+    let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
@@ -104,6 +106,8 @@ pub fn assemble(
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
+        .nest(FLEET_API, payloads.routes())
+        .nest(FLEET_API, history)
         .nest(FLEET_API, profiles.routes())
         .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, agent.fleet_routes())

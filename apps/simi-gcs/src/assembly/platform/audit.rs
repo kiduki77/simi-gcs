@@ -1,5 +1,7 @@
 //! Reading the audit log (spec PLT-25): filter by time, actor and kind, page newest first, and
-//! download as CSV.
+//! download as CSV. A vehicle's history (FLT-37) is the same pages filtered to the rows whose
+//! params name that vehicle, whichever domain wrote them: as `sysid` for a change to one
+//! vehicle (a path parameter's digits or a number), or in `sysids` for a change to several.
 //!
 //! Pages use a keyset cursor on the row id, which only grows. A row written while an admin pages
 //! has a larger id than every row already shown, so it never pushes a row onto the next page
@@ -8,7 +10,7 @@
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,21 @@ pub fn routes(store: Store) -> Routes {
         .with_state(store)
 }
 
+/// `GET /vehicles/{sysid}/history`, for the fleet API.
+pub fn vehicle_history_routes(store: Store) -> Routes {
+    // Operators see a vehicle's history; still not the assistant, since rows name people.
+    Routes::new()
+        .route(
+            simi_http::handler!(vehicle_history),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(store)
+}
+
 /// Filters for the audit page. Every filter is optional and they combine with AND.
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -58,6 +75,22 @@ pub struct AuditPageQuery {
     /// One actor exactly, as rows name it: `user:<name>`, `service:<name>`, `local`.
     pub actor: Option<String>,
     /// A kind, or a dotted prefix of kinds: `ops.link` matches `ops.link.add`.
+    pub kind: Option<String>,
+    /// The `next_cursor` of the previous page.
+    pub cursor: Option<String>,
+    /// Rows per page, 1 to 500. Default 100.
+    pub limit: Option<u32>,
+}
+
+/// Filters for one vehicle's history: the page filters without the actor.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct HistoryPageQuery {
+    /// Earliest time, inclusive, RFC 3339.
+    pub from: Option<String>,
+    /// Latest time, exclusive, RFC 3339.
+    pub to: Option<String>,
+    /// A kind, or a dotted prefix of kinds: `fleet.payload` matches mounts and unmounts.
     pub kind: Option<String>,
     /// The `next_cursor` of the previous page.
     pub cursor: Option<String>,
@@ -136,6 +169,8 @@ enum AuditError {
     InvalidQuery {
         field: &'static str,
     },
+    /// Not a vehicle's sysid, 1..=250.
+    InvalidSysid,
     StoreUnavailable,
 }
 
@@ -143,6 +178,7 @@ impl DomainError for AuditError {
     fn code(&self) -> &'static str {
         match self {
             AuditError::InvalidQuery { .. } => "invalid_audit_query",
+            AuditError::InvalidSysid => "invalid_sysid",
             AuditError::StoreUnavailable => "store_unavailable",
         }
     }
@@ -150,6 +186,7 @@ impl DomainError for AuditError {
     fn status(&self) -> StatusCode {
         match self {
             AuditError::InvalidQuery { .. } => StatusCode::BAD_REQUEST,
+            AuditError::InvalidSysid => StatusCode::UNPROCESSABLE_ENTITY,
             AuditError::StoreUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -188,6 +225,8 @@ struct Filter {
     to: Option<String>,
     actor: Option<String>,
     kind: Option<String>,
+    /// Only rows whose params name this vehicle.
+    sysid: Option<u8>,
 }
 
 impl Filter {
@@ -218,6 +257,7 @@ impl Filter {
             to,
             actor,
             kind,
+            sysid: None,
         })
     }
 }
@@ -300,6 +340,9 @@ fn read_rows(
            AND (?3 IS NULL OR actor = ?3)
            AND (?4 IS NULL OR kind = ?4 OR substr(kind, 1, length(?4) + 1) = ?4 || '.')
            AND (?5 IS NULL OR id < ?5)
+           AND (?7 IS NULL
+                OR json_extract(params_json, '$.sysid') IN (?7, CAST(?7 AS TEXT))
+                OR EXISTS (SELECT 1 FROM json_each(params_json, '$.sysids') WHERE value = ?7))
          ORDER BY id DESC
          LIMIT ?6",
     )?;
@@ -311,6 +354,7 @@ fn read_rows(
             filter.kind.as_deref(),
             before,
             limit,
+            filter.sysid,
         ),
         |row| {
             let result: String = row.get(5)?;
@@ -361,8 +405,40 @@ async fn list_audit(
     Query(query): Query<AuditPageQuery>,
 ) -> Result<Json<AuditPage>, ApiError> {
     let filter = Filter::parse(query.from, query.to, query.actor, query.kind)?;
-    let before = parse_cursor(query.cursor.as_deref())?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
+    page(store, filter, query.cursor, query.limit).await
+}
+
+/// Everything audited about one vehicle, newest first: registration, design, mounts, and any
+/// other change whose row names the vehicle in `sysid` or `sysids`.
+#[utoipa::path(
+    get,
+    path = "/vehicles/{sysid}/history",
+    params(("sysid" = u8, Path), HistoryPageQuery),
+    responses((status = 200, body = AuditPage)),
+)]
+async fn vehicle_history(
+    State(store): State<Store>,
+    Path(sysid): Path<u8>,
+    Query(query): Query<HistoryPageQuery>,
+) -> Result<Json<AuditPage>, ApiError> {
+    if ops_api::Sysid::new(sysid).is_none() {
+        return Err(AuditError::InvalidSysid.into());
+    }
+    let filter = Filter {
+        sysid: Some(sysid),
+        ..Filter::parse(query.from, query.to, None, query.kind)?
+    };
+    page(store, filter, query.cursor, query.limit).await
+}
+
+async fn page(
+    store: Store,
+    filter: Filter,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<Json<AuditPage>, ApiError> {
+    let before = parse_cursor(cursor.as_deref())?;
+    let limit = limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit) {
         return Err(AuditError::InvalidQuery { field: "limit" }.into());
     }
@@ -509,6 +585,7 @@ mod tests {
     use axum::Router;
     use axum::body::to_bytes;
     use axum::http::{HeaderMap, Request};
+    use serde_json::json;
     use simi_http::{Actor, Api, ApiContext, Authenticator, BoxFuture};
     use simi_store::Durability;
     use tower::ServiceExt;
@@ -779,6 +856,204 @@ mod tests {
             r#""1","2026-12-08T00:00:00.000Z","user:=HYPERLINK(""x"")","ops.link.add","/a,b","accepted","{""note"":""=1+1""}""#
         );
         assert_eq!(lines[4], "", "the file ends with a line break");
+    }
+
+    struct Fleet {
+        store: Store,
+        router: Router,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Fleet {
+        async fn new() -> Fleet {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+            store
+                .migrate(&[
+                    simi_http::MIGRATIONS,
+                    catalog::MIGRATIONS,
+                    fleet_registry::MIGRATIONS,
+                ])
+                .await
+                .unwrap();
+            let catalog = catalog::Catalog::new(store.clone());
+            catalog.seed_shipped().await.unwrap();
+            let registry = fleet_registry::Registry::open(store.clone()).await.unwrap();
+            let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog));
+            let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Admin)))
+                .nest("/api/fleet/v1", registry.routes())
+                .nest("/api/fleet/v1", payloads.routes())
+                .nest("/api/fleet/v1", vehicle_history_routes(store.clone()))
+                .into_parts();
+            Fleet {
+                store,
+                router,
+                _dir: dir,
+            }
+        }
+
+        async fn send(&self, method: &str, uri: &str, body: Value) -> Value {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/api/fleet/v1{uri}"))
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = self.router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert!(
+                status.is_success(),
+                "{uri}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            serde_json::from_slice(&body).unwrap()
+        }
+
+        /// A row as another domain writes it, with `params` as given.
+        async fn insert(&self, kind: &'static str, target: &'static str, params: Value) {
+            self.store
+                .write(Durability::Normal, move |tx| {
+                    tx.execute(
+                        "INSERT INTO audit_events (actor, kind, target, params_json, result)
+                         VALUES ('user:admin', ?1, ?2, ?3, 'accepted')",
+                        (kind, target, params.to_string()),
+                    )?;
+                    Ok::<_, StoreError>(())
+                })
+                .await
+                .unwrap();
+        }
+
+        async fn history(&self, sysid: u8, query: &str) -> AuditPage {
+            let page = self
+                .send(
+                    "GET",
+                    &format!("/vehicles/{sysid}/history{query}"),
+                    Value::Null,
+                )
+                .await;
+            serde_json::from_value(page).unwrap()
+        }
+    }
+
+    fn kinds(page: &AuditPage) -> Vec<&str> {
+        page.events
+            .iter()
+            .map(|event| event.kind.as_str())
+            .collect()
+    }
+
+    /// The param write, calibration, team and setting-apply rows are written as their units
+    /// will write them: through the gate on a `/vehicles/{sysid}/..` route (the path parameter
+    /// as text), in the change's transaction (a number), or for several vehicles at once.
+    #[tokio::test]
+    async fn history_includes_param_writes() {
+        let w = Fleet::new().await;
+        w.send("PATCH", "/vehicles/3", json!({ "name": "Alpha" }))
+            .await;
+        w.send("PATCH", "/vehicles/30", json!({ "name": "Thirty" }))
+            .await;
+        let camera: Value = w
+            .store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT json_object('id', id, 'revision', revision) FROM catalog_parts
+                     WHERE kind = 'camera' ORDER BY id LIMIT 1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(StoreError::from)
+            })
+            .await
+            .map(|text| serde_json::from_str(&text).unwrap())
+            .unwrap();
+        let unit = w
+            .send(
+                "POST",
+                "/payload-units",
+                json!({ "part": camera, "serial": "S1" }),
+            )
+            .await;
+        w.send(
+            "POST",
+            "/vehicles/3/mounts",
+            json!({ "station": "primary", "unit": unit["id"] }),
+        )
+        .await;
+        w.insert(
+            "fleet.params.write",
+            "/api/fleet/v1/vehicles/3/params",
+            json!({ "sysid": "3", "body": { "name": "MPC_XY_VEL_MAX", "value": 8.0 } }),
+        )
+        .await;
+        w.insert(
+            "fleet.params.write",
+            "/api/fleet/v1/vehicles/30/params",
+            json!({ "sysid": "30", "body": { "name": "MPC_XY_VEL_MAX", "value": 9.0 } }),
+        )
+        .await;
+        w.insert(
+            "fleet.calibration.finish",
+            "/api/fleet/v1/vehicles/3/calibrations/c1",
+            json!({ "sysid": 3, "kind": "compass", "result": "accepted" }),
+        )
+        .await;
+        w.insert(
+            "fleet.team.update",
+            "/api/fleet/v1/teams/t1",
+            json!({ "team": "t1", "sysids": [3, 7] }),
+        )
+        .await;
+        w.insert(
+            "fleet.config.apply",
+            "/api/fleet/v1/vehicles/3/config/apply",
+            json!({ "sysid": "3", "plan_digest": "ab" }),
+        )
+        .await;
+        w.insert("ops.link.add", "/api/ops/v1/links/1", json!({ "link": 1 }))
+            .await;
+
+        let history = w.history(3, "").await;
+        assert_eq!(
+            kinds(&history),
+            [
+                "fleet.config.apply",
+                "fleet.team.update",
+                "fleet.calibration.finish",
+                "fleet.params.write",
+                "fleet.payload.mount",
+                "fleet.registry.register",
+            ],
+            "newest first, only rows naming vehicle 3, never 30"
+        );
+        assert_eq!(history.events[3].params["body"]["value"], 8.0);
+        assert_eq!(
+            kinds(&w.history(30, "").await),
+            ["fleet.params.write", "fleet.registry.register"]
+        );
+        assert_eq!(
+            kinds(&w.history(3, "?kind=fleet.params").await),
+            ["fleet.params.write"]
+        );
+
+        let first = w.history(3, "?limit=4").await;
+        assert_eq!(first.events.len(), 4);
+        let cursor = first.next_cursor.unwrap();
+        let rest = w.history(3, &format!("?limit=4&cursor={cursor}")).await;
+        assert_eq!(
+            kinds(&rest),
+            ["fleet.payload.mount", "fleet.registry.register"]
+        );
+        assert_eq!(rest.next_cursor, None);
+
+        let request = Request::get("/api/fleet/v1/vehicles/251/history")
+            .header(header::HOST, "localhost")
+            .body(Body::empty())
+            .unwrap();
+        let response = w.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
