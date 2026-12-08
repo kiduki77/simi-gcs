@@ -1,6 +1,7 @@
 /target/
 node_modules/
 /var/
+/logs/
 *.db
 *.db-wal
 *.db-shm

@@ -6,6 +6,7 @@
   - `@simi/i18n`(`packages/i18n`). ko·en 카탈로그, `translate`, `useTranslate`.
   - `@simi/map`(`packages/map`). OpenLayers 지도 부품. 배경지도 URL은 `BasemapConfig`로 쓰는 쪽이 넘긴다.
   - `@simi/scene3d`(`packages/scene3d`). three 3D 장면 무대, 바닥, 지형, 궤적.
+  - `@simi/api-auth`(`packages/api-auth`), `@simi/api-gcs`(`packages/api-gcs`). 서버 OpenAPI에서 만든 타입. 아래 생성 절을 본다.
 - pnpm 판은 `package.json`의 `packageManager`에 고정한다. `corepack enable`로 그 판을 쓴다.
 - 명령은 이 폴더에서 돌린다. `pnpm install`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`. 모두 패키지마다 `pnpm -r`로 돈다.
 
@@ -20,6 +21,14 @@
   - CSS 첫머리의 두 줄. `@import 'tailwindcss';` 다음에 `@import '@simi/ui/tokens.css';`.
   - `@simi/map`을 쓰면 한 줄 더. `@import '@simi/map/map.css';`. OpenLayers 기본 스타일을 넣고 지도 부품의 class를 Tailwind 검색 대상에 넣는다.
 - `tokens.css`의 `@source`가 `@simi/ui` 원천을 Tailwind 검색 대상에 넣는다. 패키지가 어느 경로에 있든 부품의 class가 빠지지 않는다. 글꼴(G마켓 산스)도 이 파일이 가져와 번들에 들어간다.
+
+## 생성 API 타입
+
+- `@simi/api-*` 패키지의 `openapi.json`과 `src/index.ts`는 저장소 루트의 `cargo xtask gen`이 쓴다. 손으로 고치지 않는다.
+- `xtask gen`은 `simi-gcs openapi`가 내는 합친 문서를 경로 앞부분으로 나눈다. `/api/auth/v1/`은 `api-auth`, `/api/gcs/v1/`은 `api-gcs`다. 패키지마다 자기 경로와 그 경로가 닿는 스키마만 남기고, `openapi-typescript`로 타입을 만든다.
+- 영역을 새로 붙이는 PR은 `xtask/src/openapi.rs`의 `PACKAGES`에 줄을 더하고 패키지 폴더를 만든다. 어느 앞부분에도 속하지 않는 경로가 있으면 `gen`이 실패한다.
+- 이 폴더에서 `pnpm install`을 먼저 해야 한다. `openapi-typescript`는 `node_modules`에서 돈다.
+- CI `gen-drift`가 생성물이 커밋과 같은지 본다.
 
 ## 개발용 화면
 
