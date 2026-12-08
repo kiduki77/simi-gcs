@@ -154,16 +154,77 @@ async fn inspect_model_runs_in_a_child() {
     );
 }
 
-/// The child reads the model whole; a cap below its size stops it.
+fn varint(mut value: u64, out: &mut Vec<u8>) {
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+/// The key and length of a length-delimited protobuf field.
+fn field_head(number: u64, len: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    varint(number << 3 | 2, &mut out);
+    varint(len, &mut out);
+    out
+}
+
+fn field(number: u64, data: &[u8]) -> Vec<u8> {
+    [field_head(number, data.len() as u64), data.to_vec()].concat()
+}
+
+/// `ir_version` 8 and opset 17, then `graph`.
+fn model_head() -> Vec<u8> {
+    [vec![0x08, 8], field(8, &[0x10, 17])].concat()
+}
+
+/// A 1 GiB model, almost all of it one initializer's `raw_data`. The parser
+/// seeks past tensor data, so the fixed cap holds whatever the file's size.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_model_inspects_under_the_fixed_cap() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("big.onnx");
+    let raw: u64 = 1024 * 1024 * 1024;
+    let raw_field = [field_head(9, raw)].concat();
+    let initializer_len = raw_field.len() as u64 + raw;
+    let initializer = field_head(5, initializer_len);
+    let graph = field_head(7, initializer.len() as u64 + initializer_len);
+    let head = [model_head(), graph, initializer, raw_field].concat();
+    std::fs::write(&path, &head).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(head.len() as u64 + raw).unwrap();
+    drop(file);
+    let verdict = inspector().inspect(&path).await;
+    let reason = verdict
+        .as_ref()
+        .err()
+        .map(|rejected| rejected.reason.as_str());
+    assert!(
+        !matches!(
+            reason,
+            Some("inspection_memory_limit" | "inspection_crashed" | "inspection_timeout")
+        ),
+        "{verdict:?}"
+    );
+}
+
+/// The names the parser keeps count against the cap: 100k nodes with 1 KiB
+/// output names need about 100 MiB, more than a 64 MiB child has.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn inspect_model_memory_capped() {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("big.onnx");
-    let file = std::fs::File::create(&path).unwrap();
-    file.set_len(256 * 1024 * 1024).unwrap();
-    drop(file);
-    let capped = inspector().with_limits(64 * 1024 * 1024, 0, Duration::from_secs(60));
+    let path = root.path().join("names.onnx");
+    let mut nodes = Vec::new();
+    for index in 0..100_000 {
+        let name = format!("{index:01024}");
+        let node = [field(2, name.as_bytes()), field(4, b"Identity")].concat();
+        nodes.extend(field(1, &node));
+    }
+    let model = [model_head(), field(7, &nodes)].concat();
+    std::fs::write(&path, model).unwrap();
+    let capped = inspector().with_limits(64 * 1024 * 1024, Duration::from_secs(60));
     let rejected = capped.inspect(&path).await.unwrap_err();
     assert_eq!(rejected.reason, "inspection_memory_limit");
 }

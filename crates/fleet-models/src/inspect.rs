@@ -8,7 +8,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use cli_sandbox::{Failure, Limits, Sandbox};
-use model_api::onnx::MAX_ONNX_BYTES;
 use model_api::{OnnxInspection, Rejected, Stage};
 use serde::{Deserialize, Serialize};
 
@@ -23,37 +22,35 @@ enum ChildReport {
     Rejected(Rejected),
 }
 
+/// Room for the child process itself on top of what the parser keeps: the
+/// binary, its stacks and threads, the allocator. Linux counts all of it as
+/// address space.
+const PROCESS_OVERHEAD_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Runs inspections in children of `program`.
 #[derive(Debug, Clone)]
 pub struct SandboxInspector {
     sandbox: Sandbox,
-    base_memory: u64,
-    memory_per_model_byte: u64,
+    memory_bytes: u64,
     wall_time: Duration,
 }
 
 impl SandboxInspector {
-    /// Memory is 256 MiB plus twice the model's size: the file read whole,
-    /// plus the names and shapes taken from it. Two minutes is plenty for a
-    /// parse that reads each byte once.
+    /// The parser streams the file and keeps at most
+    /// [`model_api::INSPECTION_MEMORY_BYTES`], so the cap is fixed whatever
+    /// the model's size: 512 MiB a child, with at most
+    /// [`crate::CONCURRENT_IMPORTS`] children at once. Two minutes is plenty
+    /// for a parse that reads each byte once.
     pub fn new(program: PathBuf) -> SandboxInspector {
         SandboxInspector {
             sandbox: Sandbox::new(program, ALLOWED),
-            base_memory: 256 * 1024 * 1024,
-            memory_per_model_byte: 2,
+            memory_bytes: model_api::INSPECTION_MEMORY_BYTES + PROCESS_OVERHEAD_BYTES,
             wall_time: Duration::from_secs(120),
         }
     }
 
-    /// The child may use `base_memory + memory_per_model_byte * model size`.
-    pub fn with_limits(
-        mut self,
-        base_memory: u64,
-        memory_per_model_byte: u64,
-        wall_time: Duration,
-    ) -> SandboxInspector {
-        self.base_memory = base_memory;
-        self.memory_per_model_byte = memory_per_model_byte;
+    pub fn with_limits(mut self, memory_bytes: u64, wall_time: Duration) -> SandboxInspector {
+        self.memory_bytes = memory_bytes;
         self.wall_time = wall_time;
         self
     }
@@ -62,14 +59,8 @@ impl SandboxInspector {
     /// ran out of time or memory, or died, refuses the model too: a model
     /// that takes the parser down is not one to send to a drone.
     pub async fn inspect(&self, model: &Path) -> Result<OnnxInspection, Rejected> {
-        let size = tokio::fs::metadata(model)
-            .await
-            .map_err(|_| refuse("inspection_failed"))?
-            .len();
         let limits = Limits {
-            memory_bytes: self
-                .base_memory
-                .saturating_add(size.saturating_mul(self.memory_per_model_byte)),
+            memory_bytes: self.memory_bytes,
             wall_time: self.wall_time,
             stdout_bytes: 4 * 1024 * 1024,
         };
@@ -107,19 +98,9 @@ pub fn child_main(model: &Path) -> ExitCode {
     if cli_sandbox::child::wait_for_go().is_err() {
         return ExitCode::from(2);
     }
-    let report = match std::fs::metadata(model) {
-        Ok(meta) if meta.len() > MAX_ONNX_BYTES => ChildReport::Rejected(refuse("not_onnx")),
-        Ok(_) => match std::fs::read(model) {
-            Ok(data) => match model_api::inspect_onnx(&data) {
-                Ok(inspection) => ChildReport::Inspection(inspection),
-                Err(rejected) => ChildReport::Rejected(rejected),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => {
-                return ExitCode::from(cli_sandbox::child::EXIT_OUT_OF_MEMORY);
-            }
-            Err(_) => return ExitCode::from(3),
-        },
-        Err(_) => return ExitCode::from(3),
+    let report = match model_api::inspect_onnx_path(model) {
+        Ok(inspection) => ChildReport::Inspection(inspection),
+        Err(rejected) => ChildReport::Rejected(rejected),
     };
     let json = serde_json::to_vec(&report).expect("the report serializes");
     let mut stdout = std::io::stdout().lock();
