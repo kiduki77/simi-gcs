@@ -111,6 +111,12 @@ fn serves_static_and_openapi() {
     let paths = &json(&openapi)["paths"];
     assert!(paths["/api/auth/v1/login"]["post"].is_object());
     assert!(paths["/api/gcs/v1/openapi.json"]["get"].is_object());
+    assert!(paths["/api/fleet/v1/probe"]["post"].is_object());
+    assert!(paths["/api/ops/v1/vehicles/{sysid}/diagnostics"]["get"].is_object());
+    assert!(
+        root.path().join("var/gcs-identity.key").is_file(),
+        "the GCS identity is created on first start"
+    );
 
     let unknown = get(&server, &host, "/api/nowhere");
     assert_eq!(json(&unknown)["code"], "not_found");

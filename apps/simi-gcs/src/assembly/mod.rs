@@ -18,11 +18,13 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http};
 use catalog::Catalog;
-use ops_api::{SystemClock, VehicleStates};
+use fleet_agent::{FleetAgent, PairedAgent, PairedAgents};
+use ops_api::{Sysid, SystemClock, VehicleStates};
 use ops_vehicle::http::Reader;
 use serde_json::Value;
 use simi_http::{
-    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
+    Api, ApiContext, ApiError, AssistantClass, Audit, Auth, BoxFuture, DomainError, RouteSpec,
+    Routes,
 };
 use simi_store::Store;
 use tower::ServiceExt;
@@ -39,11 +41,16 @@ pub const APP: &str = "/gcs";
 
 /// The router to serve and the OpenAPI document it serves at
 /// `/api/gcs/v1/openapi.json`. `web_dir` holds the built GCS app.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per domain the root wires"
+)]
 pub fn assemble(
     store: Store,
     accounts: &Accounts,
     catalog: &Catalog,
     models: &fleet_models::FleetModels,
+    agent: &FleetAgent,
     vehicles: Arc<dyn VehicleStates>,
     web_dir: &Path,
     hosts: AllowedHosts,
@@ -57,7 +64,9 @@ pub fn assemble(
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
         .nest(GCS_API, stream::routes(vehicles.as_ref(), reader.clone()))
         .nest(FLEET_API, models.routes())
+        .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(OPS_API, agent.ops_routes())
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
@@ -69,6 +78,16 @@ pub fn assemble(
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
     (router, openapi)
+}
+
+/// Which device is paired for a sysid. No registry exists yet (G5-04), so
+/// none is, and diagnostics answer `device_not_paired`.
+pub struct NoRegistry;
+
+impl PairedAgents for NoRegistry {
+    fn paired_agent(&self, _: Sysid) -> BoxFuture<'_, Option<PairedAgent>> {
+        Box::pin(async { None })
+    }
 }
 
 type Document = Arc<OnceLock<Value>>;

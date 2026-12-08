@@ -32,13 +32,24 @@ pub struct DeviceIdentity {
     pub device: DeviceKey,
     /// The open pairing offer's salt, present while `dxsky pair` is running on the drone.
     pub pairing_salt: Option<PairingSalt>,
+    /// The identity document's own version. `None` from an agent older than the field.
+    pub schema_version: Option<u32>,
+    /// The drone has paired with some GCS, not necessarily this one.
+    pub paired: bool,
+    pub pairing_open: bool,
+    /// Told only while a pairing offer is open.
+    pub agent_version: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Document {
+    schema_version: Option<u32>,
     device_id: String,
     public_key: String,
+    paired: bool,
+    pairing_open: bool,
     pairing_salt: Option<String>,
+    agent_version: Option<String>,
 }
 
 /// Reads the identity of the agent at `agent` on its own connection.
@@ -91,6 +102,10 @@ pub fn read_identity(agent: SocketAddr) -> Result<DeviceIdentity, FirstContactEr
     Ok(DeviceIdentity {
         device,
         pairing_salt,
+        schema_version: document.schema_version,
+        paired: document.paired,
+        pairing_open: document.pairing_open,
+        agent_version: document.agent_version,
     })
 }
 
@@ -241,9 +256,13 @@ mod tests {
         let raw = key.verifying_key().to_bytes();
         let device = DeviceKey::from_bytes(&raw).expect("key");
         json!({
+            "schema_version": 1,
             "device_id": device.device_id(),
             "public_key": b64url_encode(&raw),
+            "paired": false,
+            "pairing_open": true,
             "pairing_salt": SALT,
+            "agent_version": "0.9.0",
         })
     }
 
@@ -262,6 +281,10 @@ mod tests {
             DeviceIdentity {
                 device: DeviceKey::from_bytes(&drone_key.verifying_key().to_bytes()).expect("key"),
                 pairing_salt: Some(PairingSalt::parse(SALT).expect("salt")),
+                schema_version: Some(1),
+                paired: false,
+                pairing_open: true,
+                agent_version: Some("0.9.0".to_owned()),
             }
         );
     }

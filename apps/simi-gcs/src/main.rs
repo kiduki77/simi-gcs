@@ -10,19 +10,21 @@ use std::sync::Arc;
 
 use accounts::Accounts;
 use catalog::Catalog;
+use fleet_agent::FleetAgent;
 use fleet_models::FleetModels;
 use ops_vehicle::{Fleet, LinkViews};
 use simi_store::Store;
 use tokio::sync::{broadcast, watch};
 
-use crate::assembly::AllowedHosts;
+use crate::assembly::{AllowedHosts, NoRegistry};
 use crate::config::GcsConfig;
 
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
        simi-gcs openapi
 
 serve    Serves the GCS. <dir> (default: the current directory) holds
-         var/gcs-config.json, var/gcs.db, var/install-token, and logs/.
+         var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
+         var/install-token, and logs/.
 openapi  Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
@@ -91,6 +93,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         },
     )
     .await?;
+    let agent = FleetAgent::open(&var.join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -109,6 +112,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         &accounts,
         &catalog,
         &models,
+        &agent,
         Arc::new(fleet_without_links()),
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -154,11 +158,13 @@ async fn print_openapi() -> Result<(), Error> {
         },
     )
     .await?;
+    let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &accounts,
         &catalog,
         &models,
+        &agent,
         Arc::new(fleet_without_links()),
         dir.path(),
         AllowedHosts::new(&[]),
