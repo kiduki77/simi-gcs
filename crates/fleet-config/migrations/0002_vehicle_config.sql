@@ -6,6 +6,7 @@ CREATE TABLE config_jobs (
     sysid INTEGER NOT NULL CHECK (sysid BETWEEN 1 AND 250),
     request_id TEXT NOT NULL UNIQUE,
     digest TEXT NOT NULL,
+    from_digest TEXT NOT NULL,
     dry_run INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
     restart INTEGER NOT NULL CHECK (restart IN (0, 1)),
     changed_json TEXT NOT NULL CHECK (json_valid(changed_json)),

@@ -5,7 +5,9 @@
 //! nothing to compose on: filling unknown fields with defaults would push a document that loses
 //! the vehicle's serial ports.
 //!
-//! The document carries `credential_ref` names only. Passwords travel sealed beside it.
+//! The document carries `credential_ref` names only. Passwords travel sealed beside it, and only
+//! for references the GCS put there itself. A reference the vehicle's own document names is the
+//! vehicle's: the GCS never looks it up, so a vehicle cannot name another site's secret and get it.
 
 use std::collections::BTreeMap;
 
@@ -108,6 +110,16 @@ pub struct Composed {
     pub document: DesiredConfig,
     pub digest: ConfigDigest,
     pub warnings: Vec<ConfigWarning>,
+    /// The secret references this composition wrote into the document. The only ones a push may
+    /// deliver.
+    pub secrets: Vec<ComposedSecret>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposedSecret {
+    /// The path of the field naming the secret.
+    pub path: &'static str,
+    pub reference: String,
 }
 
 /// The agent's document with every owned field the GCS knows put in place.
@@ -118,11 +130,19 @@ pub fn compose(
 ) -> Result<Composed, NoDesired> {
     let mut document = actual.clone();
     let mut warnings = Vec::new();
+    let mut secrets = Vec::new();
     document.vehicle.sysid = owned.sysid.get();
     document.vehicle.name.clone_from(&owned.name);
     if let Some((site, rtk)) = &owned.site {
         warnings.extend(apply_video(&mut document, site));
-        warnings.extend(apply_rtk(&mut document, site, rtk.as_ref()));
+        match apply_rtk(&mut document, site, rtk.as_ref()) {
+            Rtk::Warning(warning) => warnings.push(warning),
+            Rtk::Secret(reference) => secrets.push(ComposedSecret {
+                path: "rtk.ntrip.credential_ref",
+                reference,
+            }),
+            Rtk::Unchanged => {}
+        }
     }
     if let Some(runtime) = runtime.filter(|runtime| runtime.is_container()) {
         let refused: Vec<String> = changes(actual, &document)
@@ -139,6 +159,7 @@ pub fn compose(
         document,
         digest,
         warnings,
+        secrets,
     })
 }
 
@@ -179,24 +200,29 @@ fn apply_video(document: &mut DesiredConfig, site: &SiteProfile) -> Option<Confi
     None
 }
 
+enum Rtk {
+    Unchanged,
+    Warning(ConfigWarning),
+    /// The site's caster, whose password is this reference.
+    Secret(String),
+}
+
 /// A site naming a caster sets the whole NTRIP block. One that names none keeps the vehicle's.
-fn apply_rtk(
-    document: &mut DesiredConfig,
-    site: &SiteProfile,
-    rtk: Option<&RtkProfile>,
-) -> Option<ConfigWarning> {
+fn apply_rtk(document: &mut DesiredConfig, site: &SiteProfile, rtk: Option<&RtkProfile>) -> Rtk {
     let section = &mut document.rtk;
     if !site.rtk_required {
         section.enabled = false;
-        return None;
+        return Rtk::Unchanged;
     }
     let Some(profile) = rtk else {
         if section.ntrip.is_none() {
-            return Some(ConfigWarning::RtkCasterMissing);
+            return Rtk::Warning(ConfigWarning::RtkCasterMissing);
         }
         section.enabled = true;
-        return None;
+        return Rtk::Unchanged;
     };
+    // The id, not the name, so renaming the profile does not orphan the vehicle's secret.
+    let reference = format!("{RTK_SECRET_PREFIX}{}", profile.id.as_str());
     section.enabled = true;
     section.profile_name = Some(profile.name.clone());
     section.ntrip = Some(NtripSection {
@@ -204,10 +230,9 @@ fn apply_rtk(
         port: profile.port,
         mount: profile.mountpoint.clone(),
         user: profile.username.clone(),
-        // The id, not the name, so renaming the profile does not orphan the vehicle's secret.
-        credential_ref: Some(format!("{RTK_SECRET_PREFIX}{}", profile.id.as_str())),
+        credential_ref: Some(reference.clone()),
     });
-    None
+    Rtk::Secret(reference)
 }
 
 /// One path whose value differs. A section on one side only shows as its leaf paths.
@@ -277,21 +302,4 @@ pub fn live_only(paths: &[String]) -> bool {
                 .iter()
                 .any(|prefix| path.starts_with(prefix))
         })
-}
-
-/// The `secret://` references a document names, with the path of the field that names each.
-pub fn credential_refs(document: &DesiredConfig) -> Vec<(&'static str, String)> {
-    let rtk = document
-        .rtk
-        .ntrip
-        .as_ref()
-        .and_then(|ntrip| ntrip.credential_ref.clone())
-        .map(|reference| ("rtk.ntrip.credential_ref", reference));
-    let signing = document
-        .mavlink
-        .as_ref()
-        .and_then(|mavlink| mavlink.signing.as_ref())
-        .and_then(|signing| signing.credential_ref.clone())
-        .map(|reference| ("mavlink.signing.credential_ref", reference));
-    rtk.into_iter().chain(signing).collect()
 }

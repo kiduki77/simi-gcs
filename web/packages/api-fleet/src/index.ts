@@ -590,6 +590,8 @@ export interface components {
             /** @description The digest of the pushed document. */
             digest: string;
             dry_run: boolean;
+            /** @description The digest the vehicle reported when the push started. */
+            from_digest: string;
             job_id: string;
             /** @description The idempotency key the agent knows the push by. */
             request_id: string;
@@ -811,6 +813,11 @@ export interface components {
             /** @enum {string} */
             state: "applying";
         } | {
+            /**
+             * @description The agent said it put off restarting the companion services because it could not
+             *     tell the vehicle was landed and disarmed. They pick the document up at the next restart.
+             */
+            restart_deferred: boolean;
             /** @enum {string} */
             state: "applied";
         } | {
@@ -1318,7 +1325,7 @@ export interface components {
         /** @enum {string} */
         Tristate: "unknown" | "yes" | "no";
         /** @enum {string} */
-        UnknownReason: "agent_unreachable" | "timeout" | "digest_disagrees" | "dry_run_mismatch";
+        UnknownReason: "agent_unreachable" | "timeout" | "digest_disagrees" | "dry_run_mismatch" | "record_lost" | "changed_after_failure";
         Unmounted: {
             at: components["schemas"]["AuditTime"];
             /** @description The audit log's actor: `user:<name>`. */

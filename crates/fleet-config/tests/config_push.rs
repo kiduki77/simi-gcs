@@ -74,6 +74,14 @@ enum Behavior {
     SucceedWithoutApplying,
     /// Takes the push and stops answering.
     TakeThenVanish,
+    /// Applies the push, loses the answer, and keeps no record of the request.
+    ApplyThenForget,
+    /// Applies the push and puts off the restart because it cannot tell the vehicle is landed.
+    ApplyRestartDeferred,
+    /// Takes the push and fails with this code, its document unchanged.
+    Fail(&'static str),
+    /// Takes the push, writes the document, and fails with this code.
+    FailAfterWriting(&'static str),
 }
 
 struct AgentState {
@@ -87,6 +95,10 @@ struct AgentState {
     behavior: Behavior,
     online: bool,
     received: Vec<Received>,
+    /// `GET /api/v1/config` never answers.
+    hang_reports: bool,
+    /// The vehicle is paired again with new keys right after it next reports its config.
+    repair_after_report: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +111,7 @@ struct Received {
 
 struct FakeAgent {
     name: Mutex<String>,
+    keys: Mutex<String>,
     paired: Mutex<bool>,
     state: Mutex<AgentState>,
 }
@@ -108,6 +121,7 @@ impl FakeAgent {
         let document = sitl_document();
         Arc::new(FakeAgent {
             name: Mutex::new("SIM-1".to_owned()),
+            keys: Mutex::new("pk-1/ek-1/1".to_owned()),
             paired: Mutex::new(true),
             state: Mutex::new(AgentState {
                 digest: digest_of(&document),
@@ -119,6 +133,8 @@ impl FakeAgent {
                 behavior: Behavior::Apply,
                 online: true,
                 received: Vec::new(),
+                hang_reports: false,
+                repair_after_report: false,
             }),
         })
     }
@@ -172,13 +188,21 @@ impl Companions for FakeAgent {
     fn companion(&self, sysid: Sysid) -> BoxFuture<'_, Option<Companion>> {
         let found = (sysid.get() == 1 && *self.paired.lock().unwrap()).then(|| Companion {
             device_id: "dev-1".to_owned(),
-            keys: "pk-1/ek-1/1".to_owned(),
+            keys: self.keys.lock().unwrap().clone(),
             name: self.name.lock().unwrap().clone(),
         });
         Box::pin(async move { found })
     }
 
     fn get(&self, _: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
+        if path == "/api/v1/config" && self.with(|state| state.hang_reports) {
+            return Box::pin(std::future::pending());
+        }
+        if path == "/api/v1/config"
+            && self.with(|state| std::mem::take(&mut state.repair_after_report))
+        {
+            *self.keys.lock().unwrap() = "pk-2/ek-2/2".to_owned();
+        }
         let answered = self.with(|state| {
             if !state.online {
                 return Err(Unreachable);
@@ -259,6 +283,28 @@ impl Companions for FakeAgent {
                 Behavior::SucceedWithoutApplying => {
                     state.jobs.insert(job.request_id.clone(), succeeded.clone());
                     Ok(answer(202, &succeeded))
+                }
+                Behavior::ApplyThenForget => {
+                    FakeAgent::apply(state, &job);
+                    Err(SendFailure::Lost)
+                }
+                Behavior::ApplyRestartDeferred => {
+                    FakeAgent::apply(state, &job);
+                    let mut deferred = succeeded;
+                    deferred["result"] = json!({ "ok": true, "restart": "flight_unsafe" });
+                    state.jobs.insert(job.request_id.clone(), deferred.clone());
+                    Ok(answer(202, &deferred))
+                }
+                Behavior::Fail(code) => {
+                    let failed = job_status("failed", Some(code));
+                    state.jobs.insert(job.request_id.clone(), failed.clone());
+                    Ok(answer(202, &failed))
+                }
+                Behavior::FailAfterWriting(code) => {
+                    FakeAgent::apply(state, &job);
+                    let failed = job_status("failed", Some(code));
+                    state.jobs.insert(job.request_id.clone(), failed.clone());
+                    Ok(answer(202, &failed))
                 }
                 Behavior::TakeThenVanish => {
                     let restarting = job_status("restarting", None);
@@ -617,6 +663,41 @@ async fn b_site_config_push() {
 }
 
 #[tokio::test]
+async fn b_site_config_push_dry_run() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    gcs.vehicles.set(1, Armed::Armed);
+    let preview = gcs.preview(ADMIN).await;
+    let (status, refused) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/push",
+            Some(json!({ "token": preview["token"], "dry_run": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "vehicle_armed");
+    assert!(
+        gcs.agent.with(|state| state.received.is_empty()),
+        "a dry run reaches no armed vehicle"
+    );
+
+    gcs.vehicles.set(1, Armed::Disarmed);
+    let preview = gcs.preview(ADMIN).await;
+    let (status, _) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/push",
+            Some(json!({ "token": preview["token"], "dry_run": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(gcs.settled_job().await["state"], "rehearsed");
+}
+
+#[tokio::test]
 async fn b_airborne_keys_exception() {
     let vehicles = Vehicles::new();
     vehicles.set(1, Armed::Armed);
@@ -762,7 +843,10 @@ async fn an_operators_push_needs_an_admins_approval_of_this_document() {
 #[tokio::test]
 async fn an_interrupted_push_ends_applied_not_applied_or_unknown() {
     let cases = [
-        (Behavior::ApplyThenLose, json!({ "state": "applied" })),
+        (
+            Behavior::ApplyThenLose,
+            json!({ "state": "applied", "restart_deferred": false }),
+        ),
         (
             Behavior::LoseBeforeReceiving,
             json!({ "state": "not_applied", "reason": { "kind": "not_received" } }),
@@ -783,6 +867,36 @@ async fn an_interrupted_push_ends_applied_not_applied_or_unknown() {
             Behavior::TakeThenVanish,
             json!({ "state": "unknown", "reason": "agent_unreachable" }),
         ),
+        (
+            Behavior::ApplyThenForget,
+            json!({ "state": "applied", "restart_deferred": false }),
+        ),
+        (
+            Behavior::ApplyRestartDeferred,
+            json!({ "state": "applied", "restart_deferred": true }),
+        ),
+        (
+            Behavior::Fail("apply_rejected"),
+            json!({ "state": "not_applied", "reason": { "kind": "failed", "code": "apply_rejected" } }),
+        ),
+        (
+            Behavior::Fail("apply_failed"),
+            json!({ "state": "not_applied", "reason": { "kind": "failed", "code": "apply_failed" } }),
+        ),
+        (
+            Behavior::FailAfterWriting("apply_interrupted"),
+            json!({ "state": "unknown", "reason": "changed_after_failure" }),
+        ),
+        (
+            Behavior::Refuse("Bad code; DROP TABLE"),
+            json!({ "state": "not_applied", "reason": { "kind": "refused", "code": "unrecognized" } }),
+        ),
+        (
+            Behavior::Fail(
+                "a_code_far_longer_than_any_code_the_drone_sends_and_still_only_word_characters_0123456789",
+            ),
+            json!({ "state": "not_applied", "reason": { "kind": "failed", "code": "unrecognized" } }),
+        ),
     ];
     for (behavior, expected) in cases {
         let gcs = gcs().await;
@@ -795,6 +909,9 @@ async fn an_interrupted_push_ends_applied_not_applied_or_unknown() {
         let mut ended = json!({ "state": job["state"] });
         if let Some(reason) = job.get("reason") {
             ended["reason"] = reason.clone();
+        }
+        if expected.get("restart_deferred").is_some() {
+            ended["restart_deferred"] = job["restart_deferred"].clone();
         }
         assert_eq!(ended, expected, "{behavior:?}: {job}");
     }
@@ -819,43 +936,173 @@ async fn one_push_at_a_time_per_vehicle() {
 }
 
 #[tokio::test]
+async fn a_cancelled_push_frees_its_vehicle() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    let preview = gcs.preview(ADMIN).await;
+    gcs.agent.with(|state| state.hang_reports = true);
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(100),
+        gcs.push(ADMIN, &preview["token"]),
+    )
+    .await;
+    assert!(cancelled.is_err(), "the push waits on the agent");
+    gcs.agent.with(|state| state.hang_reports = false);
+    let (status, job) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+}
+
+#[tokio::test]
+async fn a_push_is_not_sent_to_a_device_paired_after_the_preview() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    let preview = gcs.preview(ADMIN).await;
+    gcs.agent.with(|state| state.repair_after_report = true);
+    let (status, job) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    let job = gcs.settled_job().await;
+    assert_eq!(job["state"], "not_applied", "{job}");
+    assert_eq!(job["reason"]["kind"], "not_sent");
+    assert!(gcs.agent.with(|state| state.received.is_empty()));
+}
+
+#[tokio::test]
 async fn a_restarted_gcs_asks_the_agent_how_its_unfinished_jobs_ended() {
-    let dir = TempDir::new().unwrap();
-    let agent = FakeAgent::new();
-    let vehicles = Vehicles::new();
-    vehicles.set(1, Armed::Disarmed);
-    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
-    store
-        .migrate(&[simi_http::MIGRATIONS, fleet_config::MIGRATIONS])
-        .await
-        .unwrap();
     let mut pushed = sitl_document();
     pushed["vehicle"]["name"] = json!("Survey-7");
-    let digest = digest_of(&pushed);
-    let applying = json!({ "state": "applying" }).to_string();
-    store
-        .write(simi_store::Durability::Normal, move |tx| {
-            tx.execute(
-                "INSERT INTO config_jobs VALUES ('job-1', 1, 'simi-req-1', ?1, 0, 1, '[\"vehicle.name\"]', 'admin', 1, 1, ?2)",
-                simi_store::rusqlite::params![digest, applying],
-            )?;
-            Ok::<_, simi_store::StoreError>(())
-        })
-        .await
-        .unwrap();
-    drop(store);
-    agent.with(|state| {
-        state.digest = digest_of(&pushed);
-        state.document = pushed.clone();
-        state
-            .jobs
-            .insert("simi-req-1".to_owned(), job_status("succeeded", None));
-    });
+    let cases = [
+        ("applying", true, true, json!({ "state": "applied" })),
+        ("applying", false, true, json!({ "state": "applied" })),
+        (
+            "applying",
+            false,
+            false,
+            json!({ "state": "unknown", "reason": "record_lost" }),
+        ),
+        (
+            "sending",
+            false,
+            false,
+            json!({ "state": "not_applied", "reason": { "kind": "not_received" } }),
+        ),
+    ];
+    for (saved, recorded, landed, expected) in cases {
+        let dir = TempDir::new().unwrap();
+        let agent = FakeAgent::new();
+        let vehicles = Vehicles::new();
+        vehicles.set(1, Armed::Disarmed);
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, fleet_config::MIGRATIONS])
+            .await
+            .unwrap();
+        let digest = digest_of(&pushed);
+        let from = digest_of(&sitl_document());
+        let state = json!({ "state": saved }).to_string();
+        store
+            .write(simi_store::Durability::Normal, move |tx| {
+                tx.execute(
+                    "INSERT INTO config_jobs (job_id, sysid, request_id, digest, from_digest, \
+                     dry_run, restart, changed_json, by_user, started_at, updated_at, state_json) \
+                     VALUES ('job-1', 1, 'simi-req-1', ?1, ?2, 0, 1, '[\"vehicle.name\"]', \
+                     'admin', 1, 1, ?3)",
+                    simi_store::rusqlite::params![digest, from, state],
+                )?;
+                Ok::<_, simi_store::StoreError>(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+        agent.with(|state| {
+            if landed {
+                state.digest = digest_of(&pushed);
+                state.document = pushed.clone();
+            }
+            if recorded {
+                state
+                    .jobs
+                    .insert("simi-req-1".to_owned(), job_status("succeeded", None));
+            }
+        });
 
-    let gcs = open_with(dir, agent, vehicles, FAST).await;
-    let job = gcs.settled_job().await;
-    assert_eq!(job["job_id"], "job-1");
-    assert_eq!(job["state"], "applied", "{job}");
+        let gcs = open_with(dir, agent, vehicles, FAST).await;
+        let job = gcs.settled_job().await;
+        assert_eq!(job["job_id"], "job-1");
+        let mut ended = json!({ "state": job["state"] });
+        if let Some(reason) = job.get("reason") {
+            ended["reason"] = reason.clone();
+        }
+        assert_eq!(
+            ended, expected,
+            "{saved} recorded={recorded} landed={landed}: {job}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_secrets_the_gcs_composed_are_delivered() {
+    let gcs = gcs().await;
+    let (status, rtk) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/rtk-profiles",
+            Some(json!({ "name": "Other", "caster": "rtk.example.net", "mountpoint": "RTCM32",
+                         "username": "surveyor", "password": { "action": "set", "value": PASSWORD } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{rtk}");
+    let (status, site) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/site-profiles",
+            Some(json!({ "name": "Field", "rtk_required": true, "video_enabled": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{site}");
+    gcs.call(
+        ADMIN,
+        "PUT",
+        "/vehicles/1/site-profile",
+        Some(json!({ "site_profile": site["id"] })),
+    )
+    .await;
+    let stolen = format!("secret://rtk/{}", rtk["id"].as_str().unwrap());
+    for named in [stolen.as_str(), "secret://rtk/nobody-holds-this"] {
+        gcs.agent.with(|state| {
+            state.document["rtk"] = json!({ "enabled": false, "profile_name": null, "ntrip": {
+                "host": "own.caster", "port": 2101, "mount": "OWN", "user": "me", "credential_ref": named } });
+            state.digest = digest_of(&state.document);
+        });
+        let preview = gcs.preview(ADMIN).await;
+        assert_eq!(preview["state"], "never_pushed", "{named}: {preview}");
+        assert_eq!(
+            preview["secrets"],
+            json!([]),
+            "the vehicle's own reference is not the GCS's to fill"
+        );
+        assert_eq!(
+            preview["desired"]["document"]["rtk"]["ntrip"]["credential_ref"],
+            named
+        );
+    }
+    gcs.agent.with(|state| {
+        state.document["rtk"]["ntrip"]["credential_ref"] = json!(stolen);
+        state.digest = digest_of(&state.document);
+    });
+    let preview = gcs.preview(ADMIN).await;
+    let (status, _) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+    let received = gcs.agent.with(|state| state.received.clone());
+    assert_eq!(received.len(), 1);
+    assert!(
+        received[0].secrets.is_empty(),
+        "another profile's password never leaves the GCS: {:?}",
+        received[0].secrets
+    );
 }
 
 #[tokio::test]

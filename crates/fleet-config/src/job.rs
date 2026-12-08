@@ -20,6 +20,8 @@ pub struct ConfigJob {
     pub request_id: String,
     /// The digest of the pushed document.
     pub digest: String,
+    /// The digest the vehicle reported when the push started.
+    pub from_digest: String,
     pub dry_run: bool,
     pub restart: bool,
     /// The paths the push changes.
@@ -40,7 +42,11 @@ pub enum JobState {
     /// The agent took the push and is applying it, or restarting after it.
     Applying,
     /// The agent reports the pushed digest as its document's.
-    Applied,
+    Applied {
+        /// The agent said it put off restarting the companion services because it could not
+        /// tell the vehicle was landed and disarmed. They pick the document up at the next restart.
+        restart_deferred: bool,
+    },
     /// A dry run the agent accepted. Nothing changed on the vehicle.
     Rehearsed,
     NotApplied {
@@ -84,22 +90,60 @@ pub enum UnknownReason {
     DigestDisagrees,
     /// The agent says the dry-run flag was lost, so the vehicle may have applied it.
     DryRunMismatch,
+    /// The agent took the request, later had no record of it, and does not report the pushed
+    /// digest.
+    RecordLost,
+    /// The agent said its apply failed, and its document is no longer the one it had.
+    ChangedAfterFailure,
 }
 
 /// The latest job of each vehicle, by sysid.
 pub type ConfigJobs = BTreeMap<u8, ConfigJob>;
 
-/// The agent's job status, `{ job_id, status, error: { code } | null, .. }`.
+/// Failure codes the drone gives only before it writes anything: its root refused the apply, or
+/// the apply found the document inconsistent and wrote nothing.
+const BEFORE_WRITE: [&str; 6] = [
+    "refused",
+    "not_allowed",
+    "unknown_op",
+    "malformed",
+    "unavailable",
+    "apply_rejected",
+];
+
+/// The agent's job status, `{ job_id, status, result, error: { code } | null, .. }`.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct AgentStatus {
     pub(crate) status: String,
     #[serde(default, deserialize_with = "error_code")]
     pub(crate) error: Option<String>,
+    #[serde(default)]
+    result: Option<ApplyResult>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ApplyResult {
+    #[serde(default)]
+    restart: Option<String>,
 }
 
 impl AgentStatus {
     pub(crate) fn finished(&self) -> bool {
         matches!(self.status.as_str(), "succeeded" | "failed")
+    }
+
+    pub(crate) fn restart_deferred(&self) -> bool {
+        self.result
+            .as_ref()
+            .and_then(|result| result.restart.as_deref())
+            == Some("flight_unsafe")
+    }
+
+    /// A failure the drone reports only when it wrote nothing.
+    pub(crate) fn failed_before_write(&self) -> bool {
+        self.error
+            .as_deref()
+            .is_some_and(|code| BEFORE_WRITE.contains(&code))
     }
 }
 
@@ -108,7 +152,21 @@ fn error_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, 
     struct Code {
         code: String,
     }
-    Ok(Option::<Code>::deserialize(d)?.map(|code| code.code))
+    Ok(Option::<Code>::deserialize(d)?.map(|code| bounded_code(&code.code)))
+}
+
+/// An agent's code as the GCS stores and streams it: one short snake_case word, or
+/// `unrecognized`.
+fn bounded_code(code: &str) -> String {
+    let word = (1..=48).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if word {
+        code.to_owned()
+    } else {
+        "unrecognized".to_owned()
+    }
 }
 
 pub(crate) enum AgentJob {
@@ -131,10 +189,12 @@ pub(crate) fn agent_job(answer: &AgentAnswer) -> AgentJob {
     match answer.status {
         200 | 202 => serde_json::from_slice::<AgentStatus>(&answer.body)
             .map_or(AgentJob::Unreadable, AgentJob::Status),
-        400..=499 => AgentJob::Refused(
-            serde_json::from_slice::<Refusal>(&answer.body)
-                .map_or_else(|_| format!("http_{}", answer.status), |r| r.detail.code),
-        ),
+        400..=499 => {
+            AgentJob::Refused(serde_json::from_slice::<Refusal>(&answer.body).map_or_else(
+                |_| format!("http_{}", answer.status),
+                |r| bounded_code(&r.detail.code),
+            ))
+        }
         _ => AgentJob::Unreadable,
     }
 }
@@ -147,26 +207,27 @@ pub(crate) async fn load_latest_jobs(store: &Store) -> Result<ConfigJobs, Config
     store
         .read(|conn| {
             let mut statement = conn.prepare(
-                "SELECT job_id, sysid, request_id, digest, dry_run, restart, changed_json, \
-                 by_user, started_at, updated_at, state_json FROM config_jobs j \
+                "SELECT job_id, sysid, request_id, digest, from_digest, dry_run, restart, \
+                 changed_json, by_user, started_at, updated_at, state_json FROM config_jobs j \
                  WHERE started_at = (SELECT MAX(started_at) FROM config_jobs k WHERE k.sysid = j.sysid) \
                  ORDER BY sysid, job_id",
             )?;
             let rows = statement.query_map([], |row| {
-                let changed: String = row.get(6)?;
-                let state: String = row.get(10)?;
+                let changed: String = row.get(7)?;
+                let state: String = row.get(11)?;
                 Ok(ConfigJob {
                     job_id: row.get(0)?,
                     sysid: row.get(1)?,
                     request_id: row.get(2)?,
                     digest: row.get(3)?,
-                    dry_run: row.get(4)?,
-                    restart: row.get(5)?,
-                    changed: serde_json::from_str(&changed).map_err(|e| bad(6, e))?,
-                    by: row.get(7)?,
-                    started_at: row.get(8)?,
-                    updated_at: row.get(9)?,
-                    state: serde_json::from_str(&state).map_err(|e| bad(10, e))?,
+                    from_digest: row.get(4)?,
+                    dry_run: row.get(5)?,
+                    restart: row.get(6)?,
+                    changed: serde_json::from_str(&changed).map_err(|e| bad(7, e))?,
+                    by: row.get(8)?,
+                    started_at: row.get(9)?,
+                    updated_at: row.get(10)?,
+                    state: serde_json::from_str(&state).map_err(|e| bad(11, e))?,
                 })
             })?;
             let mut jobs = ConfigJobs::new();

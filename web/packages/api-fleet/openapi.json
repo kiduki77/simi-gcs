@@ -272,6 +272,10 @@
               "dry_run": {
                 "type": "boolean"
               },
+              "from_digest": {
+                "description": "The digest the vehicle reported when the push started.",
+                "type": "string"
+              },
               "job_id": {
                 "type": "string"
               },
@@ -302,6 +306,7 @@
               "sysid",
               "request_id",
               "digest",
+              "from_digest",
               "dry_run",
               "restart",
               "changed",
@@ -1051,6 +1056,10 @@
           {
             "description": "The agent reports the pushed digest as its document's.",
             "properties": {
+              "restart_deferred": {
+                "description": "The agent said it put off restarting the companion services because it could not\ntell the vehicle was landed and disarmed. They pick the document up at the next restart.",
+                "type": "boolean"
+              },
               "state": {
                 "enum": [
                   "applied"
@@ -1059,6 +1068,7 @@
               }
             },
             "required": [
+              "restart_deferred",
               "state"
             ],
             "type": "object"
@@ -2788,7 +2798,9 @@
           "agent_unreachable",
           "timeout",
           "digest_disagrees",
-          "dry_run_mismatch"
+          "dry_run_mismatch",
+          "record_lost",
+          "changed_after_failure"
         ],
         "type": "string"
       },

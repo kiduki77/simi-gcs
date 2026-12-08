@@ -114,14 +114,10 @@ impl ConfigCompanions {
 
 impl Companions for ConfigCompanions {
     fn companion(&self, sysid: Sysid) -> BoxFuture<'_, Option<Companion>> {
-        let found = self.registry.paired_device(sysid).map(|device| Companion {
-            keys: format!(
-                "{}/{}/{}",
-                device.public_key, device.encryption_key, device.encryption_key_epoch
-            ),
-            device_id: device.device_id,
-            name: self.registry.name_of(sysid),
-        });
+        let found = self
+            .registry
+            .paired_device(sysid)
+            .map(|device| companion(&device, self.registry.name_of(sysid)));
         Box::pin(async move { found })
     }
 
@@ -146,6 +142,13 @@ impl Companions for ConfigCompanions {
     ) -> BoxFuture<'_, Result<AgentAnswer, SendFailure>> {
         Box::pin(async move {
             let (device, client) = self.client(sysid).ok_or(SendFailure::NotSent)?;
+            if !companion(&device, String::new()).same_device(&job.companion) {
+                tracing::warn!(
+                    sysid = sysid.get(),
+                    "paired device changed since the preview"
+                );
+                return Err(SendFailure::NotSent);
+            }
             let body = self.body(&device, &job).ok_or(SendFailure::NotSent)?;
             match client.post_json("/api/v1/config/jobs", body).await {
                 Ok(answer) => Ok(AgentAnswer {
@@ -168,6 +171,17 @@ impl Companions for ConfigCompanions {
 
     fn secret_digest(&self, reference: &str, value: &simi_secrets::Secret) -> String {
         envelope::secret_digest(reference, value.expose())
+    }
+}
+
+fn companion(device: &Device, name: String) -> Companion {
+    Companion {
+        device_id: device.device_id.clone(),
+        keys: format!(
+            "{}/{}/{}",
+            device.public_key, device.encryption_key, device.encryption_key_epoch
+        ),
+        name,
     }
 }
 

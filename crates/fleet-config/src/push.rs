@@ -8,7 +8,7 @@
 //! leaves, so a GCS restart in the middle finds it and asks the agent again.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ops_api::{
@@ -65,6 +65,13 @@ pub struct Companion {
     pub name: String,
 }
 
+impl Companion {
+    /// Whether `other` is this device with the same keys.
+    pub fn same_device(&self, other: &Companion) -> bool {
+        self.device_id == other.device_id && self.keys == other.keys
+    }
+}
+
 /// A verified agent response.
 #[derive(Debug, Clone)]
 pub struct AgentAnswer {
@@ -86,6 +93,9 @@ pub enum SendFailure {
 
 /// One push as the agent receives it.
 pub struct OutgoingJob {
+    /// The device the push was previewed for. `create_job` answers `NotSent` when the paired
+    /// device is no longer this one, rather than seal the secrets to another.
+    pub companion: Companion,
     pub request_id: String,
     pub document: Value,
     pub digest: ConfigDigest,
@@ -263,7 +273,8 @@ struct Inspection {
     state: ConfigState,
     changes: Vec<Change>,
     secrets: Vec<SecretSync>,
-    /// Secrets the vehicle lacks, with the path of the field naming each.
+    /// Secrets the GCS composed into the document that the vehicle lacks, with the path of the
+    /// field naming each.
     deliver: Vec<(&'static str, String, Secret, u32)>,
     companion: Companion,
     token: Option<String>,
@@ -313,11 +324,11 @@ impl VehicleConfigs {
             let Some(sysid) = Sysid::new(job.sysid) else {
                 continue;
             };
-            if configs.claim(sysid).is_ok() {
+            if let Ok(busy) = configs.claim(sysid) {
                 let follower = configs.clone();
                 tokio::spawn(async move {
+                    let _busy = busy;
                     follower.reconcile(job, sysid).await;
-                    follower.release(sysid);
                 });
             }
         }
@@ -439,22 +450,15 @@ impl VehicleConfigs {
         sysid: Sysid,
         request: PushRequest,
     ) -> Result<ConfigJob, ConfigPushError> {
-        self.claim(sysid)?;
-        match self.start(actor, sysid, request).await {
-            Ok((job, outgoing)) => {
-                let pusher = self.clone();
-                let started = job.clone();
-                tokio::spawn(async move {
-                    pusher.run(started, sysid, outgoing).await;
-                    pusher.release(sysid);
-                });
-                Ok(job)
-            }
-            Err(error) => {
-                self.release(sysid);
-                Err(error)
-            }
-        }
+        let busy = self.claim(sysid)?;
+        let (job, outgoing) = self.start(actor, sysid, request).await?;
+        let pusher = self.clone();
+        let started = job.clone();
+        tokio::spawn(async move {
+            let _busy = busy;
+            pusher.run(started, sysid, outgoing).await;
+        });
+        Ok(job)
     }
 
     async fn start(
@@ -483,9 +487,8 @@ impl VehicleConfigs {
             }
         }
         let changed = inspection.changed_paths();
-        if !request.dry_run
-            && let GuardDecision::Blocked(blockers) = self.check_guard(sysid, &changed)
-        {
+        // A dry run too: the flag can be lost on the way to the vehicle's root.
+        if let GuardDecision::Blocked(blockers) = self.check_guard(sysid, &changed) {
             return Err(ConfigPushError::VehicleArmed {
                 reason: blockers[0].reason.into(),
             });
@@ -496,6 +499,7 @@ impl VehicleConfigs {
             sysid: sysid.get(),
             request_id: format!("simi-{}", random_hex()),
             digest: composed.digest.to_string(),
+            from_digest: inspection.report.digest.clone(),
             dry_run: request.dry_run,
             restart: !desired::live_only(&changed),
             changed,
@@ -505,6 +509,7 @@ impl VehicleConfigs {
             state: JobState::Sending,
         };
         let outgoing = OutgoingJob {
+            companion: inspection.companion.clone(),
             request_id: job.request_id.clone(),
             document: serde_json::to_value(&composed.document).expect("a config serializes"),
             digest: composed.digest,
@@ -524,15 +529,24 @@ impl VehicleConfigs {
 
     /// Sends a saved job and follows it to an end state.
     async fn run(&self, job: ConfigJob, sysid: Sysid, outgoing: OutgoingJob) -> ConfigJob {
-        if !job.dry_run
-            && let GuardDecision::Blocked(blockers) = self.check_guard(sysid, &job.changed)
-        {
+        if let GuardDecision::Blocked(blockers) = self.check_guard(sysid, &job.changed) {
             let guard = blockers[0].reason.into();
             return self
                 .settle(
                     job,
                     JobState::NotApplied {
                         reason: NotApplied::VehicleArmed { guard },
+                    },
+                )
+                .await;
+        }
+        let paired = self.inner.companions.companion(sysid).await;
+        if paired.is_none_or(|paired| !paired.same_device(&outgoing.companion)) {
+            return self
+                .settle(
+                    job,
+                    JobState::NotApplied {
+                        reason: NotApplied::NotSent,
                     },
                 )
                 .await;
@@ -575,7 +589,7 @@ impl VehicleConfigs {
     }
 
     /// Asks the agent about a job a previous run left unfinished. Its request went out before
-    /// this run started, so a missing record means it never arrived.
+    /// this run started, so it has arrived by now if it ever will.
     async fn reconcile(&self, job: ConfigJob, sysid: Sysid) -> ConfigJob {
         let now = tokio::time::Instant::now();
         self.follow(job, sysid, now + self.inner.timing.follow_for, now)
@@ -584,7 +598,8 @@ impl VehicleConfigs {
 
     /// Polls the agent's record of the request until it ends or `deadline` passes. The agent
     /// records a request before it applies anything, so no record once `received_by` has passed
-    /// means it never arrived.
+    /// means it never arrived, unless the agent has already said it took it. Either way the
+    /// vehicle's digest is read first: the record can be gone and the document in place.
     async fn follow(
         &self,
         mut job: ConfigJob,
@@ -593,19 +608,25 @@ impl VehicleConfigs {
         received_by: tokio::time::Instant,
     ) -> ConfigJob {
         let path = format!("{REQUESTS_PATH}/{}", job.request_id);
-        let mut heard = false;
+        let mut heard = job.state == JobState::Applying;
         loop {
             let reached = match self.inner.companions.get(sysid, path.clone()).await {
-                Ok(answer) if answer.status == 404 && !heard => {
-                    if tokio::time::Instant::now() >= received_by {
-                        return self
-                            .settle(
-                                job,
-                                JobState::NotApplied {
-                                    reason: NotApplied::NotReceived,
-                                },
-                            )
-                            .await;
+                Ok(answer) if answer.status == 404 => {
+                    if (heard || tokio::time::Instant::now() >= received_by)
+                        && let Ok(report) = self.report(sysid).await
+                    {
+                        let state = if report.digest == job.digest {
+                            landed(&job, false)
+                        } else if heard {
+                            JobState::Unknown {
+                                reason: UnknownReason::RecordLost,
+                            }
+                        } else {
+                            JobState::NotApplied {
+                                reason: NotApplied::NotReceived,
+                            }
+                        };
+                        return self.settle(job, state).await;
                     }
                     true
                 }
@@ -642,7 +663,8 @@ impl VehicleConfigs {
     }
 
     /// Turns the agent's final word into the job's end state. A success counts only once the
-    /// agent's document digest is the pushed one.
+    /// agent's document digest is the pushed one. A failure counts only when the drone gives it
+    /// before writing anything, or the vehicle still has the document it had.
     async fn finish(
         &self,
         job: ConfigJob,
@@ -650,41 +672,47 @@ impl VehicleConfigs {
         status: &AgentStatus,
         deadline: tokio::time::Instant,
     ) -> ConfigJob {
+        let failed = JobState::NotApplied {
+            reason: NotApplied::Failed {
+                code: status.error.clone().unwrap_or_else(|| "failed".to_owned()),
+            },
+        };
         let state = match (status.status.as_str(), status.error.as_deref()) {
             ("succeeded", _) if job.dry_run => JobState::Rehearsed,
-            ("succeeded", _) => self.confirm(&job, sysid, deadline).await,
+            ("succeeded", _) => match self.digest_by(sysid, deadline).await {
+                Some(digest) if digest == job.digest => landed(&job, status.restart_deferred()),
+                Some(_) => JobState::Unknown {
+                    reason: UnknownReason::DigestDisagrees,
+                },
+                None => JobState::Unknown {
+                    reason: UnknownReason::AgentUnreachable,
+                },
+            },
             (_, Some("dry_run_mismatch")) => JobState::Unknown {
                 reason: UnknownReason::DryRunMismatch,
             },
-            (_, code) => JobState::NotApplied {
-                reason: NotApplied::Failed {
-                    code: code.unwrap_or("failed").to_owned(),
+            _ if status.failed_before_write() => failed,
+            _ => match self.digest_by(sysid, deadline).await {
+                Some(digest) if digest == job.from_digest => failed,
+                Some(_) => JobState::Unknown {
+                    reason: UnknownReason::ChangedAfterFailure,
+                },
+                None => JobState::Unknown {
+                    reason: UnknownReason::AgentUnreachable,
                 },
             },
         };
         self.settle(job, state).await
     }
 
-    async fn confirm(
-        &self,
-        job: &ConfigJob,
-        sysid: Sysid,
-        deadline: tokio::time::Instant,
-    ) -> JobState {
+    /// The vehicle's document digest, asked until it answers or `deadline` passes.
+    async fn digest_by(&self, sysid: Sysid, deadline: tokio::time::Instant) -> Option<String> {
         loop {
             if let Ok(report) = self.report(sysid).await {
-                return if report.digest == job.digest {
-                    JobState::Applied
-                } else {
-                    JobState::Unknown {
-                        reason: UnknownReason::DigestDisagrees,
-                    }
-                };
+                return Some(report.digest);
             }
             if tokio::time::Instant::now() >= deadline {
-                return JobState::Unknown {
-                    reason: UnknownReason::AgentUnreachable,
-                };
+                return None;
             }
             tokio::time::sleep(self.inner.timing.poll_every).await;
         }
@@ -719,14 +747,15 @@ impl VehicleConfigs {
             .store
             .write(Durability::Critical, move |tx| {
                 tx.execute(
-                    "INSERT INTO config_jobs (job_id, sysid, request_id, digest, dry_run, \
-                     restart, changed_json, by_user, started_at, updated_at, state_json) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO config_jobs (job_id, sysid, request_id, digest, from_digest, \
+                     dry_run, restart, changed_json, by_user, started_at, updated_at, \
+                     state_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         saved.job_id,
                         saved.sysid,
                         saved.request_id,
                         saved.digest,
+                        saved.from_digest,
                         saved.dry_run,
                         saved.restart,
                         serde_json::to_string(&saved.changed).expect("paths serialize"),
@@ -762,21 +791,21 @@ impl VehicleConfigs {
         });
     }
 
-    fn claim(&self, sysid: Sysid) -> Result<(), ConfigPushError> {
-        let mut busy = self.inner.busy.lock().expect("busy set is not poisoned");
+    /// Marks `sysid` busy until the returned guard drops, however the push ends.
+    fn claim(&self, sysid: Sysid) -> Result<Busy, ConfigPushError> {
+        let mut busy = self
+            .inner
+            .busy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if busy.insert(sysid.get()) {
-            Ok(())
+            Ok(Busy {
+                inner: Arc::clone(&self.inner),
+                sysid: sysid.get(),
+            })
         } else {
             Err(ConfigPushError::PushInFlight)
         }
-    }
-
-    fn release(&self, sysid: Sysid) {
-        self.inner
-            .busy
-            .lock()
-            .expect("busy set is not poisoned")
-            .remove(&sysid.get());
     }
 
     fn check_guard(&self, sysid: Sysid, changed: &[String]) -> GuardDecision {
@@ -854,7 +883,7 @@ impl VehicleConfigs {
         inspection.changes = desired::changes(&actual, &composed.document);
         let mut versions = Vec::new();
         let mut missing = Vec::new();
-        for (path, reference) in desired::credential_refs(&composed.document) {
+        for desired::ComposedSecret { path, reference } in composed.secrets.clone() {
             let ours = self.inner.profiles.secret(&reference).await;
             let installed = inspection.report.secrets.get(&reference);
             let in_sync = match (&ours, installed) {
@@ -910,6 +939,35 @@ impl VehicleConfigs {
         }
         inspection.composed = Some(composed);
         Ok(inspection)
+    }
+}
+
+/// A vehicle with a push in flight. Dropping it frees the vehicle, also when the push is
+/// cancelled or panics.
+struct Busy {
+    inner: Arc<Inner>,
+    sysid: u8,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.inner
+            .busy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.sysid);
+    }
+}
+
+/// `Applied`, or for a dry run whose document landed, `Unknown`: the vehicle took a rehearsal as
+/// real.
+fn landed(job: &ConfigJob, restart_deferred: bool) -> JobState {
+    if job.dry_run {
+        JobState::Unknown {
+            reason: UnknownReason::DryRunMismatch,
+        }
+    } else {
+        JobState::Applied { restart_deferred }
     }
 }
 
