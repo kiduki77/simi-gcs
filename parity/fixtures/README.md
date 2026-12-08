@@ -16,6 +16,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `models/registration_checks.json` | `backend.model_registry.model_registry_service.ModelRegistryService._prepare_package`, `_start_import`, `_prepare_import`, `backend.model_registry.registration_checks.fail_rejected` | `.dxmodel` 등록 93건, `.onnx` 초안 12건, `.onnx` 확인 7건 | G5-21 |
+| `models/onnx_checker.json` | `backend.model_registry.onnx_inspection.inspect_onnx` | ONNX 체커 규칙별 모델 323건, 잘못된 중첩 칸 177건, 모르는 칸 74건 | G5-21 |
 
 ## 돌리기
 
@@ -164,6 +165,22 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 머리가 틀린 zip은 `zipfile`로 쓴 뒤 `patch_zip`이 항목의 central directory나 local header 칸을 고쳐 만든다. 실제 데이터 없이 선언 크기만 키운 사례(`too_large`, `entry_too_large`, `release_too_large`)도 이렇게 만든다.
 - 옛 GCS는 받았지만 Rust가 일부러 거절하는 zip이 다섯 건 있다. bzip2 항목, LZMA 항목, Unicode Path 칸(0x7075)으로 이름을 바꾸는 항목, local header의 CRC가 다른 항목, DOS reparse point 항목이다. `crates/fleet-models/tests/registration_checks.rs`의 `STRICTER`가 이 다섯 건과 Rust의 거절 이유를 적고, 이 사례는 거절만 비교한다.
 - 옛 서비스가 `PackageRejected` 말고 다른 예외로 멈추면 그 사례에 `python_error`(예외 이름)를 싣는다. 지금 사례 중에는 없다.
+
+### `onnx_checker.json`
+
+- ONNX 모델 하나를 옛 `inspect_onnx`에 넣은 판정이다. 옛 함수는 `onnx.load`, 외부 데이터 거절, `onnx.checker.check_model` 순서로 본다. 이산값이라 `verdict`는 `"exact"`다.
+- 사례 하나가 체커 규칙 하나를 건드린다. 통과 사례와 거절 사례는 그 규칙이 읽는 칸 하나만 다르다. `id`의 앞 낱말이 규칙 묶음이다(`wire`, `depth`, `model`, `graph`, `initializer`, `external`, `tensor`, `sparse`, `order`, `ssa`, `node`, `verify`, `attribute`, `subgraph`).
+- `malformed_` 사례는 ONNX 스키마의 중첩 메시지 칸과 packed 목록 칸마다 하나씩이다. `onnx` 패키지의 descriptor에서 칸을 뽑아 그 칸에 깨진 바이트를 넣는다. 주 그래프, 학습 그래프, 함수 세 길로 넣는다. `onnx.load`는 체커가 보지 않는 칸도 파싱하기 때문이다. `unknown_` 사례는 메시지마다 스키마에 없는 칸을 wire 종류별로 넣는다.
+- 모델은 덤프가 protobuf wire 바이트로 직접 쓴다. 잘린 칸이나 두 번 나온 메시지처럼 `onnx.helper`로 만들 수 없는 인코딩도 사례이기 때문이다.
+- 칸은 `id`, `input_b64`(`.onnx` 바이트), `rejected`(`stage`, `reason`. 받았으면 `null`), `inspection`(받았을 때 옛 `OnnxInspection.to_json()`)이다.
+- 체커는 외부 데이터 위치를 작업 디렉터리 기준으로 찾는다. 덤프는 빈 임시 디렉터리에서 돌아 그런 파일이 없다.
+- Rust가 일부러 더 엄하게 거절하는 사례는 `crates/model-api/tests/onnx_checker.rs`의 `STRICTER` 표에 이유와 함께 있다. 그 밖의 사례는 판정이 같아야 한다.
+
+### `crates/model-api/data/onnx_op_schemas.tsv`
+
+- fixture가 아니라 Rust 체커가 읽는 연산자 표다. `dump/onnx_op_schemas.py`가 `onnx.defs.get_all_schemas_with_history()`에서 뽑는다. 옛 저장소 없이 돈다.
+- 표의 내용은 ONNX 프로젝트의 것이다(Apache-2.0, `onnx` 1.23.2). 파일 머리에 출처와 라이선스를 적는다.
+- `requirements.txt`의 `onnx` 판을 올리면 이 표와 `onnx_checker.json`을 함께 다시 만든다.
 
 ## 새 묶음 더하기
 

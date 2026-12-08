@@ -21,7 +21,9 @@ mod pystr;
 use serde::{Deserialize, Serialize};
 
 pub use manifest::{Adapter, ModelManifest};
-pub use onnx::{Dim, OnnxInspection, TensorInfo, inspect_onnx};
+pub use onnx::{
+    Dim, INSPECTION_MEMORY_BYTES, OnnxInspection, TensorInfo, inspect_onnx, inspect_onnx_path,
+};
 pub use package::{ExtractedPackage, SignatureState, VerifiedPackage, verify_package};
 
 /// Which step refused a package. The screen says from it whether to rebuild

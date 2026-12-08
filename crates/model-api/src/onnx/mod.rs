@@ -1,14 +1,25 @@
 //! ONNX inspection without running the graph: opset, IR version, producer,
 //! inputs, outputs, and class names from metadata (contract §3.1).
 //!
-//! A hand-written protobuf reader walks `ModelProto` over the file's bytes.
-//! It decodes only the fields inspection needs and skips the rest without
-//! allocating, so a graph of a million empty nodes costs a counter, not a
-//! million structs. Nesting is fixed by the schema walk (model, graph, value
-//! info, type, tensor, shape, dimension), never by the input. Sub-graphs and
-//! non-tensor types are skipped whole. Every count it keeps is capped.
+//! A hand-written protobuf reader walks `ModelProto` straight off the file
+//! and applies the rules of `onnx.checker.check_model` as it goes (`walk`).
+//! Tensor data is skipped, so memory follows the names the checks compare,
+//! not the file's size, and those are capped ([`INSPECTION_MEMORY_BYTES`]).
+
+mod ops;
+mod schema;
+mod tensor;
+mod value;
+mod walk;
+mod wire;
+
+use std::fs::File;
+use std::io::{BufReader, Cursor, Read, Seek};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+pub use walk::{KEPT_NAME_OVERHEAD, MAX_KEPT_BYTES};
 
 use crate::adapters;
 use crate::manifest::{MAX_LABEL_LENGTH, ModelManifest};
@@ -17,12 +28,18 @@ use crate::{Rejected, Stage};
 
 /// protobuf's own ceiling for one message.
 pub const MAX_ONNX_BYTES: u64 = 2 * 1024 * 1024 * 1024 - 1;
-/// Graph inputs plus outputs kept.
+/// Inputs plus outputs of the main graph.
 pub const MAX_VALUE_INFOS: usize = 4096;
+/// Dimensions of one shape.
 pub const MAX_DIMS: usize = 64;
+/// Initializers, dense and sparse, of one graph.
 pub const MAX_INITIALIZERS: usize = 1_000_000;
-const MAX_METADATA_NAMES_BYTES: usize = 200_000;
 const MAX_METADATA_NAMES: usize = 1000;
+
+/// The memory an inspection needs whatever the file's size: the names it
+/// holds at once (`MAX_KEPT_BYTES`, each name counted with its bookkeeping)
+/// plus 64 MiB for the process, its read buffer, and the value infos.
+pub const INSPECTION_MEMORY_BYTES: u64 = MAX_KEPT_BYTES + 64 * 1024 * 1024;
 
 /// One tensor dimension: fixed, named, or unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,260 +80,12 @@ fn not_onnx() -> Rejected {
     reject("not_onnx")
 }
 
-enum Field<'a> {
-    Varint(u64),
-    Bytes(&'a [u8]),
-    Fixed,
-}
-
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Reader { data, at: 0 }
-    }
-
-    fn varint(&mut self) -> Result<u64, Rejected> {
-        let mut value = 0u64;
-        for shift in (0..64).step_by(7) {
-            let byte = *self.data.get(self.at).ok_or_else(not_onnx)?;
-            self.at += 1;
-            value |= u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Ok(value);
-            }
-        }
-        Err(not_onnx())
-    }
-
-    fn take(&mut self, len: u64) -> Result<&'a [u8], Rejected> {
-        let len = usize::try_from(len).map_err(|_| not_onnx())?;
-        let end = self.at.checked_add(len).ok_or_else(not_onnx)?;
-        let bytes = self.data.get(self.at..end).ok_or_else(not_onnx)?;
-        self.at = end;
-        Ok(bytes)
-    }
-
-    fn next(&mut self) -> Result<Option<(u64, Field<'a>)>, Rejected> {
-        if self.at == self.data.len() {
-            return Ok(None);
-        }
-        let key = self.varint()?;
-        let number = key >> 3;
-        if number == 0 {
-            return Err(not_onnx());
-        }
-        let field = match key & 7 {
-            0 => Field::Varint(self.varint()?),
-            1 => {
-                self.take(8)?;
-                Field::Fixed
-            }
-            2 => {
-                let len = self.varint()?;
-                Field::Bytes(self.take(len)?)
-            }
-            5 => {
-                self.take(4)?;
-                Field::Fixed
-            }
-            // Groups are long deprecated and appear in no ONNX field.
-            _ => return Err(not_onnx()),
-        };
-        Ok(Some((number, field)))
-    }
-}
-
-/// protobuf `int64` from a varint: two's complement.
-fn int64(value: u64) -> i64 {
-    i64::from_ne_bytes(value.to_ne_bytes())
-}
-
-fn text(bytes: &[u8]) -> Result<String, Rejected> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| not_onnx())
-}
-
-#[derive(Default)]
-struct Model {
-    ir_version: i64,
-    producer: String,
-    opsets: Vec<(String, i64)>,
-    graph_seen: bool,
-    inputs: Vec<TensorInfo>,
-    outputs: Vec<TensorInfo>,
-    initializers: std::collections::HashSet<String>,
-    external_data: bool,
-    node_count: u64,
-    names_metadata: Option<String>,
-}
-
-impl Model {
-    fn parse(data: &[u8]) -> Result<Model, Rejected> {
-        let mut model = Model::default();
-        let mut reader = Reader::new(data);
-        while let Some((number, field)) = reader.next()? {
-            match (number, field) {
-                (1, Field::Varint(v)) => model.ir_version = int64(v),
-                (2, Field::Bytes(b)) => model.producer = text(b)?,
-                (7, Field::Bytes(b)) => {
-                    model.graph_seen = true;
-                    model.graph(b)?;
-                }
-                (8, Field::Bytes(b)) => model.opsets.push(opset(b)?),
-                (14, Field::Bytes(b)) => {
-                    let (key, value) = string_pair(b)?;
-                    if key == "names" && model.names_metadata.is_none() {
-                        model.names_metadata = Some(value);
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(model)
-    }
-
-    fn graph(&mut self, data: &[u8]) -> Result<(), Rejected> {
-        let mut reader = Reader::new(data);
-        while let Some((number, field)) = reader.next()? {
-            match (number, field) {
-                (1, Field::Bytes(_)) => self.node_count += 1,
-                (5, Field::Bytes(b)) => {
-                    let (name, external) = initializer(b)?;
-                    self.external_data |= external;
-                    if self.initializers.len() >= MAX_INITIALIZERS {
-                        return Err(reject("onnx_too_large"));
-                    }
-                    self.initializers.insert(name);
-                }
-                (11 | 12, Field::Bytes(b)) => {
-                    if self.inputs.len() + self.outputs.len() >= MAX_VALUE_INFOS {
-                        return Err(reject("onnx_too_large"));
-                    }
-                    let info = value_info(b)?;
-                    if number == 11 {
-                        self.inputs.push(info);
-                    } else {
-                        self.outputs.push(info);
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-}
-
-fn opset(data: &[u8]) -> Result<(String, i64), Rejected> {
-    let mut domain = String::new();
-    let mut version = 0;
-    let mut reader = Reader::new(data);
-    while let Some((number, field)) = reader.next()? {
-        match (number, field) {
-            (1, Field::Bytes(b)) => domain = text(b)?,
-            (2, Field::Varint(v)) => version = int64(v),
-            _ => {}
-        }
-    }
-    Ok((domain, version))
-}
-
-fn string_pair(data: &[u8]) -> Result<(String, String), Rejected> {
-    let mut key = String::new();
-    let mut value = String::new();
-    let mut reader = Reader::new(data);
-    while let Some((number, field)) = reader.next()? {
-        match (number, field) {
-            (1, Field::Bytes(b)) => key = text(b)?,
-            (2, Field::Bytes(b)) => value = text(b)?,
-            _ => {}
-        }
-    }
-    Ok((key, value))
-}
-
-/// A `TensorProto`'s name and whether its data lives outside the file.
-fn initializer(data: &[u8]) -> Result<(String, bool), Rejected> {
-    const EXTERNAL: u64 = 1;
-    let mut name = String::new();
-    let mut external = false;
-    let mut reader = Reader::new(data);
-    while let Some((number, field)) = reader.next()? {
-        match (number, field) {
-            (8, Field::Bytes(b)) => name = text(b)?,
-            (14, Field::Varint(v)) => external = v == EXTERNAL,
-            _ => {}
-        }
-    }
-    Ok((name, external))
-}
-
-fn value_info(data: &[u8]) -> Result<TensorInfo, Rejected> {
-    let mut info = TensorInfo {
-        name: String::new(),
-        dtype: None,
-        shape: Vec::new(),
-    };
-    let mut elem_type = 0;
-    let mut reader = Reader::new(data);
-    while let Some((number, field)) = reader.next()? {
-        match (number, field) {
-            (1, Field::Bytes(b)) => info.name = text(b)?,
-            (2, Field::Bytes(b)) => tensor_type(b, &mut elem_type, &mut info.shape)?,
-            _ => {}
-        }
-    }
-    info.dtype = dtype(elem_type).map(str::to_owned);
-    Ok(info)
-}
-
-/// `TypeProto.tensor_type`. Sequence, map, and optional types are skipped,
-/// as Python reads them as an empty tensor type.
-fn tensor_type(data: &[u8], elem_type: &mut u64, shape: &mut Vec<Dim>) -> Result<(), Rejected> {
-    let mut reader = Reader::new(data);
-    while let Some((number, field)) = reader.next()? {
-        let (1, Field::Bytes(tensor)) = (number, field) else {
-            continue;
-        };
-        let mut tensor = Reader::new(tensor);
-        while let Some((number, field)) = tensor.next()? {
-            match (number, field) {
-                (1, Field::Varint(v)) => *elem_type = v,
-                (2, Field::Bytes(b)) => tensor_shape(b, shape)?,
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
-fn tensor_shape(data: &[u8], shape: &mut Vec<Dim>) -> Result<(), Rejected> {
-    let mut reader = Reader::new(data);
-    while let Some((number, field)) = reader.next()? {
-        let (1, Field::Bytes(dim)) = (number, field) else {
-            continue;
-        };
-        if shape.len() >= MAX_DIMS {
-            return Err(reject("onnx_too_large"));
-        }
-        let mut value = Dim::Unknown;
-        let mut dim = Reader::new(dim);
-        while let Some((number, field)) = dim.next()? {
-            match (number, field) {
-                (1, Field::Varint(v)) => value = Dim::Value(int64(v)),
-                (2, Field::Bytes(b)) => value = Dim::Param(text(b)?),
-                _ => {}
-            }
-        }
-        shape.push(value);
-    }
-    Ok(())
+fn too_large() -> Rejected {
+    reject("onnx_too_large")
 }
 
 /// `helper.tensor_dtype_to_np_dtype`, as numpy names the type.
-fn dtype(elem_type: u64) -> Option<&'static str> {
+fn dtype(elem_type: i32) -> Option<&'static str> {
     Some(match elem_type {
         1 => "float32",
         2 => "uint8",
@@ -340,46 +109,52 @@ fn dtype(elem_type: u64) -> Option<&'static str> {
         20 => "float8_e5m2fnuz",
         21 => "uint4",
         22 => "int4",
-        23 => "float4_e2m1",
+        23 => "float4_e2m1fn",
+        24 => "float8_e8m0fnu",
+        25 => "uint2",
+        26 => "int2",
+        27 => "float6_e2m3fn",
+        28 => "float6_e3m2fn",
         _ => return None,
     })
 }
 
-/// `inspect_onnx` over a whole `.onnx` file.
+/// `inspect_onnx` over a whole `.onnx` file held in memory.
 pub fn inspect_onnx(data: &[u8]) -> Result<OnnxInspection, Rejected> {
-    if data.len() as u64 > MAX_ONNX_BYTES {
+    inspect(Cursor::new(data), data.len() as u64)
+}
+
+/// `inspect_onnx` over a file on disk, read as a stream: the same verdict
+/// as [`inspect_onnx`] gives for its bytes.
+pub fn inspect_onnx_path(path: &Path) -> Result<OnnxInspection, Rejected> {
+    let file = File::open(path).map_err(|_| not_onnx())?;
+    let len = file.metadata().map_err(|_| not_onnx())?.len();
+    inspect(BufReader::with_capacity(64 * 1024, file), len)
+}
+
+fn inspect<S: Read + Seek>(source: S, len: u64) -> Result<OnnxInspection, Rejected> {
+    if len > MAX_ONNX_BYTES {
         return Err(not_onnx());
     }
-    let model = Model::parse(data)?;
+    let model = walk::model(source, len)?;
+    // Python refuses external initializers before it runs the checker.
     if model.external_data {
         return Err(reject("external_data"));
     }
-    // The structural checks of onnx.checker this reader can make.
-    if model.ir_version < 1
-        || !model.graph_seen
-        || (model.ir_version >= 3 && model.opsets.is_empty())
-    {
+    if model.invalid {
         return Err(reject("onnx_invalid"));
     }
-    let opset = model
-        .opsets
-        .iter()
-        .find(|(domain, _)| domain.is_empty() || domain == "ai.onnx")
-        .map(|&(_, version)| version);
-    let class_names = model
-        .names_metadata
-        .as_deref()
-        .map(metadata_class_names)
-        .unwrap_or_default();
+    let class_names = match model.names_metadata {
+        Some(walk::MetadataValue::Text(raw)) => String::from_utf8(raw)
+            .map(|raw| metadata_class_names(&raw))
+            .unwrap_or_default(),
+        Some(walk::MetadataValue::TooLong) | None => Vec::new(),
+    };
     Ok(OnnxInspection {
-        opset,
+        opset: model.opset,
         ir_version: model.ir_version,
         producer: Some(model.producer).filter(|p| !p.is_empty()),
-        inputs: model
-            .inputs
-            .into_iter()
-            .filter(|input| !model.initializers.contains(&input.name))
-            .collect(),
+        inputs: model.inputs,
         outputs: model.outputs,
         class_names,
         node_count: model.node_count,
@@ -389,9 +164,6 @@ pub fn inspect_onnx(data: &[u8]) -> Result<OnnxInspection, Rejected> {
 /// Ultralytics writes `names` as a Python dict literal, `{0: 'person', ..}`.
 /// A list or tuple of strings is read too. Anything else gives no names.
 fn metadata_class_names(raw: &str) -> Vec<String> {
-    if raw.len() > MAX_METADATA_NAMES_BYTES {
-        return Vec::new();
-    }
     let Some(names) = literal::names(raw) else {
         return Vec::new();
     };
@@ -619,7 +391,63 @@ pub fn check_against_manifest(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::io::SeekFrom;
+
     use super::*;
+
+    /// Counts the bytes the walk reads, as against the ones it seeks over.
+    struct Counted<'a> {
+        inner: Cursor<Vec<u8>>,
+        read: &'a Cell<usize>,
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.set(self.read.get() + n);
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counted<'_> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    #[test]
+    fn tensor_data_is_skipped_not_read() {
+        const WEIGHTS: usize = 8 * 1024 * 1024;
+        let field = |number: u8, payload: &[u8]| {
+            let mut out = vec![number << 3 | 2];
+            let mut len = payload.len();
+            while len >= 0x80 {
+                out.push(len as u8 | 0x80);
+                len >>= 7;
+            }
+            out.push(len as u8);
+            out.extend_from_slice(payload);
+            out
+        };
+        // dims [WEIGHTS], data_type UINT8, name `w`, raw_data.
+        let mut tensor = vec![0x08, 0x80, 0x80, 0x80, 0x04, 0x10, 0x02];
+        tensor.extend(field(8, b"w"));
+        tensor.extend(field(9, &vec![0u8; WEIGHTS]));
+        let node = [field(1, b"w"), field(2, b"y"), field(4, b"Identity")].concat();
+        let graph = [field(1, &node), field(2, b"g"), field(5, &tensor)].concat();
+        let model = [vec![0x08, 0x08], field(7, &graph), field(8, &[0x10, 17])].concat();
+
+        let read = Cell::new(0);
+        let len = model.len() as u64;
+        let source = Counted {
+            inner: Cursor::new(model),
+            read: &read,
+        };
+        let inspection = inspect(source, len).unwrap();
+        assert_eq!(inspection.node_count, 1);
+        assert!(read.get() < 1024, "{} bytes read", read.get());
+    }
 
     #[test]
     fn metadata_names_read_dicts_and_lists() {

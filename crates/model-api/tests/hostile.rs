@@ -190,7 +190,7 @@ fn huge_declared_lengths_are_refused() {
 }
 
 #[test]
-fn deeply_nested_subgraphs_do_not_recurse() {
+fn deeply_nested_subgraphs_are_refused_at_the_protobuf_limit() {
     // Each level is `graph { node { op_type "If", attribute { name, g: <inner> } } }`.
     // The levels' heads are built inside out, then joined outside in.
     let mut heads = Vec::new();
@@ -213,8 +213,11 @@ fn deeply_nested_subgraphs_do_not_recurse() {
     }
     let graph: Vec<u8> = heads.into_iter().rev().flatten().collect();
     assert_eq!(graph.len(), inner_len);
-    let inspection = model_api::inspect_onnx(&model_with_graph(&graph)).unwrap();
-    assert_eq!(inspection.node_count, 1);
+    // protobuf stops a load 100 messages deep, long before the stack does.
+    assert_eq!(
+        reason(model_api::inspect_onnx(&model_with_graph(&graph))),
+        "not_onnx"
+    );
 }
 
 #[test]

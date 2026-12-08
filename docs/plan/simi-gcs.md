@@ -429,7 +429,7 @@ pub enum GcsStreamMessage {
   9. 제품 사이 API는 HTTP 8000이 아니라 TLS 전용 8443 리스너로 연다. GCS 신원 인증서(Ed25519)를 Studio가 고정하려면 TLS가 필요하기 때문이다. 이 리스너는 `sim`·`studio-link` 연산만 받는다(G5-19).
   10. 앱 WS는 `/api/gcs/v1/stream` 하나다. 영역마다 이벤트 enum을 두고 조립 코드가 합친다. 채널과 탐지는 기체별 WS로 따로 둔다(G2-13).
   11. 비행 기록과 모델 검증 기록 파일 형식은 `record-api` crate에 둔다. Studio 검증이 실시간 운용 인터페이스(`ops-api`)에 기대지 않게 하려는 것이다(G6-11).
-  12. ONNX 검사는 Python 사이드카 없이 처음부터 `ort`로 한다. `simi-gcs inspect-model` 하위 명령을 `cli-sandbox`의 Job Object 메모리 상한 아래 자식으로 띄운다. 설치본에 Python이 없어야 하기 때문이다(G5-21).
+  12. ONNX 검사는 Python 사이드카도 ONNX 런타임도 없이 순수 Rust protobuf 읽기로 한다. GCS는 모델을 실행하지 않는다. `simi-gcs inspect-model` 하위 명령을 `cli-sandbox`의 Job Object 메모리 상한 아래 자식으로 띄운다. 설치본에 Python이 없어야 하기 때문이다(G5-21).
   13. GLO-30 온라인 지형 폴백은 남기고 설정으로 끈다. 시도 상한은 3 s다(G4-05).
   14. MediaMTX는 `simi-gcs`의 자식 프로세스다(사용자 결정, G6-13).
   15. P2 기능도 모두 이 계획 안에서 만든다. 끝 정의가 부록 A 전부이기 때문이다.
@@ -1133,8 +1133,8 @@ pub enum GcsStreamMessage {
 #### G5-21 `fleet-models`, 모델 올리기와 목록
 - **기능.** DEP-01, DEP-02
 - **의존.** G2-04
-- **만든다.** `crates/cli-sandbox/src/`(argv 허용목록, Windows Job Object(메모리·시간 상한, 부모 종료 시 함께 종료), Unix는 rlimit), `crates/model-api/src/`(모델 패키지 형식, `verify_package`, `inspect_onnx`. Studio가 같은 함수를 쓴다), `apps/simi-gcs` 하위 명령 `inspect-model <path>`(`model-api::inspect_onnx`를 샌드박스 자식으로 부르고 JSON 출력), `crates/fleet-models/src/`(표 `models`, `model_versions`, `model_imports`(중단 상태 포함). 파일은 `var/model-artifacts/`. 등록 검사는 옛 검사 목록 그대로). `POST /api/fleet/v1/models/imports`(multipart), `GET /imports/{id}`, `GET /models`, `GET /models/{id}/versions/{v}`. 화면 `/gcs/ai/models`.
-- **검증.** `inspect_model_memory_capped`(windows-only), `import_resumes_interrupted`, `registration_checks_match_python`(fixture).
+- **만든다.** `crates/cli-sandbox/src/`(argv 허용목록, Windows Job Object(메모리·시간 상한, 부모 종료 시 함께 종료), Unix는 rlimit), `crates/model-api/src/`(모델 패키지 형식, `verify_package`, `inspect_onnx`. Studio가 같은 함수를 쓴다), `apps/simi-gcs` 하위 명령 `inspect-model <path>`(`model-api::inspect_onnx`를 샌드박스 자식으로 부르고 JSON 출력), `crates/fleet-models/src/`(표 `models`, `model_versions`, `model_imports`(중단 상태 포함). 파일은 `var/model-artifacts/`. 등록 검사는 옛 검사 목록 그대로). `POST /api/fleet/v1/models/imports`(multipart), `GET /imports/{id}`, `GET /models`, `GET /models/{id}/versions/{v}`. 화면 `/gcs/ai/models`. `inspect_onnx`는 `onnx` 1.23.2 체커(`onnx.checker.check_model`)의 구조 규칙을 옮긴다. 파일을 흘려 읽으므로 자식의 메모리 상한은 파일 크기와 무관한 `INSPECTION_MEMORY_BYTES`(256 MiB)다. 연산자 표는 `onnx` 패키지에서 뽑아 `crates/model-api/data/onnx_op_schemas.tsv`에 둔다. 남은 틈은 모델 로컬 함수 검사(함수 본문, opset 호환, 호출 순환) 하나다. 옮기지 않았으므로 IR 8 이상에서 함수가 있는 모델은 거부한다. 옛 검사보다 엄한 곳도 있다. 외부 데이터 텐서는 어디에 있든 거부한다. 단일 메시지 칸이 두 번 나온 파일, group 칸이 있는 파일, IR 판이 음수인 모델, 화면에 쓰는 이름이 UTF-8이 아닌 모델도 거부한다.
+- **검증.** `inspect_model_memory_capped`(windows-only), `import_resumes_interrupted`, `registration_checks_match_python`(fixture), `verdicts_match_the_old_inspection`(fixture).
 - **끝.** ONNX 하나를 올려 검사 결과와 함께 목록에 뜬다.
 
 #### G5-22 호환성, 승인·철회·검증 기록, 보관·삭제
