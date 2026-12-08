@@ -15,6 +15,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PACKAGES: &[(&str, &str)] = &[
     ("/api/auth/v1/", "api-auth"),
     ("/api/catalog/v1/", "api-catalog"),
+    ("/api/fleet/v1/", "api-fleet"),
     ("/api/gcs/v1/", "api-gcs"),
 ];
 

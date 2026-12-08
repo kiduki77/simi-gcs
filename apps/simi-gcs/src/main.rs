@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 use accounts::Accounts;
 use catalog::Catalog;
+use fleet_models::FleetModels;
 use simi_store::Store;
 
 use crate::assembly::AllowedHosts;
@@ -74,10 +75,19 @@ async fn serve(root: &Path) -> Result<(), Error> {
             simi_http::MIGRATIONS,
             accounts::MIGRATIONS,
             catalog::MIGRATIONS,
+            fleet_models::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
+    let models = FleetModels::open(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: var.join("model-artifacts"),
+            max_upload_bytes: config.model_upload_max_bytes,
+        },
+    )
+    .await?;
     let install_token = var.join("install-token");
     let accounts = Accounts::new(
         store.clone(),
@@ -95,6 +105,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         store,
         &accounts,
         &catalog,
+        &models,
         &web_dir,
         AllowedHosts::new(&config.hostnames),
     );
@@ -131,10 +142,19 @@ async fn print_openapi() -> Result<(), Error> {
         },
     );
     let catalog = Catalog::new(store.clone());
+    let models = FleetModels::open(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: dir.path().join("model-artifacts"),
+            max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
+        },
+    )
+    .await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &accounts,
         &catalog,
+        &models,
         dir.path(),
         AllowedHosts::new(&[]),
     );
