@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use ops_api::{
-    ArmedGuard, GuardDecision, GuardScope, GuardSite, LinkAdminError, LinkControl, LinkEndpoint,
-    LinkId, LinkOrigin, LinkRole, LinkSpec, LinkStatus, Sysid, SysidSet,
+    ArmedGuard, GuardDecision, GuardScope, GuardSite, IdentityState, LinkAdminError, LinkControl,
+    LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkSpec, LinkState, LinkStatus, Sysid, SysidSet,
 };
 use simi_store::StoreError;
 use simi_store::rusqlite::{self, Transaction};
@@ -69,7 +69,8 @@ pub struct LinkBook {
 }
 
 impl LinkBook {
-    /// Starts every saved link on `manager`.
+    /// Starts every saved link on `manager`. A saved link the manager refuses is left stopped
+    /// with a warning, so it never keeps the others from starting.
     pub async fn open(
         manager: LinkManager,
         store: LinkStore,
@@ -83,7 +84,17 @@ impl LinkBook {
                 origin: link.origin,
                 signing: None,
             };
-            saved.insert(manager.add_link(spec).await?, link.id);
+            match manager.add_link(spec).await {
+                Ok(id) => {
+                    saved.insert(id, link.id);
+                }
+                Err(LinkAdminError::ManagerStopped) => {
+                    return Err(LinkAdminError::ManagerStopped.into());
+                }
+                Err(error) => {
+                    tracing::warn!(id = ?link.id, ?error, "saved link not started");
+                }
+            }
         }
         Ok(Self {
             manager,
@@ -93,12 +104,18 @@ impl LinkBook {
         })
     }
 
-    pub async fn add(
+    /// Adds and saves an operator's link, and runs `record` with its id in the transaction that
+    /// saves it.
+    pub async fn add<F>(
         &self,
         endpoint: LinkEndpoint,
         role: LinkRole,
         created_by: &str,
-    ) -> Result<LinkId, BookError> {
+        record: F,
+    ) -> Result<LinkId, BookError>
+    where
+        F: FnOnce(&Transaction<'_>, LinkId) -> rusqlite::Result<()> + Send + 'static,
+    {
         let spec = LinkSpec {
             endpoint: endpoint.clone(),
             role,
@@ -108,7 +125,9 @@ impl LinkBook {
         let link = self.manager.add_link(spec).await?;
         match self
             .store
-            .insert(&endpoint, role, LinkOrigin::Manual, created_by)
+            .insert(&endpoint, role, LinkOrigin::Manual, created_by, move |tx| {
+                record(tx, link)
+            })
             .await
         {
             Ok(id) => {
@@ -159,8 +178,12 @@ impl LinkBook {
         }
     }
 
-    pub async fn set_stream_rates(&self, rates: StreamRates) -> Result<(), BookError> {
-        self.store.set_stream_rates(rates).await?;
+    /// Saves the rates, running `record` in that transaction, then asks every vehicle again.
+    pub async fn set_stream_rates<F>(&self, rates: StreamRates, record: F) -> Result<(), BookError>
+    where
+        F: FnOnce(&Transaction<'_>) -> rusqlite::Result<()> + Send + 'static,
+    {
+        self.store.set_stream_rates(rates, record).await?;
         self.manager.set_stream_rates(rates).await?;
         Ok(())
     }
@@ -170,35 +193,74 @@ impl LinkBook {
     }
 
     /// The names to confirm, joined, when removing `link` strands a vehicle the guard refuses.
+    /// A vehicle is stranded when `link` hears it, is its route, or was its route when it went
+    /// quiet, and no other link both hears it and may carry its commands. A vehicle whose kept
+    /// board no link can reach (`Restricted` with no `routable` link) counts as armed state
+    /// unknown.
     fn unconfirmed(&self, link: LinkId, statuses: &[LinkStatus]) -> Option<String> {
         let elsewhere: BTreeSet<Sysid> = statuses
             .iter()
             .filter(|status| status.id != link)
-            .flat_map(|status| status.vehicles.iter().copied())
+            .flat_map(|status| {
+                status
+                    .vehicles
+                    .iter()
+                    .filter(|sysid| !status.restricted.contains(sysid))
+                    .copied()
+            })
             .collect();
-        let stranded = statuses
+        let heard_here = statuses
             .iter()
-            .find(|status| status.id == link)?
-            .vehicles
+            .filter(|status| status.id == link)
+            .flat_map(|status| status.vehicles.iter().copied());
+        let vehicles = self.manager.vehicle_links().borrow().clone();
+        let stranded: BTreeSet<Sysid> = vehicles
+            .iter()
+            .filter(|(_, vehicle)| routed_on(vehicle.link) == Some(link))
+            .map(|(sysid, _)| *sysid)
+            .chain(heard_here)
+            .filter(|sysid| !elsewhere.contains(sysid))
+            .collect();
+        let scope = GuardScope::Vehicles(SysidSet::new(stranded.iter().copied())?);
+        let mut refused: BTreeSet<Sysid> = stranded
             .iter()
             .copied()
-            .filter(|sysid| !elsewhere.contains(sysid));
-        let scope = GuardScope::Vehicles(SysidSet::new(stranded)?);
-        match self.guard.check(GuardSite::LinkRemoveSoleRoute, &scope) {
-            GuardDecision::Clear => None,
-            GuardDecision::Blocked(blockers) => Some(
-                blockers
-                    .iter()
-                    .map(|blocker| vehicle_name(blocker.sysid))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
+            .filter(|sysid| {
+                matches!(
+                    vehicles.get(sysid).map(|vehicle| &vehicle.identity),
+                    Some(IdentityState::Restricted { routable, .. }) if routable.is_empty()
+                )
+            })
+            .collect();
+        if let GuardDecision::Blocked(blockers) =
+            self.guard.check(GuardSite::LinkRemoveSoleRoute, &scope)
+        {
+            refused.extend(blockers.iter().map(|blocker| blocker.sysid));
         }
+        if refused.is_empty() {
+            return None;
+        }
+        Some(
+            refused
+                .into_iter()
+                .map(vehicle_name)
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<LinkId, SavedLinkId>> {
         self.saved
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The link a vehicle's commands take, or took when its route was lost.
+fn routed_on(state: LinkState) -> Option<LinkId> {
+    match state {
+        LinkState::NeverSeen => None,
+        LinkState::Alive { route, .. } => Some(route.link),
+        LinkState::Lost { last_route, .. } => Some(last_route.link),
     }
 }

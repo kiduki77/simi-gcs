@@ -52,14 +52,19 @@ pub enum LinkState {
     },
 }
 
-/// A host name or IP literal. Never empty, no whitespace, no commas.
+/// A host name or IP literal, lowercase, so two spellings of one host are one value. Never empty,
+/// at most 253 characters (the DNS name limit), no whitespace, no commas.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Host(String);
 
 impl Host {
+    pub const MAX_CHARS: usize = 253;
+
     pub fn new(value: &str) -> Option<Self> {
-        let valid = !value.is_empty() && !value.chars().any(|c| c.is_whitespace() || c == ',');
-        valid.then(|| Self(value.to_owned()))
+        let valid = !value.is_empty()
+            && value.chars().count() <= Self::MAX_CHARS
+            && !value.chars().any(|c| c.is_whitespace() || c == ',');
+        valid.then(|| Self(value.to_lowercase()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -437,6 +442,13 @@ mod tests {
         assert!(Host::new("10.0.0.1, 10.0.0.2").is_none());
         assert!(Host::new("drone 1").is_none());
         assert!(Host::new("192.168.0.10").is_some());
+        assert!(Host::new(&"a".repeat(Host::MAX_CHARS)).is_some());
+        assert!(Host::new(&"a".repeat(Host::MAX_CHARS + 1)).is_none());
+        assert_eq!(Host::new("Drone-1.LOCAL"), Host::new("drone-1.local"));
+        assert_eq!(
+            Host::new("Drone-1.LOCAL").unwrap().as_str(),
+            "drone-1.local"
+        );
         assert!(SerialDevice::new("").is_none());
         assert!(SerialDevice::new("COM3\0").is_none());
         assert!(Baud::new(1_199).is_none());

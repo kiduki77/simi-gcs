@@ -54,13 +54,21 @@ pub fn routes(ops: &Ops) -> Routes {
         audit: Audit::Audited(kind),
         assistant: AssistantClass::Forbidden,
     };
+    let audited_with_change = RouteSpec {
+        auth: Auth::Session(Role::Admin),
+        audit: Audit::NotAudited(
+            "audited in the change's own transaction with what was set, so the row exists exactly \
+             when the change committed",
+        ),
+        assistant: AssistantClass::Forbidden,
+    };
     Routes::new()
         .route(simi_http::handler!(list_links), read)
         .route(simi_http::handler!(serial_ports), read)
         .route(simi_http::handler!(get_stream_rates), read)
-        .route(simi_http::handler!(add_link), admin(ADD))
+        .route(simi_http::handler!(add_link), audited_with_change)
         .route(simi_http::handler!(remove_link), admin(REMOVE))
-        .route(simi_http::handler!(put_stream_rates), admin(STREAM_RATES))
+        .route(simi_http::handler!(put_stream_rates), audited_with_change)
         .route(simi_http::handler!(retire_signing_key), admin(RETIRE_KEY))
         .route(simi_http::handler!(trust_board), admin(TRUST_BOARD))
         .with_state(LinksState {
@@ -355,15 +363,25 @@ fn board_text(board: BoardId) -> String {
     }
 }
 
+/// Reads only the text [`board_text`] writes: lowercase hex of the exact width.
 fn board_of(text: &str) -> Option<BoardId> {
+    let canonical = |digits: &str, width: usize| {
+        digits.len() == width
+            && digits
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
     if let Some(uid) = text.strip_prefix("uid:") {
-        return (uid.len() == 16)
+        return canonical(uid, 16)
             .then(|| u64::from_str_radix(uid, 16).ok())
             .flatten()
             .map(BoardId::Uid);
     }
-    let uid2 = hex::decode(text.strip_prefix("uid2:")?).ok()?;
-    Some(BoardId::Uid2(uid2.try_into().ok()?))
+    let uid2 = text.strip_prefix("uid2:")?;
+    if !canonical(uid2, 36) {
+        return None;
+    }
+    Some(BoardId::Uid2(hex::decode(uid2).ok()?.try_into().ok()?))
 }
 
 /// Every link and every vehicle a link hears, with why a vehicle may refuse normal commands.
@@ -419,10 +437,20 @@ async fn add_link(
     Json(body): Json<NewLink>,
 ) -> Result<(StatusCode, Json<LinkView>), ApiError> {
     let endpoint = body.endpoint.parse(state.udp_ports)?;
-    let role = body.role.unwrap_or(LinkRoleName::Primary).into();
+    let role_name = body.role.unwrap_or(LinkRoleName::Primary);
+    let created_by = actor_name(&actor);
+    let audited = json!({
+        "endpoint": LinkEndpointBody::of(&endpoint),
+        "role": role_name,
+    });
     let link = state
         .book
-        .add(endpoint, role, &actor_name(&actor))
+        .add(endpoint, role_name.into(), &created_by, move |tx, link| {
+            let target = format!("{}/links/{}", crate::assembly::OPS_API, link.get());
+            let mut params = audited;
+            params["link"] = link.get().into();
+            record_audit(tx, &actor, ADD, &target, &params)
+        })
         .await
         .map_err(LinksError::from)?;
     let status = state
@@ -532,6 +560,7 @@ async fn get_stream_rates(
 /// Saves the rates and asks every vehicle again at once.
 #[utoipa::path(put, path = "/stream-rates", request_body = StreamRatesBody, responses((status = 200, body = StreamRatesBody)))]
 async fn put_stream_rates(
+    actor: Actor,
     State(state): State<LinksState>,
     Json(body): Json<StreamRatesBody>,
 ) -> Result<Json<StreamRatesBody>, ApiError> {
@@ -539,9 +568,13 @@ async fn put_stream_rates(
         radio: StreamRate::new(body.radio_hz).ok_or(LinksError::InvalidStreamRate)?,
         ip: StreamRate::new(body.ip_hz).ok_or(LinksError::InvalidStreamRate)?,
     };
+    let target = format!("{}/stream-rates", crate::assembly::OPS_API);
+    let params = json!(StreamRatesBody::from(rates));
     state
         .book
-        .set_stream_rates(rates)
+        .set_stream_rates(rates, move |tx| {
+            record_audit(tx, &actor, STREAM_RATES, &target, &params)
+        })
         .await
         .map_err(LinksError::from)?;
     Ok(Json(rates.into()))
@@ -733,7 +766,10 @@ mod tests {
             "",
             "uid:ab",
             "uid:zzzzzzzzzzzzzzzz",
+            "uid:+00000000000000a",
+            "uid:00000000000000AB",
             "uid2:0102",
+            "uid2:ABABABABABABABABABABABABABABABABABAB",
             "serial:1",
         ] {
             assert_eq!(board_of(bad), None, "{bad}");

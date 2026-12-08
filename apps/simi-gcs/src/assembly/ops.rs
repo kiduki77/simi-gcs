@@ -1,15 +1,12 @@
-//! Starts the realtime core: the link manager over the saved links.
+//! Starts the realtime core: the link manager over the saved links, and the vehicle fleet that
+//! turns their frames into vehicle state.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ops_api::{
-    ArmedGuard, FleetSnapshot, Stamp, Sysid, SystemClock, VehicleOrigin, VehicleSnapshot,
-    VehicleStates,
-};
+use ops_api::{ArmedGuard, SystemClock};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks};
+use ops_vehicle::{Fleet, LinkView, LinkViews};
 use simi_store::Store;
-use tokio::sync::watch;
 
 use crate::config::PortRange;
 
@@ -31,8 +28,13 @@ impl Ops {
             discovery: None,
             signing_timestamps: Arc::new(links.clone()),
         });
-        let states = Arc::new(LinkOnlyStates::follow(&manager));
-        let guard = ArmedGuard::new(states, Arc::new(SystemClock));
+        let fleet = Fleet::spawn(
+            manager.subscribe_frames(),
+            manager.vehicle_links(),
+            link_views,
+        );
+        // The guard holds the only fleet handle, which keeps the fleet running.
+        let guard = ArmedGuard::new(Arc::new(fleet), Arc::new(SystemClock));
         let book = LinkBook::open(manager.clone(), links, guard).await?;
         Ok(Ops {
             manager,
@@ -42,53 +44,15 @@ impl Ops {
     }
 }
 
-/// The vehicles as the link manager alone knows them: routes and identity, with armed state and
-/// mode never observed. Appendix B treats each as armed state unknown until the vehicle actor
-/// (G2-11) publishes telemetry and replaces this.
-struct LinkOnlyStates {
-    fleet: watch::Receiver<FleetSnapshot>,
-}
-
-impl LinkOnlyStates {
-    fn follow(manager: &LinkManager) -> Self {
-        let mut links = manager.vehicle_links();
-        let (tx, fleet) = watch::channel(fleet_of(&links.borrow_and_update()));
-        tokio::spawn(async move {
-            while links.changed().await.is_ok() {
-                let next = fleet_of(&links.borrow_and_update());
-                if tx.send(next).is_err() {
-                    return;
-                }
-            }
-        });
-        Self { fleet }
-    }
-}
-
-fn fleet_of(links: &VehicleLinks) -> FleetSnapshot {
-    let now = Stamp::now();
-    let vehicles: BTreeMap<Sysid, Arc<VehicleSnapshot>> = links
+fn link_views(links: &VehicleLinks) -> LinkViews {
+    links
         .iter()
-        .map(|(sysid, link)| {
-            let vehicle = VehicleSnapshot::unobserved(
-                *sysid,
-                VehicleOrigin::Real,
-                link.link,
-                link.identity.clone(),
-                now,
-            );
-            (*sysid, Arc::new(vehicle))
+        .map(|(sysid, vehicle)| {
+            let view = LinkView {
+                link: vehicle.link,
+                identity: vehicle.identity.clone(),
+            };
+            (*sysid, view)
         })
-        .collect();
-    Arc::new(vehicles)
-}
-
-impl VehicleStates for LinkOnlyStates {
-    fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
-        self.fleet.borrow().get(&sysid).cloned()
-    }
-
-    fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
-        self.fleet.clone()
-    }
+        .collect()
 }

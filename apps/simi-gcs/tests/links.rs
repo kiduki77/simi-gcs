@@ -12,22 +12,25 @@ use common::{Server, call, eventually, first_admin, json, login, start};
 use serde_json::{Value, json};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    HEARTBEAT_DATA, MavAutopilot, MavMessage, MavType,
+    HEARTBEAT_DATA, MavAutopilot, MavMessage, MavModeFlag, MavType,
 };
 
 /// An ArduCopter that accepts one TCP connection and sends its HEARTBEAT every 200 ms until
-/// dropped. It reads and discards what the GCS sends.
+/// dropped, or until told to go quiet, after which it keeps the connection open and silent. It
+/// reads and discards what the GCS sends.
 struct FakeVehicle {
     port: u16,
     stop: Arc<AtomicBool>,
+    quiet: Arc<AtomicBool>,
 }
 
 impl FakeVehicle {
-    fn start(sysid: u8) -> Self {
+    fn start(sysid: u8, armed: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
-        let running = stop.clone();
+        let quiet = Arc::new(AtomicBool::new(false));
+        let (running, silent) = (stop.clone(), quiet.clone());
         std::thread::spawn(move || {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
@@ -37,9 +40,15 @@ impl FakeVehicle {
                 let mut sink = [0u8; 1024];
                 while reader.read(&mut sink).is_ok_and(|n| n > 0) {}
             });
+            let base_mode = if armed {
+                MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED
+            } else {
+                MavModeFlag::empty()
+            };
             let heartbeat = MavMessage::HEARTBEAT(HEARTBEAT_DATA {
                 autopilot: MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
                 mavtype: MavType::MAV_TYPE_QUADROTOR,
+                base_mode,
                 ..HEARTBEAT_DATA::DEFAULT
             });
             let header = MavHeader {
@@ -48,15 +57,21 @@ impl FakeVehicle {
                 sequence: 0,
             };
             while !running.load(Ordering::Relaxed) {
-                let mut bytes = Vec::new();
-                simi_mavlink::mavlink::write_v2_msg(&mut bytes, header, &heartbeat).unwrap();
-                if stream.write_all(&bytes).is_err() {
-                    return;
+                if !silent.load(Ordering::Relaxed) {
+                    let mut bytes = Vec::new();
+                    simi_mavlink::mavlink::write_v2_msg(&mut bytes, header, &heartbeat).unwrap();
+                    if stream.write_all(&bytes).is_err() {
+                        return;
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
         });
-        Self { port, stop }
+        Self { port, stop, quiet }
+    }
+
+    fn go_quiet(&self) {
+        self.quiet.store(true, Ordering::Relaxed);
     }
 }
 
@@ -80,7 +95,8 @@ fn tcp_link(port: u16) -> String {
 #[test]
 fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
     let root = tempfile::tempdir().unwrap();
-    let vehicle = FakeVehicle::start(11);
+    let vehicle = FakeVehicle::start(11, true);
+    let first_port = vehicle.port;
     let (link_id, endpoint) = {
         let server = start(root.path());
         let cookie = first_admin(&server, root.path());
@@ -130,6 +146,17 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
         assert_eq!(json(&refused)["code"], "invalid_link_endpoint");
         assert_eq!(json(&refused)["params"]["field"], "port");
 
+        let long_host = json!({ "endpoint": { "transport": "tcp_client", "host": "a".repeat(254), "port": 5760 } });
+        let refused = call(
+            &server,
+            "POST",
+            "/api/ops/v1/links",
+            Some(&cookie),
+            &long_host.to_string(),
+        );
+        assert_eq!(refused.status, 422);
+        assert_eq!(json(&refused)["params"]["field"], "host");
+
         eventually("the vehicle is heard on the link", || {
             links(&server, &cookie)["links"][0]["vehicles"] == json!([11])
         });
@@ -152,7 +179,7 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
     );
     let link_id = view["links"][0]["id"].as_u64().unwrap_or(link_id);
     drop(vehicle);
-    let vehicle = FakeVehicle::start(11);
+    let vehicle = FakeVehicle::start(11, true);
     let moved = json!({ "endpoint": { "transport": "tcp_client", "host": "127.0.0.1", "port": vehicle.port } });
     let second = call(
         &server,
@@ -233,8 +260,6 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
         kinds,
         [
             ("ops.link.add", "accepted"),
-            ("ops.link.add", "rejected"),
-            ("ops.link.add", "rejected"),
             ("ops.link.add", "accepted"),
             ("ops.link.remove", "rejected"),
             ("ops.link.remove", "rejected"),
@@ -244,7 +269,14 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
             ("ops.link.remove", "rejected"),
         ]
     );
-    let override_row: Value = serde_json::from_str(&audited[7].2).unwrap();
+    let added: Value = serde_json::from_str(&audited[0].2).unwrap();
+    assert_eq!(
+        added["endpoint"],
+        json!({ "transport": "tcp_client", "host": "127.0.0.1", "port": first_port }),
+        "the add row names the endpoint"
+    );
+    assert_eq!(added["role"], "primary");
+    let override_row: Value = serde_json::from_str(&audited[5].2).unwrap();
     assert_eq!(override_row["vehicle_name"], "11");
     assert_eq!(override_row["guard_site"], "link_remove_sole_route");
 }
@@ -300,6 +332,91 @@ fn stream_rates_default_persist_and_are_admin_only_to_change() {
         "",
     );
     assert_eq!(json(&rates), json!({ "radio_hz": 2, "ip_hz": 8 }));
+    drop(server);
+
+    let db = simi_store::rusqlite::Connection::open(root.path().join("var/gcs.db")).unwrap();
+    let rows: Vec<(String, String)> = db
+        .prepare(
+            "SELECT result, params_json FROM audit_events
+             WHERE kind = 'ops.link.stream_rates' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 1, "only the change that committed: {rows:?}");
+    assert_eq!(rows[0].0, "accepted");
+    let set: Value = serde_json::from_str(&rows[0].1).unwrap();
+    assert_eq!(
+        set,
+        json!({ "radio_hz": 2, "ip_hz": 8 }),
+        "the row names the rates"
+    );
+}
+
+#[test]
+fn removing_a_link_follows_the_real_armed_state_and_a_quiet_vehicle_needs_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let server = start(root.path());
+    let cookie = first_admin(&server, root.path());
+    let add = |vehicle: &FakeVehicle| {
+        let added = call(
+            &server,
+            "POST",
+            "/api/ops/v1/links",
+            Some(&cookie),
+            &tcp_link(vehicle.port),
+        );
+        assert_eq!(added.status, 201, "{}", added.body);
+        json(&added)["id"].as_u64().unwrap()
+    };
+
+    let disarmed = FakeVehicle::start(21, false);
+    let link = add(&disarmed);
+    eventually(
+        "a disarmed vehicle's sole route goes without confirmation",
+        || {
+            let reply = call(
+                &server,
+                "DELETE",
+                &format!("/api/ops/v1/links/{link}"),
+                Some(&cookie),
+                "",
+            );
+            assert!(matches!(reply.status, 204 | 409), "{}", reply.body);
+            reply.status == 204
+        },
+    );
+
+    let quiet = FakeVehicle::start(22, false);
+    let link = add(&quiet);
+    eventually("22 is heard", || {
+        links(&server, &cookie)["links"][0]["vehicles"] == json!([22])
+    });
+    quiet.go_quiet();
+    eventually("22 is lost and its link hears nobody", || {
+        let view = links(&server, &cookie);
+        view["links"][0]["vehicles"] == json!([])
+            && view["vehicles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|vehicle| vehicle["sysid"] == 22 && vehicle["route"]["state"] == "lost")
+    });
+    let path = format!("/api/ops/v1/links/{link}");
+    let asked = call(&server, "DELETE", &path, Some(&cookie), "");
+    assert_eq!(asked.status, 409, "{}", asked.body);
+    assert_eq!(json(&asked)["code"], "confirm_required");
+    assert_eq!(json(&asked)["params"]["vehicle_name"], "22");
+    let removed = call(
+        &server,
+        "DELETE",
+        &format!("{path}?confirm=22"),
+        Some(&cookie),
+        "",
+    );
+    assert_eq!(removed.status, 204, "{}", removed.body);
 }
 
 #[test]

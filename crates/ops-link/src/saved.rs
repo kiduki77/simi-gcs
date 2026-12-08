@@ -48,7 +48,8 @@ impl LinkStore {
         Self { store }
     }
 
-    /// In the order they were added.
+    /// In the order they were added. A row that does not read back as a link is left out with a
+    /// warning, so one bad row never keeps the others from starting.
     pub async fn links(&self) -> Result<Vec<SavedLink>, StoreError> {
         self.store
             .read(|conn| {
@@ -56,21 +57,35 @@ impl LinkStore {
                     "SELECT id, origin, endpoint_json, role, created_by, created_at
                      FROM links ORDER BY id",
                 )?;
-                let rows = statement.query_map([], saved_link)?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, saved_link(row))))?;
+                let mut links = Vec::new();
+                for row in rows {
+                    let (id, link): (i64, _) = row?;
+                    match link {
+                        Ok(link) => links.push(link),
+                        Err(error) => {
+                            tracing::warn!(id, %error, "saved link unreadable, not started");
+                        }
+                    }
+                }
+                Ok(links)
             })
             .await
     }
 
     /// Saves a link before it is reported added, so a power cut never forgets one the operator
-    /// saw added. A discovered link has no row.
-    pub async fn insert(
+    /// saw added, and runs `also` in the same transaction. A discovered link has no row.
+    pub async fn insert<F>(
         &self,
         endpoint: &LinkEndpoint,
         role: LinkRole,
         origin: LinkOrigin,
         created_by: &str,
-    ) -> Result<SavedLinkId, StoreError> {
+        also: F,
+    ) -> Result<SavedLinkId, StoreError>
+    where
+        F: FnOnce(&Transaction<'_>) -> rusqlite::Result<()> + Send + 'static,
+    {
         let origin = origin_column(origin).ok_or(StoreError::Constraint {
             kind: simi_store::ConstraintKind::Check,
             message: "a discovered link is never saved".to_owned(),
@@ -89,7 +104,9 @@ impl LinkStore {
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     row,
                 )?;
-                Ok(SavedLinkId(tx.last_insert_rowid()))
+                let id = SavedLinkId(tx.last_insert_rowid());
+                also(tx)?;
+                Ok(id)
             })
             .await
     }
@@ -132,7 +149,11 @@ impl LinkStore {
             .await
     }
 
-    pub async fn set_stream_rates(&self, rates: StreamRates) -> Result<(), StoreError> {
+    /// Runs `also` in the transaction that saves the rates.
+    pub async fn set_stream_rates<F>(&self, rates: StreamRates, also: F) -> Result<(), StoreError>
+    where
+        F: FnOnce(&Transaction<'_>) -> rusqlite::Result<()> + Send + 'static,
+    {
         self.store
             .write(Durability::Critical, move |tx| {
                 for group in StreamGroup::ALL {
@@ -142,6 +163,7 @@ impl LinkStore {
                         (group_column(group), rates.get(group).hz()),
                     )?;
                 }
+                also(tx)?;
                 Ok(())
             })
             .await

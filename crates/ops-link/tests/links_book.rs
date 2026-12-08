@@ -99,14 +99,19 @@ async fn start(dir: &std::path::Path, net: &FakeNet, vehicles: Arc<Vehicles>) ->
     }
 }
 
-async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..200 {
+async fn eventually(what: &str, done: impl FnMut() -> bool) {
+    eventually_within(what, Duration::from_secs(2), done).await;
+}
+
+async fn eventually_within(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let end = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < end {
         if done() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("{what} did not happen within 2 s");
+    panic!("{what} did not happen within {limit:?}");
 }
 
 fn saved_view(manager: &LinkManager) -> Vec<(LinkEndpoint, LinkRole, LinkOrigin)> {
@@ -141,14 +146,21 @@ async fn links_survive_restart() {
     let before = {
         let gcs = start(dir.path(), &FakeNet::default(), Vehicles::new()).await;
         gcs.book
-            .add(radio.clone(), LinkRole::Primary, "user:admin")
+            .add(
+                radio.clone(),
+                LinkRole::Primary,
+                "user:admin",
+                |_, _| Ok(()),
+            )
             .await
             .unwrap();
         gcs.book
-            .add(sitl.clone(), LinkRole::Secondary, "user:admin")
+            .add(sitl.clone(), LinkRole::Secondary, "user:admin", |_, _| {
+                Ok(())
+            })
             .await
             .unwrap();
-        gcs.book.set_stream_rates(rates).await.unwrap();
+        gcs.book.set_stream_rates(rates, |_| Ok(())).await.unwrap();
         let view = saved_view(&gcs.manager);
         drop(gcs.book);
         drop(gcs.manager);
@@ -174,6 +186,40 @@ async fn links_survive_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_saved_link_does_not_stop_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = endpoint("10.0.0.1", 14550);
+    {
+        let gcs = start(dir.path(), &FakeNet::default(), Vehicles::new()).await;
+        gcs.book
+            .add(good.clone(), LinkRole::Primary, "user:admin", |_, _| Ok(()))
+            .await
+            .unwrap();
+        gcs.store
+            .write(simi_store::Durability::Critical, |tx| {
+                tx.execute(
+                    "INSERT INTO links (origin, endpoint_json, role, created_by, created_at)
+                     VALUES ('manual', '{\"transport\":\"carrier_pigeon\"}', 'primary', 'user:admin', 0)",
+                    [],
+                )?;
+                Ok::<_, simi_store::StoreError>(())
+            })
+            .await
+            .unwrap();
+        drop(gcs.book);
+        drop(gcs.manager);
+        gcs.store.close().await.unwrap();
+    }
+
+    let gcs = start(dir.path(), &FakeNet::default(), Vehicles::new()).await;
+    assert_eq!(
+        saved_view(&gcs.manager),
+        [(good, LinkRole::Primary, LinkOrigin::Manual)],
+        "the readable link started"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stream_rates_default_to_4_hz_radio_and_10_hz_ip_and_apply_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let net = FakeNet::default();
@@ -184,7 +230,7 @@ async fn stream_rates_default_to_4_hz_radio_and_10_hz_ip_and_apply_at_once() {
 
     let at = endpoint("10.0.0.1", 14550);
     gcs.book
-        .add(at.clone(), LinkRole::Primary, "user:admin")
+        .add(at.clone(), LinkRole::Primary, "user:admin", |_, _| Ok(()))
         .await
         .unwrap();
     let fake = net.link(&at);
@@ -203,7 +249,7 @@ async fn stream_rates_default_to_4_hz_radio_and_10_hz_ip_and_apply_at_once() {
         radio: StreamRate::new(4).unwrap(),
         ip: StreamRate::new(7).unwrap(),
     };
-    gcs.book.set_stream_rates(rates).await.unwrap();
+    gcs.book.set_stream_rates(rates, |_| Ok(())).await.unwrap();
     eventually("7 Hz asked again without waiting 30 s", asked(7)).await;
 }
 
@@ -217,12 +263,14 @@ async fn b_site_link_remove_sole_route() {
     let b_at = endpoint("10.0.0.2", 14550);
     let a = gcs
         .book
-        .add(a_at.clone(), LinkRole::Primary, "user:admin")
+        .add(a_at.clone(), LinkRole::Primary, "user:admin", |_, _| Ok(()))
         .await
         .unwrap();
     let b = gcs
         .book
-        .add(b_at.clone(), LinkRole::Secondary, "user:admin")
+        .add(b_at.clone(), LinkRole::Secondary, "user:admin", |_, _| {
+            Ok(())
+        })
         .await
         .unwrap();
     let (a_fake, b_fake) = (net.link(&a_at), net.link(&b_at));
@@ -292,6 +340,33 @@ async fn b_site_link_remove_sole_route() {
         Err(BookError::Admin(LinkAdminError::UnknownLink(link))) => assert_eq!(link, b),
         other => panic!("expected unknown_link, got {other:?}"),
     }
+
+    let c_at = endpoint("10.0.0.3", 14550);
+    let c = gcs
+        .book
+        .add(c_at.clone(), LinkRole::Primary, "user:admin", |_, _| Ok(()))
+        .await
+        .unwrap();
+    let c_fake = net.link(&c_at);
+    eventually("C opened", || c_fake.connects() > 0).await;
+    c_fake.deliver(autopilot_heartbeat(13));
+    eventually("C hears 13", || heard(&gcs.manager, c) == [sysid(13)]).await;
+    eventually_within("13 went quiet and is lost", Duration::from_secs(8), || {
+        let links = gcs.manager.vehicle_links();
+        let lost = matches!(
+            links.borrow().get(&sysid(13)).map(|vehicle| vehicle.link),
+            Some(LinkState::Lost { last_route, .. }) if last_route.link == c
+        );
+        lost
+    })
+    .await;
+    assert_eq!(heard(&gcs.manager, c), [], "a silent link hears nobody");
+    match gcs.book.remove(c, None, record()).await {
+        Err(BookError::ConfirmRequired { vehicle_name }) => assert_eq!(vehicle_name, "13"),
+        other => panic!("a lost vehicle's last route needs confirmation, got {other:?}"),
+    }
+    gcs.book.remove(c, Some("13"), record()).await.unwrap();
+    assert_eq!(*recorded.lock().unwrap(), ["11", "13"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -304,11 +379,13 @@ async fn a_link_with_no_sole_vehicle_needs_no_confirmation() {
     let b_at = endpoint("10.0.0.2", 14550);
     let a = gcs
         .book
-        .add(a_at.clone(), LinkRole::Primary, "user:admin")
+        .add(a_at.clone(), LinkRole::Primary, "user:admin", |_, _| Ok(()))
         .await
         .unwrap();
     gcs.book
-        .add(b_at.clone(), LinkRole::Secondary, "user:admin")
+        .add(b_at.clone(), LinkRole::Secondary, "user:admin", |_, _| {
+            Ok(())
+        })
         .await
         .unwrap();
     let (a_fake, b_fake) = (net.link(&a_at), net.link(&b_at));

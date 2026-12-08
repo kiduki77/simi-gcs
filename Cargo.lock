@@ -1713,6 +1713,7 @@ dependencies = [
  "hex",
  "ops-api",
  "ops-link",
+ "ops-vehicle",
  "serde",
  "serde_json",
  "simi-http",
