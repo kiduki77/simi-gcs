@@ -41,6 +41,178 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/first-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The wizard's steps, which are done, and which comes next. */
+        get: operations["get_first_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/admin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the first admin is still needed and, while it is, where the install token is. No
+         *     session needed: before the first admin nobody can log in.
+         */
+        get: operations["get_first_run_admin"];
+        put?: never;
+        /** Finishes the admin step once the admin acknowledges where the install token is. */
+        post: operations["post_admin_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Completes the wizard once every other step is done. */
+        post: operations["post_done_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Makes the fixed MAVLink links exactly these, at once. A fixed link whose removal leaves a
+         *     vehicle that may be armed with no route is refused, and then nothing changes.
+         */
+        post: operations["post_link_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stores the VWorld key, when one is sent, and tries one tile with it. The step is done
+         *     whatever the tile answers, so a site with no internet still finishes.
+         */
+        post: operations["post_map_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/network": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Saves the HTTP binding to `gcs-config.json`. It applies at the next start;
+         *     `restart_required` says whether that differs from now.
+         */
+        post: operations["post_network_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Opens the wizard again from its first step. Refused while any vehicle the GCS knows is
+         *     armed or not known to be disarmed.
+         */
+        post: operations["post_reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stops the GCS so the service manager starts it again with the saved binding. Refused while
+         *     any vehicle the GCS knows is armed or not known to be disarmed.
+         */
+        post: operations["post_restart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/first-run/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Saves the video settings section. Nothing holds a copy from start, so it applies at once. */
+        post: operations["post_video_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/health/detail": {
         parameters: {
             query?: never;
@@ -297,6 +469,10 @@ export interface components {
             /** Format: int32 */
             prefix_len: number;
         };
+        AdminStep: {
+            /** @description Must be `true`: the admin has seen where the install token is and who can read it. */
+            security_acknowledged: boolean;
+        };
         AuditEvent: {
             actor: string;
             /** @description UTC, `2026-12-08T00:00:00.000Z`. */
@@ -339,6 +515,28 @@ export interface components {
             params: Record<string, unknown>;
             /** Format: int32 */
             status: number;
+        };
+        /** @description What the login screen needs before anyone can log in. */
+        FirstRunAdminView: {
+            admin_needed: boolean;
+            install_token?: components["schemas"]["PublicInstallToken"] | null;
+        };
+        /** @enum {string} */
+        FirstRunStep: "admin" | "network" | "link" | "video" | "map" | "done";
+        FirstRunStepView: {
+            done: boolean;
+            step: components["schemas"]["FirstRunStep"];
+        };
+        /** @description The wizard's progress. */
+        FirstRunView: {
+            next?: components["schemas"]["FirstRunStep"] | null;
+            /**
+             * @description `gcs-config.json` binds differently from this process. `POST /first-run/restart`
+             *     applies it.
+             */
+            restart_required: boolean;
+            /** @description Every step, in order. */
+            steps: components["schemas"]["FirstRunStepView"][];
         };
         GeneralSettings: {
             /** @description What operators and vehicles call this GCS. Trimmed, 1 to 64 characters. */
@@ -385,6 +583,32 @@ export interface components {
         InvalidSettings: {
             errors: components["schemas"]["SettingsFieldError"][];
         };
+        /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
+        LinkEndpointBody: {
+            /** Format: int32 */
+            baud: number;
+            device: string;
+            /** @enum {string} */
+            transport: "serial";
+        } | {
+            address: string;
+            /** Format: int32 */
+            port: number;
+            /** @enum {string} */
+            transport: "udp_listen";
+        } | {
+            host: string;
+            /** Format: int32 */
+            port: number;
+            /** @enum {string} */
+            transport: "udp_client";
+        } | {
+            host: string;
+            /** Format: int32 */
+            port: number;
+            /** @enum {string} */
+            transport: "tcp_client";
+        };
         LinkHealth: {
             /** Format: int32 */
             id: number;
@@ -396,11 +620,26 @@ export interface components {
              */
             vehicles: number;
         };
+        LinkStep: {
+            /**
+             * @description The fixed links, exactly. Ones not listed are removed, unless that strands a vehicle
+             *     that may be armed.
+             */
+            endpoints: components["schemas"]["LinkEndpointBody"][];
+        };
         /** @enum {string} */
         ListenerView: "serving" | "holding_for_flight" | "holding_for_links" | "stopping";
         /** @description The process answers. */
         Liveness: {
             version: string;
+        };
+        MapStep: {
+            /** @description Stored and tried at once. `null` keeps the key as it is, for a site with no internet. */
+            vworld_key?: string | null;
+        };
+        MapStepView: {
+            progress: components["schemas"]["FirstRunView"];
+            test?: components["schemas"]["VworldTest"] | null;
         };
         NetworkAdapter: {
             addresses: components["schemas"]["AdapterAddress"][];
@@ -417,6 +656,12 @@ export interface components {
         };
         NetworkAdapters: {
             adapters: components["schemas"]["NetworkAdapter"][];
+        };
+        NetworkStep: {
+            /** @description The names and addresses browsers on other PCs reach this GCS by, besides loopback. */
+            hostnames: string[];
+            /** @description Loopback, `0.0.0.0` or `::` (every adapter), or an address of one of this PC's adapters. */
+            listen: string;
         };
         /** @description The document of a section whose owner has not added fields yet: `{}`. */
         NoSettingsYet: Record<string, unknown>;
@@ -437,6 +682,17 @@ export interface components {
         };
         /** @enum {string} */
         PartState: "up" | "down";
+        /**
+         * @description The install token as anyone may see it before the first admin exists. The path is relative
+         *     to the GCS root, so it does not carry the Windows account name.
+         */
+        PublicInstallToken: {
+            /** @description Who else can read it. Present only when `state` is `exposed`. */
+            exposed_to?: string[] | null;
+            /** @description `var/install-token`. */
+            path: string;
+            state: components["schemas"]["InstallTokenState"];
+        };
         /** @description What readiness checks. `ready` is true only when every part is up and the listener serves. */
         ReadyState: {
             fleet: components["schemas"]["PartState"];
@@ -486,7 +742,7 @@ export interface components {
             /** @enum {string} */
             section: "map";
         } | {
-            doc: components["schemas"]["NoSettingsYet"];
+            doc: components["schemas"]["VideoSettings"];
             /** @enum {string} */
             section: "video";
         } | {
@@ -559,7 +815,7 @@ export interface components {
             params: Record<string, unknown>;
         };
         /** @enum {string} */
-        SettingsFieldErrorCode: "malformed" | "required" | "too_long" | "invalid_characters";
+        SettingsFieldErrorCode: "malformed" | "required" | "too_long" | "invalid_characters" | "address_not_allowed";
         /** @description What saving would do, without saving. `changes` is empty when `errors` is not. */
         SettingsPreview: {
             changes: components["schemas"]["SettingsChange"][];
@@ -590,6 +846,20 @@ export interface components {
          * @enum {string}
          */
         TokenScope: "sim_attach";
+        /**
+         * @description Read whenever the video server is set up, never copied at start, so a saved change applies
+         *     without a restart.
+         */
+        VideoSettings: {
+            /**
+             * @description The address vehicles push video to and browsers play it from. `null` is this PC's
+             *     loopback, for a GCS that only shows its own sim vehicles. Loopback, private, link-local,
+             *     or IPv6 unique local only, as the old video test allowed, so a name cannot resolve
+             *     anywhere.
+             */
+            advertise_address?: string | null;
+            enabled: boolean;
+        };
         VworldKeyView: {
             stored?: components["schemas"]["SecretInfo"] | null;
         };
@@ -694,6 +964,493 @@ export interface operations {
                 content: {
                     "text/csv": string;
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_first_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_first_run_admin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunAdminView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_admin_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminStep"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunView"];
+                };
+            };
+            /** @description `first_run_complete`, or `first_run_step_out_of_order` with `params.next` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `security_not_acknowledged` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_done_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunView"];
+                };
+            };
+            /** @description `first_run_complete`, or `first_run_step_out_of_order` with `params.next` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_link_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkStep"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunView"];
+                };
+            };
+            /** @description `maintenance_blocked` with `params.blockers`, `duplicate_link`, `first_run_complete`, or `first_run_step_out_of_order` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_link_endpoint` with `params.field` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_map_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapStep"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapStepView"];
+                };
+            };
+            /** @description `first_run_complete`, or `first_run_step_out_of_order` with `params.next` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `vworld_key_malformed` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_network_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkStep"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunView"];
+                };
+            };
+            /** @description `first_run_complete`, or `first_run_step_out_of_order` with `params.next` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_network`; `params.field` is `listen` or `hostnames` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `config_unwritable` or `adapters_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_reset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunView"];
+                };
+            };
+            /** @description `maintenance_blocked`; `params.blockers` lists each vehicle and why */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_restart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stopping; it exits once open requests finish */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `maintenance_blocked`; `params.blockers` lists each vehicle and why */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_video_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunView"];
+                };
+            };
+            /** @description `first_run_complete`, or `first_run_step_out_of_order` with `params.next` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_settings`; `params` holds the field errors */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

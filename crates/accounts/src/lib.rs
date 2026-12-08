@@ -156,6 +156,12 @@ impl Accounts {
         Accounts { inner }
     }
 
+    /// Whether no admin exists yet, so `POST /first-admin` is open and the install token is the
+    /// only way in.
+    pub async fn first_admin_needed(&self) -> Result<bool, AuthError> {
+        Ok(!self.inner.store.read(db::admin_exists).await?)
+    }
+
     /// A notice for each signup request stored from now on.
     pub fn signups(&self) -> broadcast::Receiver<users::SignupNotice> {
         self.inner.signups.subscribe()

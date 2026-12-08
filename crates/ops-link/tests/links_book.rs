@@ -466,3 +466,109 @@ async fn signing_timestamps_persist_per_stream_and_never_move_back() {
         .unwrap();
     assert_eq!(reloaded, expected, "kept across a restart");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b_site_fixed_endpoint_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = FakeNet::default();
+    let vehicles = Vehicles::new();
+    let gcs = start(dir.path(), &net, vehicles.clone()).await;
+    let a_at = endpoint("10.0.0.1", 14550);
+    let b_at = endpoint("10.0.0.2", 14550);
+    let fixed = gcs
+        .book
+        .set_fixed(&[a_at.clone(), b_at.clone(), a_at.clone()], "user:admin")
+        .await
+        .unwrap();
+    let [a, b] = fixed[..] else {
+        panic!("two fixed links, the repeated endpoint once: {fixed:?}")
+    };
+    let (a_fake, b_fake) = (net.link(&a_at), net.link(&b_at));
+    eventually("both fixed links opened", || {
+        a_fake.connects() > 0 && b_fake.connects() > 0
+    })
+    .await;
+    for fake in [&a_fake, &b_fake] {
+        fake.deliver(autopilot_heartbeat(12));
+    }
+    a_fake.deliver(autopilot_heartbeat(11));
+    eventually("A hears 11 and 12, B hears 12", || {
+        heard(&gcs.manager, a) == [sysid(11), sysid(12)] && heard(&gcs.manager, b) == [sysid(12)]
+    })
+    .await;
+    vehicles.set(11, Armed::Armed);
+    vehicles.set(12, Armed::Armed);
+    let saved_endpoints = || async {
+        LinkStore::new(gcs.store.clone())
+            .links()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|link| (link.endpoint, link.origin))
+            .collect::<Vec<_>>()
+    };
+
+    let blocked_sysids = |result: Result<Vec<LinkId>, BookError>| match result {
+        Err(BookError::Blocked(blockers)) => blockers
+            .iter()
+            .map(|blocker| (blocker.sysid.get(), blocker.reason))
+            .collect::<Vec<_>>(),
+        other => panic!("expected the guard to refuse, got {other:?}"),
+    };
+    assert_eq!(
+        blocked_sysids(
+            gcs.book
+                .set_fixed(std::slice::from_ref(&b_at), "user:admin")
+                .await
+        ),
+        [(11, ops_api::BlockReason::Armed)],
+        "12 keeps a route on B, 11 has none left"
+    );
+    assert_eq!(
+        blocked_sysids(gcs.book.set_fixed(&[], "user:admin").await),
+        [
+            (11, ops_api::BlockReason::Armed),
+            (12, ops_api::BlockReason::Armed)
+        ],
+        "removing both strands both"
+    );
+    assert_eq!(
+        saved_endpoints().await,
+        [
+            (a_at.clone(), LinkOrigin::Fixed),
+            (b_at.clone(), LinkOrigin::Fixed)
+        ],
+        "a refused change changes nothing"
+    );
+    assert!(heard(&gcs.manager, a).contains(&sysid(11)));
+
+    match gcs.book.remove(a, None, |_, _| Ok(())).await {
+        Err(BookError::Unmanaged(LinkOrigin::Fixed)) => {}
+        other => panic!("the operator route must not remove a fixed link: {other:?}"),
+    }
+
+    vehicles.set(11, Armed::Disarmed);
+    assert_eq!(
+        gcs.book
+            .set_fixed(std::slice::from_ref(&b_at), "user:admin")
+            .await
+            .unwrap(),
+        [b]
+    );
+    assert_eq!(saved_endpoints().await, [(b_at.clone(), LinkOrigin::Fixed)]);
+    assert!(
+        !gcs.manager
+            .link_statuses()
+            .iter()
+            .any(|status| status.id == a),
+        "A stopped without a restart"
+    );
+    assert_eq!(
+        gcs.book
+            .set_fixed(std::slice::from_ref(&b_at), "user:admin")
+            .await
+            .unwrap(),
+        [b],
+        "the same set again changes nothing"
+    );
+}
