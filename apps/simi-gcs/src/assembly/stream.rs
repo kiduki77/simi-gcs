@@ -180,6 +180,7 @@ mod tests {
                 last_heartbeat: at,
             },
             IdentityState::Ok,
+            ops_api::Availabilities::from_fn(|_| ops_api::Availability::Allowed),
             at,
         );
         vehicle.armed = Fresh::observed((Armed::Armed, ArmedBasis::Telemetry), at);

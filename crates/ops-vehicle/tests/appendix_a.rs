@@ -1,0 +1,838 @@
+//! Spec appendix A rules that command validation enforces, through the public `validate` and
+//! `availability`.
+
+mod snapshot_builder;
+
+use std::time::{Duration, Instant};
+
+use ops_api::{
+    Armed, Availability, FieldGroup, LinkId, LinkState, ParamFault, Position, Priority,
+    RejectReason, RouteSummary, Stamp, VehicleSnapshot, Verb,
+};
+use ops_vehicle::{
+    AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
+    TestSecs, ThrottlePct, TurnDeg, YawTarget, availability, validate,
+};
+use simi_mavlink::{Mode, Profile};
+use snapshot_builder::*;
+
+use Age::{Fresh, Stale};
+
+fn check(vehicle: &VehicleSnapshot, command: &Command) -> Result<(), RejectReason> {
+    check_with(vehicle, command, &TestFences::None)
+}
+
+fn check_with(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    fences: &TestFences,
+) -> Result<(), RejectReason> {
+    check_at(vehicle, command, fences, vehicle.updated.mono)
+}
+
+/// Validation at `now`, checked against the preview at the same instant.
+fn check_at(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    fences: &TestFences,
+    now: Instant,
+) -> Result<(), RejectReason> {
+    let verdict = validate(vehicle, command, fences, now).map(drop);
+    if let Err(reason) = &verdict
+        && !matches!(
+            reason,
+            RejectReason::InvalidParam(_) | RejectReason::GeofenceBlocked { .. }
+        )
+    {
+        assert_eq!(
+            availability(vehicle, fences, now).get(command.verb()),
+            &Availability::Blocked(reason.clone()),
+            "{command:?} preview disagrees with validation"
+        );
+    }
+    verdict
+}
+
+fn alt(m: f64) -> AltM {
+    AltM::new(m).unwrap()
+}
+
+fn goto() -> Command {
+    Command::Goto {
+        lat: Lat::new(37.51).unwrap(),
+        lon: Lon::new(127.01).unwrap(),
+        alt_m: alt(30.0),
+    }
+}
+
+fn land_here() -> Command {
+    Command::LandHere {
+        lat: Lat::new(37.51).unwrap(),
+        lon: Lon::new(127.01).unwrap(),
+    }
+}
+
+fn set_yaw() -> Command {
+    Command::SetYaw {
+        target: YawTarget::Absolute(HeadingDeg::new(180.0).unwrap()),
+    }
+}
+
+fn set_mode(name: &str) -> Command {
+    Command::SetMode {
+        mode: ModeName::new(name).unwrap(),
+    }
+}
+
+fn airborne_only() -> [Command; 5] {
+    [
+        goto(),
+        land_here(),
+        Command::ChangeAltitude { alt_m: alt(40.0) },
+        set_yaw(),
+        Command::HoldYaw,
+    ]
+}
+
+fn motor_test() -> Command {
+    Command::MotorTest {
+        motor: MotorNo::new(1).unwrap(),
+        throttle_pct: ThrottlePct::new(10.0).unwrap(),
+        duration: TestSecs::new(2.0).unwrap(),
+    }
+}
+
+fn emergency() -> Vec<Command> {
+    vec![
+        set_mode("RTL"),
+        set_mode("LOITER"),
+        Command::ChangeSpeed {
+            mps: Mps::new(5.0).unwrap(),
+        },
+        Command::Rtl,
+        Command::Land,
+        Command::Pause,
+        Command::Continue,
+    ]
+}
+
+#[test]
+fn a01_disarm_blocked_when_airborne() {
+    let flying = Snap::flying().build();
+    assert_eq!(
+        check(&flying, &Command::Disarm),
+        Err(RejectReason::Airborne)
+    );
+
+    let just_above = Snap::flying().alt(1.01, Fresh).build();
+    assert_eq!(
+        check(&just_above, &Command::Disarm),
+        Err(RejectReason::Airborne)
+    );
+
+    let at_threshold = Snap::flying().alt(1.0, Fresh).build();
+    assert_eq!(
+        check(&at_threshold, &Command::Disarm),
+        Ok(()),
+        "1.0 m is the ground"
+    );
+
+    let disarmed = Snap::new(ARDUCOPTER)
+        .armed(Armed::Disarmed, Fresh)
+        .alt(0.0, Fresh)
+        .build();
+    assert_eq!(
+        check(&disarmed, &Command::Disarm),
+        Err(RejectReason::AlreadyDisarmed)
+    );
+}
+
+#[test]
+fn a01_disarm_allowed_when_altitude_unknown() {
+    let altitude_unknown = Snap::flying().alt_unknown().build();
+    assert_eq!(check(&altitude_unknown, &Command::Disarm), Ok(()));
+
+    let armed_unknown = Snap::flying().armed_unknown().build();
+    assert_eq!(
+        check(&armed_unknown, &Command::Disarm),
+        Ok(()),
+        "the vehicle's own landed check decides"
+    );
+
+    let nothing = Snap::new(Profile::Unresolved).build();
+    assert_eq!(check(&nothing, &Command::Disarm), Ok(()));
+}
+
+#[test]
+fn a02_stale_armed_does_not_block_arm_disarm() {
+    let armed_now = Snap::new(ARDUCOPTER).armed(Armed::Armed, Fresh).build();
+    assert_eq!(
+        check(&armed_now, &Command::Arm),
+        Err(RejectReason::AlreadyArmed)
+    );
+    let armed_before = Snap::new(ARDUCOPTER).armed(Armed::Armed, Stale).build();
+    assert_eq!(check(&armed_before, &Command::Arm), Ok(()));
+
+    let disarmed_before = Snap::new(ARDUCOPTER)
+        .armed(Armed::Disarmed, Stale)
+        .alt(0.0, Stale)
+        .build();
+    assert_eq!(check(&disarmed_before, &Command::Disarm), Ok(()));
+}
+
+#[test]
+fn a02_stale_airborne_still_blocks_disarm() {
+    let last_seen_flying = Snap::new(ARDUCOPTER)
+        .armed(Armed::Armed, Stale)
+        .alt(20.0, Stale)
+        .build();
+    assert_eq!(
+        check(&last_seen_flying, &Command::Disarm),
+        Err(RejectReason::Airborne)
+    );
+
+    let altitude_old = Snap::flying().alt(20.0, Stale).build();
+    assert_eq!(
+        check(&altitude_old, &Command::Disarm),
+        Err(RejectReason::Airborne)
+    );
+}
+
+#[test]
+fn a03_airborne_only_verbs_rejected_on_ground() {
+    let cases = [
+        (
+            "seen disarmed",
+            Snap::flying().armed(Armed::Disarmed, Fresh),
+            Err(RejectReason::Disarmed),
+        ),
+        (
+            "armed on the ground",
+            Snap::flying().alt(0.3, Fresh),
+            Err(RejectReason::NotAirborne),
+        ),
+        (
+            "armed at the threshold",
+            Snap::flying().alt(1.0, Fresh),
+            Err(RejectReason::NotAirborne),
+        ),
+        (
+            "armed never seen, low",
+            Snap::flying().armed_unknown().alt(0.3, Fresh),
+            Err(RejectReason::Unknown(FieldGroup::Armed)),
+        ),
+        (
+            "armed never seen, high",
+            Snap::flying().armed_unknown(),
+            Err(RejectReason::Unknown(FieldGroup::Armed)),
+        ),
+        (
+            "armed stale",
+            Snap::flying().armed(Armed::Disarmed, Stale),
+            Ok(()),
+        ),
+        (
+            "armed, altitude unknown",
+            Snap::flying().alt_unknown(),
+            Ok(()),
+        ),
+        (
+            "armed, altitude stale and low",
+            Snap::flying().alt(0.3, Stale),
+            Ok(()),
+        ),
+        ("flying", Snap::flying(), Ok(())),
+    ];
+    for (case, snap, expected) in cases {
+        let vehicle = snap.build();
+        for command in airborne_only() {
+            assert_eq!(check(&vehicle, &command), expected, "{case}: {command:?}");
+        }
+    }
+}
+
+#[test]
+fn a04_observation_verbs_rejected_when_basis_stale() {
+    let change_altitude = Command::ChangeAltitude { alt_m: alt(40.0) };
+
+    let position_old = Snap::flying().position(Stale).build();
+    for command in [change_altitude.clone(), land_here()] {
+        assert_eq!(
+            check(&position_old, &command),
+            Err(RejectReason::Stale(FieldGroup::Position)),
+            "{command:?}"
+        );
+    }
+    assert_eq!(
+        check(&position_old, &Command::HoldYaw),
+        Ok(()),
+        "hold_yaw carries the heading, not the position"
+    );
+
+    let position_never = Snap::flying().position_unknown().build();
+    for command in [change_altitude.clone(), land_here()] {
+        assert_eq!(
+            check(&position_never, &command),
+            Err(RejectReason::Unknown(FieldGroup::Position)),
+            "{command:?}"
+        );
+    }
+
+    let position_nan = Snap::flying().position_at(f64::NAN, 127.0, Fresh).build();
+    assert_eq!(
+        check(&position_nan, &change_altitude),
+        Err(RejectReason::Unknown(FieldGroup::Position))
+    );
+
+    let heading_old = Snap::flying().heading(90.0, Stale).build();
+    assert_eq!(
+        check(&heading_old, &Command::HoldYaw),
+        Err(RejectReason::Stale(FieldGroup::Heading))
+    );
+    assert_eq!(check(&heading_old, &change_altitude), Ok(()));
+
+    let heading_never = Snap::flying().heading_unknown().build();
+    assert_eq!(
+        check(&heading_never, &Command::HoldYaw),
+        Err(RejectReason::Unknown(FieldGroup::Heading))
+    );
+
+    for meaningless in [f64::NAN, -1.0, 360.5] {
+        let vehicle = Snap::flying().heading(meaningless, Fresh).build();
+        assert_eq!(
+            check(&vehicle, &Command::HoldYaw),
+            Err(RejectReason::Unknown(FieldGroup::Heading)),
+            "{meaningless}"
+        );
+    }
+}
+
+#[test]
+fn a07_profile_unresolved_rejects_all_mode_verbs() {
+    let unresolved = Snap::flying().profile(Profile::Unresolved).build();
+    for command in [
+        set_mode("GUIDED"),
+        Command::Pause,
+        Command::Continue,
+        Command::Takeoff { alt_m: alt(10.0) },
+        goto(),
+        land_here(),
+        Command::ChangeAltitude { alt_m: alt(40.0) },
+    ] {
+        assert_eq!(
+            check(&unresolved, &command),
+            Err(RejectReason::ProfileUnresolved),
+            "{command:?}"
+        );
+    }
+
+    let on_stand = Snap::new(Profile::Unresolved)
+        .armed(Armed::Armed, Fresh)
+        .alt(0.0, Fresh)
+        .build();
+    for command in [
+        Command::Disarm,
+        Command::Land,
+        Command::Rtl,
+        Command::ChangeSpeed {
+            mps: Mps::new(3.0).unwrap(),
+        },
+        Command::MissionStart {
+            first_item: ItemNo(0),
+        },
+        Command::SetCurrent { item: ItemNo(2) },
+        Command::Capture,
+        Command::Gimbal {
+            pitch: GimbalPitch::new(-45.0).unwrap(),
+            yaw: GimbalYaw::new(0.0).unwrap(),
+        },
+    ] {
+        assert_eq!(
+            check(&on_stand, &command),
+            Ok(()),
+            "{command:?} does not look at the firmware"
+        );
+    }
+
+    let plane = Snap::flying()
+        .profile(ARDUPLANE)
+        .mode(ARDUPLANE, "AUTO", Fresh)
+        .build();
+    assert_eq!(
+        check(&plane, &Command::Pause),
+        Err(RejectReason::FirmwareUnsupported),
+        "no hold mode is known for ArduPlane"
+    );
+    assert_eq!(
+        check(&Snap::flying().build(), &set_mode("NOT_A_MODE")),
+        Err(RejectReason::InvalidParam(ParamFault::UnknownMode))
+    );
+}
+
+#[test]
+fn a07_px4_goto_requires_home_amsl() {
+    let px4 = || Snap::flying().profile(PX4).mode(PX4, "OFFBOARD", Fresh);
+    let needs_home = [
+        goto(),
+        land_here(),
+        Command::Takeoff { alt_m: alt(10.0) },
+        Command::ChangeAltitude { alt_m: alt(40.0) },
+    ];
+    for vehicle in [px4().build(), px4().home(f64::NAN).build()] {
+        for command in &needs_home {
+            assert_eq!(
+                check(&vehicle, command),
+                Err(RejectReason::HomeUnknown),
+                "{command:?}"
+            );
+        }
+    }
+    let with_home = px4().home(38.0).build();
+    for command in &needs_home {
+        assert_eq!(check(&with_home, command), Ok(()), "{command:?}");
+    }
+    assert_eq!(
+        check(&Snap::flying().build(), &goto()),
+        Ok(()),
+        "ArduPilot takes altitude above home and needs no home"
+    );
+}
+
+#[test]
+fn a08_ardupilot_takeoff_guided_only() {
+    let takeoff = Command::Takeoff { alt_m: alt(10.0) };
+    let ready = || {
+        Snap::new(ARDUCOPTER)
+            .armed(Armed::Armed, Fresh)
+            .alt(0.0, Fresh)
+    };
+
+    let loiter = ready().mode(ARDUCOPTER, "LOITER", Fresh).build();
+    assert_eq!(check(&loiter, &takeoff), Err(RejectReason::ModeNotGuided));
+
+    let guided = ready().mode(ARDUCOPTER, "GUIDED", Fresh).build();
+    assert_eq!(check(&guided, &takeoff), Ok(()));
+
+    let loiter_old = ready().mode(ARDUCOPTER, "LOITER", Stale).build();
+    assert_eq!(check(&loiter_old, &takeoff), Ok(()));
+
+    let mode_undecoded = ready()
+        .mode_value(
+            Mode::Unknown {
+                custom_mode: Some(99),
+            },
+            Fresh,
+        )
+        .build();
+    assert_eq!(check(&mode_undecoded, &takeoff), Ok(()));
+
+    let px4_posctl = Snap::new(PX4)
+        .armed(Armed::Armed, Fresh)
+        .home(38.0)
+        .mode(PX4, "POSCTL", Fresh)
+        .build();
+    assert_eq!(
+        check(&px4_posctl, &takeoff),
+        Ok(()),
+        "PX4 switches to takeoff by itself"
+    );
+
+    let armed_unknown = Snap::new(ARDUCOPTER)
+        .mode(ARDUCOPTER, "GUIDED", Fresh)
+        .build();
+    assert_eq!(check(&armed_unknown, &takeoff), Ok(()));
+
+    assert_eq!(
+        check(&Snap::flying().build(), &takeoff),
+        Ok(()),
+        "takeoff in the air is not blocked"
+    );
+}
+
+#[test]
+fn a08_takeoff_rejected_when_disarmed() {
+    let takeoff = Command::Takeoff { alt_m: alt(10.0) };
+    for profile in [ARDUCOPTER, PX4] {
+        let disarmed = Snap::new(profile)
+            .armed(Armed::Disarmed, Fresh)
+            .home(38.0)
+            .build();
+        assert_eq!(
+            check(&disarmed, &takeoff),
+            Err(RejectReason::Disarmed),
+            "{profile:?}"
+        );
+        let disarmed_before = Snap::new(profile)
+            .armed(Armed::Disarmed, Stale)
+            .home(38.0)
+            .build();
+        assert_eq!(check(&disarmed_before, &takeoff), Ok(()), "{profile:?}");
+    }
+}
+
+#[test]
+fn a09_yaw_verbs_ardupilot_guided_only() {
+    let turn = Command::SetYaw {
+        target: YawTarget::Relative(TurnDeg::new(-90.0).unwrap()),
+    };
+    for command in [set_yaw(), turn, Command::HoldYaw] {
+        let px4 = Snap::flying().profile(PX4).home(38.0).build();
+        assert_eq!(
+            check(&px4, &command),
+            Err(RejectReason::FirmwareUnsupported),
+            "{command:?}"
+        );
+        let unresolved = Snap::flying().profile(Profile::Unresolved).build();
+        assert_eq!(
+            check(&unresolved, &command),
+            Err(RejectReason::ProfileUnresolved),
+            "{command:?}"
+        );
+        let loiter = Snap::flying().mode(ARDUCOPTER, "LOITER", Fresh).build();
+        assert_eq!(
+            check(&loiter, &command),
+            Err(RejectReason::ModeNotGuided),
+            "{command:?}"
+        );
+        let loiter_old = Snap::flying().mode(ARDUCOPTER, "LOITER", Stale).build();
+        assert_eq!(check(&loiter_old, &command), Ok(()), "{command:?}");
+        assert_eq!(
+            check(&Snap::flying().build(), &command),
+            Ok(()),
+            "{command:?}"
+        );
+    }
+    assert!(
+        HeadingDeg::new(-1.0).is_err(),
+        "an absolute heading is 0 or more"
+    );
+    assert!(TurnDeg::new(360.5).is_err());
+    assert!(TurnDeg::new(f64::NAN).is_err());
+}
+
+#[test]
+fn a10_motor_test_limits_and_disarmed() {
+    assert!(ThrottlePct::new(30.0).is_ok());
+    for bad in [0.0, -1.0, 30.01, f64::NAN, f64::INFINITY] {
+        assert!(ThrottlePct::new(bad).is_err(), "throttle {bad}");
+    }
+    assert!(TestSecs::new(3.0).is_ok());
+    for bad in [0.0, 3.01, f64::NAN] {
+        assert!(TestSecs::new(bad).is_err(), "duration {bad}");
+    }
+    assert!(MotorNo::new(0).is_err());
+
+    let test = motor_test();
+    for profile in [ARDUCOPTER, PX4] {
+        let disarmed = Snap::new(profile).armed(Armed::Disarmed, Fresh).build();
+        assert_eq!(check(&disarmed, &test), Ok(()), "{profile:?}");
+        let armed = Snap::new(profile).armed(Armed::Armed, Fresh).build();
+        assert_eq!(
+            check(&armed, &test),
+            Err(RejectReason::ArmedForMotorTest),
+            "{profile:?}"
+        );
+        let disarmed_before = Snap::new(profile).armed(Armed::Disarmed, Stale).build();
+        assert_eq!(
+            check(&disarmed_before, &test),
+            Err(RejectReason::Stale(FieldGroup::Armed)),
+            "{profile:?}"
+        );
+        let never = Snap::new(profile).build();
+        assert_eq!(
+            check(&never, &test),
+            Err(RejectReason::Unknown(FieldGroup::Armed)),
+            "{profile:?}"
+        );
+    }
+    let unresolved = Snap::new(Profile::Unresolved)
+        .armed(Armed::Disarmed, Fresh)
+        .build();
+    assert_eq!(
+        check(&unresolved, &test),
+        Err(RejectReason::FirmwareUnsupported)
+    );
+}
+
+#[test]
+fn a10_motor_stop_unconditional() {
+    let lost = LinkState::Lost {
+        since: Stamp::now(),
+        last_route: RouteSummary {
+            link: LinkId::new(1),
+            autopilot_component: 1,
+            priority: Priority(10),
+            signed: false,
+        },
+    };
+    let states = || {
+        [
+            Snap::flying(),
+            Snap::flying().armed(Armed::Armed, Stale).alt(20.0, Stale),
+            Snap::flying().armed_unknown(),
+            Snap::new(ARDUCOPTER),
+            Snap::new(ARDUCOPTER).armed(Armed::Disarmed, Fresh),
+            Snap::flying().link(lost),
+        ]
+    };
+    let stop_one = Command::MotorStop {
+        motor: Some(MotorNo::new(2).unwrap()),
+    };
+    let stop_all = Command::MotorStop { motor: None };
+    for snap in states() {
+        let ardupilot = snap.clone().build();
+        assert_eq!(check(&ardupilot, &stop_all), Ok(()));
+        assert_eq!(check(&ardupilot, &stop_one), Ok(()));
+        let px4 = snap.profile(PX4).build();
+        assert_eq!(check(&px4, &stop_one), Ok(()));
+        assert_eq!(
+            check(&px4, &stop_all),
+            Err(RejectReason::InvalidParam(ParamFault::MotorRequired)),
+            "PX4 has no all-motors stop"
+        );
+    }
+    let unresolved = Snap::flying().profile(Profile::Unresolved).build();
+    assert_eq!(
+        check(&unresolved, &stop_one),
+        Err(RejectReason::FirmwareUnsupported)
+    );
+}
+
+#[test]
+fn a11_mission_start_rejected_when_disarmed() {
+    let start = Command::MissionStart {
+        first_item: ItemNo(0),
+    };
+    let disarmed = Snap::new(ARDUCOPTER).armed(Armed::Disarmed, Fresh).build();
+    assert_eq!(check(&disarmed, &start), Err(RejectReason::Disarmed));
+
+    for (case, vehicle) in [
+        (
+            "disarmed before",
+            Snap::new(ARDUCOPTER).armed(Armed::Disarmed, Stale),
+        ),
+        ("armed unknown", Snap::new(ARDUCOPTER)),
+        (
+            "armed in LOITER",
+            Snap::new(ARDUCOPTER)
+                .armed(Armed::Armed, Fresh)
+                .mode(ARDUCOPTER, "LOITER", Fresh),
+        ),
+    ] {
+        assert_eq!(check(&vehicle.build(), &start), Ok(()), "{case}");
+    }
+}
+
+#[test]
+fn a26_emergency_verbs_never_blocked_airborne() {
+    let states = [
+        ("flying", Snap::flying()),
+        (
+            "low and armed",
+            Snap::flying()
+                .alt(0.5, Fresh)
+                .mode(ARDUCOPTER, "AUTO", Fresh),
+        ),
+        (
+            "everything stale",
+            Snap::flying()
+                .armed(Armed::Armed, Stale)
+                .alt(20.0, Stale)
+                .mode(ARDUCOPTER, "AUTO", Stale)
+                .position(Stale)
+                .heading(90.0, Stale),
+        ),
+        ("nothing observed", Snap::new(ARDUCOPTER)),
+        (
+            "seen disarmed",
+            Snap::new(ARDUCOPTER).armed(Armed::Disarmed, Fresh),
+        ),
+    ];
+    for (case, snap) in states {
+        for profile in [ARDUCOPTER, PX4] {
+            let vehicle = snap.clone().profile(profile).build();
+            let now = vehicle.updated.mono;
+            let preview = availability(&vehicle, &TestFences::NotLoaded, now);
+            for command in emergency() {
+                assert_eq!(
+                    validate(&vehicle, &command, &TestFences::NotLoaded, now).map(drop),
+                    Ok(()),
+                    "{case}, {profile:?}: {command:?}"
+                );
+                assert_eq!(
+                    preview.get(command.verb()),
+                    &Availability::Allowed,
+                    "{case}, {profile:?}: {command:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn untrusted_identity_refuses_all_but_emergency_verbs() {
+    let seen_disarmed = || {
+        Snap::new(ARDUCOPTER)
+            .armed(Armed::Disarmed, Fresh)
+            .alt(0.0, Fresh)
+            .position(Fresh)
+    };
+    for identity in [conflict(), restricted(vec![])] {
+        let vehicle = seen_disarmed().identity(identity.clone()).build();
+        assert_eq!(
+            check(&vehicle, &motor_test()),
+            Err(RejectReason::IdentityUnverified),
+            "{identity:?}: a disarm another board reported is not a disarm"
+        );
+        assert_eq!(
+            check(&Snap::flying().identity(identity.clone()).build(), &goto()),
+            Err(RejectReason::IdentityUnverified),
+            "{identity:?}"
+        );
+        for vehicle in [
+            vehicle.clone(),
+            Snap::flying().identity(identity.clone()).build(),
+        ] {
+            assert_eq!(
+                check(&vehicle, &Command::Disarm),
+                Err(RejectReason::IdentityUnverified),
+                "{identity:?}: only emergency frames go out during a conflict (A-15)"
+            );
+        }
+        for command in [
+            Command::Rtl,
+            Command::Land,
+            Command::ChangeSpeed {
+                mps: Mps::new(5.0).unwrap(),
+            },
+        ] {
+            assert_eq!(
+                check(&Snap::flying().identity(identity.clone()).build(), &command),
+                Ok(()),
+                "{identity:?}: {command:?} needs no observation"
+            );
+        }
+        assert_eq!(
+            check(
+                &Snap::flying().identity(identity.clone()).build(),
+                &Command::Pause
+            ),
+            Err(RejectReason::IdentityUnverified),
+            "{identity:?}: a mode number for the wrong firmware switches to another mode"
+        );
+    }
+
+    let trusted = seen_disarmed()
+        .identity(restricted(vec![LinkId::new(1)]))
+        .build();
+    assert_eq!(check(&trusted, &motor_test()), Ok(()));
+}
+
+#[test]
+fn fenced_moves_follow_the_registry() {
+    let flying = Snap::flying().build();
+    for command in [goto(), land_here()] {
+        assert_eq!(
+            check_with(&flying, &command, &TestFences::NotLoaded),
+            Err(RejectReason::GeofenceUnknown),
+            "{command:?}"
+        );
+        assert_eq!(
+            check_with(&flying, &command, &TestFences::Blocks(fence("school"))),
+            Err(RejectReason::GeofenceBlocked {
+                fence: fence("school")
+            }),
+            "{command:?}"
+        );
+        let applied = Position {
+            lat_deg: 37.505,
+            lon_deg: 127.005,
+        };
+        let clamped = validate(
+            &flying,
+            &command,
+            &TestFences::Clamps(applied, fence("river")),
+            flying.updated.mono,
+        )
+        .unwrap();
+        assert_eq!(clamped.adjusted().map(|clamp| clamp.applied), Some(applied));
+        assert_eq!(clamped.command(), &command);
+    }
+    assert_eq!(
+        check_with(
+            &flying,
+            &Command::ChangeAltitude { alt_m: alt(40.0) },
+            &TestFences::NotLoaded
+        ),
+        Ok(()),
+        "change_altitude does not look at fences"
+    );
+}
+
+#[test]
+fn tracking_needs_a_reported_component() {
+    let flying = Snap::flying().build();
+    for command in [
+        Command::PointGimbalAt {
+            lat: Lat::new(37.5).unwrap(),
+            lon: Lon::new(127.0).unwrap(),
+        },
+        Command::PointGimbalClear,
+        Command::StopTracking,
+    ] {
+        assert_eq!(
+            check(&flying, &command),
+            Err(RejectReason::NoTrackingComponent),
+            "{command:?}"
+        );
+    }
+    assert_eq!(
+        availability(&flying, &TestFences::None, flying.updated.mono).get(Verb::StopTracking),
+        &Availability::Blocked(RejectReason::NoTrackingComponent)
+    );
+}
+
+#[test]
+fn an_hour_old_snapshot_refuses_every_freshness_verb() {
+    let hour = Duration::from_secs(3_600);
+    let flying = Snap::flying().build();
+    let on_ground = Snap::new(ARDUCOPTER)
+        .armed(Armed::Disarmed, Fresh)
+        .alt(0.0, Fresh)
+        .build();
+    let cases = [
+        (
+            &flying,
+            Command::ChangeAltitude { alt_m: alt(40.0) },
+            RejectReason::Stale(FieldGroup::Position),
+        ),
+        (
+            &flying,
+            land_here(),
+            RejectReason::Stale(FieldGroup::Position),
+        ),
+        (
+            &flying,
+            Command::HoldYaw,
+            RejectReason::Stale(FieldGroup::Heading),
+        ),
+        (
+            &on_ground,
+            motor_test(),
+            RejectReason::Stale(FieldGroup::Armed),
+        ),
+    ];
+    for (vehicle, command, stale) in cases {
+        assert_eq!(check(vehicle, &command), Ok(()), "{command:?} when taken");
+        assert_eq!(
+            check_at(
+                vehicle,
+                &command,
+                &TestFences::None,
+                vehicle.updated.mono + hour
+            ),
+            Err(stale),
+            "{command:?}: a snapshot nobody refreshed for an hour is not current"
+        );
+    }
+}
