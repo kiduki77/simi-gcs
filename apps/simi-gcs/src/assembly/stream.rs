@@ -9,6 +9,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
+use fleet_registry::{RegisteredVehicles, VehicleColor};
 use futures_util::{Stream, stream};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_vehicle::http::{Moment, Reader, Vehicle};
@@ -32,15 +33,36 @@ pub enum GcsStreamMessage {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct OpsFrame {
     pub server_time: Moment,
-    pub vehicles: Vec<Vehicle>,
+    pub vehicles: Vec<FrameVehicle>,
+}
+
+/// One vehicle's state and what the registry calls it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FrameVehicle {
+    #[serde(flatten)]
+    pub state: Vehicle,
+    /// `None` for a vehicle nobody registered. Screens then show its sysid.
+    pub registry: Option<VehicleLabel>,
+}
+
+/// The registry's name and color for a vehicle.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VehicleLabel {
+    pub name: String,
+    pub color: VehicleColor,
+    /// Shown on the operations map.
+    pub visible: bool,
 }
 
 /// The newest serialized frame.
 #[derive(Clone)]
 struct Frames(watch::Receiver<Utf8Bytes>);
 
+/// The vehicle registry as the frame task reads it.
+type Registered = watch::Receiver<RegisteredVehicles>;
+
 /// The stream route, for `/api/gcs/v1`. Starts the frame task, which runs while the routes do.
-pub fn routes(states: &dyn VehicleStates, reader: Reader) -> Routes {
+pub fn routes(states: &dyn VehicleStates, registered: Registered, reader: Reader) -> Routes {
     Routes::new()
         .route(
             simi_http::handler!(stream_route),
@@ -50,7 +72,7 @@ pub fn routes(states: &dyn VehicleStates, reader: Reader) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
-        .with_state(spawn_frames(states, reader))
+        .with_state(spawn_frames(states, registered, reader))
 }
 
 /// Opens the app stream. Each text frame is one `GcsStreamMessage`. Closes with 4401 when the
@@ -64,9 +86,9 @@ async fn stream_route(State(frames): State<Frames>, ws: WsUpgrade) -> Response {
     ws.on_upgrade(move |socket: Socket| socket.run(connection(frames.0)))
 }
 
-fn spawn_frames(states: &dyn VehicleStates, reader: Reader) -> Frames {
+fn spawn_frames(states: &dyn VehicleStates, registered: Registered, reader: Reader) -> Frames {
     let fleet = states.subscribe();
-    let first = frame_text(&fleet.borrow().clone(), &reader);
+    let first = frame_text(&fleet.borrow().clone(), &registered.borrow(), &reader);
     let (tx, rx) = watch::channel(first);
     let mut ticks =
         tokio::time::interval_at(tokio::time::Instant::now() + FRAME_EVERY, FRAME_EVERY);
@@ -75,7 +97,8 @@ fn spawn_frames(states: &dyn VehicleStates, reader: Reader) -> Frames {
         loop {
             ticks.tick().await;
             let snapshot = fleet.borrow().clone();
-            if tx.send(frame_text(&snapshot, &reader)).is_err() {
+            let names = registered.borrow().clone();
+            if tx.send(frame_text(&snapshot, &names, &reader)).is_err() {
                 return;
             }
         }
@@ -83,11 +106,26 @@ fn spawn_frames(states: &dyn VehicleStates, reader: Reader) -> Frames {
     Frames(rx)
 }
 
-fn frame_text(fleet: &FleetSnapshot, reader: &Reader) -> Utf8Bytes {
+fn frame_text(
+    fleet: &FleetSnapshot,
+    registered: &RegisteredVehicles,
+    reader: &Reader,
+) -> Utf8Bytes {
     let now = reader.now();
+    let vehicles = fleet
+        .values()
+        .map(|snapshot| FrameVehicle {
+            state: reader.vehicle(snapshot, now.mono),
+            registry: registered.get(&snapshot.sysid).map(|vehicle| VehicleLabel {
+                name: vehicle.name.as_str().to_owned(),
+                color: vehicle.color,
+                visible: vehicle.visible,
+            }),
+        })
+        .collect();
     let message = GcsStreamMessage::Snapshot(OpsFrame {
         server_time: reader.moment(now),
-        vehicles: reader.vehicles(fleet, now.mono),
+        vehicles,
     });
     serde_json::to_string(&message)
         .expect("a frame serializes")
@@ -131,7 +169,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::assembly::{AllowedHosts, assemble};
+    use crate::assembly::{AllowedHosts, Domains, assemble};
 
     /// The std clock as tokio's (paused) clock moves it.
     struct TokioClock;
@@ -218,6 +256,10 @@ mod tests {
         vehicle
     }
 
+    fn unregistered() -> Registered {
+        watch::Sender::new(RegisteredVehicles::default()).subscribe()
+    }
+
     async fn next_text(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Utf8Bytes {
         match connection.next().await {
             Some(Message::Text(text)) => text,
@@ -232,7 +274,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stream_shares_one_serialization() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
-        let frames = spawn_frames(&fleet, Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
         let mut first = connection(frames.0.clone());
         let mut second = connection(frames.0.clone());
 
@@ -269,7 +311,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn slow_or_new_connections_get_the_newest_frame_not_a_backlog() {
         let fleet = fleet_of([]);
-        let frames = spawn_frames(&fleet, Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
         let mut slow = connection(frames.0.clone());
         let first = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
@@ -293,7 +335,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_vehicle_that_goes_silent_turns_stale_in_later_frames() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
-        let frames = spawn_frames(&fleet, Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
         let mut connection = connection(frames.0.clone());
         let fresh = parse(&next_text(&mut connection).await);
         assert_eq!(fresh["data"]["vehicles"][0]["position"]["state"], "fresh");
@@ -320,12 +362,16 @@ mod tests {
         let started = Instant::now();
         let mut bytes = 0;
         for _ in 0..rounds {
-            bytes += frame_text(&snapshot, &reader).len();
+            bytes += frame_text(&snapshot, &RegisteredVehicles::default(), &reader).len();
         }
         let per_frame = started.elapsed() / rounds;
         println!("frame of 10 vehicles: {per_frame:?}, {} bytes", bytes / 200);
         assert_eq!(
-            parse(&frame_text(&snapshot, &reader))["data"]["vehicles"]
+            parse(&frame_text(
+                &snapshot,
+                &RegisteredVehicles::default(),
+                &reader
+            ))["data"]["vehicles"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -355,14 +401,17 @@ mod tests {
                 accounts::MIGRATIONS,
                 catalog::MIGRATIONS,
                 fleet_models::MIGRATIONS,
+                fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
                 ops_records::MIGRATIONS,
             ])
             .await
             .unwrap();
+        let registry = fleet_registry::Registry::open(store.clone()).await.unwrap();
         let mut ops = crate::assembly::ops::Ops::start(
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
+            Arc::new(|sysid: Sysid| sysid.get().to_string()),
         )
         .await
         .unwrap();
@@ -388,10 +437,13 @@ mod tests {
         .unwrap();
         let (router, _) = assemble(
             store.clone(),
-            &accounts,
-            &Catalog::new(store),
-            &models,
-            &ops,
+            &Domains {
+                accounts: &accounts,
+                catalog: &Catalog::new(store),
+                models: &models,
+                registry: &registry,
+                ops: &ops,
+            },
             dir.path(),
             AllowedHosts::new(&[]),
         );
@@ -472,10 +524,11 @@ mod tests {
         cookie.expect("a session cookie")
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn stream_closes_4401_on_logout() {
-        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
-        let cookie = login(&served.router).await;
+    type Client = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn open_stream(served: &Served, cookie: &str) -> Client {
         let mut request = format!("ws://{}/api/gcs/v1/stream", served.addr)
             .into_client_request()
             .unwrap();
@@ -485,7 +538,67 @@ mod tests {
         request
             .headers_mut()
             .insert("origin", format!("http://{}", served.addr).parse().unwrap());
-        let mut client = tokio_tungstenite::connect_async(request).await.unwrap().0;
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+
+    /// The first snapshot within two seconds whose vehicle 3 has `registry` equal to `expected`.
+    async fn registry_of_3_becomes(client: &mut Client, expected: &Value) {
+        let waited = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let Some(Ok(Frame::Text(text))) = client.next().await else {
+                    panic!("the stream ended");
+                };
+                if parse(&text)["data"]["vehicles"][0]["registry"] == *expected {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "no frame showed {expected}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn registry_color_in_snapshot() {
+        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
+        let cookie = login(&served.router).await;
+        let mut client = open_stream(&served, &cookie).await;
+        registry_of_3_becomes(&mut client, &Value::Null).await;
+
+        let (status, _, _) = call(
+            &served.router,
+            "PATCH",
+            "/api/fleet/v1/vehicles/3",
+            Some(&cookie),
+            Some(serde_json::json!({ "name": "Alpha", "color": "red" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        registry_of_3_becomes(
+            &mut client,
+            &serde_json::json!({ "name": "Alpha", "color": "red", "visible": true }),
+        )
+        .await;
+
+        call(
+            &served.router,
+            "PATCH",
+            "/api/fleet/v1/vehicles/3",
+            Some(&cookie),
+            Some(serde_json::json!({ "name": "Bravo", "color": "orange" })),
+        )
+        .await;
+        registry_of_3_becomes(
+            &mut client,
+            &serde_json::json!({ "name": "Bravo", "color": "orange", "visible": true }),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stream_closes_4401_on_logout() {
+        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
+        let cookie = login(&served.router).await;
+        let mut client = open_stream(&served, &cookie).await;
 
         let mut snapshots = 0;
         while snapshots < 2 {

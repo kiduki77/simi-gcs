@@ -10,6 +10,7 @@ accounts = { path = "../../crates/accounts" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 catalog = { path = "../../crates/catalog" }
 fleet-models = { path = "../../crates/fleet-models" }
+fleet-registry = { path = "../../crates/fleet-registry" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"

@@ -52,6 +52,12 @@ export const API_ERROR_CODES = [
   'unknown_model',
   'unsupported_model_file',
   'model_format_mismatch',
+  // fleet-registry RegistryError
+  'invalid_sysid',
+  'invalid_vehicle_name',
+  'vehicle_name_taken',
+  'vehicle_name_required',
+  'vehicle_notes_too_long',
   // ops-vehicle, ops-records
   'unknown_vehicle',
   // the request never reached the GCS

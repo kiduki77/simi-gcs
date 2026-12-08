@@ -641,6 +641,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-registry"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "ops-api",
+ "serde",
+ "serde_json",
+ "simi-http",
+ "simi-store",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1729,6 +1746,7 @@ dependencies = [
  "axum",
  "catalog",
  "fleet-models",
+ "fleet-registry",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
