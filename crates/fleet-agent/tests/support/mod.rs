@@ -213,6 +213,29 @@ pub async fn serve(
     FakeAgent { address, received }
 }
 
+/// Answers each request with `response` exactly as given, over TLS with `tls`.
+pub async fn serve_raw(tls: ServerConfig, response: &'static [u8]) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(tls));
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(socket).await else {
+                    return;
+                };
+                if read_request(&mut stream).await.is_some() {
+                    let _ = stream.write_all(response).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+    address
+}
+
 pub async fn read_request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<Received> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];

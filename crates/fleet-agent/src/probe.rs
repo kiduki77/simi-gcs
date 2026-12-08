@@ -51,7 +51,10 @@ pub enum ProbeError {
 pub async fn probe(address: SocketAddr) -> Result<AgentIdentity, ProbeError> {
     let read = tokio::task::spawn_blocking(move || first_contact::read_identity(address))
         .await
-        .unwrap_or_else(|join| std::panic::resume_unwind(join.into_panic()));
+        .map_err(|join| {
+            tracing::error!(%address, error = %join, "probe of an unpaired device failed");
+            ProbeError::NotAnAgent
+        })?;
     let identity = read.map_err(|error| {
         tracing::info!(%address, %error, "probe found no agent");
         ProbeError::of(&error)
@@ -110,13 +113,28 @@ pub fn parse_address(text: &str) -> Option<(String, u16)> {
     hostname.then(|| (host.to_owned(), port))
 }
 
-/// The first address `host` resolves to. `Unreachable` when it resolves to none.
-pub async fn resolve(host: &str, port: u16) -> Result<SocketAddr, ProbeError> {
+/// Every address `host` resolves to, in resolver order. Empty when it does not resolve.
+pub async fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
     tokio::net::lookup_host((host, port))
         .await
-        .ok()
-        .and_then(|mut found| found.next())
-        .ok_or(ProbeError::Unreachable)
+        .map(Iterator::collect)
+        .unwrap_or_default()
+}
+
+/// Probes each address in turn and reports the first one something answers at. When nothing answers
+/// anywhere, the first address is reported. `None` when there is no address.
+pub async fn probe_each(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+) -> Option<(SocketAddr, Result<AgentIdentity, ProbeError>)> {
+    let mut first = None;
+    for address in addresses {
+        let result = probe(address).await;
+        if result != Err(ProbeError::Unreachable) {
+            return Some((address, result));
+        }
+        first.get_or_insert((address, result));
+    }
+    first
 }
 
 #[cfg(test)]

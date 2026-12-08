@@ -183,17 +183,26 @@ fn read<T: DeserializeOwned>(
             status: body.status(),
         });
     }
-    body.json().map_err(|error| {
-        tracing::warn!(device_id, path, %error, "agent document unreadable");
-        ReadFailure::Unreadable
-    })
+    body.json()
+        .map_err(|error| unreadable(device_id, path, &error))
+}
+
+/// serde_json's message quotes the device's values, so only where and what kind of fault is logged.
+fn unreadable(device_id: &str, path: &str, error: &serde_json::Error) -> ReadFailure {
+    tracing::warn!(
+        device_id,
+        path,
+        category = ?error.classify(),
+        line = error.line(),
+        column = error.column(),
+        "agent document unreadable"
+    );
+    ReadFailure::Unreadable
 }
 
 fn declarations(device_id: &str, document: Value) -> Result<Declarations, ReadFailure> {
-    let headline = Headline::deserialize(&document).map_err(|error| {
-        tracing::warn!(device_id, %error, "capabilities unreadable");
-        ReadFailure::Unreadable
-    })?;
+    let headline = Headline::deserialize(&document)
+        .map_err(|error| unreadable(device_id, CAPABILITIES_PATH, &error))?;
     Ok(Declarations {
         agent_version: headline.agent_version,
         software_version: headline.software_version,

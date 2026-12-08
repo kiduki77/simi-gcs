@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{self, Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
@@ -21,8 +21,10 @@ use crate::pairing::PairingSalt;
 use crate::pin::{PinVerifier, certificate_key};
 
 pub const IDENTITY_PATH: &str = "/api/v1/identity";
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// For the whole exchange, so a server that answers a byte at a time cannot hold it longer.
+const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_AGENT_VERSION_CHARS: usize = 64;
 
 /// What a drone says about itself before pairing, bound to the key its TLS handshake proved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +39,7 @@ pub struct DeviceIdentity {
     /// The drone has paired with some GCS, not necessarily this one.
     pub paired: bool,
     pub pairing_open: bool,
-    /// Told only while a pairing offer is open.
+    /// Told only while a pairing offer is open. At most 64 characters of printable ASCII.
     pub agent_version: Option<String>,
 }
 
@@ -52,15 +54,22 @@ struct Document {
     agent_version: Option<String>,
 }
 
-/// Reads the identity of the agent at `agent` on its own connection.
+/// Reads the identity of the agent at `agent` on its own connection, within 10 seconds in all.
 pub fn read_identity(agent: SocketAddr) -> Result<DeviceIdentity, FirstContactError> {
+    read_identity_within(agent, DEADLINE)
+}
+
+fn read_identity_within(
+    agent: SocketAddr,
+    budget: Duration,
+) -> Result<DeviceIdentity, FirstContactError> {
+    let deadline = Instant::now() + budget;
     let config = Arc::new(PinVerifier::first_contact().client_config());
     let connection = ClientConnection::new(config, ServerName::from(agent.ip()))?;
-    let socket = TcpStream::connect_timeout(&agent, TIMEOUT)?;
-    socket.set_read_timeout(Some(TIMEOUT))?;
-    socket.set_write_timeout(Some(TIMEOUT))?;
+    let socket = TcpStream::connect_timeout(&agent, budget)?;
     let mut stream = StreamOwned::new(connection, socket);
     while stream.conn.is_handshaking() {
+        time_left(&stream.sock, deadline)?;
         stream.conn.complete_io(&mut stream.sock)?;
     }
     let presented = stream
@@ -72,12 +81,13 @@ pub fn read_identity(agent: SocketAddr) -> Result<DeviceIdentity, FirstContactEr
         ))?;
     let proven = certificate_key(presented)?;
 
+    time_left(&stream.sock, deadline)?;
     write!(
         stream,
         "GET {IDENTITY_PATH} HTTP/1.1\r\nHost: {agent}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     )?;
     stream.flush()?;
-    let (status, body) = read_response(&mut stream)?;
+    let (status, body) = read_response(&mut stream, deadline)?;
     if status != 200 {
         return Err(FirstContactError::Status(status));
     }
@@ -99,6 +109,16 @@ pub fn read_identity(agent: SocketAddr) -> Result<DeviceIdentity, FirstContactEr
         .map(|salt| PairingSalt::parse(&salt))
         .transpose()
         .map_err(|_| FirstContactError::Document("pairing_salt is not 16 base64url bytes"))?;
+    if let Some(version) = &document.agent_version
+        && !(version.len() <= MAX_AGENT_VERSION_CHARS
+            && version
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() || byte == b' '))
+    {
+        return Err(FirstContactError::Document(
+            "agent_version is not up to 64 printable ASCII characters",
+        ));
+    }
     Ok(DeviceIdentity {
         device,
         pairing_salt,
@@ -109,9 +129,20 @@ pub fn read_identity(agent: SocketAddr) -> Result<DeviceIdentity, FirstContactEr
     })
 }
 
+/// Sets the socket's timeouts to what is left before `deadline`, or fails once nothing is.
+fn time_left(socket: &TcpStream, deadline: Instant) -> io::Result<()> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    socket.set_read_timeout(Some(left))?;
+    socket.set_write_timeout(Some(left))
+}
+
 /// One HTTP/1.1 response framed by `Content-Length`.
 fn read_response(
     stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    deadline: Instant,
 ) -> Result<(u16, Vec<u8>), FirstContactError> {
     let mut received = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -129,26 +160,29 @@ fn read_response(
                 .find(|header| header.name.eq_ignore_ascii_case("Content-Length"))
                 .and_then(|header| std::str::from_utf8(header.value).ok()?.trim().parse().ok())
                 .ok_or(FirstContactError::Http("no Content-Length"))?;
-            if head + length > MAX_RESPONSE_BYTES {
-                return Err(FirstContactError::Http("the response is too large"));
+            let end = head
+                .checked_add(length)
+                .filter(|&end| end <= MAX_RESPONSE_BYTES)
+                .ok_or(FirstContactError::Http("the response is too large"))?;
+            while received.len() < end {
+                read_more(stream, deadline, &mut chunk, &mut received)?;
             }
-            while received.len() < head + length {
-                read_more(stream, &mut chunk, &mut received)?;
-            }
-            return Ok((status, received[head..head + length].to_vec()));
+            return Ok((status, received[head..end].to_vec()));
         }
         if received.len() > MAX_RESPONSE_BYTES {
             return Err(FirstContactError::Http("the response head never ended"));
         }
-        read_more(stream, &mut chunk, &mut received)?;
+        read_more(stream, deadline, &mut chunk, &mut received)?;
     }
 }
 
 fn read_more(
     stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    deadline: Instant,
     chunk: &mut [u8],
     received: &mut Vec<u8>,
 ) -> Result<(), FirstContactError> {
+    time_left(&stream.sock, deadline)?;
     match stream.read(chunk)? {
         0 => Err(FirstContactError::Http("the response was cut short")),
         read => {
@@ -286,6 +320,52 @@ mod tests {
                 pairing_open: true,
                 agent_version: Some("0.9.0".to_owned()),
             }
+        );
+    }
+
+    #[test]
+    fn a_slow_drip_answer_runs_out_of_time_as_a_whole() {
+        let (drone_key, _) = keys();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let config = Arc::new(drone(&drone_key));
+        thread::spawn(move || {
+            let (socket, _) = listener.accept().expect("accept");
+            let mut stream =
+                StreamOwned::new(ServerConnection::new(config).expect("server"), socket);
+            let mut byte = [0u8; 1];
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("request");
+                request.push(byte[0]);
+            }
+            // One byte every 100 ms keeps every single read inside any per-read timeout.
+            for &byte in b"HTTP/1.1 200 OK\r\n"
+                .iter()
+                .chain(b"X: y\r\n".repeat(10).iter())
+            {
+                if stream
+                    .write_all(&[byte])
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+
+        let started = Instant::now();
+        let error = read_identity_within(address, Duration::from_secs(1)).expect_err("too slow");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(&error, FirstContactError::Io(io) if io.kind() == io::ErrorKind::TimedOut
+                || io.kind() == io::ErrorKind::WouldBlock),
+            "{error}"
         );
     }
 

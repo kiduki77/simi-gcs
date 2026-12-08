@@ -1,8 +1,8 @@
 mod support;
 
-use fleet_agent::probe::{AgentIdentity, IDENTITY_SCHEMA_VERSION, ProbeError, probe};
+use fleet_agent::probe::{AgentIdentity, IDENTITY_SCHEMA_VERSION, ProbeError, probe, probe_each};
 use serde_json::json;
-use support::{Keys, Reply, closed_port, serve};
+use support::{Keys, Reply, closed_port, serve, serve_raw};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
@@ -61,6 +61,28 @@ async fn probe_error_kinds() {
         })
     );
 
+    let overflowing = serve_raw(
+        keys.tls(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n",
+    )
+    .await;
+    assert_eq!(
+        probe(overflowing).await,
+        Err(ProbeError::NotAnAgent),
+        "a Content-Length past usize::MAX - head"
+    );
+
+    for version in [json!("1".repeat(65)), json!("0.9.0\n\u{1b}[2J"), json!(9)] {
+        let mut document = keys.identity_document();
+        document["agent_version"] = version.clone();
+        let odd = serve(keys.tls(), move |_| Reply::json(200, &document)).await;
+        assert_eq!(
+            probe(odd.address).await,
+            Err(ProbeError::NotAnAgent),
+            "agent_version {version}"
+        );
+    }
+
     let plain = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = plain.local_addr().unwrap();
     tokio::spawn(async move {
@@ -76,4 +98,21 @@ async fn probe_error_kinds() {
         Err(ProbeError::NotAnAgent),
         "plain HTTP"
     );
+}
+
+/// A name can resolve to several addresses. The first one that answers is the one reported.
+#[tokio::test]
+async fn probe_tries_each_resolved_address() {
+    let keys = Keys::new(DRONE);
+    let document = keys.identity_document();
+    let agent = serve(keys.tls(), move |_| Reply::json(200, &document)).await;
+    let closed = closed_port().await;
+
+    let (address, result) = probe_each([closed, agent.address]).await.unwrap();
+    assert_eq!(address, agent.address);
+    assert!(result.is_ok(), "{result:?}");
+
+    let (address, result) = probe_each([closed]).await.unwrap();
+    assert_eq!((address, result), (closed, Err(ProbeError::Unreachable)));
+    assert_eq!(probe_each([]).await, None);
 }

@@ -32,6 +32,7 @@ simi-store = { path = "../simi-store" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 
 [lints]
 workspace = true

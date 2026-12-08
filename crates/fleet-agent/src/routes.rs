@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 
 use crate::FleetAgent;
 use crate::diagnostics::{Diagnostics, read_diagnostics};
-use crate::probe::{AgentIdentity, ProbeError, parse_address, probe, resolve};
+use crate::probe::{AgentIdentity, ProbeError, parse_address, probe_each, resolve};
 
 /// `POST /probe`, for `/api/fleet/v1`.
 pub(crate) fn fleet_routes(agent: FleetAgent) -> Routes {
@@ -71,9 +71,9 @@ async fn probe_address(
 ) -> Result<Json<ProbeReport>, FleetAgentError> {
     let (host, port) =
         parse_address(request.address.trim()).ok_or(FleetAgentError::InvalidAddress)?;
-    let (address, result) = match resolve(&host, port).await {
-        Ok(address) => (address.to_string(), probe(address).await),
-        Err(error) => (format!("{host}:{port}"), Err(error)),
+    let (address, result) = match probe_each(resolve(&host, port).await).await {
+        Some((address, result)) => (address.to_string(), result),
+        None => (format!("{host}:{port}"), Err(ProbeError::Unreachable)),
     };
     let result = match result {
         Ok(identity) => ProbeResult::Agent(identity),
