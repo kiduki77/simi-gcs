@@ -209,7 +209,7 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 - 명령은 기체 actor로 보낸다. actor가 최신 스냅샷으로 안전 검증, 인코딩, 전송, `oneshot` ACK 대기를 한다. 공유 가변 상태가 없어서 확인 후 행동 사이의 경쟁이 없다.
 - 시퀀서(land_here, 패드 순서, PX4 set_current 확인)는 폴링 대신 `watch::changed()`를 기다린다.
 - 기체 스냅샷 WS는 2 Hz 전체 스냅샷으로 시작한다. 프레임은 주기마다 한 번 만들어 공유한다. Origin 검사, 쿠키 인증, 세션 폐기 시 닫기는 지금 규칙을 따른다. 메시지 형식은 생성 스키마로 새로 정한다.
-- 안전 불변식은 부록 A(명령), B(시동 상태 차단), C(임무 업로드 관문)에 출처와 함께 둔다. 하나하나가 시험 이름이 된다.
+- 안전 불변식은 부록 A(명령), B(시동 상태 차단), C(임무 업로드 관문)에 출처와 함께 둔다. 하나하나가 시험 이름이 된다. 정본은 명세의 [`spec/parts/appendix-a.md`](spec/parts/appendix-a.md), [`appendix-b.md`](spec/parts/appendix-b.md), [`appendix-c.md`](spec/parts/appendix-c.md)이고 아래 부록은 요약이다.
 
 ## 저장소
 
@@ -294,52 +294,55 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 
 ## 부록 A. 명령 안전 불변식
 
+- 요약이다. 규칙 문장, 이유, 고정 커밋 기준 출처, 결정(2026-12-08)은 정본 [`spec/parts/appendix-a.md`](spec/parts/appendix-a.md)에 있다. 둘이 다르면 정본을 따른다.
 - 출처는 지금 저장소 경로. 하나하나가 `ops-vehicle` 시험 이름이 된다.
 
 1. 비행 중(armed이고 alt > 1.0 m) disarm 차단. 고도 모르면 막지 않는다. `commands/dispatch.py::_validate`, `contracts/airborne_threshold.py`
 2. 3 s 지난 텔레메트리는 모름. stale armed는 arm/disarm을 막지 않고, stale이어도 비행 중이면 disarm 차단. `contracts/telemetry_freshness.py`
-3. 비행 중 전용 명령(goto, land_here, change_altitude, set_yaw, hold_yaw)은 신선한 상태가 disarmed이거나 alt ≤ 1 m면 거부. `dispatch.py::_AIRBORNE_ONLY_VERBS`
+3. 비행 중 전용 명령(goto, land_here, change_altitude, set_yaw, hold_yaw)은 신선한 상태가 disarmed이거나 alt ≤ 1 m면 거부. armed를 모르면 고도와 상관없이 거부. `dispatch.py::_AIRBORNE_ONLY_VERBS`
 4. 관측을 쓰는 명령(change_altitude는 위치, hold_yaw는 방향)은 그 관측이 stale이면 거부. `dispatch.py`
 5. land_here는 상태가 없거나 위치가 stale이면 거부. 도착은 보낸(클램프된) 점 기준 3 m, 속도 ≤ 1 m/s 또는 모름. 기한 60 s + 거리/2 m/s. 다음 명령은 수락 여부와 상관없이 취소. `land_here_sequencer.py`
-6. 전송 전 지오펜스 클램프(5 m 여유). 위치 모르면 목표점만 검사. 이동이 최소 거리(1 m)보다 짧거나 목표가 금지 구역이면 `geofence_blocked`, 펜스 미적재면 `geofence_unknown`, 이미 밖에 있는 펜스는 무시. 위반 판정 히스테리시스 3 m. `spatial/geofence.py::clamp_destination`, `dispatch.py::_gate_goto`
+6. 전송 전 지오펜스 클램프(5 m 여유). 위치 모르면 목표점만 검사. 클램프가 1 m 미만으로 자른 이동, 금지 구역을 가로지르는 경로, 목표가 금지 구역이면 `geofence_blocked`, 펜스 미적재면 `geofence_unknown`. 펜스는 건너뛰지 않는다. 여유 띠 안이나 경계 너머의 기체는 넘은 경계에서 멀어지는 목표로만 간다. 위반 판정 히스테리시스 3 m. `spatial/geofence.py::clamp_destination`, `dispatch.py::_gate_goto`
 7. 펌웨어 모르면 거부(`profile_unresolved`). 모드 번호·홈 고도·프레임을 추측하지 않는다. PX4 goto/takeoff에 홈 AMSL 없으면 `home_unknown`. `dispatch.py`
 8. ArduPilot takeoff는 모드를 알 때 GUIDED에서만. 신선한 상태가 disarmed면 takeoff 거부. `dispatch.py`
 9. set_yaw, hold_yaw는 ArduPilot 전용, 모드를 알 때 GUIDED에서만. `dispatch.py::_condition_yaw_firmware_gate`
-10. 모터 시험은 신선한 상태가 armed=false일 때, 스로틀 ≤ 30%, 시간 ≤ 3 s, 펌웨어 ArduPilot/PX4. motor_stop은 조건 없음. `dispatch.py`
+10. 모터 시험은 신선한 상태가 armed=false일 때, 스로틀 ≤ 30%, 시간 ≤ 3 s, 펌웨어 ArduPilot/PX4. motor_stop은 기체 상태 조건 없음(펌웨어와 PX4 모터 번호는 필요). `dispatch.py`
 11. mission_start는 신선한 상태가 disarmed면 거부. `dispatch.py`
 12. 좌표가 있는 명령은 COMMAND_INT, 위경도 ×1e7 정수. `dispatch.py`
 13. 추적·ROI 명령은 보고된 추적 컴포넌트로만, `params.component`로 돌릴 수 없다. 운용자 gimbal 명령은 자동 지향을 `stop_tracking`(source=operator_override)으로 덮는다. `dispatch.py::_process_tracking`
 14. 짐벌 명령은 각도만, rate는 NaN. `dispatch.py::_encode_gimbal`
-15. sysid 신원 충돌이면 그 sysid로의 모든 전송 거부. `pymavlink_comms.py::_resolve_ready_vehicle_route`
+15. sysid 신원 충돌이면 그 sysid를 대상으로 하는 모든 프레임을 막는다(주기 요청, 재전송 포함). broadcast GCS 하트비트는 계속. `pymavlink_comms.py::_resolve_ready_vehicle_route`
 16. 서명 링크는 FC 시각을 알기 전(≤ 5 s) 전송 거부(`link_signing_pending`). `pymavlink_link_signing.py`
-17. `(sys, cmd, comp)`, `(sys, param)`, sysid별 임무 거래는 단일 비행. 중복은 `request_in_flight`. `pymavlink_comms.py::_register_pending_future`
+17. `(sys, cmd, comp)`, `(sys, param)`, sysid별 임무 거래는 단일 비행. 중복은 `request_in_flight`, 임무는 `mission_busy`, 파라미터 전체 받기(sysid마다 하나)는 `param_list_busy`. `pymavlink_comms.py::_register_pending_future`
 18. ACK 상관 키에 대상 컴포넌트 포함. 오토파일럿 0/1 허용은 페이로드에 적용하지 않는다. `pymavlink_message_router.py::_resolve_command_ack`
 19. IN_PROGRESS는 수락. 최종 ACK를 기다리지 않는다. `pymavlink_command_transport.py`
 20. 링크 사망은 침묵으로만 판정(마지막 하트비트 5 s, 하트비트 없으면 열고 15 s). 경로는 기체별로도 만료. `pymavlink_link.py`
 21. 경로는 현재 링크가 죽었거나 새 링크 우선순위가 엄격히 높을 때만 옮긴다. `pymavlink_message_router.py`
-22. 패드 순서 시퀀서가 멈춘 기체는 mission_start 거부. 중립이 아닌 운용자 명령은 순서에서 풀어 준다. `pad_order_sequencer.py`
+22. 패드 순서 시퀀서가 멈춘 기체는 mission_start 거부. 중립이 아닌 운용자 명령은 순서에서 풀어 준다. 명령 출처는 서버만 붙인다. `pad_order_sequencer.py`
 23. ArduPilot arm은 동반 컴퓨터의 로그 회수 양보를 최대 2 s 기다린 뒤 다시 검증하고, 그 사이 새 명령이 왔으면 중단. `dispatch.py::_process`
-24. 임무 코덱은 fail closed. PX4는 verified 아니면 거부, ArduPilot은 seq 불연속·홈 항목 오류 거부. `mavlink_mission_codec.py`
-25. 비컨 포트는 송신하지 않는다. 발견 링크는 옛 링크 15 s 침묵과 일치 비컨 3개가 있어야 옮긴다. `vehicle_beacon_listener.py`
+24. 임무 코덱은 fail closed. PX4는 지원 판 표(SITL로 확인한 판)에 없으면 임무·펜스 올리기 거부, 우회 없음, ArduPilot은 seq 불연속·홈 항목 오류 거부. `mavlink_mission_codec.py`
+25. 비컨 포트는 송신하지 않는다. 발견은 기본으로 끈다. 켜면 발견 링크는 처음 만들 때도 일치 비컨 3개, 옮길 때는 옛 링크 15 s 침묵과 일치 비컨 3개가 있어야 한다. 서명 기체의 비컨은 검증한다. `vehicle_beacon_listener.py`
 26. 의도적으로 비행 중 차단하지 않는 명령: set_mode, change_speed, rtl, land, pause, continue. 운용자가 비행 중 언제든 RTL·착륙·정지·모드 전환을 할 수 있어야 하기 때문이다. Rust판에서 이 명령들에 비행 중 차단을 더하지 않는다는 것도 시험으로 고정한다.
 
 ## 부록 B. 시동 상태 차단 (유지보수·쓰기 작업)
 
+- 요약이다. 정본은 [`spec/parts/appendix-b.md`](spec/parts/appendix-b.md)다.
 - 규칙 한 벌: 대상 기체가 시동 상태이거나 시동 상태를 모르면(stale 포함) 거부한다. 정본 `backend/telemetry/fleet_arming_guard.py`, `vehicles_blocking_maintenance`. Rust에서는 `ops-api::ArmedGuard` 하나로 모으고 아래 모든 곳이 부른다.
 - 적용 위치(지금 commands 밖 29개 파일. 단계 5에서 전수 목록을 시험으로 고정한다):
-  - 파라미터·설정 마법사 쓰기, 설정 마법사 초기화
+  - 파라미터·설정 마법사 쓰기
   - 보정 재부팅
   - 설정 Push와 fan-out. 예외: `ai.`, `payload.camera.` 접두 항목은 비행 중 적용 허용
-  - AI 배포(`armed_state_unknown` 포함), AI 작업 프로필 적용
+  - AI 모델 활성화·교체·되돌리기(`armed_state_unknown` 포함, 내려받기와 준비는 시동 중에도 한다), AI 작업 프로필 적용
   - OTA(드론 SW 업데이트)
-  - MAVLink 서명 키 단계 적용과 강제
+  - MAVLink 서명 키 단계 적용, 강제, 강제 풀기, 키 교체, 키 교체 자동 재개(미룸)
   - 동반 컴퓨터 프로비저닝, 비행 로그 회수(시동 시 일시정지)
-  - DB 백업(미룸)
+  - DB 백업(미룸), 배경 작업(미룸), 리스너 상실 시 종료(보류)
   - 설치기 업그레이드와 종료(`tests/deploy/test_windows_upgrade_checks.py`)
 
 ## 부록 C. 임무 업로드 관문
 
+- 요약이다. 정본은 [`spec/parts/appendix-c.md`](spec/parts/appendix-c.md)다.
 - 출처 `backend/api/routers/vehicle_missions.py`. 운용·플릿·카탈로그를 함께 읽으므로 `apps/simi-gcs` 조립 코드에 둔다.
 - `survey_camera_mismatch`: 장착된 카메라(장착 이력 → 부품 카메라 사양)가 계획한 카메라와 다름.
-- `capture_unsupported`: 동반 컴퓨터에 촬영 능력이 없음(AI 관측 갱신으로 실시간 확인).
+- `capture_unsupported`: 동반 컴퓨터에 촬영 능력이 없음(AI 관측 갱신으로 실시간 확인). 다시 묻지 못하면 묵은 관측으로 통과시키지 않고 `capture_capability_unknown`으로 거부.
 - `capture_trigger_unreadable`, `capture_trigger_unconfigured`: PX4 `TRIG_MODE`/`TRIG_INTERFACE`를 실시간으로 읽어 판정.

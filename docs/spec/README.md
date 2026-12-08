@@ -38,6 +38,11 @@
 | [`parts/plt.md`](parts/plt.md) | 플랫폼: 계정, 첫 실행, 설정, 백업, 감사, health, 도우미 | 43 | GCS |
 | [`parts/stu.md`](parts/stu.md) | Studio: 부품·기체 설계, 월드, 시뮬 실행, 검증, Sim-to-Real, AI 검증·합성 데이터 | 57 | Studio |
 
+- 안전 불변식 부록은 기능 블록이 아니라 규칙 목록이다. 규칙마다 옛 출처, 시험 이름, 만드는 PR이 있다. 안전 PR의 검토는 이 부록으로 판정한다.
+  - [`parts/appendix-a.md`](parts/appendix-a.md): 부록 A 명령 안전 불변식 A-1~A-26
+  - [`parts/appendix-b.md`](parts/appendix-b.md): 부록 B 시동 상태 차단(`ArmedGuard`와 `GuardSite` 29개)
+  - [`parts/appendix-c.md`](parts/appendix-c.md): 부록 C 임무 업로드 관문 C-1~C-5
+
 ## 제품 화면 구성
 
 - 기능의 제품·위치 칸에서 모은 메뉴. 정보 구조(IA)는 0단계에서 이 목록으로 화면 설계를 하고 승인받는다.

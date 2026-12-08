@@ -48,6 +48,8 @@ def render() -> str:
         "# 기능 색인",
         "",
         "- 이 파일은 `python parity/build_spec_index.py`가 만든다. 손으로 고치지 않는다.",
+        "- 안전 불변식: [부록 A](parts/appendix-a.md)(명령), [부록 B](parts/appendix-b.md)(시동 상태 차단), "
+        "[부록 C](parts/appendix-c.md)(임무 업로드 관문).",
         f"- 기능 {n}개. " + ", ".join(f"{k.split(':')[1]} {v}" for k, v in sorted(totals.items()) if k.startswith("제품:")),
         "- 구분: " + ", ".join(f"{k.split(':')[1]} {totals[k]}" for k in ("구분:유지", "구분:개선", "구분:신규", "구분:폐기")),
         "- 우선순위: " + ", ".join(f"{k.split(':')[1]} {totals[k]}" for k in ("우선순위:P0", "우선순위:P1", "우선순위:P2")),

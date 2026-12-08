@@ -140,8 +140,8 @@
   - 요청·응답과 거름 사유를 Rust 타입과 닫힌 enum으로 정하고 TS 클라이언트를 생성한다(구조: 기술 스택 API 계약).
   - 미리보기와 실행은 DEP-23 공통 엔진의 `preview`/`run`을 쓴다. OTA(DEP-22)도 같은 마법사 틀을 쓴다.
   - 기체가 낸 사전 점검 사유는 낱말과 진단 문장을 그대로 보이고, 시뮬 기체면 "시뮬 카메라 영상 확인"처럼 시뮬에 맞는 할 일을 붙인다(이슈 #452).
-  - 미리보기 거름 순서(받기 주소 → sysid 불일치 → 도는 job → `armed_state_unknown` → 무장·낡은 표본 → 저장 공간 → 승인 → 호환성)는 그대로 둔다(시험: `tests/fleet/test_ai_rollout_redesign.py`, `test_ai_deployment_service.py`).
-- 안전: 부록 B(AI 배포, `armed_state_unknown` 포함).
+  - 미리보기 거름 순서(받기 주소 → sysid 불일치 → 도는 job → `armed_state_unknown` → 무장·낡은 표본 → 저장 공간 → 승인 → 호환성)는 그대로 둔다(시험: `tests/fleet/test_ai_rollout_redesign.py`, `test_ai_deployment_service.py`). `armed_state_unknown`과 무장 기체는 빼지 않는다. 내려받기와 준비까지 하고 활성화만 착륙 뒤로 보류한다(부록 B 결정 1).
+- 안전: 부록 B(AI 모델 활성화 `AiActivate`, `armed_state_unknown` 포함).
 
 #### DEP-11 배포 초안
 - 제품·위치: GCS > AI > 배포(이어 쓰기), GCS > AI > 작업 상세 > 남은 기체로 다시 배포, 영역 crate `fleet-deploy`
@@ -352,7 +352,7 @@
 
 ### 영역 요약
 - AI 배포와 OTA를 `fleet-deploy` 엔진 하나로 합친다. 작업 화면, 상태 어휘, 저장, 재기동 복구가 하나가 되고 OTA는 단계 배포·재시도·남은 기체 재배포를 얻는다.
-- 무장 판정은 `ArmedGuard` 필수 의존으로 묶어, 무장 원천 없이 보내는 길을 타입으로 없앤다. 부록 B의 비행 중 예외(`ai.` 프로필, 다운로드만 허용)는 그대로 둔다.
+- 무장 판정은 `ArmedGuard` 필수 의존으로 묶어, 무장 원천 없이 보내는 길을 타입으로 없앤다. 부록 B의 비행 중 예외(`ai.` 프로필, 다운로드만 허용)는 그대로 둔다. 돌고 있는 모델의 활성화·교체·되돌리기는 시동 중이거나 모르면 막는다(부록 B `AiActivate`).
 - 겹치는 읽기 API(모델 목록 둘, 호환성 둘, 기체 AI 셋, 패키지 내려받기 둘)를 하나씩으로 줄이고, 응답마다 관측 시각과 낡음을 싣는다.
 - 저장은 SQLite 하나로 모은다. 메모리에만 있던 등록 작업과 파일 저널이던 OTA 실행이 재기동을 견디고, `storage_disabled` 이중 모드는 없앤다.
 - 화면에서 못 하던 일(job 강제 종료·개별 취소, 할당한 프로필 바로 적용)을 그 자리에 둔다. 시뮬 컴패니언 이미지는 Studio로 옮긴다.
