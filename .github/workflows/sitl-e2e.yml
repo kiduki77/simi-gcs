@@ -52,7 +52,7 @@ jobs:
           print(f"commit={pins['drone_commit']}")
           print(f"tag={pins['drone_commit'][:12]}")
           EOF
-      # actions/checkout retries for a minute and then says only "not found". This names the repository and the pin.
+      # actions/checkout would fail after its retries with a bare "repository not found". This names the pin too.
       - name: drone repository reachable
         env:
           GIT_TERMINAL_PROMPT: "0"
