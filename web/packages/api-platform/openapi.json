@@ -24,9 +24,10 @@
         "type": "object"
       },
       "PairingCodeView": {
-        "description": "A freshly opened pairing code. It is shown to the admin and never\nstored or logged.",
+        "description": "A freshly opened pairing code. It is shown to the admin and never\nstored or logged. `Debug` does not print the code.",
         "properties": {
           "code": {
+            "description": "`XXXXX-XXXXX`, Crockford base32.",
             "type": "string"
           },
           "expires_in_s": {
@@ -260,7 +261,7 @@
             "session": []
           }
         ],
-        "summary": "Opens a 6-digit pairing code for 10 minutes, replacing any open one."
+        "summary": "Opens a 10-character pairing code for 10 minutes, replacing any open one."
       }
     }
   }

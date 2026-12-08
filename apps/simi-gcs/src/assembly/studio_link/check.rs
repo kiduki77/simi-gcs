@@ -168,7 +168,14 @@ pub fn hints(
 }
 
 async fn listen_for_heartbeats(port: u16, peer: IpAddr) -> (Probe, u32, Option<f64>) {
-    let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
+    // A sim PC on this same PC reaches loopback; listening wider would
+    // only open the port to the network.
+    let host = if peer.to_canonical().is_loopback() {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let bind = SocketAddr::new(IpAddr::V4(host), port);
     let socket = match UdpSocket::bind(bind).await {
         Ok(socket) => socket,
         Err(error) => {

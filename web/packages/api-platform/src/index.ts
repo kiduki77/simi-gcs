@@ -50,7 +50,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Opens a 6-digit pairing code for 10 minutes, replacing any open one. */
+        /** Opens a 10-character pairing code for 10 minutes, replacing any open one. */
         post: operations["open_code"];
         delete?: never;
         options?: never;
@@ -71,9 +71,10 @@ export interface components {
         };
         /**
          * @description A freshly opened pairing code. It is shown to the admin and never
-         *     stored or logged.
+         *     stored or logged. `Debug` does not print the code.
          */
         PairingCodeView: {
+            /** @description `XXXXX-XXXXX`, Crockford base32. */
             code: string;
             /** Format: int64 */
             expires_in_s: number;

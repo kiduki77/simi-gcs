@@ -32,6 +32,8 @@ struct Gcs {
     link_addr: SocketAddr,
     cookie: String,
     fingerprint: Fingerprint,
+    link: StudioLink,
+    ctx: ApiContext,
     _dir: tempfile::TempDir,
 }
 
@@ -62,7 +64,11 @@ async fn start() -> Gcs {
         .into_parts();
     let listener = link.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let link_addr = listener.bound_to();
-    tokio::spawn(serve(link.router(ctx), listener, std::future::pending()));
+    tokio::spawn(serve(
+        link.router(ctx.clone()),
+        listener,
+        std::future::pending(),
+    ));
     let token = std::fs::read_to_string(&install_token).unwrap();
     let (status, cookie, _) = admin_call(
         &http,
@@ -78,6 +84,8 @@ async fn start() -> Gcs {
         link_addr,
         cookie: cookie.unwrap(),
         fingerprint: link.fingerprint(),
+        link,
+        ctx,
         _dir: dir,
     }
 }
@@ -172,25 +180,7 @@ impl Studio {
         bearer: Option<&str>,
         body: Option<Value>,
     ) -> (u16, Value, Fingerprint) {
-        let seen = Arc::new(Mutex::new(None));
-        let verifier = Arc::new(TrustOnFirstUse {
-            seen: Arc::clone(&seen),
-            provider: rustls::crypto::aws_lc_rs::default_provider(),
-        });
-        let config = ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_client_auth_cert(vec![self.certificate.clone()], self.key())
-        .unwrap();
-        let tcp = TcpStream::connect(gcs.link_addr).await.unwrap();
-        let mut stream = TlsConnector::from(Arc::new(config))
-            .connect(ServerName::try_from("gcs").unwrap(), tcp)
-            .await
-            .unwrap();
+        let (mut stream, seen) = self.connect(gcs.link_addr).await;
         let body = body.map(|body| body.to_string()).unwrap_or_default();
         let auth = bearer
             .map(|token| format!("Authorization: Bearer {token}\r\n"))
@@ -216,6 +206,37 @@ impl Studio {
         )
     }
 
+    /// A finished TLS handshake with the GCS at `addr`, and where the
+    /// fingerprint of the certificate it presented lands.
+    async fn connect(
+        &self,
+        addr: SocketAddr,
+    ) -> (
+        tokio_rustls::client::TlsStream<TcpStream>,
+        Arc<Mutex<Option<Fingerprint>>>,
+    ) {
+        let seen = Arc::new(Mutex::new(None));
+        let verifier = Arc::new(TrustOnFirstUse {
+            seen: Arc::clone(&seen),
+            provider: rustls::crypto::aws_lc_rs::default_provider(),
+        });
+        let config = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_auth_cert(vec![self.certificate.clone()], self.key())
+        .unwrap();
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let stream = TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("gcs").unwrap(), tcp)
+            .await
+            .unwrap();
+        (stream, seen)
+    }
+
     async fn pair(&self, gcs: &Gcs, code: &str, name: &str) -> (u16, Value) {
         let proof = self.proof(code, gcs.fingerprint);
         let (status, body, _) = self
@@ -231,7 +252,8 @@ impl Studio {
     }
 
     fn proof(&self, code: &str, gcs: Fingerprint) -> String {
-        let key = ProofKey::derive(&PairingCode::from_digits(code), gcs, self.fingerprint());
+        let code = PairingCode::parse(code).expect("a pairing code");
+        let key = ProofKey::derive(&code, gcs, self.fingerprint());
         hex::encode(key.proof(Side::Studio, gcs, self.fingerprint()))
     }
 }
@@ -314,6 +336,10 @@ async fn pair_pins_both_sides() {
     let view = open_code(&gcs).await;
     let code = view["code"].as_str().unwrap();
     assert_eq!(view["gcs_fingerprint"], gcs.fingerprint.hex());
+    assert!(
+        code.len() == 11 && code.as_bytes()[5] == b'-',
+        "shown as two groups: {code}"
+    );
 
     let proof = studio.proof(code, gcs.fingerprint);
     let (status, body, seen) = studio
@@ -334,7 +360,7 @@ async fn pair_pins_both_sides() {
     assert_eq!(body["studio_fingerprint"], studio.fingerprint().hex());
     let gcs_proof = hex::decode(body["proof"].as_str().unwrap()).unwrap();
     let key = ProofKey::derive(
-        &PairingCode::from_digits(code),
+        &PairingCode::parse(code).unwrap(),
         gcs.fingerprint,
         studio.fingerprint(),
     );
@@ -427,8 +453,12 @@ async fn five_wrong_proofs_burn_the_code() {
     let gcs = start().await;
     let studio = Studio::new();
     let code = open_code(&gcs).await["code"].as_str().unwrap().to_owned();
-    let wrong = if code == "000000" { "000001" } else { "000000" };
-    for _ in 0..pair::MAX_FAILURES {
+    let wrong = if code == "00000-00000" {
+        "00000-00001"
+    } else {
+        "00000-00000"
+    };
+    for _ in 0..pair::MAX_ATTEMPTS {
         let (status, body) = studio.pair(&gcs, wrong, "studio-a").await;
         assert_eq!(
             (status, body["code"].as_str()),
@@ -437,6 +467,85 @@ async fn five_wrong_proofs_burn_the_code() {
     }
     let (status, _) = studio.pair(&gcs, &code, "studio-a").await;
     assert_eq!(status, 403, "the right code no longer pairs");
+}
+
+#[tokio::test]
+async fn a_code_whose_admin_lost_the_role_pairs_nobody() {
+    let gcs = start().await;
+    let studio = Studio::new();
+    let code = open_code(&gcs).await["code"].as_str().unwrap().to_owned();
+    let conn = simi_store::rusqlite::Connection::open(gcs._dir.path().join("gcs.db")).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn.execute("UPDATE users SET role = 'operator'", [])
+        .unwrap();
+    let (status, body) = studio.pair(&gcs, &code, "studio-a").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (403, Some("issuer_not_admin"))
+    );
+    conn.execute("UPDATE users SET role = 'admin'", []).unwrap();
+    let (status, body) = studio.pair(&gcs, &code, "studio-a").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (403, Some("pairing_code_invalid")),
+        "the refused code is spent"
+    );
+}
+
+#[tokio::test]
+async fn the_listener_caps_connections_and_closes_idle_ones() {
+    let gcs = start().await;
+    let idle = Duration::from_millis(300);
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let listener = StudioListener::with_limits(tcp, gcs.link.inner.tls.clone(), 1, idle).unwrap();
+    tokio::spawn(serve(
+        gcs.link.router(gcs.ctx.clone()),
+        listener,
+        std::future::pending(),
+    ));
+    let studio = Studio::new();
+
+    let (mut first, _) = studio.connect(addr).await;
+    let second = tokio::spawn(async move {
+        let studio = Studio::new();
+        let (stream, _) = studio.connect(addr).await;
+        (stream, studio)
+    });
+    tokio::time::sleep(idle / 2).await;
+    assert!(
+        !second.is_finished(),
+        "a second connection waits for the first"
+    );
+
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(idle * 10, first.read(&mut byte))
+        .await
+        .expect("an idle connection is closed");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    tokio::time::timeout(idle * 10, second)
+        .await
+        .expect("the freed slot takes the waiting connection")
+        .unwrap();
+}
+
+#[test]
+fn pairing_responses_do_not_print_secrets() {
+    let view = PairingCodeView {
+        code: "ABCDE-FGHJK".to_owned(),
+        expires_in_s: 600,
+        gcs_fingerprint: "ff".to_owned(),
+    };
+    assert!(!format!("{view:?}").contains("ABCDE"));
+    let response = PairResponse {
+        gcs_id: "gcs".to_owned(),
+        gcs_fingerprint: "ff".to_owned(),
+        studio_fingerprint: "ee".to_owned(),
+        token_id: 1,
+        token: "simi_st_secret".to_owned(),
+        proof: "00".to_owned(),
+    };
+    assert!(!format!("{response:?}").contains("simi_st_secret"));
 }
 
 #[tokio::test]

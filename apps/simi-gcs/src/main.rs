@@ -159,8 +159,9 @@ async fn until_stopped(mut stopped: watch::Receiver<bool>) {
     let _ = stopped.wait_for(|stopped| *stopped).await;
 }
 
-/// Starts the studio-link listener and its mDNS advert. A port that cannot
-/// be bound leaves the GCS serving operators without Studio pairing.
+/// Starts the studio-link listener and, unless it listens on loopback only,
+/// its mDNS advert. A port that cannot be bound leaves the GCS serving
+/// operators without Studio pairing.
 async fn serve_studio_link(
     config: &GcsConfig,
     link: &StudioLink,
@@ -176,7 +177,12 @@ async fn serve_studio_link(
         }
     };
     tracing::info!(addr = %listener.bound_to(), fingerprint = %link.fingerprint().hex(), "studio link serving");
-    let mdns = link.advertise(config.studio_link_port);
+    // A loopback listener has no one on the network to tell.
+    let mdns = if addr.ip().is_loopback() {
+        None
+    } else {
+        link.advertise(listener.bound_to().port())
+    };
     Some(tokio::spawn(async move {
         if let Err(error) = studio_link::serve(router, listener, until_stopped(stopped)).await {
             tracing::error!(%error, "studio-link listener stopped");

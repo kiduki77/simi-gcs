@@ -1,69 +1,64 @@
 //! The pairing code and the proofs that bind it to both certificates.
 //!
-//! An admin shows a 6-digit code. The Studio never sends it. Both sides
-//! stretch it with scrypt, salted by the two certificate fingerprints, into
-//! a key, and each MACs the pair of fingerprints under its own label. The
-//! GCS checks the Studio's MAC against the fingerprint of the certificate
-//! the Studio presented and of its own certificate, so a relay in the
-//! middle, which shows each side a different certificate, cannot pass on a
-//! proof. The GCS answers with its own MAC, so the Studio learns the GCS
-//! saw the same code. Five wrong proofs burn the code.
+//! An admin shows a 10-character Crockford base32 code, the drone pairing
+//! code's format ([`simi_identity::pairing::PairingCode`]). The Studio never
+//! sends it. Both sides stretch it with scrypt, salted by the two
+//! certificate fingerprints, into a key, and each MACs the pair of
+//! fingerprints under its own label. The GCS checks the Studio's MAC
+//! against the fingerprint of the certificate the Studio presented and of
+//! its own certificate, so a relay in the middle, which shows each side a
+//! different certificate, cannot pass on a proof. The GCS answers with its
+//! own MAC, so the Studio learns the GCS saw the same code. Five attempts
+//! burn the code.
+//!
+//! A relay can still capture the Studio's proof and search codes offline,
+//! where no attempt limit reaches. The 50-bit code space, at a scrypt
+//! hash per guess, is what makes that search hopeless.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest, Sha256};
 use simi_http::Actor;
+pub use simi_identity::pairing::{CODE_LENGTH, PairingCode};
 use subtle::ConstantTimeEq;
 
 use super::tls::Fingerprint;
 
-pub const CODE_DIGITS: usize = 6;
 pub const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
-/// Wrong proofs a code survives.
-pub const MAX_FAILURES: u8 = 5;
+/// Proof attempts a code allows, the one that pairs included.
+pub const MAX_ATTEMPTS: u8 = 5;
 
 pub const SCHEME: &str = "simi-studio-pair-v1";
 /// scrypt N = 2^17, r = 8, p = 1: 128 MiB and a few tenths of a second per
-/// guess, so an offline search of all 10^6 codes outlasts the code.
+/// guess.
 const SCRYPT_LOG_N: u8 = 17;
 const SCRYPT_R: u32 = 8;
 const SCRYPT_P: u32 = 1;
 
-/// Six decimal digits. `Debug` does not print them.
-#[derive(Clone, PartialEq, Eq)]
-pub struct PairingCode(String);
+/// Crockford base32, as [`PairingCode::parse`] reads it: no I, L, O, or U.
+const CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// The display splits the code into two groups of this many characters.
+const GROUP: usize = CODE_LENGTH / 2;
 
-impl PairingCode {
-    pub fn generate() -> PairingCode {
-        // Rejection sampling keeps every code equally likely.
-        const CODES: u32 = 10u32.pow(CODE_DIGITS as u32);
-        const LIMIT: u32 = u32::MAX - u32::MAX % CODES;
-        loop {
-            let mut bytes = [0u8; 4];
-            getrandom::fill(&mut bytes).expect("the OS random source is available");
-            let value = u32::from_le_bytes(bytes);
-            if value < LIMIT {
-                return PairingCode(format!("{:0CODE_DIGITS$}", value % CODES));
-            }
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    #[cfg(test)]
-    pub fn from_digits(digits: &str) -> PairingCode {
-        assert!(digits.len() == CODE_DIGITS && digits.bytes().all(|b| b.is_ascii_digit()));
-        PairingCode(digits.to_owned())
-    }
+/// A uniformly random code. 32 divides 256, so masking a random byte keeps
+/// every character equally likely.
+pub fn generate_code() -> PairingCode {
+    let mut bytes = [0u8; CODE_LENGTH];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    let text: String = bytes
+        .iter()
+        .map(|byte| char::from(CODE_ALPHABET[usize::from(byte & 31)]))
+        .collect();
+    PairingCode::parse(&text).expect("the alphabet is the code alphabet")
 }
 
-impl std::fmt::Debug for PairingCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PairingCode(..)")
-    }
+/// `XXXXX-XXXXX`, as the admin reads it out. [`PairingCode::parse`] takes it
+/// back with or without the dash, in either case.
+pub fn display_code(code: &PairingCode) -> String {
+    let (first, second) = code.as_str().split_at(GROUP);
+    format!("{first}-{second}")
 }
 
 /// Which side made a proof.
@@ -118,53 +113,51 @@ impl ProofKey {
 }
 
 /// The one code an admin has open. Showing a new code replaces it.
-pub struct ActiveCode {
-    pub code: PairingCode,
-    /// The admin who showed it. Tokens it issues name them as creator.
-    pub issuer: Actor,
+struct ActiveCode {
+    code: Arc<PairingCode>,
+    issuer: Actor,
     expires_at: Instant,
-    failures: u8,
+    attempts: u8,
 }
 
-/// What the pairing route may do with the code it found.
-pub enum Admission<'a> {
-    Open(&'a ActiveCode),
-    /// No code, an expired one, or one burned by wrong proofs.
-    Closed,
+/// One proof attempt against the open code, already counted.
+pub struct Attempt {
+    pub code: Arc<PairingCode>,
+    /// The admin who showed the code. Tokens it issues name them as creator.
+    pub issuer: Actor,
 }
 
 #[derive(Default)]
 pub struct CodeSlot(Option<ActiveCode>);
 
 impl CodeSlot {
-    pub fn open(&mut self, issuer: Actor, now: Instant) -> &ActiveCode {
-        self.0.insert(ActiveCode {
-            code: PairingCode::generate(),
+    pub fn open(&mut self, issuer: Actor, now: Instant) -> Arc<PairingCode> {
+        let active = self.0.insert(ActiveCode {
+            code: Arc::new(generate_code()),
             issuer,
             expires_at: now + CODE_LIFETIME,
-            failures: 0,
-        })
+            attempts: 0,
+        });
+        Arc::clone(&active.code)
     }
 
-    pub fn admit(&mut self, now: Instant) -> Admission<'_> {
-        if self.0.as_ref().is_some_and(|code| now >= code.expires_at) {
+    /// Counts an attempt before any hashing, so a client that hangs up
+    /// mid-proof still spends it. `None` when no code is open, it expired,
+    /// or its attempts are spent.
+    pub fn attempt(&mut self, now: Instant) -> Option<Attempt> {
+        let active = self.0.as_mut()?;
+        if now >= active.expires_at || active.attempts >= MAX_ATTEMPTS {
             self.0 = None;
+            return None;
         }
-        match &self.0 {
-            Some(code) => Admission::Open(code),
-            None => Admission::Closed,
+        active.attempts += 1;
+        if active.attempts == MAX_ATTEMPTS {
+            tracing::warn!("last attempt on the pairing code");
         }
-    }
-
-    /// Counts a wrong proof, closing the code at [`MAX_FAILURES`].
-    pub fn fail(&mut self) {
-        if let Some(code) = &mut self.0 {
-            code.failures += 1;
-            if code.failures >= MAX_FAILURES {
-                tracing::warn!("pairing code burned after {MAX_FAILURES} wrong proofs");
-                self.0 = None;
-            }
-        }
+        Some(Attempt {
+            code: Arc::clone(&active.code),
+            issuer: active.issuer.clone(),
+        })
     }
 
     /// A code pairs once.
@@ -185,11 +178,14 @@ mod tests {
         )
     }
 
+    fn code(text: &str) -> PairingCode {
+        PairingCode::parse(text).unwrap()
+    }
+
     #[test]
     fn a_proof_binds_the_code_both_fingerprints_and_the_side() {
         let (gcs, studio) = fingerprints();
-        let code = PairingCode::from_digits("042917");
-        let key = ProofKey::derive(&code, gcs, studio);
+        let key = ProofKey::derive(&code("04291-7ABCD"), gcs, studio);
         let proof = key.proof(Side::Studio, gcs, studio);
         assert!(key.verify(Side::Studio, gcs, studio, &proof));
         assert!(!key.verify(Side::Gcs, gcs, studio, &proof), "sides differ");
@@ -197,23 +193,69 @@ mod tests {
             !key.verify(Side::Studio, studio, gcs, &proof),
             "order matters"
         );
-        let relayed = ProofKey::derive(&code, studio, studio);
+        let relayed = ProofKey::derive(&code("04291-7ABCD"), studio, studio);
         assert!(
             !relayed.verify(Side::Studio, studio, studio, &proof),
             "a relay's certificate changes the key"
         );
-        let wrong = ProofKey::derive(&PairingCode::from_digits("042918"), gcs, studio);
+        let wrong = ProofKey::derive(&code("04291-7ABCE"), gcs, studio);
         assert!(!wrong.verify(Side::Studio, gcs, studio, &proof));
     }
 
     #[test]
-    fn codes_are_six_digits_and_do_not_print() {
-        for _ in 0..100 {
-            let code = PairingCode::generate();
-            assert_eq!(code.as_str().len(), CODE_DIGITS);
-            assert!(code.as_str().bytes().all(|b| b.is_ascii_digit()));
+    fn a_code_carries_at_least_50_bits() {
+        let distinct: std::collections::BTreeSet<_> = CODE_ALPHABET.iter().collect();
+        assert_eq!(distinct.len(), 32);
+        assert_eq!(CODE_LENGTH, 10);
+        let bits = CODE_LENGTH as f64 * (distinct.len() as f64).log2();
+        assert!(bits >= 50.0, "{bits} bits");
+        for _ in 0..200 {
+            let code = generate_code();
+            assert_eq!(code.as_str().len(), CODE_LENGTH);
+            assert!(code.as_str().bytes().all(|b| CODE_ALPHABET.contains(&b)));
             assert!(!format!("{code:?}").contains(code.as_str()));
         }
+    }
+
+    /// A relay that captured one Studio proof hashes each candidate code
+    /// with scrypt. The search must not fit in a pairing code's 10 minutes,
+    /// nor in any budget an attacker would spend on one pairing.
+    #[test]
+    fn a_captured_proof_has_no_small_search_space() {
+        let codes = (CODE_ALPHABET.len() as u128).pow(CODE_LENGTH as u32);
+        assert!(codes >= 1 << 50, "{codes} codes");
+        let six_digit_codes = 10u128.pow(6);
+        assert!(codes / six_digit_codes > 1_000_000_000);
+    }
+
+    #[test]
+    fn a_displayed_code_reads_back_however_it_is_typed() {
+        let generated = generate_code();
+        let shown = display_code(&generated);
+        assert_eq!(shown.len(), CODE_LENGTH + 1);
+        assert_eq!(shown.as_bytes()[GROUP], b'-');
+        for typed in [
+            shown.clone(),
+            shown.to_lowercase(),
+            shown.replace('-', ""),
+            format!(" {} ", shown.replace('-', " ")),
+        ] {
+            assert_eq!(
+                PairingCode::parse(&typed).unwrap().as_str(),
+                generated.as_str(),
+                "{typed:?}"
+            );
+        }
+        assert_eq!(
+            code("O1IL0-ABCDE").as_str(),
+            "01110ABCDE",
+            "Crockford reads O as 0, I and L as 1"
+        );
+        assert!(PairingCode::parse("ABCDE-FGHJ").is_err(), "nine characters");
+        assert!(
+            PairingCode::parse("ABCDE-FGHJU").is_err(),
+            "U is not in the alphabet"
+        );
     }
 
     #[test]
@@ -225,31 +267,28 @@ mod tests {
         };
         let now = Instant::now();
         let mut slot = CodeSlot::default();
-        assert!(matches!(slot.admit(now), Admission::Closed));
+        assert!(slot.attempt(now).is_none());
         slot.open(admin.clone(), now);
-        assert!(matches!(
-            slot.admit(now + CODE_LIFETIME - Duration::from_secs(1)),
-            Admission::Open(_)
-        ));
-        assert!(matches!(slot.admit(now + CODE_LIFETIME), Admission::Closed));
+        assert!(
+            slot.attempt(now + CODE_LIFETIME - Duration::from_secs(1))
+                .is_some()
+        );
+        assert!(slot.attempt(now + CODE_LIFETIME).is_none());
 
         slot.open(admin.clone(), now);
-        for _ in 1..MAX_FAILURES {
-            slot.fail();
+        for _ in 0..MAX_ATTEMPTS {
+            assert!(slot.attempt(now).is_some());
         }
-        assert!(matches!(slot.admit(now), Admission::Open(_)));
-        slot.fail();
-        assert!(matches!(slot.admit(now), Admission::Closed));
+        assert!(slot.attempt(now).is_none(), "attempts are spent");
 
         slot.open(admin.clone(), now);
-        let newest = slot.open(admin, now).code.clone();
-        match slot.admit(now) {
-            Admission::Open(active) => {
-                assert!(active.code == newest, "a new code replaces the old");
-            }
-            Admission::Closed => panic!("the newest code is open"),
-        }
+        let newest = slot.open(admin, now);
+        let attempt = slot.attempt(now).expect("the newest code is open");
+        assert!(
+            Arc::ptr_eq(&attempt.code, &newest),
+            "a new code replaces the old"
+        );
         slot.consume();
-        assert!(matches!(slot.admit(now), Admission::Closed));
+        assert!(slot.attempt(now).is_none());
     }
 }

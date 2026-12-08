@@ -147,8 +147,10 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Result<Option<TokenHash>, AuthError
 
 impl Accounts {
     /// Issues a token in one transaction with its audit row, revoking any
-    /// live token pinned to the same Studio certificate. `issuer` is the
-    /// admin whose pairing code the Studio proved.
+    /// live token pinned to the same Studio certificate, each with its own
+    /// `revoke` row. `issuer` is the admin whose pairing code the Studio
+    /// proved; one who has since lost the role or the account issues
+    /// nothing.
     pub async fn issue_service_token(
         &self,
         issuer: &Actor,
@@ -163,7 +165,11 @@ impl Accounts {
             .inner
             .store
             .write(Durability::Critical, move |tx| {
-                let replaced = revoke_pinned(tx, &new.peer_fingerprint, now_ms)?;
+                if !is_admin(tx, &issuer)? {
+                    return Err(AuthError::IssuerNotAdmin);
+                }
+                let revoked = revoke_pinned(tx, &new.peer_fingerprint, now_ms)?;
+                let replaced: Vec<i64> = revoked.iter().map(|(id, _)| *id).collect();
                 let token = insert(tx, &name, &hash, &new, &issuer, now_ms)?;
                 simi_http::record_audit(
                     tx,
@@ -177,6 +183,15 @@ impl Accounts {
                         "replaced": replaced,
                     }),
                 )?;
+                for (id, name) in &revoked {
+                    simi_http::record_audit(
+                        tx,
+                        &issuer,
+                        REVOKE,
+                        &format!("service_tokens/{id}"),
+                        &serde_json::json!({ "name": name, "replaced_by": token.id }),
+                    )?;
+                }
                 Ok::<_, AuthError>((token, replaced))
             })
             .await?;
@@ -354,17 +369,34 @@ fn all(conn: &Connection) -> Result<Vec<ServiceToken>, AuthError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Whether `actor` is still an admin account, as the table says now.
+fn is_admin(tx: &Transaction<'_>, actor: &Actor) -> Result<bool, AuthError> {
+    let Actor::User { id, .. } = actor else {
+        return Ok(false);
+    };
+    let role: Option<String> = tx
+        .query_row("SELECT role FROM users WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(role.as_deref() == Some("admin"))
+}
+
+/// The id and name of each live token pinned to `peer_fingerprint`, now
+/// revoked.
 fn revoke_pinned(
     tx: &Transaction<'_>,
     peer_fingerprint: &str,
     now_ms: i64,
-) -> Result<Vec<i64>, AuthError> {
+) -> Result<Vec<(i64, String)>, AuthError> {
     let mut statement = tx.prepare(
         "UPDATE service_tokens SET revoked_at = ?2
-         WHERE peer_fingerprint = ?1 AND revoked_at IS NULL RETURNING id",
+         WHERE peer_fingerprint = ?1 AND revoked_at IS NULL RETURNING id, name",
     )?;
-    let ids = statement.query_map((peer_fingerprint, now_ms), |row| row.get(0))?;
-    Ok(ids.collect::<Result<_, _>>()?)
+    let rows = statement.query_map((peer_fingerprint, now_ms), |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn insert(

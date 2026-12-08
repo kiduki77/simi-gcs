@@ -35,6 +35,8 @@ pub enum AuthError {
     /// The name is empty, longer than 64 characters, or has control
     /// characters.
     InvalidServiceTokenName,
+    /// The admin who opened the pairing code is gone or no longer an admin.
+    IssuerNotAdmin,
     /// The accounts tables could not be read or written.
     StorageUnavailable,
 }
@@ -54,6 +56,7 @@ impl DomainError for AuthError {
             AuthError::ServiceTokenNotFound => "service_token_not_found",
             AuthError::ServiceTokenNameTaken => "service_token_name_taken",
             AuthError::InvalidServiceTokenName => "invalid_service_token_name",
+            AuthError::IssuerNotAdmin => "issuer_not_admin",
             AuthError::StorageUnavailable => "storage_unavailable",
         }
     }
@@ -67,7 +70,7 @@ impl DomainError for AuthError {
             AuthError::ServiceTokenNameTaken => StatusCode::CONFLICT,
             AuthError::Locked { .. } => StatusCode::TOO_MANY_REQUESTS,
             AuthError::FirstAdminExists | AuthError::UsernameTaken => StatusCode::CONFLICT,
-            AuthError::InstallTokenInvalid => StatusCode::FORBIDDEN,
+            AuthError::InstallTokenInvalid | AuthError::IssuerNotAdmin => StatusCode::FORBIDDEN,
             AuthError::WeakPassword
             | AuthError::InvalidUsername
             | AuthError::InvalidServiceTokenName => StatusCode::UNPROCESSABLE_ENTITY,

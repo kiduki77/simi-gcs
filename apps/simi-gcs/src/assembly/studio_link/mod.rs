@@ -6,7 +6,7 @@
 //! only from the certificate it was pinned to at pairing. Tokens therefore
 //! reach nothing on the HTTP listener, where no route accepts them.
 //!
-//! 1. An admin opens a 6-digit code (`POST /api/platform/v1/studio-link/code`).
+//! 1. An admin opens a 10-character code (`POST /api/platform/v1/studio-link/code`).
 //! 2. The Studio finds the GCS by mDNS `_simi-gcs._tcp` (TXT `fp`, the
 //!    certificate fingerprint) or by a typed address, connects with its own
 //!    certificate, and sends a proof of the code (see [`pair`]).
@@ -24,8 +24,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use accounts::Accounts;
 use accounts::service_token::{NewServiceToken, TokenScope};
+use accounts::{Accounts, AuthError};
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
@@ -45,7 +45,7 @@ use utoipa::ToSchema;
 use check::{CheckReport, SlotPorts};
 pub use tls::{Fingerprint, StudioListener, StudioPeer};
 
-use pair::{Admission, CodeSlot, ProofKey, Side};
+use pair::{CodeSlot, ProofKey, Side};
 
 pub const STUDIO_LINK_API: &str = "/api/studio-link/v1";
 pub const MDNS_SERVICE: &str = "_simi-gcs._tcp.local.";
@@ -247,9 +247,10 @@ async fn require_pinned_peer(
 }
 
 /// A freshly opened pairing code. It is shown to the admin and never
-/// stored or logged.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+/// stored or logged. `Debug` does not print the code.
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct PairingCodeView {
+    /// `XXXXX-XXXXX`, Crockford base32.
     pub code: String,
     pub expires_in_s: u64,
     /// Hex SHA-256 of the GCS certificate, for the engineer to compare with
@@ -257,16 +258,26 @@ pub struct PairingCodeView {
     pub gcs_fingerprint: String,
 }
 
-/// Opens a 6-digit pairing code for 10 minutes, replacing any open one.
+impl std::fmt::Debug for PairingCodeView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingCodeView")
+            .field("code", &"..")
+            .field("expires_in_s", &self.expires_in_s)
+            .field("gcs_fingerprint", &self.gcs_fingerprint)
+            .finish()
+    }
+}
+
+/// Opens a 10-character pairing code for 10 minutes, replacing any open one.
 #[utoipa::path(post, path = "/studio-link/code", responses((status = 201, body = PairingCodeView)))]
 async fn open_code(
     State(link): State<StudioLink>,
     actor: Actor,
 ) -> (StatusCode, Json<PairingCodeView>) {
     let mut codes = link.inner.codes.lock().await;
-    let active = codes.open(actor, Instant::now());
+    let code = codes.open(actor, Instant::now());
     let view = PairingCodeView {
-        code: active.code.as_str().to_owned(),
+        code: pair::display_code(&code),
         expires_in_s: pair::CODE_LIFETIME.as_secs(),
         gcs_fingerprint: link.inner.fingerprint.hex(),
     };
@@ -282,7 +293,8 @@ pub struct PairRequest {
     pub proof: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+/// `Debug` does not print the token.
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct PairResponse {
     pub gcs_id: String,
     pub gcs_fingerprint: String,
@@ -293,6 +305,19 @@ pub struct PairResponse {
     pub token: String,
     /// The GCS's proof that it saw the same code.
     pub proof: String,
+}
+
+impl std::fmt::Debug for PairResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairResponse")
+            .field("gcs_id", &self.gcs_id)
+            .field("gcs_fingerprint", &self.gcs_fingerprint)
+            .field("studio_fingerprint", &self.studio_fingerprint)
+            .field("token_id", &self.token_id)
+            .field("token", &"..")
+            .field("proof", &self.proof)
+            .finish()
+    }
 }
 
 /// Pairs the Studio on this connection when its proof matches the open
@@ -309,18 +334,16 @@ async fn pair_studio(
         .ok_or(StudioLinkError::PairingCodeInvalid)?;
     let gcs = link.inner.fingerprint;
     let studio = peer.fingerprint;
-    // Held across the hash, so guesses run one at a time and each counts.
+    // Held across the hash, so guesses run one at a time.
     let mut codes = link.inner.codes.lock().await;
-    let Admission::Open(active) = codes.admit(Instant::now()) else {
-        return Err(StudioLinkError::PairingCodeInvalid.into());
-    };
-    let code = active.code.clone();
-    let issuer = active.issuer.clone();
+    let attempt = codes
+        .attempt(Instant::now())
+        .ok_or(StudioLinkError::PairingCodeInvalid)?;
+    let code = attempt.code;
     let key = tokio::task::spawn_blocking(move || ProofKey::derive(&code, gcs, studio))
         .await
         .expect("scrypt does not panic");
     if !key.verify(Side::Studio, gcs, studio, &proof) {
-        codes.fail();
         tracing::info!(addr = %peer.addr, "pairing proof refused");
         return Err(StudioLinkError::PairingCodeInvalid.into());
     }
@@ -328,15 +351,19 @@ async fn pair_studio(
         .inner
         .accounts
         .issue_service_token(
-            &issuer,
+            &attempt.issuer,
             NewServiceToken {
                 name: request.studio_name,
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: studio.hex(),
             },
         )
-        .await?;
-    codes.consume();
+        .await;
+    // A code whose admin lost the role can never issue; spend it.
+    if matches!(issued, Ok(_) | Err(AuthError::IssuerNotAdmin)) {
+        codes.consume();
+    }
+    let issued = issued?;
     tracing::info!(addr = %peer.addr, token = issued.token.id, "Studio paired");
     Ok((
         StatusCode::CREATED,

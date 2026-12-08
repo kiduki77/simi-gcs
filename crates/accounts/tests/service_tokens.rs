@@ -157,6 +157,7 @@ async fn token_scope_limits_routes() {
 #[tokio::test]
 async fn token_hash_only() {
     let server = server(accounts::RESYNC_EVERY, sim_routes()).await;
+    let cookie = admin_cookie(&server).await;
     let (issued, token) = issue(&server, "studio-a", PEER).await;
     let hash: String = server
         .cli()
@@ -177,7 +178,7 @@ async fn token_hash_only() {
         &server,
         "GET",
         "/api/platform/v1/service-tokens",
-        Some(&admin_cookie(&server).await),
+        Some(&cookie),
         None,
     )
     .await;
@@ -270,6 +271,11 @@ async fn issue_and_revoke_are_audited_and_a_revoked_token_is_refused() {
             (
                 "user:admin",
                 "accounts.service_token.revoke",
+                first_target.as_str()
+            ),
+            (
+                "user:admin",
+                "accounts.service_token.revoke",
                 second_target.as_str()
             ),
         ]
@@ -277,11 +283,53 @@ async fn issue_and_revoke_are_audited_and_a_revoked_token_is_refused() {
     let params: serde_json::Value = serde_json::from_str(&rows[1].3).unwrap();
     assert_eq!(params["replaced"], serde_json::json!([first.id]));
     assert_eq!(params["peer_fingerprint"], PEER);
+    let params: serde_json::Value = serde_json::from_str(&rows[2].3).unwrap();
+    assert_eq!(
+        params["replaced_by"], second.id,
+        "re-pairing names the token it revoked"
+    );
+}
+
+#[tokio::test]
+async fn an_issuer_who_lost_the_admin_role_issues_nothing() {
+    let server = server(accounts::RESYNC_EVERY, sim_routes()).await;
+    admin_cookie(&server).await;
+    let (_, token) = issue(&server, "studio-a", PEER).await;
+    server
+        .cli()
+        .execute("UPDATE users SET role = 'operator' WHERE id = 1", [])
+        .unwrap();
+    let gone = Actor::User {
+        id: 99,
+        username: "gone".to_owned(),
+        role: Role::Admin,
+    };
+    for issuer in [admin(), gone] {
+        let refused = server
+            .accounts
+            .issue_service_token(
+                &issuer,
+                NewServiceToken {
+                    name: "studio-a".to_owned(),
+                    scope: TokenScope::SimAttach,
+                    peer_fingerprint: PEER.to_owned(),
+                },
+            )
+            .await;
+        assert_eq!(refused.err(), Some(accounts::AuthError::IssuerNotAdmin));
+    }
+    let reply = call(&server, "GET", "/api/test/v1/sim", None, Some(&token)).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "a refused issue revokes nothing"
+    );
 }
 
 #[tokio::test]
 async fn two_live_studios_cannot_share_a_name() {
     let server = server(accounts::RESYNC_EVERY, Routes::new()).await;
+    admin_cookie(&server).await;
     issue(&server, "studio-a", PEER).await;
     let refused = server
         .accounts

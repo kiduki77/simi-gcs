@@ -4,8 +4,11 @@
 //! other's certificate fingerprint at pairing.
 
 use std::fmt;
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::extract::connect_info::Connected;
@@ -20,8 +23,10 @@ use rustls::{
 };
 use sha2::{Digest, Sha256};
 use simi_identity::GcsIdentity;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
@@ -29,6 +34,11 @@ use tokio_rustls::server::TlsStream;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Finished handshakes waiting for the server to take them.
 const ACCEPTED_BACKLOG: usize = 64;
+/// Open connections, handshakes included. Further clients wait in the OS
+/// backlog. One Studio needs a few.
+pub const MAX_CONNECTIONS: usize = 32;
+/// A connection that neither reads nor writes for this long is closed.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// SHA-256 of a DER certificate. Pairing stores it; the hex form is what
 /// crosses the wire and what an admin compares by eye.
@@ -134,18 +144,113 @@ impl ClientCertVerifier for SelfSignedClient {
     }
 }
 
+/// One studio-link connection. Holds its share of [`MAX_CONNECTIONS`]
+/// until dropped, and fails its reads and writes once idle for the
+/// listener's idle timeout.
+pub struct LinkStream {
+    inner: TlsStream<TcpStream>,
+    idle: Duration,
+    deadline: Pin<Box<Sleep>>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl LinkStream {
+    fn new(inner: TlsStream<TcpStream>, idle: Duration, permit: OwnedSemaphorePermit) -> Self {
+        LinkStream {
+            inner,
+            idle,
+            deadline: Box::pin(tokio::time::sleep(idle)),
+            _permit: permit,
+        }
+    }
+
+    fn progressed(&mut self) {
+        let next = Instant::now() + self.idle;
+        self.deadline.as_mut().reset(next);
+    }
+
+    /// Turns a pending read or write into an error once the deadline passes.
+    fn pending_or_idle<T>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<T>> {
+        ready!(self.deadline.as_mut().poll(cx));
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "studio-link connection idle",
+        )))
+    }
+}
+
+impl AsyncRead for LinkStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Ready(result) => {
+                this.progressed();
+                Poll::Ready(result)
+            }
+            Poll::Pending => this.pending_or_idle(cx),
+        }
+    }
+}
+
+impl AsyncWrite for LinkStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_write(cx, buf) {
+            Poll::Ready(result) => {
+                this.progressed();
+                Poll::Ready(result)
+            }
+            Poll::Pending => this.pending_or_idle(cx),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
 /// Hands axum connections whose TLS handshake finished. Handshakes run on
 /// their own tasks, so one silent client holds up nobody.
 pub struct StudioListener {
     local_addr: SocketAddr,
-    accepted: mpsc::Receiver<(TlsStream<TcpStream>, StudioPeer)>,
+    accepted: mpsc::Receiver<(LinkStream, StudioPeer)>,
 }
 
 impl StudioListener {
     pub fn new(tcp: TcpListener, config: ServerConfig) -> std::io::Result<StudioListener> {
+        Self::with_limits(tcp, config, MAX_CONNECTIONS, IDLE_TIMEOUT)
+    }
+
+    pub(super) fn with_limits(
+        tcp: TcpListener,
+        config: ServerConfig,
+        max_connections: usize,
+        idle: Duration,
+    ) -> std::io::Result<StudioListener> {
         let local_addr = tcp.local_addr()?;
         let (send, accepted) = mpsc::channel(ACCEPTED_BACKLOG);
-        tokio::spawn(accept_loop(tcp, TlsAcceptor::from(Arc::new(config)), send));
+        let limits = Limits {
+            open: Arc::new(Semaphore::new(max_connections)),
+            idle,
+        };
+        tokio::spawn(accept_loop(
+            tcp,
+            TlsAcceptor::from(Arc::new(config)),
+            limits,
+            send,
+        ));
         Ok(StudioListener {
             local_addr,
             accepted,
@@ -153,12 +258,22 @@ impl StudioListener {
     }
 }
 
+struct Limits {
+    open: Arc<Semaphore>,
+    idle: Duration,
+}
+
 async fn accept_loop(
     tcp: TcpListener,
     acceptor: TlsAcceptor,
-    send: mpsc::Sender<(TlsStream<TcpStream>, StudioPeer)>,
+    limits: Limits,
+    send: mpsc::Sender<(LinkStream, StudioPeer)>,
 ) {
     while !send.is_closed() {
+        let permit = Arc::clone(&limits.open)
+            .acquire_owned()
+            .await
+            .expect("the semaphore is never closed");
         let (stream, addr) = match tcp.accept().await {
             Ok(accepted) => accepted,
             Err(error) => {
@@ -169,6 +284,7 @@ async fn accept_loop(
         };
         let acceptor = acceptor.clone();
         let handoff = send.clone();
+        let idle = limits.idle;
         tokio::spawn(async move {
             let stream =
                 match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
@@ -191,13 +307,15 @@ async fn accept_loop(
                 addr,
                 fingerprint: Fingerprint::of(certificate),
             };
-            let _ = handoff.send((stream, peer)).await;
+            let _ = handoff
+                .send((LinkStream::new(stream, idle, permit), peer))
+                .await;
         });
     }
 }
 
 impl Listener for StudioListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = LinkStream;
     type Addr = StudioPeer;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {

@@ -33,7 +33,10 @@ pub fn start(root: &Path) -> Server {
     std::fs::create_dir_all(root.join("var")).unwrap();
     std::fs::write(
         root.join("var/gcs-config.json"),
-        format!(r#"{{"http_port": {port}, "web_dir": "web", "hostnames": ["gcs-pc"]}}"#),
+        // Loopback only: a test that listens on 0.0.0.0 raises a firewall prompt.
+        format!(
+            r#"{{"http_port": {port}, "studio_link_listen": "127.0.0.1", "studio_link_port": 0, "web_dir": "web", "hostnames": ["gcs-pc"]}}"#
+        ),
     )
     .unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_simi-gcs"))
