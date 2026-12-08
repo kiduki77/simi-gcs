@@ -10,6 +10,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `geo/fence_clamp.json` | `backend.spatial.geofence.GeofenceMonitor.clamp_destination` | goto 펜스 클램프 300건 | G2-16 |
 | `wire/float_repr.json` | `json.dumps`(드론 정규 JSON 규칙) | 실수 2000개 | G1-01 |
 | `wire/jcs.json` | `backend.platform.storage.canonical_json.canonical_bytes` | 문서 27건, 실수 2000개 | G1-01 |
+| `wire/drone_release.json` | 드론 `build_release_bundle.write_bundle`, `sign_manifest`, `dxsky_setup.release.read_signed_manifest`, `TrustedReleaseKeys.verify`, `dxsky_common.model_signature.check_signature` | 드론 SW 번들 4건, 모델 서명 4건 | G1-02 |
 | `mavlink/modes.json` | `backend.telemetry.mavlink_telemetry_decoder.decode`, `backend.contracts.mavlink_flight_modes.mode_category`, `backend.commands.dispatch._encode` | HEARTBEAT 모드 해석 1398건, set_mode 108건 | G2-05 |
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
@@ -103,6 +104,13 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 문서 사례는 `document`와 `jcs`, `sha256`이다. 옛 코드가 거절한 문서는 `jcs` 대신 `error`에 예외 이름을 쓴다(`IntegerDomainError`).
 - 문서는 옛 `tests/storage/test_canonical_json.py`의 벡터, UTF-16 키 순서·이스케이프·정수 범위 사례, 옛 `tests/flight_records/fixtures/`의 실제 임무 payload 3건이다.
 - 실수 사례는 `float_repr.py`와 같은 2000개를 `bits`와 `jcs`로 쓴다.
+
+### `drone_release.json`
+
+- 판정자는 옛 GCS가 아니라 드론 저장소다. 덤프는 환경 변수 `DRONE`(없으면 `C:/workspace/01_company/gcs/old/dx-sky_drone`)의 저장소를 import한다. 그 저장소의 HEAD가 `parity/pins.toml`의 `drone_commit`과 다르면 멈춘다.
+- `kind: "drone_release"`는 드론 SW 번들 하나다. 드론의 `write_bundle`이 `.tar.xz`를 만들고 `sign_manifest`가 서명한다. `verdict`는 드론 설치기의 판정이다. `verified`이면 서명한 `key_id`와 `manifest_utf8`을 싣고, 아니면 드론의 오류 단어(`bad_signature`, `untrusted_key`, `bad_bundle`)를 싣는다.
+- `kind: "model_signature"`는 AI 모델 `signature.json` 하나다. `state`는 드론 `check_signature`의 판정(`verified`, `invalid`, `unknown_key`)이다. 서명 대상은 `vectors-ai.json`의 release digest다.
+- 서명 키는 seed `0a`×32와 `0b`×32에서 만든다. Ed25519 서명은 결정적이고 번들 시각은 0으로 고정한다. 같은 Python에서 다시 돌리면 바이트가 같다.
 
 ## mavlink 묶음
 

@@ -102,7 +102,10 @@ fn to_json<T: serde::Serialize>(value: &T) -> Value {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The agent's pydantic models declare some fields `float` and write them as JSON integers (`0`), which
