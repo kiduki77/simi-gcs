@@ -2,6 +2,7 @@
 //! out. Every route is wrapped in the gate here, so a domain cannot ship a
 //! route that skips Origin, auth, or audit.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -14,7 +15,9 @@ use axum::routing::{MethodRouter, get_service};
 use tower_service::Service;
 use utoipa::openapi::path::Operation;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme};
-use utoipa::openapi::{Components, Content, OpenApi, Ref, RefOr, Response, SecurityRequirement};
+use utoipa::openapi::{
+    Components, Content, OpenApi, Ref, RefOr, Response, Schema, SecurityRequirement,
+};
 use utoipa::{PartialSchema, ToSchema};
 
 use crate::ApiContext;
@@ -101,11 +104,20 @@ impl Api {
 
     /// The router to serve and its OpenAPI document. Set `info` on the
     /// document before publishing it.
+    ///
+    /// # Panics
+    ///
+    /// When two routes name different schemas with the same name. The
+    /// generated clients would otherwise carry only the last one.
     pub fn into_parts(self) -> (Router, OpenApi) {
         let mut router = Router::new();
         let mut openapi = OpenApi::default();
-        let mut components = Components::new();
+        let mut schemas = Schemas::default();
         for entry in self.entries {
+            let source = format!("{} {}", entry.method, entry.path);
+            for (name, schema) in entry.schemas {
+                schemas.add(name, schema, &source);
+            }
             let gated = entry.router.layer(from_fn_with_state(
                 Arc::new(Gate {
                     method: entry.method,
@@ -120,15 +132,18 @@ impl Api {
                 vec![entry.openapi_method],
                 document(entry.operation, entry.spec.auth),
             );
-            components.schemas.extend(entry.schemas);
         }
         for (prefix, files) in self.files {
             router = router.nest_service(prefix, files.layer(map_response(envelope_stray)));
         }
         let router = router.fallback(not_found);
-        components
-            .schemas
-            .insert(ErrorEnvelope::name().into_owned(), ErrorEnvelope::schema());
+        schemas.add(
+            ErrorEnvelope::name().into_owned(),
+            ErrorEnvelope::schema(),
+            "simi-http",
+        );
+        let mut components = Components::new();
+        components.schemas = schemas.into_map();
         components.add_security_scheme(
             SESSION_SCHEME,
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE))),
@@ -139,6 +154,33 @@ impl Api {
         );
         openapi.components = Some(components);
         (router, openapi)
+    }
+}
+
+/// Each schema name with its definition and the first source that named it.
+#[derive(Default)]
+struct Schemas(BTreeMap<String, (RefOr<Schema>, String)>);
+
+impl Schemas {
+    /// A repeated name passes only with an identical definition, as for a
+    /// type several domains share.
+    fn add(&mut self, name: String, schema: RefOr<Schema>, source: &str) {
+        match self.0.get(&name) {
+            None => {
+                self.0.insert(name, (schema, source.to_owned()));
+            }
+            Some((existing, _)) if *existing == schema => {}
+            Some((_, first)) => panic!(
+                "schema {name:?} has two different definitions, from {first} and from {source}; rename one of the types"
+            ),
+        }
+    }
+
+    fn into_map(self) -> BTreeMap<String, RefOr<Schema>> {
+        self.0
+            .into_iter()
+            .map(|(name, (schema, _))| (name, schema))
+            .collect()
     }
 }
 
