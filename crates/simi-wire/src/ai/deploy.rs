@@ -336,7 +336,10 @@ impl Ticket {
     }
 
     pub fn sha256_hex(&self) -> String {
-        format!("{:x}", Sha256::digest(self.0.as_bytes()))
+        Sha256::digest(self.0.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }
 
