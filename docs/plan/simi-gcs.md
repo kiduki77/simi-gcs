@@ -544,7 +544,7 @@ pub enum GcsStreamMessage {
 #### G1-04 `simi-identity` 키, scrypt 페어링, 봉투 암호화
 - **기능.** 없음(부록 B)
 - **의존.** G1-02
-- **만든다.** `crates/simi-identity/src/key.rs`(`GcsIdentity` Ed25519. 파일은 `O_EXCL`로 처음 한 번만 만든다), `src/pairing.rs`(scrypt log2N 15, r 8, p 1, 32 바이트. 6자리 코드에서 키 유도), `src/envelope.rs`(X25519 → HKDF-SHA256 → AES-256-GCM, `seal`/`open`).
+- **만든다.** `crates/simi-identity/src/key.rs`(`GcsIdentity` Ed25519. 파일은 `O_EXCL`로 처음 한 번만 만든다), `src/pairing.rs`(scrypt log2N 15, r 8, p 1, 32 바이트. 10자 Crockford base32 페어링 코드에서 키 유도(계약 벡터 `pairing_code_length` 10)), `src/envelope.rs`(X25519 → HKDF-SHA256 → AES-256-GCM, `seal`/`open`).
 - **검증.** 안전·계약. `pairing_vectors`, `envelope_vectors`, `identity_file_created_once`.
 - **끝.** 계약 벡터의 페어링·봉투 항목 전부가 통과한다.
 
@@ -596,8 +596,8 @@ pub enum GcsStreamMessage {
 - **만든다.** `crates/accounts/src/`
   - 표 `users(id, username, password_hash, role, must_change, created_at)`, `sessions(id_hash, user_id, created_at, last_seen, revoked)`.
   - `/api/auth/v1`: `POST /login`, `POST /logout`, `GET /me`, `GET /first-admin`(필요 여부), `POST /first-admin`(설치 토큰 필수).
-  - 쿠키 하나(HttpOnly, SameSite=Strict, Secure는 TLS일 때). 로그인 제한은 옛 값을 그대로(계정·주소별 실패 횟수와 잠금 시간).
-  - 비밀번호 해시는 scrypt N=2^14. 옛 해시 형식을 그대로 검증한다.
+  - 쿠키 하나(HttpOnly, SameSite=Strict, Secure는 TLS일 때). 로그인 제한은 계정·주소 쌍에 건다(실패 5번 뒤 2 s부터 두 배씩 300 s까지). 주소별 제한은 실패 20번 뒤 900 s까지다. 한 계정의 실패가 50번을 넘으면 이미 실패한 주소는 실패마다 잠긴다. 실패가 없는 주소는 막지 않는다. 시도는 해시 전에 센다.
+  - 비밀번호 해시는 scrypt다. 새 해시는 N=2^17이고, 매개변수는 저장된 문자열에서 읽어 해시마다 올릴 수 있다. 옛 형식(N=2^14) fixture도 검증한다.
   - `AuthError`(`invalid_credentials`, `locked { retry_after_s }`, `first_admin_exists`, `install_token_invalid`, `session_expired`).
 - **검증.** 안전·계약. `scrypt_verifies_python_hash`(fixture), `login_lockout`, `first_admin_once`, `session_revoked_closes_ws`.
 - **끝.** curl로 첫 관리자를 만들고 로그인해 `/me`를 읽는다.
@@ -1007,7 +1007,7 @@ pub enum GcsStreamMessage {
 - **의존.** G5-03, G5-04
 - **만든다.** `fleet-registry/src/enroll.rs`(장치 id로 멱등. 하드웨어 입력 폼 하나. sysid 회수 규칙(#435)), `fleet-agent/src/discovery.rs`(비컨 후보. DB에 숨김 표시만, 목록은 스트림 `Fleet(Candidates)`), `fleet-agent/src/identity_alert.rs`(응답 서명 실패, 암호화 키 변경). `POST /api/fleet/v1/enrollments`(`{ device_id, pairing_code, sysid, hardware }`), `GET /api/ops/v1/vehicles/{sysid}/identity-alert`, `POST .../identity-alert/ack`(body `{code}`). 준비 상태에 `identity_authentication` 검사를 조립 코드가 더한다.
 - **검증.** 안전·계약. `enroll_idempotent_by_device`, `sysid_reclaim_cases`, `ack_does_not_bypass_auth`, 운용 시나리오 `enroll_px4_companion.py`.
-- **끝.** 6자리 코드로 실제 컨테이너 기체를 등록하고 sysid가 링크와 맞는다.
+- **끝.** 10자 페어링 코드로 실제 컨테이너 기체를 등록하고 sysid가 링크와 맞는다.
 
 #### G5-06 기체 팀과 플릿 준비 상태
 - **기능.** FLT-09, FLT-10

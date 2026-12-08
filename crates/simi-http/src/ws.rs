@@ -47,7 +47,7 @@ pub(crate) async fn refuse(request: Request, error: ApiError) -> Response {
 pub struct WsUpgrade {
     upgrade: WebSocketUpgrade,
     actor: Actor,
-    watch: Arc<dyn Authenticator>,
+    ended: BoxFuture<'static, ()>,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for WsUpgrade {
@@ -69,10 +69,11 @@ impl<S: Send + Sync> FromRequestParts<S> for WsUpgrade {
                     ApiError::from(HttpError::Status(StatusCode::INTERNAL_SERVER_ERROR))
                         .into_response()
                 })?;
+        let ended = watch.session_ended(&actor, &parts.headers);
         Ok(WsUpgrade {
             upgrade,
             actor,
-            watch,
+            ended,
         })
     }
 }
@@ -88,7 +89,7 @@ impl WsUpgrade {
         F: FnOnce(Socket) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let ended = self.watch.session_ended(&self.actor);
+        let ended = self.ended;
         self.upgrade
             .on_upgrade(move |socket| serve(Socket { socket, ended }))
     }

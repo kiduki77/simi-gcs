@@ -5,7 +5,11 @@
 //! the handler ran, so nobody knows whether the change took effect.
 
 use axum::http::StatusCode;
+use simi_store::rusqlite::{self, Transaction};
 use simi_store::{Durability, MigrationSet, Store, StoreError};
+
+use crate::auth::Actor;
+use crate::route::EventKind;
 
 /// The `audit_events` table. Apply it with the other domains' sets.
 pub const MIGRATIONS: MigrationSet = simi_store::migrations!("audit", ["0001_audit_events"]);
@@ -38,6 +42,30 @@ impl AuditResult {
             AuditResult::Rejected => "rejected",
         }
     }
+}
+
+/// Writes one `accepted` row in the caller's transaction, so it commits or
+/// rolls back with the change. For a change on an `Auth::Public` route that
+/// learns who the caller is only inside the handler, such as a login: the
+/// gate has no actor to audit before the handler runs.
+pub fn record_audit(
+    tx: &Transaction<'_>,
+    actor: &Actor,
+    kind: EventKind,
+    target: &str,
+    params: &serde_json::Value,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO audit_events (actor, kind, target, params_json, result)
+         VALUES (?1, ?2, ?3, ?4, 'accepted')",
+        (
+            Actor::audit_name(Some(actor)),
+            kind.name(),
+            target,
+            params.to_string(),
+        ),
+    )?;
+    Ok(())
 }
 
 /// Queues the first phase at once and resolves to the row id.
