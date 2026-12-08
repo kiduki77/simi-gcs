@@ -430,9 +430,10 @@ fn addressed<'a>(
     tx: &MissionTransaction,
     to: Peer,
 ) -> Option<&'a MavMessage> {
-    if frame.link != tx.link()
-        || frame.header.system_id != u32::from(to.system)
-        || frame.header.component_id != to.component
+    // Components 0 and 1 answer for the autopilot, as they do for commands and parameters.
+    let component = frame.header.component_id;
+    let from_autopilot = matches!(component, 0 | 1) || component == to.component;
+    if frame.link != tx.link() || frame.header.system_id != u32::from(to.system) || !from_autopilot
     {
         return None;
     }

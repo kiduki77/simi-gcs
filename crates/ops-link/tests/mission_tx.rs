@@ -51,6 +51,16 @@ impl Vehicle {
         self.fake.deliver(from(V, 1, message));
     }
 
+    /// Keeps heartbeating every 500 ms until `at`, so the link keeps hearing the vehicle.
+    async fn heartbeat_until(&self, at: std::time::Instant) {
+        while now() < at {
+            self.fake
+                .deliver(heartbeat(MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA));
+            run_until((now() + Duration::from_millis(500)).min(at)).await;
+        }
+        settle_all().await;
+    }
+
     async fn request(&mut self, seq: u16, kind: MavMissionType) -> MISSION_ITEM_INT_DATA {
         self.reply(&MavMessage::MISSION_REQUEST_INT(MISSION_REQUEST_INT_DATA {
             seq,
@@ -372,8 +382,9 @@ async fn a_silent_vehicle_gets_five_resends_then_a_cancel() {
     vehicle.sent();
     vehicle.request(0, MISSION).await;
     let start = now();
-    run_until(start + MISSION_RETRY * (MISSION_RETRIES + 1) + Duration::from_millis(10)).await;
-    settle_all().await;
+    vehicle
+        .heartbeat_until(start + MISSION_RETRY * (MISSION_RETRIES + 1) + Duration::from_millis(10))
+        .await;
     let sent = vehicle.sent();
     let resends = sent
         .iter()
@@ -406,6 +417,9 @@ async fn a_vehicle_that_repeats_one_request_forever_fails_at_the_timeout() {
     let mut second = 0;
     while !task.is_finished() && second < 100 {
         second += 1;
+        vehicle
+            .fake
+            .deliver(heartbeat(MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA));
         vehicle.request(0, MISSION).await;
         run_until(start + Duration::from_millis(500 * second)).await;
     }
@@ -612,4 +626,85 @@ async fn a15_a_download_pinned_to_a_link_that_leaves_the_allow_list_fails() {
         "the next transfer runs on the link that still names the kept board"
     );
     task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_pinned_link_losing_the_vehicle_ends_the_transfer() {
+    let (manager, mut vehicle) = ardupilot().await;
+    let task = upload(&manager, mission());
+    settle_all().await;
+    vehicle.sent();
+    vehicle.request(0, MISSION).await;
+    let until = now() + ops_link::HEARTBEAT_TIMEOUT + Duration::from_millis(100);
+    while now() < until {
+        // Another vehicle keeps the link itself alive.
+        vehicle.fake.deliver(autopilot_heartbeat(12));
+        run_until(now() + Duration::from_millis(500)).await;
+    }
+    settle_all().await;
+    assert_eq!(
+        finished(task).await,
+        Err(MissionError::LinkUnavailable {
+            reason: LinkUnavailable::NoRoute,
+            onboard: Onboard::Unknown
+        }),
+        "whatever answers on the link next may be another board"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn replies_from_component_zero_answer_for_the_autopilot() {
+    let (manager, mut vehicle) = ardupilot().await;
+    let task = download(&manager);
+    settle_all().await;
+    vehicle.sent();
+    vehicle.fake.deliver(from(V, 0, &count(0, MISSION)));
+    settle_all().await;
+    assert!(finished(task).await.unwrap().wire.is_empty());
+}
+
+/// A PX4 1.15 board kept on the primary link while a dropped ArduPilot board keeps heartbeating
+/// as the same sysid on the secondary.
+#[tokio::test(start_paused = true)]
+async fn a24_another_boards_heartbeat_never_picks_the_codec() {
+    let net = FakeNet::default();
+    let manager = net.manager();
+    let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550));
+    let primary = manager
+        .add_link(spec(a.clone(), LinkRole::Primary, None))
+        .await
+        .unwrap();
+    manager
+        .add_link(spec(b.clone(), LinkRole::Secondary, None))
+        .await
+        .unwrap();
+    settle_all().await;
+    let (px4, dropped) = (net.link(&a), net.link(&b));
+    px4.deliver(heartbeat(MavAutopilot::MAV_AUTOPILOT_PX4));
+    dropped.deliver(heartbeat(MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA));
+    settle_all().await;
+    px4.deliver(version(1, PX4_1_17));
+    dropped.deliver(version(2, 0x0405_0700));
+    settle_all().await;
+    manager
+        .acknowledge_identity(sysid11(), BoardId::Uid(1))
+        .await
+        .unwrap();
+    dropped.deliver(heartbeat(MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA));
+    settle_all().await;
+    assert_eq!(route_link(&manager, sysid11()), Some(primary));
+    let mut vehicle = Vehicle { fake: px4, seen: 0 };
+    vehicle.sent();
+
+    assert_eq!(
+        manager.upload_mission(sysid11(), &mission()).await,
+        Err(MissionError::Codec(CodecError::Unverified {
+            version: Some(FirmwareVersion {
+                major: 1,
+                minor: 17,
+                patch: 0
+            })
+        }))
+    );
+    assert!(vehicle.sent().is_empty(), "nothing reached the PX4 board");
 }

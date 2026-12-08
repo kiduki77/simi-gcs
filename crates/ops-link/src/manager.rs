@@ -92,8 +92,9 @@ pub struct MissionTransaction {
     link: LinkId,
     /// The route's autopilot component when the exchange began.
     pub(crate) component: u8,
+    /// The profile and firmware version the pinned link last reported for the vehicle. Another
+    /// link may hear another board as the same sysid.
     pub(crate) profile: Profile,
-    /// The firmware version the pinned link last reported for the vehicle.
     pub(crate) version: Option<FirmwareVersion>,
     pub(crate) ended: watch::Receiver<Option<SendError>>,
     requests: mpsc::Sender<Request>,
@@ -478,7 +479,9 @@ struct LinkEntry {
     keys: Option<SigningKeys>,
     /// When each vehicle's autopilot HEARTBEAT was last heard on this link.
     last_heard: BTreeMap<Sysid, Instant>,
-    /// The firmware version each vehicle last reported on this link.
+    /// What each vehicle last reported on this link: its HEARTBEAT profile and its
+    /// AUTOPILOT_VERSION firmware version.
+    profiles: BTreeMap<Sysid, Profile>,
     versions: BTreeMap<Sysid, FirmwareVersion>,
 }
 
@@ -796,20 +799,15 @@ where
                         link: route.link,
                         end,
                     });
-                    let version = self
-                        .links
-                        .get(&route.link)
-                        .and_then(|entry| entry.versions.get(&sysid).copied());
+                    let pinned = self.links.get(&route.link);
                     Ok(MissionTransaction {
                         sysid,
                         link: route.link,
                         component: route.autopilot_component,
-                        profile: self
-                            .profiles
-                            .get(&sysid)
-                            .copied()
+                        profile: pinned
+                            .and_then(|entry| entry.profiles.get(&sysid).copied())
                             .unwrap_or(Profile::Unresolved),
-                        version,
+                        version: pinned.and_then(|entry| entry.versions.get(&sysid).copied()),
                         ended,
                         requests,
                         _flight: flight,
@@ -880,6 +878,7 @@ where
                 signing,
                 keys: None,
                 last_heard: BTreeMap::new(),
+                profiles: BTreeMap::new(),
                 versions: BTreeMap::new(),
             },
         );
@@ -898,6 +897,7 @@ where
 
     /// Every vehicle the link heard loses it, and the identity evidence it carried.
     fn link_gone(&mut self, link: LinkId, at: Stamp) {
+        self.end_missions(|open| open.link == link);
         for sysid in self.routes.link_gone(link, at) {
             self.identities.link_lost(sysid, link);
         }
@@ -1161,8 +1161,10 @@ where
                     mono: last_heartbeat.mono + HEARTBEAT_TIMEOUT,
                 };
                 if let Some(entry) = self.links.get_mut(&link) {
+                    entry.profiles.remove(&sysid);
                     entry.versions.remove(&sysid);
                 }
+                self.end_missions(|open| open.sysid == sysid && open.link == link);
                 self.routes.lost(sysid, link, since);
                 self.identities.link_lost(sysid, link);
                 self.forget_unheard();
@@ -1224,11 +1226,12 @@ where
                 if autopilot_heartbeat(&frame.header, &frame.message).is_none() {
                     return true;
                 }
+                let profile = Profile::from_heartbeat(heartbeat);
                 if let Some(entry) = self.links.get_mut(&frame.link) {
                     entry.last_heard.insert(sysid, frame.received.mono);
+                    entry.profiles.insert(sysid, profile);
                 }
-                self.profiles
-                    .insert(sysid, Profile::from_heartbeat(heartbeat));
+                self.profiles.insert(sysid, profile);
                 if let Some(candidate) = self.routes.candidate(sysid, frame.link) {
                     let route = Route {
                         signed: frame.signed,
@@ -1388,6 +1391,17 @@ where
     fn forget_unheard(&mut self) {
         let routes = &self.routes;
         self.identities.retain(|sysid| !routes.unheard(sysid));
+    }
+
+    /// Ends the mission exchanges whose link stopped hearing their vehicle. Whatever answers there
+    /// next may be another board.
+    fn end_missions(&mut self, lost: impl Fn(&OpenMission) -> bool) {
+        self.missions.retain(|open| {
+            if lost(open) {
+                open.end.send_replace(Some(STOPPED));
+            }
+            !lost(open) && !open.end.is_closed()
+        });
     }
 
     /// Ends the parameter and mission exchanges pinned to a link the identity gate no longer
