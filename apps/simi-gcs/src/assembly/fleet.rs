@@ -35,7 +35,7 @@ async fn test_rtk_profile(
         port: profile.port,
         mountpoint: &profile.mountpoint,
         username: &profile.username,
-        password: password.as_ref().map(fleet_config::Secret::expose),
+        password: password.as_ref().map(simi_secrets::Secret::expose),
     };
     Ok(Json(ntrip::test(&caster, &Limits::DEFAULT).await))
 }

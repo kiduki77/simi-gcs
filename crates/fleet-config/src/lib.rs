@@ -4,7 +4,6 @@
 mod error;
 mod profiles;
 mod routes;
-mod secrets;
 
 pub use error::ProfileError;
 pub use profiles::{
@@ -12,7 +11,6 @@ pub use profiles::{
     RtkProfileDraft, RtkProfileId, SiteDeleted, SiteProfile, SiteProfileDraft, SiteProfileId,
     VehicleSite, VehiclesGo,
 };
-pub use secrets::{PasswordInfo, Secret};
 
 pub const MIGRATIONS: simi_store::MigrationSet =
     simi_store::migrations!("fleet_config", ["0001_profiles"]);

@@ -17,6 +17,7 @@ use simi_http::{Actor, BoxFuture, SESSION_COOKIE};
 use tokio::sync::watch;
 
 use crate::AccountRole;
+use crate::clock::Clock;
 
 /// A session unused this long ends. An open WebSocket counts as use.
 pub(crate) const IDLE: Duration = Duration::from_secs(8 * 60 * 60);
@@ -176,9 +177,17 @@ type Slots = Mutex<HashMap<SessionKey, Slot>>;
 #[derive(Default)]
 pub(crate) struct Sessions {
     slots: Arc<Slots>,
+    clock: Clock,
 }
 
 impl Sessions {
+    pub(crate) fn new(clock: Clock) -> Sessions {
+        Sessions {
+            slots: Arc::default(),
+            clock,
+        }
+    }
+
     pub(crate) fn lookup(&self, key: &SessionKey, now: Instant) -> Lookup {
         let mut slots = self.slots.lock().expect("sessions lock");
         let Some(slot) = slots.get_mut(key) else {
@@ -208,7 +217,7 @@ impl Sessions {
     /// Caches a session read from the table on a miss, unless it expired or
     /// this process ended it while the read was in flight.
     pub(crate) fn admit(&self, key: SessionKey, stored: StoredSession, now: Instant) -> Lookup {
-        let wall = unix_ms(SystemTime::now());
+        let wall = unix_ms(self.clock.wall());
         let age = elapsed_ms(wall, stored.created_at_ms);
         let idle = elapsed_ms(wall, stored.last_seen_ms);
         let Some(left) = ABSOLUTE.checked_sub(age).filter(|left| !left.is_zero()) else {
@@ -251,7 +260,7 @@ impl Sessions {
     /// Every live session, with when it was last used. A session with an
     /// open WebSocket is in use now.
     pub(crate) fn live(&self, now: Instant) -> Vec<LiveEntry> {
-        let wall = unix_ms(SystemTime::now());
+        let wall = unix_ms(self.clock.wall());
         self.slots
             .lock()
             .expect("sessions lock")
@@ -299,6 +308,7 @@ impl Sessions {
         let open = OpenStream {
             slots: Arc::downgrade(&self.slots),
             key: key.clone(),
+            clock: self.clock.clone(),
         };
         Box::pin(async move {
             let _open = open;
@@ -312,6 +322,7 @@ impl Sessions {
 struct OpenStream {
     slots: Weak<Slots>,
     key: SessionKey,
+    clock: Clock,
 }
 
 impl Drop for OpenStream {
@@ -322,7 +333,7 @@ impl Drop for OpenStream {
         let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(Slot::Live(live)) = slots.get_mut(&self.key) {
             live.streams -= 1;
-            live.last_seen = Instant::now();
+            live.last_seen = self.clock.now();
         }
     }
 }

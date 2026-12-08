@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use accounts::{Accounts, Config};
+use accounts::{Accounts, Clock, Config, ManualClock};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -22,6 +22,8 @@ pub const HOME: &str = "10.0.0.7:50000";
 pub struct TestServer {
     pub router: Router,
     pub accounts: Accounts,
+    /// Stands still until a test advances it.
+    pub clock: ManualClock,
     pub db: PathBuf,
     pub install_token: PathBuf,
     store: Store,
@@ -37,7 +39,7 @@ pub async fn server(resync_every: Duration, extra: Routes) -> TestServer {
         format!("{INSTALL_TOKEN}\n"),
     )
     .unwrap();
-    open(dir, resync_every, extra).await
+    open(dir, ManualClock::new(), resync_every, extra).await
 }
 
 impl TestServer {
@@ -47,6 +49,7 @@ impl TestServer {
         let TestServer {
             router,
             accounts,
+            clock,
             store,
             dir,
             ..
@@ -54,7 +57,7 @@ impl TestServer {
         drop(router);
         drop(accounts);
         store.close().await.unwrap();
-        open(dir, accounts::RESYNC_EVERY, Routes::new()).await
+        open(dir, clock, accounts::RESYNC_EVERY, Routes::new()).await
     }
 
     /// A second connection to the database, as the account CLI would open.
@@ -65,7 +68,12 @@ impl TestServer {
     }
 }
 
-async fn open(dir: TempDir, resync_every: Duration, extra: Routes) -> TestServer {
+async fn open(
+    dir: TempDir,
+    clock: ManualClock,
+    resync_every: Duration,
+    extra: Routes,
+) -> TestServer {
     let db = dir.path().join("gcs.db");
     let install_token = dir.path().join("install-token");
     let store = Store::open(&db).unwrap();
@@ -73,13 +81,14 @@ async fn open(dir: TempDir, resync_every: Duration, extra: Routes) -> TestServer
         .migrate(&[simi_http::MIGRATIONS, accounts::MIGRATIONS])
         .await
         .unwrap();
-    let accounts = Accounts::new(
+    let accounts = Accounts::with_clock(
         store.clone(),
         Config {
             install_token: install_token.clone(),
             secure_cookie: false,
             resync_every,
         },
+        Clock::from(clock.clone()),
     );
     let ctx = ApiContext::new(store.clone(), Arc::new(accounts.clone()));
     let (router, _) = Api::new(ctx)
@@ -90,6 +99,7 @@ async fn open(dir: TempDir, resync_every: Duration, extra: Routes) -> TestServer
     TestServer {
         router,
         accounts,
+        clock,
         db,
         install_token,
         store,
@@ -185,7 +195,8 @@ pub fn plant_session(server: &TestServer, age: Duration, idle: Duration) -> Stri
     let token = format!("{:064x}", rand_u128());
     let id_hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
     let now_ms = i64::try_from(
-        std::time::SystemTime::now()
+        Clock::from(server.clock.clone())
+            .wall()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis(),

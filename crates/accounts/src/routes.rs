@@ -3,7 +3,6 @@
 //! DNS rebinding page (see [`simi_http::Authenticator`]).
 
 use std::net::SocketAddr;
-use std::time::{Instant, SystemTime};
 
 use axum::Json;
 use axum::body::Body;
@@ -171,7 +170,7 @@ impl Accounts {
         let token = Token::generate();
         let key = token.key();
         let write_key = key.clone();
-        let now_ms = unix_ms(SystemTime::now());
+        let now_ms = unix_ms(self.inner.clock.wall());
         let user = self
             .inner
             .store
@@ -189,7 +188,7 @@ impl Accounts {
             .await?;
         self.inner
             .sessions
-            .insert_new(key, user.clone(), Instant::now());
+            .insert_new(key, user.clone(), self.inner.clock.now());
         Ok((token, user))
     }
 }
@@ -222,7 +221,7 @@ async fn login(
             &username,
             ClientNet::of(peer.ip()),
             stored_hash,
-            Instant::now(),
+            accounts.inner.clock.now(),
         )
         .map_err(|retry_after_s| AuthError::Locked { retry_after_s })?;
     let password = request.password;
@@ -260,7 +259,10 @@ async fn logout(
     let key = Token::from_headers(&headers)
         .ok_or(AuthError::SessionExpired)?
         .key();
-    accounts.inner.sessions.end(&key, Instant::now());
+    accounts
+        .inner
+        .sessions
+        .end(&key, accounts.inner.clock.now());
     accounts
         .inner
         .store
@@ -328,7 +330,7 @@ async fn change_password(
             &username,
             ClientNet::of(peer.ip()),
             Some(&stored),
-            Instant::now(),
+            accounts.inner.clock.now(),
         )
         .map_err(|retry_after_s| AuthError::Locked { retry_after_s })?;
     let verified_hash = stored.clone();
@@ -397,7 +399,7 @@ async fn create_first_admin(
     let token = Token::generate();
     let key = token.key();
     let write_key = key.clone();
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = unix_ms(inner.clock.wall());
     let user = inner
         .store
         .write(Durability::Critical, move |tx| {
@@ -412,7 +414,9 @@ async fn create_first_admin(
             Ok::<_, AuthError>(user)
         })
         .await?;
-    inner.sessions.insert_new(key, user.clone(), Instant::now());
+    inner
+        .sessions
+        .insert_new(key, user.clone(), inner.clock.now());
     retire_install_token(&inner.config.install_token).await;
     tracing::info!(user = user.id, "first admin created");
     Ok(accounts.logged_in(StatusCode::CREATED, &token, user))
