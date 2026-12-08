@@ -1,0 +1,145 @@
+mod assembly;
+mod config;
+mod install_token;
+mod logging;
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use accounts::Accounts;
+use catalog::Catalog;
+use simi_store::Store;
+
+use crate::assembly::AllowedHosts;
+use crate::config::GcsConfig;
+
+const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
+       simi-gcs openapi
+
+serve    Serves the GCS. <dir> (default: the current directory) holds
+         var/gcs-config.json, var/gcs.db, var/install-token, and logs/.
+openapi  Prints the OpenAPI document of every route and exits.";
+
+type Error = Box<dyn std::error::Error>;
+
+enum Command {
+    Serve { root: PathBuf },
+    OpenApi,
+}
+
+fn parse(args: &[String]) -> Option<Command> {
+    match args {
+        [command] if command == "serve" => Some(Command::Serve {
+            root: PathBuf::from("."),
+        }),
+        [command, flag, root] if command == "serve" && flag == "--root" => Some(Command::Serve {
+            root: PathBuf::from(root),
+        }),
+        [command] if command == "openapi" => Some(Command::OpenApi),
+        _ => None,
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match parse(&args) {
+        Some(Command::Serve { root }) => serve(&root).await,
+        Some(Command::OpenApi) => print_openapi().await,
+        None => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "simi-gcs stopped");
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve(root: &Path) -> Result<(), Error> {
+    let var = root.join("var");
+    std::fs::create_dir_all(&var)?;
+    let _log_writer = logging::init(&root.join("logs"))?;
+    let config = GcsConfig::load(&var.join("gcs-config.json"))?;
+
+    let store = Store::open(&var.join("gcs.db"))?;
+    store
+        .migrate(&[
+            simi_http::MIGRATIONS,
+            accounts::MIGRATIONS,
+            catalog::MIGRATIONS,
+        ])
+        .await?;
+    let catalog = Catalog::new(store.clone());
+    catalog.seed_shipped().await?;
+    let install_token = var.join("install-token");
+    let accounts = Accounts::new(
+        store.clone(),
+        accounts::Config {
+            install_token: install_token.clone(),
+            secure_cookie: config.tls,
+            resync_every: accounts::RESYNC_EVERY,
+        },
+    );
+    let web_dir = root.join(&config.web_dir);
+    if !web_dir.join("index.html").is_file() {
+        tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
+    }
+    let (router, _) = assembly::assemble(
+        store,
+        &accounts,
+        &catalog,
+        &web_dir,
+        AllowedHosts::new(&config.hostnames),
+    );
+    if assembly::first_admin_needed(&router).await? && install_token::ensure(&install_token)? {
+        tracing::info!(path = %install_token.display(), "install token written");
+    }
+
+    let addr = SocketAddr::new(config.listen, config.http_port);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(addr = %listener.local_addr()?, "serving");
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
+    tracing::info!("stopped");
+    Ok(())
+}
+
+/// Builds the same router `serve` does, on a throwaway store, and prints
+/// its document. `cargo xtask gen` reads it.
+async fn print_openapi() -> Result<(), Error> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("gcs.db"))?;
+    let accounts = Accounts::new(
+        store.clone(),
+        accounts::Config {
+            install_token: dir.path().join("install-token"),
+            secure_cookie: false,
+            resync_every: accounts::RESYNC_EVERY,
+        },
+    );
+    let catalog = Catalog::new(store.clone());
+    let (router, openapi) = assembly::assemble(
+        store.clone(),
+        &accounts,
+        &catalog,
+        dir.path(),
+        AllowedHosts::new(&[]),
+    );
+    drop(router);
+    store.close().await?;
+    println!("{}", openapi.to_pretty_json()?);
+    Ok(())
+}

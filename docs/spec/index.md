@@ -1,6 +1,7 @@
 # 기능 색인
 
 - 이 파일은 `python parity/build_spec_index.py`가 만든다. 손으로 고치지 않는다.
+- 안전 불변식: [부록 A](parts/appendix-a.md)(명령), [부록 B](parts/appendix-b.md)(시동 상태 차단), [부록 C](parts/appendix-c.md)(임무 업로드 관문).
 - 기능 251개. GCS 183, GCS·Studio 7, Studio 56, 없음 5
 - 구분: 유지 35, 개선 158, 신규 47, 폐기 11
 - 우선순위: P0 193, P1 46, P2 12

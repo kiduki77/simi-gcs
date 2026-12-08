@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simi GCS 화면 구성안 검토</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #0b1120; --ink-soft: #1e293b; --muted: #475569; --hint: #64748b;
+    --paper: #f5f7fa; --panel: #ffffff; --shell: #eef2f7; --raised: #e2e8f0; --hair: #cbd5e1; --edge: #64748b;
+    --sky: #1e6bb8; --red: #b91c1c; --amber: #b45309; --green: #047857;
+    --inst: #0b1322; --inst-line: #22304a; --inst-ink: #8ea3c2;
+    --map: #dde6dc; --map-line: #c9d5c8;
+    --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 500 14px/1.45 "Noto Sans KR", system-ui, sans-serif; word-break: keep-all; }
+  main { width: 1240px; margin: 0 auto; padding: 32px 0 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 48px 0 6px; padding-top: 12px; border-top: 1px solid var(--hair); }
+  h3 { font-size: 16px; margin: 28px 0 8px; }
+  p.lead { color: var(--muted); margin: 0 0 12px; max-width: 980px; }
+  .mono { font-family: var(--mono); font-size: 11px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 4px; font-size: 11px; font-weight: 700; border: 1px solid currentColor; background: color-mix(in srgb, currentColor 8%, transparent); }
+  .pill.sky { color: var(--sky); } .pill.red { color: var(--red); } .pill.amber { color: var(--amber); } .pill.green { color: var(--green); } .pill.ink { color: var(--ink); }
+  .pill.dash { border-style: dashed; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+  .swatch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-right: 12px; }
+  .swatch i { width: 14px; height: 14px; border-radius: 3px; display: inline-block; border: 1px solid var(--hair); }
+  nav.toc { display: flex; gap: 6px; flex-wrap: wrap; margin: 16px 0 0; }
+  nav.toc a { color: var(--sky); text-decoration: none; font-size: 13px; padding: 4px 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--panel); }
+
+  /* route map */
+  .routes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-top: 16px; }
+  .route { background: var(--panel); border: 1px solid var(--hair); border-radius: 10px; padding: 12px; min-height: 150px; }
+  .route .path { font-family: var(--mono); font-size: 11.5px; color: var(--sky); font-weight: 600; }
+  .route .name { font-weight: 700; font-size: 16px; margin: 2px 0 4px; }
+  .route .who { font-size: 11px; color: var(--hint); }
+  .route .what { font-size: 12.5px; color: var(--ink-soft); margin-top: 6px; }
+  .route { position: relative; }
+  .route .path { padding-right: 34px; }
+  .route .count { position: absolute; top: 12px; right: 12px; font-family: var(--mono); font-size: 11px; color: var(--muted); background: var(--shell); border-radius: 4px; padding: 1px 6px; }
+  .route.overlay { border-style: dashed; }
+  .route.gate { background: #f8fafc; }
+
+  /* wireframe frame */
+  .frame { width: 1240px; height: 700px; border: 1px solid var(--edge); border-radius: 14px; overflow: hidden; background: var(--shell); display: grid; grid-template-columns: 56px 1fr; grid-template-rows: 44px 1fr; box-shadow: 0 8px 24px rgb(15 23 42 / 0.10); }
+  .rail { grid-row: 1 / 3; background: var(--panel); border-right: 1px solid var(--hair); display: flex; flex-direction: column; align-items: center; padding: 8px 0; gap: 4px; }
+  .rail .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--sky); margin-bottom: 10px; }
+  .rail .it { width: 46px; height: 46px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 10px; color: var(--muted); gap: 3px; position: relative; }
+  .rail .it b { width: 18px; height: 18px; border-radius: 5px; border: 2px solid currentColor; display: block; }
+  .rail .it.on { background: color-mix(in srgb, var(--sky) 10%, transparent); color: var(--sky); }
+  .rail .it .badge { position: absolute; top: 3px; right: 3px; background: var(--amber); color: #fff; font-size: 9px; border-radius: 8px; padding: 0 4px; font-weight: 700; }
+  .rail .grow { flex: 1; }
+  .top { background: var(--panel); border-bottom: 1px solid var(--hair); display: flex; align-items: center; padding: 0 12px; gap: 10px; }
+  .top .title { font-weight: 700; font-size: 15px; white-space: nowrap; }
+  .top .acts { display: flex; gap: 6px; }
+  .btn { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; display: inline-flex; align-items: center; border: 1px solid var(--hair); background: var(--shell); color: var(--ink); white-space: nowrap; }
+  .btn.pri { background: var(--sky); color: #fff; border-color: var(--sky); }
+  .btn.red { background: var(--red); color: #fff; border-color: var(--red); }
+  .top .strip { margin: 0 auto; display: flex; gap: 6px; align-items: center; padding: 3px 6px; border-radius: 8px; border: 1px solid var(--hair); background: var(--paper); }
+  .top .strip .lab { font-size: 11px; color: var(--hint); margin-right: 2px; }
+  .top .right { display: flex; gap: 8px; align-items: center; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .ico { width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--hair); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--sky); font-weight: 700; background: var(--paper); }
+  .body { position: relative; overflow: hidden; }
+  .map { position: absolute; inset: 0; background-color: var(--map); background-image: linear-gradient(var(--map-line) 1px, transparent 1px), linear-gradient(90deg, var(--map-line) 1px, transparent 1px); background-size: 48px 48px; }
+  .map svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .r { position: absolute; background: var(--panel); border: 1px solid var(--hair); border-radius: 10px; padding: 10px 12px; overflow: hidden; }
+  .r.float { box-shadow: 0 10px 28px rgb(15 23 42 / 0.18); border-radius: 14px; }
+  .r.flat { border-radius: 0; border-top: 0; border-bottom: 0; }
+  .r .lbl { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .r .ids { font-family: var(--mono); font-size: 10.5px; color: var(--sky); margin-top: 2px; }
+  .r .txt { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 6px 6px; border-radius: 8px; border: 1px solid var(--hair); margin-top: 6px; font-size: 12px; background: var(--panel); }
+  .row .band { width: 4px; align-self: stretch; border-radius: 2px; }
+  .row .nm { font-weight: 700; }
+  .row .ro { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-left: auto; }
+  .row.sel { background: color-mix(in srgb, var(--sky) 7%, white); border-color: color-mix(in srgb, var(--sky) 40%, white); }
+  .row.lost { color: var(--hint); }
+  .tabs { display: flex; gap: 4px; margin-top: 8px; background: var(--paper); padding: 3px; border-radius: 8px; }
+  .tabs span { flex: 1; text-align: center; font-size: 11.5px; padding: 4px 0; border-radius: 6px; color: var(--muted); }
+  .tabs span.on { background: var(--panel); color: var(--sky); font-weight: 700; }
+  .sec { border-top: 1px solid var(--hair); margin-top: 8px; padding-top: 6px; font-size: 11.5px; color: var(--ink-soft); }
+  .sec b { display: block; font-size: 11px; color: var(--hint); font-weight: 500; }
+  .vtabs { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+  .vtabs span { font-size: 12px; padding: 5px 8px; border-radius: 6px; color: var(--muted); }
+  .vtabs span.on { background: color-mix(in srgb, var(--sky) 10%, transparent); color: var(--sky); font-weight: 700; }
+  .emerg { display: flex; gap: 6px; padding-right: 10px; margin-right: 6px; border-right: 2px solid var(--hair); }
+  .ebtn { height: 40px; min-width: 56px; padding: 0 8px; border-radius: 8px; font-weight: 700; font-size: 13px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; border: 2px solid var(--red); color: var(--red); background: #fff; }
+  .ebtn.hold { background: var(--red); color: #fff; }
+  .ebtn small { font-family: var(--mono); font-size: 10px; font-weight: 600; opacity: .85; }
+  .cmd { height: 34px; padding: 0 8px; border-radius: 8px; font-size: 12px; display: inline-flex; align-items: center; border: 1px solid var(--hair); background: var(--shell); white-space: nowrap; }
+  .cmd.off { opacity: .45; }
+  .alert { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .chip { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 10.5px; font-weight: 700; border: 1px solid currentColor; }
+  .chip.red { color: var(--red); } .chip.amber { color: var(--amber); } .chip.green { color: var(--green); } .chip.sky { color: var(--sky); } .chip.mute { color: var(--hint); }
+  .video { background: var(--inst); color: var(--inst-ink); }
+  .video .lbl { color: #e6edf7; }
+  .video .scr { position: absolute; left: 10px; right: 10px; top: 34px; bottom: 34px; border: 1px solid var(--inst-line); border-radius: 6px; background: repeating-linear-gradient(135deg, #0f1a2e 0 10px, #0d1628 10px 20px); }
+  .video .box { position: absolute; border: 2px solid #fb923c; width: 46px; height: 34px; left: 44%; top: 38%; }
+  .video .pad { position: absolute; right: 10px; bottom: 6px; font-size: 10.5px; }
+  .note { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; max-width: 1100px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  table.t { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--panel); border: 1px solid var(--hair); border-radius: 10px; overflow: hidden; }
+  table.t th, table.t td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--hair); vertical-align: top; }
+  table.t th { background: var(--paper); font-size: 11.5px; color: var(--muted); font-weight: 700; }
+  table.t td .mono { color: var(--sky); }
+  .card { background: var(--panel); border: 1px solid var(--hair); border-radius: 10px; padding: 12px 14px; }
+  .card h4 { margin: 0 0 6px; font-size: 14px; }
+  .card .opt { font-size: 12.5px; color: var(--ink-soft); }
+  .card .rec { margin-top: 6px; font-size: 12.5px; color: var(--green); font-weight: 700; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .section-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .section-grid .card { min-height: 108px; }
+  .section-grid .num { font-family: var(--mono); font-size: 11px; color: var(--hint); }
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0 14px; }
+  .flow span.s { background: var(--panel); border: 1px solid var(--hair); border-radius: 8px; padding: 4px 8px; }
+  .flow span.a { color: var(--hint); }
+  .flow b { font-size: 13px; width: 100%; }
+  .cover { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .cover .c { background: var(--panel); border: 1px solid var(--hair); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+  .cover .c b { font-family: var(--mono); color: var(--sky); margin-left: 4px; }
+  .center-card { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 640px; background: var(--panel); border: 1px solid var(--hair); border-radius: 14px; padding: 20px 24px; box-shadow: 0 10px 28px rgb(15 23 42 / 0.12); }
+  .steps { display: flex; gap: 4px; margin: 8px 0 12px; }
+  .steps span { flex: 1; text-align: center; font-size: 12px; padding: 6px 0; border-bottom: 3px solid var(--hair); color: var(--muted); }
+  .steps span.done { border-color: var(--green); color: var(--green); }
+  .steps span.on { border-color: var(--sky); color: var(--sky); font-weight: 700; }
+  .field { height: 34px; border: 1px solid var(--edge); border-radius: 8px; margin-top: 6px; display: flex; align-items: center; padding: 0 10px; font-size: 12px; color: var(--hint); }
+  .scrim { position: absolute; inset: 0; background: rgb(11 17 32 / 0.35); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Simi GCS 화면 구성안 검토</h1>
+  <p class="lead">승인 대기 초안이다. 문서 원본은 <span class="mono">docs/ia.md</span>이고 이 페이지는 그 내용을 그림으로 보인다. 와이어프레임은 영역의 자리와 크기만 말한다. 색과 글꼴은 Simi 토큰을 따르되 최종 디자인이 아니다.</p>
+  <div class="legend">
+    <span class="swatch"><i style="background:#0b1120"></i>ink #0b1120</span>
+    <span class="swatch"><i style="background:#f5f7fa"></i>paper #f5f7fa</span>
+    <span class="swatch"><i style="background:#1e6bb8"></i>sky blue #1e6bb8 선택·기본 동작</span>
+    <span class="swatch"><i style="background:#b91c1c"></i>hazard red #b91c1c 위험·비상</span>
+    <span class="swatch"><i style="background:#b45309"></i>amber #b45309 주의·시동·모름</span>
+    <span class="swatch"><i style="background:#047857"></i>green #047857 정상</span>
+  </div>
+  <nav class="toc">
+    <a href="#routes">경로 지도</a><a href="#ops">운용</a><a href="#plan">계획</a><a href="#review">검토</a><a href="#vehicles">기체 관리</a><a href="#ai">AI 작업 공간</a><a href="#settings">설정 창</a><a href="#setup">첫 실행</a><a href="#safety">안전 조작</a><a href="#flows">흐름</a><a href="#decisions">열린 결정</a>
+  </nav>
+
+  <h2 id="routes">경로 지도</h2>
+  <p class="lead">다섯 화면을 왼쪽 레일로 오간다. 설정은 경로가 아니라 어느 화면 위에서나 여는 창이다. 숫자는 그 화면을 주 화면으로 둔 기능 수다. 합은 185이고 빠짐과 중복이 없다.</p>
+  <div class="routes">
+    <div class="route"><span class="count">30</span><div class="path">/gcs/ops</div><div class="name">운용</div><div class="who">운용자 · 첫 화면</div><div class="what">지도, 기체 목록, 인스펙터, 명령 바와 비상 묶음, 경보 띠, 영상 카드, 펜스 모드.</div></div>
+    <div class="route"><span class="count">27</span><div class="path">/gcs/plan[/:key]</div><div class="name">계획</div><div class="who">운용자</div><div class="what">보관함, 그리기, 측량·자동 측량·월드 캡처, 검사 줄, 고도 그래프, 업로드 창.</div></div>
+    <div class="route"><span class="count">24</span><div class="path">/gcs/review[/:deviceId/:sortieId]</div><div class="name">검토</div><div class="who">운용자</div><div class="what">달력과 소티 목록, 항적, 함께 보기, 받기 창. 상세는 3D 다시 보기와 촬영 점검.</div></div>
+    <div class="route"><span class="count">29</span><div class="path">/gcs/vehicles[/:sysid/:tab]</div><div class="name">기체 관리</div><div class="who">관리자</div><div class="what">등록부, 팀, 받은 편지함, 드론 SW. 상세 12탭(연결, 마법사, 보정, 파라미터 등).</div></div>
+    <div class="route"><span class="count">22</span><div class="path">/gcs/ai/:section</div><div class="name">AI 작업 공간</div><div class="who">관리자, 운용자 읽기</div><div class="what">기체, 모델, 배포, 작업(AI·OTA), 프로필, 설정.</div></div>
+    <div class="route gate"><span class="count">3</span><div class="path">/gcs/login</div><div class="name">로그인</div><div class="who">모두</div><div class="what">로그인, 가입 신청, 비밀번호 변경 필수. 세션이 없으면 모든 경로가 여기로 온다.</div></div>
+    <div class="route gate"><span class="count">2</span><div class="path">/gcs/setup</div><div class="name">첫 실행</div><div class="who">관리자</div><div class="what">관리자, 네트워크, 링크, 영상, 지도, 완료. 관리자가 없으면 여기로 온다.</div></div>
+    <div class="route overlay"><span class="count">36</span><div class="path">?settings=&lt;절&gt;</div><div class="name">설정 창</div><div class="who">관리자, 운용자 읽기</div><div class="what">12개 절. 어느 화면 위에서나 열고 닫으면 그 화면으로 돌아간다.</div></div>
+    <div class="route overlay"><span class="count">8</span><div class="path">경로 없음</div><div class="name">앱 셸</div><div class="who">모두</div><div class="what">머리 띠, 시동 띠, 알림함, 토스트, 도우미 패널(Ctrl+E), 오류 표시.</div></div>
+    <div class="route overlay"><span class="count">4</span><div class="path">경로 없음</div><div class="name">데스크톱 셸</div><div class="who">관리자</div><div class="what">Tauri 창, 종료 확인, CLI 위임, 설치기, 서버 명령줄.</div></div>
+  </div>
+  <svg width="1240" height="96" viewBox="0 0 1240 96" style="display:block;margin-top:8px" role="img" aria-label="들어가는 순서">
+    <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker></defs>
+    <g font-family="Noto Sans KR, sans-serif" font-size="12.5" fill="#0b1120">
+      <rect x="0" y="28" width="190" height="40" rx="8" fill="#fff" stroke="#cbd5e1"/><text x="95" y="53" text-anchor="middle">아무 주소로 들어옴</text>
+      <rect x="250" y="28" width="210" height="40" rx="8" fill="#fff" stroke="#cbd5e1"/><text x="355" y="46" text-anchor="middle">관리자 없음 → /gcs/setup</text><text x="355" y="61" text-anchor="middle" font-size="11" fill="#64748b">G3 전에는 로그인의 첫 관리자</text>
+      <rect x="520" y="28" width="190" height="40" rx="8" fill="#fff" stroke="#cbd5e1"/><text x="615" y="53" text-anchor="middle">세션 없음 → /gcs/login</text>
+      <rect x="770" y="28" width="210" height="40" rx="8" fill="#fff" stroke="#cbd5e1"/><text x="875" y="53" text-anchor="middle">must_change → 비밀번호 변경</text>
+      <rect x="1040" y="28" width="200" height="40" rx="8" fill="#1e6bb8"/><text x="1140" y="53" text-anchor="middle" fill="#fff" font-weight="700">/gcs/ops 첫 화면</text>
+      <path d="M190 48 H246" stroke="#64748b" stroke-width="1.5" marker-end="url(#ar)"/>
+      <path d="M460 48 H516" stroke="#64748b" stroke-width="1.5" marker-end="url(#ar)"/>
+      <path d="M710 48 H766" stroke="#64748b" stroke-width="1.5" marker-end="url(#ar)"/>
+      <path d="M980 48 H1036" stroke="#64748b" stroke-width="1.5" marker-end="url(#ar)"/>
+    </g>
+  </svg>
+
+  <h2 id="ops">운용 <span class="mono">/gcs/ops</span></h2>
+  <p class="lead">지도가 판이다. 왼쪽은 기체 목록, 오른쪽은 고른 기체의 인스펙터, 지도 아래는 명령 바다. 비상 묶음은 명령 바 왼쪽 끝 고정 자리이고 늘 눌린다.</p>
+  <div class="frame">
+    <div class="rail"><div class="logo"></div><div class="it on"><b></b>운용</div><div class="it"><b></b>계획</div><div class="it"><b></b>검토</div><div class="it"><b></b>기체</div><div class="it"><b></b>AI<span class="badge">2</span></div><div class="grow"></div><div class="it"><b></b>설정</div><div class="it"><b></b>계정</div></div>
+    <div class="top">
+      <span class="title">운용</span>
+      <div class="strip"><span class="lab">시동 띠</span><span class="pill sky">비행 2</span><span class="pill amber">시동 1</span><span class="pill red">끊김 1</span></div>
+      <div class="right"><span class="dot" style="background:var(--green)"></span><span class="ico">벨</span><span class="ico">AI</span><span class="ico">나</span></div>
+    </div>
+    <div class="body">
+      <div class="map">
+        <svg viewBox="0 0 1184 656" preserveAspectRatio="none">
+          <polygon points="420,120 820,100 860,420 470,470" fill="rgba(16,185,129,0.06)" stroke="#10b981" stroke-width="2" stroke-dasharray="12 8"/>
+          <polygon points="700,300 760,290 770,350 705,360" fill="rgba(239,68,68,0.22)" stroke="#ef4444" stroke-width="2" stroke-dasharray="12 8"/>
+          <polyline points="500,400 560,220 640,200 720,230" fill="none" stroke="#3B82F6" stroke-width="4" opacity=".95"/>
+          <polyline points="720,230 790,250 800,380" fill="none" stroke="#3B82F6" stroke-width="3" stroke-dasharray="8 6" opacity=".65"/>
+          <polyline points="560,330 600,300 640,290" fill="none" stroke="#10B981" stroke-width="2.5" opacity=".5"/>
+          <circle cx="720" cy="230" r="15" fill="#3B82F6" stroke="#fff" stroke-width="3"/>
+          <circle cx="640" cy="290" r="15" fill="#10B981" stroke="#fff" stroke-width="2"/>
+          <circle cx="560" cy="430" r="15" fill="#94a3b8" stroke="#fff" stroke-width="2"/>
+          <rect x="578" y="440" width="104" height="20" rx="4" fill="rgba(11,17,32,.75)"/>
+          <text x="630" y="454" text-anchor="middle" font-size="11" fill="#fff" font-family="JetBrains Mono, monospace">끊김 12초 전</text>
+        </svg>
+      </div>
+      <div class="r" style="left:0;top:0;bottom:0;width:300px;border-radius:0;border-left:0;border-top:0;border-bottom:0">
+        <div class="lbl">기체 목록</div><div class="ids">OPS-26 · FLT-10 · OPS-28</div>
+        <div class="tabs"><span class="on">팀 A</span><span>팀 B</span><span>전체</span></div>
+        <div class="txt">팀 준비 <span class="chip green">3/4 준비</span></div>
+        <div class="sec"><b>실물</b></div>
+        <div class="row sel"><span class="band" style="background:#3B82F6"></span><span class="nm">알파 1</span><span class="chip sky">비행</span><span class="chip mute">AUTO</span><span class="ro">BAT 71% · ALT 42m</span></div>
+        <div class="row"><span class="band" style="background:#10B981"></span><span class="nm">알파 2</span><span class="chip sky">비행</span><span class="chip mute">GUIDED</span><span class="ro">BAT 64% · ALT 30m</span></div>
+        <div class="row lost"><span class="band" style="background:#94a3b8"></span><span class="nm">알파 3</span><span class="chip red">끊김 12초</span><span class="ro">BAT 58%</span></div>
+        <div class="row"><span class="band" style="background:#8B5CF6"></span><span class="nm">브라보 1</span><span class="chip amber">시동</span><span class="ro">BAT 98% · 지상</span></div>
+        <div class="sec"><b>시뮬</b></div>
+        <div class="row"><span class="band" style="background:#F97316"></span><span class="nm">시뮬 1</span><span class="chip sky">시뮬</span><span class="ro">지상</span></div>
+      </div>
+      <div class="r" style="right:0;top:0;bottom:0;width:320px;border-radius:0;border-right:0;border-top:0;border-bottom:0">
+        <div class="lbl">인스펙터 · 알파 1</div><div class="ids">OPS-02 · OPS-04 · OPS-12 · OPS-27 · MIS-26</div>
+        <div class="tabs"><span class="on">비행</span><span>지상 (시동 중 접힘)</span></div>
+        <div class="sec"><b>상태</b>AUTO · 비행 · GPS RTK · BAT 71% · 3초 안 신선</div>
+        <div class="sec"><b>준비</b><span class="chip green">배터리</span> <span class="chip green">GPS</span> <span class="chip amber">페일세이프 모름</span></div>
+        <div class="sec"><b>임무 진행</b>항목 7 / 18 · 재개</div>
+        <div class="sec"><b>경보</b>없음</div>
+        <div class="sec"><b>메시지</b>최근 FC 메시지 5줄</div>
+        <div class="sec"><b>지상 탭</b>설정 상태, 진단, 신원, 채널, 기체 관리로 가기 · OPS-05 · OPS-13 · OPS-14</div>
+      </div>
+      <div class="r float" style="left:316px;top:12px;width:404px;height:46px;padding:8px 12px;border-color:var(--red)">
+        <div class="alert"><span class="chip red">경보</span><b>알파 3 링크 끊김</b><span style="color:var(--hint)">12초 전</span><span style="margin-left:auto" class="btn">그 기체 보기</span><span class="btn">확인</span></div>
+      </div>
+      <div class="r float" style="left:316px;top:66px;width:230px;height:28px;padding:4px 10px;font-size:10.5px;color:var(--hint)">경보 띠 · OPS-11 · OPS-16 · REC-21</div>
+      <div class="r" style="right:336px;top:12px;width:112px;padding:8px">
+        <div class="lbl" style="font-size:12px">지도 도구</div><div class="txt">펜스 · 항적 · 임무 · 탐지</div><div class="ids">OPS-15 · OPS-17</div>
+      </div>
+      <div class="r" style="right:336px;bottom:110px;width:112px;padding:8px">
+        <div class="lbl" style="font-size:12px">지도 조작</div><div class="txt">확대 · 북쪽 · 배경지도 · 내려받기</div><div class="ids">MIS-30</div>
+      </div>
+      <div class="r float video" style="left:316px;top:110px;width:250px;height:176px">
+        <div class="lbl">영상 카드 · 알파 1</div>
+        <div class="scr"><div class="box"></div></div>
+        <div class="pad mono">AI 칩 · 짐벌 패드 · OPS-21~23 · OPS-10</div>
+      </div>
+      <div class="r float" style="left:330px;top:530px;width:280px;height:32px;padding:5px 10px;font-size:11.5px">대기 기체 띠 · 브라보 1, 2 순서 대기 <span class="ids" style="display:inline">FLT-11</span></div>
+      <div class="r float" style="left:312px;right:332px;bottom:14px;height:72px;padding:8px 10px;display:flex;align-items:center;gap:6px">
+        <div class="emerg"><span class="ebtn hold">HOLD<small>H</small></span><span class="ebtn">RTL<small>R</small></span><span class="ebtn">LAND<small>확인</small></span></div>
+        <div style="display:flex;flex-direction:column;gap:2px;margin-right:6px"><span style="font-size:11px;color:var(--hint)">대상</span><b style="font-size:12px">선택 2대</b></div>
+        <span class="cmd">이륙</span><span class="cmd">임무 시작</span><span class="cmd off">disarm</span><span class="cmd">촬영</span><span class="cmd">…</span>
+      </div>
+    </div>
+  </div>
+  <p class="note">늘 보이는 것은 지도, 기체 목록, 명령 바와 비상 묶음, 머리 띠 시동 띠다. 한 번 눌러 닿는 것은 인스펙터, 영상 카드(V), 펜스 모드(지도 도구), 우클릭 메뉴(여기로 이동·여기 착륙·여기 보기), 기체 관리 상세다. 꺼진 disarm은 비행 중이라 막힌 예이고 이유가 단추 옆에 뜬다.</p>
+
+  <h2 id="plan">계획 <span class="mono">/gcs/plan/:key</span></h2>
+  <p class="lead">보관함, 지도, 계획 패널이 한 판에 있다. 검사 줄은 서버 판정만 보이고, 문제가 있으면 기체에 올리기가 막힌다.</p>
+  <div class="frame">
+    <div class="rail"><div class="logo"></div><div class="it"><b></b>운용</div><div class="it on"><b></b>계획</div><div class="it"><b></b>검토</div><div class="it"><b></b>기체</div><div class="it"><b></b>AI</div><div class="grow"></div><div class="it"><b></b>설정</div><div class="it"><b></b>계정</div></div>
+    <div class="top">
+      <span class="title">계획 · 북측 사면 측량</span><span class="chip mute">리비전 4</span>
+      <div class="acts"><span class="btn">저장</span><span class="btn pri">기체에 올리기</span></div>
+      <div class="strip"><span class="lab">시동 띠</span><span class="pill sky">비행 2</span></div>
+      <div class="right"><span class="dot" style="background:var(--green)"></span><span class="ico">벨</span><span class="ico">AI</span><span class="ico">나</span></div>
+    </div>
+    <div class="body">
+      <div class="map">
+        <svg viewBox="0 0 1184 656" preserveAspectRatio="none">
+          <polygon points="420,120 760,110 800,380 440,410" fill="rgba(30,107,184,0.10)" stroke="#1e6bb8" stroke-width="2" stroke-dasharray="8 4"/>
+          <g stroke="#1e6bb8" stroke-width="2"><line x1="440" y1="150" x2="770" y2="140"/><line x1="445" y1="200" x2="775" y2="190"/><line x1="448" y1="250" x2="782" y2="240"/><line x1="452" y1="300" x2="788" y2="290"/><line x1="455" y1="350" x2="794" y2="340"/></g>
+        </svg>
+      </div>
+      <div class="r" style="left:0;top:0;bottom:0;width:260px;border-radius:0;border-left:0;border-top:0;border-bottom:0">
+        <div class="lbl">보관함</div><div class="ids">MIS-18 · MIS-19 · MIS-20 · MIS-21</div>
+        <div class="field">찾기</div>
+        <div class="sec"><b>폴더</b>현장 A / 현장 B / 재점검</div>
+        <div class="row sel"><span class="nm">북측 사면 측량</span><span class="ro">r4</span></div>
+        <div class="row"><span class="nm">남측 도로</span><span class="ro">r2</span></div>
+        <div class="row"><span class="nm">재점검 0712</span><span class="ro">r1</span></div>
+        <div class="sec"><b>이력</b>리비전 목록과 되돌리기 · 내보내기·가져오기(Simi, QGC)</div>
+      </div>
+      <div class="r" style="left:290px;top:12px;width:300px;padding:8px 10px">
+        <div class="lbl" style="font-size:12px">그리기 도구</div><div class="txt">경유점 · 다각형 · 펜스 · 측정 · 2D/3D</div><div class="ids">MIS-03 · MIS-07</div>
+      </div>
+      <div class="r" style="right:0;top:0;bottom:0;width:370px;border-radius:0;border-right:0;border-top:0;border-bottom:0">
+        <div class="lbl">계획 패널</div><div class="ids">MIS-02 · MIS-05 · MIS-08~15 · MIS-34</div>
+        <div class="tabs"><span>명령</span><span class="on">측량</span><span>자동 측량</span><span>월드 캡처</span><span>펜스</span></div>
+        <div class="sec"><b>카메라</b>페이로드 카탈로그에서 고름</div>
+        <div class="sec"><b>겹침 · GSD</b>앞 80% · 옆 70% · 2.0 cm/px</div>
+        <div class="sec"><b>여러 대로 나누기</b>3대 · 레인 3</div>
+        <div class="sec"><b>명령 줄</b>1 이륙 <span class="chip mute">PX4</span> · 2 측량 · 3 RTL</div>
+      </div>
+      <div class="r" style="left:276px;right:386px;bottom:186px;height:40px;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:12px">
+        <b>검사 줄</b><span class="chip amber">경고 1</span><span>예상 비행 18분 · 배터리 여유 22%</span><span class="ids" style="margin-left:auto">MIS-04 · MIS-33</span>
+      </div>
+      <div class="r" style="left:260px;right:370px;bottom:0;height:170px;border-radius:0;border-left:0;border-right:0;border-bottom:0">
+        <div class="lbl">고도 그래프</div><div class="ids">MIS-06 · MIS-27</div>
+        <svg width="100%" height="96" viewBox="0 0 540 110" preserveAspectRatio="none" style="margin-top:4px"><path d="M0 90 L60 80 L120 85 L180 60 L240 66 L300 50 L360 58 L420 40 L480 52 L540 46 L540 110 L0 110 Z" fill="#e2e8f0"/><polyline points="0,40 540,40" stroke="#1e6bb8" stroke-width="2"/><circle cx="420" cy="40" r="5" fill="#b91c1c"/></svg>
+      </div>
+    </div>
+  </div>
+  <p class="note">업로드 창은 기체에 올리기를 누르면 계획 위 큰 창으로 열린다. 기체 표에 펌웨어 능력, 업로드 관문 결과(카메라 불일치, 촬영 미지원, 트리거), 레인 배정, 패드 순서가 있고, 결과 줄에서 대조와 지우기를 한다(MIS-22~25).</p>
+
+  <h2 id="review">검토 <span class="mono">/gcs/review</span> · <span class="mono">/gcs/review/:deviceId/:sortieId</span></h2>
+  <p class="lead">목록 화면은 달력과 소티 목록, 항적 지도, 함께 보기 트레이다. 상세 화면은 3D 장면, 시간 막대, 탭 패널이다.</p>
+  <div class="cols">
+    <div class="frame" style="width:612px;height:470px;grid-template-columns:40px 1fr">
+      <div class="rail" style="padding-top:6px"><div class="logo" style="width:22px;height:22px"></div><div class="it on" style="width:34px;height:34px;font-size:0"><b></b></div></div>
+      <div class="top"><span class="title">검토</span><div class="acts"><span class="btn">받기</span><span class="btn">들여오기</span></div><div class="right" style="margin-left:auto"><span class="pill amber">시동 1</span></div></div>
+      <div class="body">
+        <div class="map"><svg viewBox="0 0 572 426" preserveAspectRatio="none"><polyline points="250,320 300,140 380,120 450,200" fill="none" stroke="rgba(2,6,23,.6)" stroke-width="7"/><polyline points="250,320 300,140 380,120 450,200" fill="none" stroke="#3B82F6" stroke-width="3"/><polyline points="270,340 340,250 420,260 500,330" fill="none" stroke="rgba(2,6,23,.6)" stroke-width="7"/><polyline points="270,340 340,250 420,260 500,330" fill="none" stroke="#10B981" stroke-width="3"/></svg></div>
+        <div class="r" style="left:0;top:0;bottom:0;width:220px;border-radius:0;border-left:0;border-top:0;border-bottom:0">
+          <div class="lbl">목록 사이드바</div><div class="ids">REC-01 · REC-02 · REC-05 · REC-22</div>
+          <div class="sec"><b>기간 달력</b>7월 · 소티 있는 날 표시</div>
+          <div class="row sel"><span class="nm">알파 1 #31</span><span class="ro">14:02</span></div>
+          <div class="row sel"><span class="nm">알파 2 #18</span><span class="ro">14:05</span></div>
+          <div class="row"><span class="nm">시뮬 1 #3</span><span class="chip sky">시뮬</span></div>
+        </div>
+        <div class="r" style="left:232px;right:12px;bottom:12px;height:58px;padding:8px 10px">
+          <div class="lbl" style="font-size:12px">함께 보기 트레이 · 2건</div><div class="txt">함께 판정 · 함께 내보내기 <span class="ids" style="display:inline">REC-04 · REC-14</span></div>
+        </div>
+        <div class="r" style="left:232px;top:12px;width:170px;padding:6px 10px"><div class="lbl" style="font-size:12px">항적 지도</div><div class="ids">REC-03</div></div>
+      </div>
+    </div>
+    <div class="frame" style="width:612px;height:470px;grid-template-columns:40px 1fr">
+      <div class="rail" style="padding-top:6px"><div class="logo" style="width:22px;height:22px"></div><div class="it on" style="width:34px;height:34px;font-size:0"><b></b></div></div>
+      <div class="top"><span class="title">알파 1 #31</span><span class="chip green">보관본 정상</span><div class="acts"><span class="btn">내보내기</span><span class="btn">보고서</span></div></div>
+      <div class="body">
+        <div class="r" style="left:0;top:0;right:240px;bottom:120px;border:0;border-radius:0;background:var(--inst);color:var(--inst-ink)">
+          <div class="lbl" style="color:#e6edf7">장면 · 3D 다시 보기 / 2D 전환</div><div class="ids" style="color:#67e8f9">REC-12</div>
+          <svg width="100%" height="200" viewBox="0 0 300 200"><path d="M10 170 L80 120 L150 140 L220 90 L290 110" stroke="#22304a" fill="none" stroke-width="20"/><polyline points="20,150 90,70 160,60 240,40" stroke="#3B82F6" fill="none" stroke-width="3"/></svg>
+        </div>
+        <div class="r" style="right:0;top:0;bottom:0;width:240px;border-radius:0;border-right:0;border-top:0;border-bottom:0">
+          <div class="lbl">상세 패널</div><div class="ids">REC-06 · 07 · 11 · 13 · 15 · 25 · 26</div>
+          <div class="tabs"><span>요약</span><span>임무</span><span class="on">촬영</span><span>파일</span><span>사건</span></div>
+          <div class="sec"><b>촬영 점검</b>미달 구간 2곳 · <span class="chip amber">겹침 부족</span></div>
+          <div class="sec"><span class="btn pri" style="height:26px">재점검 임무 만들기</span></div>
+        </div>
+        <div class="r" style="left:0;right:240px;bottom:0;height:120px;border-radius:0;border-left:0;border-bottom:0">
+          <div class="lbl">시간 막대</div><div class="ids">REC-08 · REC-09 · REC-10</div>
+          <div style="height:10px;background:var(--raised);border-radius:5px;margin-top:8px;position:relative"><div style="position:absolute;left:0;width:42%;top:0;bottom:0;background:var(--sky);border-radius:5px"></div><div style="position:absolute;left:62%;width:8%;top:-3px;bottom:-3px;border:2px solid var(--amber);border-radius:3px"></div></div>
+          <div class="txt">지표 줄(고도, 속도, 배터리) · 지형 단면 띠 · 비효율 눈금</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="note">받기 창은 목록 위 큰 창이다. 기체 칸, 소티 줄의 받기, 진행과 보관소 용량, 착륙 상태 줄, 해시가 맞은 소티의 원본 해제가 있다(REC-16~20).</p>
+
+  <h2 id="vehicles">기체 관리 <span class="mono">/gcs/vehicles/:sysid/:tab</span></h2>
+  <p class="lead">목록 화면은 기체, 팀, 받은 편지함, 드론 SW 탭과 등록 마법사다. 상세 화면은 왼쪽 세로 탭 12개다. 시동 중이거나 모르면 잠금 띠가 쓰기를 막고 이유를 말한다.</p>
+  <div class="frame" style="height:560px">
+    <div class="rail"><div class="logo"></div><div class="it"><b></b>운용</div><div class="it"><b></b>계획</div><div class="it"><b></b>검토</div><div class="it on"><b></b>기체</div><div class="it"><b></b>AI</div><div class="grow"></div><div class="it"><b></b>설정</div><div class="it"><b></b>계정</div></div>
+    <div class="top">
+      <span class="title">기체 관리 · 브라보 1</span><span class="chip mute">sysid 21</span><span class="chip amber">시동</span>
+      <div class="acts"><span class="btn">운용에서 보기</span></div>
+      <div class="strip"><span class="lab">시동 띠</span><span class="pill amber">시동 1</span></div>
+      <div class="right"><span class="dot" style="background:var(--green)"></span><span class="ico">벨</span><span class="ico">AI</span><span class="ico">나</span></div>
+    </div>
+    <div class="body" style="background:var(--paper)">
+      <div class="r" style="left:0;right:0;top:0;height:44px;border-radius:0;border-left:0;border-right:0;border-top:0;background:color-mix(in srgb, var(--amber) 10%, white);border-color:var(--amber);display:flex;align-items:center;gap:8px">
+        <span class="chip amber">잠금</span><b style="font-size:13px">시동 중이라 쓰기 작업이 막혔습니다.</b><span style="font-size:12px;color:var(--muted)">파라미터 쓰기, 보정, 설정 Push, 마법사 적용은 착륙과 disarm 뒤에 됩니다.</span>
+      </div>
+      <div class="r" style="left:0;top:44px;bottom:0;width:210px;border-radius:0;border-left:0;border-bottom:0">
+        <div class="lbl">탭</div>
+        <div class="vtabs"><span>개요</span><span class="on">연결</span><span>마법사</span><span>센서</span><span>조종기</span><span>모터</span><span>전원</span><span>안전</span><span>파라미터</span><span>탑재 장비</span><span>AI</span><span>이력</span></div>
+      </div>
+      <div class="r" style="left:226px;top:60px;right:16px;bottom:16px">
+        <div class="lbl">연결 탭</div><div class="ids">FLT-04 · FLT-21 · FLT-22 · FLT-23 · FLT-25 · FLT-26</div>
+        <div class="grid3" style="margin-top:10px">
+          <div class="card"><h4>설정 상태</h4><div class="opt">원하는 설정과 기체 설정의 차이 3건</div><div style="margin-top:8px"><span class="btn" style="opacity:.5">미리보기 뒤 Push</span></div><div class="txt" style="color:var(--amber)">시동 중이라 막힘. ai.·payload.camera. 항목만 가능</div></div>
+          <div class="card"><h4>링크 서명</h4><div class="opt">단계 2 / 3 · 키 적용 대기</div><div style="margin-top:8px"><span class="btn" style="opacity:.5">다음 단계</span></div></div>
+          <div class="card"><h4>연결 설정 마법사 · 프로비저닝</h4><div class="opt">링크 미리보기, 동반 서비스 켜기</div><div style="margin-top:8px"><span class="btn" style="opacity:.5">미리보기</span></div></div>
+        </div>
+        <div class="sec" style="margin-top:14px"><b>페어링 해제</b><span class="btn red" style="opacity:.5;height:26px">페어링 해제</span> <span class="txt">시동 기체는 해제가 거부된다</span></div>
+      </div>
+    </div>
+  </div>
+  <p class="note">목록 화면(<span class="mono">/gcs/vehicles</span>)은 탭 줄(기체 · 팀 · 받은 편지함 · 드론 SW), 등록부 표, 오른쪽 요약 패널, 머리 동작 기체 등록으로 이뤄진다. 등록 마법사는 준비(주소 진단) → 페어링 코드 → 하드웨어 → 결과(준비 상태, 설정 마법사로) 네 단계다.</p>
+
+  <h2 id="ai">AI 작업 공간 <span class="mono">/gcs/ai/:section</span></h2>
+  <div class="frame" style="height:440px">
+    <div class="rail"><div class="logo"></div><div class="it"><b></b>운용</div><div class="it"><b></b>계획</div><div class="it"><b></b>검토</div><div class="it"><b></b>기체</div><div class="it on"><b></b>AI<span class="badge">2</span></div><div class="grow"></div></div>
+    <div class="top"><span class="title">AI 작업 공간 · 기체</span><div class="acts"><span class="btn pri">배포</span></div><div class="right" style="margin-left:auto"><span class="dot" style="background:var(--green)"></span><span class="ico">벨</span></div></div>
+    <div class="body" style="background:var(--paper)">
+      <div class="r" style="left:0;top:0;bottom:0;width:210px;border-radius:0;border-left:0;border-top:0;border-bottom:0">
+        <div class="lbl">절</div>
+        <div class="vtabs"><span class="on">기체</span><span>모델</span><span>배포</span><span>작업 (진행 1)</span><span>프로필</span><span>설정</span></div>
+      </div>
+      <div class="r" style="left:226px;top:16px;right:16px;height:96px">
+        <div class="lbl">편대 AI 요약</div><div class="ids">DEP-16</div>
+        <div style="display:flex;gap:8px;margin-top:8px"><span class="chip red">주의 2</span><span class="chip green">실행 5</span><span class="chip mute">꺼짐 1</span><span class="chip amber">설정 필요 1</span></div>
+      </div>
+      <div class="r" style="left:226px;top:124px;right:16px;bottom:16px">
+        <div class="lbl">기체 표 → 기체 AI 상세(개요 · 버전 · 작업 · 로그 · 켜기·끄기)</div><div class="ids">DEP-17 · DEP-18 · DEP-19 · DEP-13 · DEP-14</div>
+        <div class="row"><span class="band" style="background:#3B82F6"></span><span class="nm">알파 1</span><span class="chip green">실행</span><span class="ro">person-v3 · 24 fps</span></div>
+        <div class="row"><span class="band" style="background:#10B981"></span><span class="nm">알파 2</span><span class="chip red">모델 불일치</span><span class="ro">vehicle-v2 → v3 대기</span></div>
+        <div class="row"><span class="band" style="background:#8B5CF6"></span><span class="nm">브라보 1</span><span class="chip amber">시동 중 보류</span><span class="ro">배포 HeldArmed</span></div>
+      </div>
+    </div>
+  </div>
+  <p class="note">절마다 맡는 일. 모델은 목록, 상세, 버전, 승인, 호환 기체, 내려받기(DEP-01~06). 배포는 마법사와 초안, 전송 리스너 배너(DEP-10, DEP-11, DEP-15). 작업은 AI와 OTA 한 목록과 작업 상세, 되돌리기(DEP-12~14, DEP-23, DEP-25). 프로필은 편집, 관심 영역, 할당(DEP-07~09). 설정은 AI 성능 기준과 모델 저장 위치(PLT-28).</p>
+
+  <h2 id="settings">설정 창 <span class="mono">?settings=&lt;절&gt;</span></h2>
+  <p class="lead">어느 화면 위에서나 여는 창이다. 운용자에게는 읽기 전용으로 보이고 쓰기 자리에 이유를 적는다. 절은 계획 G3-04의 12개다.</p>
+  <div class="frame" style="height:500px">
+    <div class="rail"><div class="logo"></div><div class="it on"><b></b>운용</div><div class="it"><b></b>계획</div><div class="grow"></div><div class="it on"><b></b>설정</div></div>
+    <div class="top"><span class="title">운용</span><div class="strip"><span class="lab">시동 띠</span><span class="pill sky">비행 2</span></div></div>
+    <div class="body">
+      <div class="map"></div><div class="scrim"></div>
+      <div class="r float" style="left:90px;right:90px;top:20px;bottom:20px;padding:0;display:grid;grid-template-columns:220px 1fr;grid-template-rows:1fr 54px">
+        <div style="grid-row:1/3;border-right:1px solid var(--hair);padding:12px;background:var(--paper)">
+          <div class="lbl">설정</div>
+          <div class="vtabs"><span>일반</span><span>네트워크·링크</span><span>지도</span><span>영상</span><span>알림</span><span>RTK·현장 프로필</span><span>페이로드</span><span class="on">보안</span><span>AI 도우미</span><span>백업·보존</span><span>감사 기록</span><span>진단</span></div>
+        </div>
+        <div style="padding:14px 18px;overflow:hidden">
+          <div class="lbl" style="font-weight:700;font-size:15px">보안</div><div class="ids" style="font-family:var(--mono);font-size:10.5px;color:var(--sky)">PLT-04 · PLT-09 · PLT-15 · PLT-29 · PLT-30</div>
+          <div class="grid3" style="margin-top:10px">
+            <div class="card"><h4>사용자</h4><div class="opt">계정 6 · 가입 신청 1 승인 대기</div></div>
+            <div class="card"><h4>Studio 짝짓기·서비스 토큰</h4><div class="opt">짝짓기 코드 띄우기 · 토큰 2개 · 폐기</div></div>
+            <div class="card"><h4>서명 신뢰 키</h4><div class="opt">AI 모델 키 2 · 드론 SW 키 1</div></div>
+          </div>
+          <div class="card" style="margin-top:10px"><h4>설치 토큰 위치</h4><div class="opt">관리자가 생겨 폐기됨. 값은 보이지 않는다.</div></div>
+        </div>
+        <div style="border-top:1px solid var(--hair);display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:0 16px"><span style="font-size:12px;color:var(--hint);margin-right:auto">바뀔 효과 미리보기 · 저장 안 한 채 떠나면 묻는다</span><span class="btn">미리보기</span><span class="btn pri">저장</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="section-grid" style="margin-top:14px">
+    <div class="card"><span class="num">1 general</span><h4>일반</h4><div class="opt">이름·신원, 언어, 테마, 시작 위치, 첫 실행 다시 하기</div><div class="mono" style="color:var(--sky)">PLT-06</div></div>
+    <div class="card"><span class="num">2 network</span><h4>네트워크·링크</h4><div class="opt">어댑터, MAVLink 링크, 스트림 주기</div><div class="mono" style="color:var(--sky)">OPS-18 · OPS-20 · PLT-13</div></div>
+    <div class="card"><span class="num">3 map</span><h4>지도</h4><div class="opt">VWorld 키, 지도 내려받기, 지역, 월드 패키지</div><div class="mono" style="color:var(--sky)">PLT-16 · MIS-29 · MIS-31 · MIS-32</div></div>
+    <div class="card"><span class="num">4 video</span><h4>영상</h4><div class="opt">영상 서버와 연결 시험</div><div class="mono" style="color:var(--sky)">PLT-14</div></div>
+    <div class="card"><span class="num">5 notifications</span><h4>알림</h4><div class="opt">종류별 토스트·알림함 선호</div><div class="mono" style="color:var(--sky)">PLT-39</div></div>
+    <div class="card"><span class="num">6 rtk-site</span><h4>RTK·현장 프로필</h4><div class="opt">프로필, NTRIP 시험, 기체에 적용, 서명 강제</div><div class="mono" style="color:var(--sky)">FLT-17~20 · FLT-24</div></div>
+    <div class="card"><span class="num">7 payload</span><h4>페이로드</h4><div class="opt">탑재 장비 모델(카탈로그 읽기), 장비 개체</div><div class="mono" style="color:var(--sky)">FLT-12 · FLT-13</div></div>
+    <div class="card"><span class="num">8 security</span><h4>보안</h4><div class="opt">사용자, 서비스 토큰·짝짓기, 신뢰 키, 설치 토큰</div><div class="mono" style="color:var(--sky)">PLT-04 · 09 · 15 · 29 · 30</div></div>
+    <div class="card"><span class="num">9 assistant</span><h4>AI 도우미</h4><div class="opt">공급자, 작업별 모델, 외부 이미지 동의</div><div class="mono" style="color:var(--sky)">PLT-32 · MIS-16</div></div>
+    <div class="card"><span class="num">10 backup</span><h4>백업·보존</h4><div class="opt">백업, 내보내기, 복원, 보존, 보관본 점검</div><div class="mono" style="color:var(--sky)">PLT-20~24 · REC-24</div></div>
+    <div class="card"><span class="num">11 audit</span><h4>감사 기록</h4><div class="opt">거르기, CSV 내려받기</div><div class="mono" style="color:var(--sky)">PLT-25</div></div>
+    <div class="card"><span class="num">12 diagnostics</span><h4>진단</h4><div class="opt">시스템 점검, GCS 상태, 지표 주소</div><div class="mono" style="color:var(--sky)">PLT-12 · PLT-26 · PLT-27</div></div>
+  </div>
+
+  <h2 id="setup">첫 실행 <span class="mono">/gcs/setup</span></h2>
+  <div class="frame" style="height:440px;display:block">
+    <div class="body" style="background:var(--shell);height:100%">
+      <div class="center-card">
+        <div class="lbl" style="font-weight:700;font-size:17px">Simi GCS 첫 실행</div>
+        <div class="steps"><span class="done">관리자</span><span class="done">네트워크</span><span class="on">링크</span><span>영상</span><span>지도</span><span>완료</span></div>
+        <div style="display:flex;gap:6px;align-items:center;font-size:12px;padding:6px 10px;border:1px solid var(--hair);border-radius:8px;background:var(--paper)"><b>시스템 점검</b><span class="chip green">DB</span><span class="chip green">여유 공간</span><span class="chip amber">방화벽 14600 규칙 없음</span><span class="chip green">시계</span></div>
+        <div style="margin-top:12px;font-weight:700;font-size:14px">MAVLink 고정 엔드포인트</div>
+        <div class="field">udp://0.0.0.0:14600</div>
+        <div style="font-size:12px;color:var(--green);margin-top:6px">바로 적용됨. sysid 1 HEARTBEAT 수신</div>
+        <div style="display:flex;justify-content:space-between;margin-top:16px"><span class="btn">이전</span><span><span class="btn">나중에 하기</span> <span class="btn pri">다음</span></span></div>
+      </div>
+    </div>
+  </div>
+  <p class="note">단계는 계획 G3-06의 관리자, 네트워크, 링크, 영상, 지도, 완료다. 관리자 단계에서 첫 관리자 만들기, 설치 토큰 위치, 백업에서 복원 중 하나를 고른다. 재시작이 필요하면 막은 기체 목록과 함께 묻는다.</p>
+
+  <h2 id="safety">안전 조작의 자리</h2>
+  <div class="cols">
+    <div>
+      <h3>확인 규칙</h3>
+      <table class="t">
+        <tr><th>명령</th><th>확인</th><th>이유</th></tr>
+        <tr><td>HOLD</td><td><span class="chip red">없음</span></td><td>오동작 기체에 확인 단계를 두면 더 위험하다</td></tr>
+        <tr><td>촬영, 짐벌 ROI, ROI 해제</td><td><span class="chip mute">없음</span></td><td>비행 상태를 바꾸지 않는다</td></tr>
+        <tr><td>RTL, LAND</td><td><span class="chip sky">대화 한 번</span></td><td>대상과 결과를 말한다. Enter로 보낸다</td></tr>
+        <tr><td>이륙, arm, disarm, 임무 시작, 모드</td><td><span class="chip sky">대화 한 번</span></td><td>막히면 단추가 꺼지고 이유가 보인다</td></tr>
+        <tr><td>여기로 이동, 여기 착륙</td><td><span class="chip sky">대화</span></td><td>펜스 클램프 예상점을 그린다. 고도 모르면 빈 칸</td></tr>
+        <tr><td>강제 disarm, 비행 종료(kill)</td><td><span class="chip red">없는 명령</span></td><td>비행 중 disarm 차단을 우회하는 길이다</td></tr>
+        <tr><td>실물·시뮬 섞어 고른 명령</td><td><span class="chip amber">경고 줄</span></td><td>섞어 고른 사실을 말한다</td></tr>
+      </table>
+    </div>
+    <div>
+      <h3>단축키</h3>
+      <table class="t">
+        <tr><th>키</th><th>동작</th><th>자리</th></tr>
+        <tr><td class="mono">H</td><td>고른 기체 HOLD, 확인 없음</td><td>운용</td></tr>
+        <tr><td class="mono">R</td><td>고른 기체 RTL 확인 대화</td><td>운용</td></tr>
+        <tr><td class="mono">V</td><td>초점 기체 영상 카드</td><td>운용</td></tr>
+        <tr><td class="mono">Esc</td><td>대화·도구·선택 닫기</td><td>모든 화면</td></tr>
+        <tr><td class="mono">Ctrl+E</td><td>도우미 패널</td><td>모든 화면</td></tr>
+        <tr><td class="mono">?</td><td>단축키 목록</td><td>모든 화면</td></tr>
+      </table>
+      <p class="note">입력 칸에 초점이 있으면 단축키는 동작하지 않는다. LAND에는 키를 두지 않는다.</p>
+    </div>
+  </div>
+  <h3>시동과 링크는 모든 화면 머리 띠에 보인다</h3>
+  <table class="t">
+    <tr><th>상황</th><th>머리 띠</th><th>운용 화면</th><th>다른 화면</th></tr>
+    <tr><td>시동</td><td><span class="pill amber">시동 1</span></td><td>시동 칩, 인스펙터 지상 탭 접힘</td><td>기체 관리 잠금 띠, 쓰기 단추 옆 이유</td></tr>
+    <tr><td>비행</td><td><span class="pill sky">비행 2</span></td><td>비행 칩, 고도 판독값</td><td>같은 잠금 띠</td></tr>
+    <tr><td>시동 모름</td><td><span class="pill amber dash">모름 1</span></td><td>늙은 값만 흐리게</td><td>시동과 같이 막는다</td></tr>
+    <tr><td>기체 링크 끊김</td><td><span class="pill red">끊김 1</span> 시동 기체면 띠 전체 빨강</td><td>회색 표지와 "n초 전", 임무 경로 흐리게, 경보 띠</td><td>시동 띠와 알림</td></tr>
+    <tr><td>GCS 연결 끊김</td><td><span class="dot" style="background:var(--red)"></span> 상태 점 빨강</td><td>머리 띠 아래 빨간 막, 명령 바 꺼짐</td><td>같은 막</td></tr>
+  </table>
+  <div style="margin-top:12px;border:1px solid var(--red);background:color-mix(in srgb, var(--red) 8%, white);border-radius:10px;padding:10px 14px;display:flex;gap:10px;align-items:center">
+    <span class="chip red">GCS 연결 끊김</span><b>5초 동안 서버 프레임이 없습니다. 화면의 모든 실시간 값이 멈췄습니다.</b><span style="margin-left:auto;font-size:12px;color:var(--muted)">다시 연결 중 · 0.5초에서 5초까지</span>
+  </div>
+
+  <h2 id="flows">흐름</h2>
+  <div class="flow"><b>첫 실행에서 첫 비행까지</b><span class="s">/gcs/setup 관리자</span><span class="a">→</span><span class="s">네트워크</span><span class="a">→</span><span class="s">링크 HEARTBEAT</span><span class="a">→</span><span class="s">영상·지도</span><span class="a">→</span><span class="s">완료</span><span class="a">→</span><span class="s">/gcs/ops 준비 확인</span><span class="a">→</span><span class="s">arm·이륙</span><span class="a">→</span><span class="s">여기로 이동</span><span class="a">→</span><span class="s">RTL (R)</span></div>
+  <div class="flow"><b>임무 계획과 올리기</b><span class="s">/gcs/plan 새 계획</span><span class="a">→</span><span class="s">다각형</span><span class="a">→</span><span class="s">측량 탭 카메라·겹침</span><span class="a">→</span><span class="s">나누기</span><span class="a">→</span><span class="s">검사 줄·고도 그래프</span><span class="a">→</span><span class="s">저장</span><span class="a">→</span><span class="s">업로드 창 레인 배정·관문</span><span class="a">→</span><span class="s">대조 일치</span><span class="a">→</span><span class="s">운용에서 임무 시작</span></div>
+  <div class="flow"><b>여러 기체 운용</b><span class="s">팀 거르기·팀 준비</span><span class="a">→</span><span class="s">Shift 다중 선택</span><span class="a">→</span><span class="s">패드 순서 대기 띠</span><span class="a">→</span><span class="s">끊김 경보</span><span class="a">→</span><span class="s">그 기체 보기</span><span class="a">→</span><span class="s">H 전부 HOLD</span><span class="a">→</span><span class="s">기체별 결과, 실패만 다시</span></div>
+  <div class="flow"><b>새 기체 페어링과 설정 Push</b><span class="s">/gcs/vehicles 받은 편지함</span><span class="a">→</span><span class="s">등록 마법사 주소 진단</span><span class="a">→</span><span class="s">6자리 코드·sysid</span><span class="a">→</span><span class="s">결과 준비 상태</span><span class="a">→</span><span class="s">마법사 탭 적용</span><span class="a">→</span><span class="s">연결 탭 미리보기·Push</span><span class="a">→</span><span class="s">승인</span><span class="a">→</span><span class="s">현장 일괄 적용(설정 창)</span></div>
+  <div class="flow"><b>소티 받기와 검토</b><span class="s">착륙 disarm 자동 받기</span><span class="a">→</span><span class="s">받기 창 진행·용량</span><span class="a">→</span><span class="s">원본 해제</span><span class="a">→</span><span class="s">달력·항적</span><span class="a">→</span><span class="s">상세 3D·시간 막대</span><span class="a">→</span><span class="s">촬영 점검</span><span class="a">→</span><span class="s">재점검 임무(계획)</span><span class="a">→</span><span class="s">아카이브 내보내기</span></div>
+  <div class="flow"><b>Studio 시뮬 기체 붙이기</b><span class="s">설정 창 보안 짝짓기 코드</span><span class="a">→</span><span class="s">Studio에 코드 입력</span><span class="a">→</span><span class="s">연결 점검</span><span class="a">→</span><span class="s">시뮬 기체 붙임</span><span class="a">→</span><span class="s">운용 목록 시뮬 묶음</span><span class="a">→</span><span class="s">같은 명령 바, 섞으면 경고</span><span class="a">→</span><span class="s">검토 시뮬 배지</span></div>
+
+  <h2 id="decisions">열린 결정</h2>
+  <p class="lead">사용자가 고를 것이다. 초록 줄이 추천이다. 이유는 <span class="mono">docs/ia.md</span> 7절에 있다.</p>
+  <div class="grid3">
+    <div class="card"><h4>1. 사용자 관리 자리</h4><div class="opt">가. 설정 보안 절 안 · 나. 따로 된 계정 창 · 다. 13번째 절</div><div class="rec">추천 가. 12절과 G3-01 경로를 그대로 둔다</div></div>
+    <div class="card"><h4>2. 펜스 등록부 편집 자리</h4><div class="opt">가. 운용 펜스 모드 · 나. 계획 펜스 탭</div><div class="rec">추천 가. 실시간 기체와 같은 지도에서 본다</div></div>
+    <div class="card"><h4>3. 운용 밖 비상 조작</h4><div class="opt">가. 시동 띠로 한 번에 운용 · 나. 시동 띠에 모두 HOLD</div><div class="rec">추천 가. 대상이 보이는 화면에서 보낸다</div></div>
+    <div class="card"><h4>4. 비상 단축키</h4><div class="opt">가. H·R · 나. Space·R · 다. F1·F2</div><div class="rec">추천 가. 뜻이 맞고 Fn이 필요 없다</div></div>
+    <div class="card"><h4>5. 명령 바 자리</h4><div class="opt">가. 지도 아래 떠 있는 바 · 나. 기체 목록 위</div><div class="rec">추천 가. 비상 묶음 자리가 늘 같다</div></div>
+    <div class="card"><h4>6. 첫 관리자 만들기</h4><div class="opt">가. 첫 실행 관리자 단계 · 나. 로그인 화면</div><div class="rec">추천 가. 토큰과 복원을 한 흐름에서 고른다</div></div>
+    <div class="card"><h4>7. 드론 SW 자리</h4><div class="opt">가. 기체 관리 탭, OTA 진행은 AI 작업 목록 · 나. AI를 "배포"로 넓힘</div><div class="rec">추천 가. 드론 SW는 기체의 사실이다</div></div>
+    <div class="card"><h4>8. 인스펙터 꼴</h4><div class="opt">가. 오른쪽 고정 패널 · 나. 떠 있는 카드</div><div class="rec">추천 가. 영상 카드와 겹치지 않는다</div></div>
+    <div class="card"><h4>9. 테마 첫 값</h4><div class="opt">가. 주간 · 나. 운영체제 따름</div><div class="rec">추천 가. 직사광 대비가 더 세다</div></div>
+  </div>
+
+  <h2>기능 배치 확인</h2>
+  <p class="lead">명세 색인의 GCS·GCS·Studio 기능 중 폐기를 뺀 185개가 주 화면 하나씩에 놓였다. 빠짐 0, 중복 0. 줄별 배치는 <span class="mono">docs/ia.md</span> 부록 A다.</p>
+  <div class="cover">
+    <span class="c">로그인<b>3</b></span><span class="c">첫 실행<b>2</b></span><span class="c">운용<b>30</b></span><span class="c">계획<b>27</b></span><span class="c">검토<b>24</b></span><span class="c">기체 관리<b>29</b></span><span class="c">AI 작업 공간<b>22</b></span><span class="c">설정 창<b>36</b></span><span class="c">앱 셸<b>8</b></span><span class="c">데스크톱 셸<b>4</b></span><span class="c">합<b>185</b></span>
+  </div>
+</main>
+</body>
+</html>
