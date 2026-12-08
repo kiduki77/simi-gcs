@@ -688,6 +688,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unsigned_report_still_takes_its_link_off_the_allow_list() {
+        let sysid = Sysid::new(5).unwrap();
+        let (a, b) = (LinkId::new(1), LinkId::new(2));
+        let mut identities = Identities::default();
+        identities.observe(sysid, seen(a, 1, true), true);
+        identities.observe(sysid, seen(b, 1, false), true);
+        assert!(identities.acknowledge(sysid, BoardId::Uid(1), Instant::now()));
+        assert_eq!(identities.gate(sysid), kept(&[a, b]));
+        assert!(!identities.observe(sysid, seen(b, 2, false), true));
+        assert_eq!(
+            identities.gate(sysid),
+            kept(&[a]),
+            "an unsigned report moves no state, but b last named another board"
+        );
+    }
+
+    #[test]
     fn board_falls_back_to_uid2_and_ignores_blank_ids() {
         let mut version = AUTOPILOT_VERSION_DATA::DEFAULT;
         assert_eq!(board_of(&version), None);

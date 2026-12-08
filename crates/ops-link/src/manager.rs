@@ -588,10 +588,9 @@ where
 
     fn on_timers(&mut self, now: Instant) {
         self.commands.expire(now);
-        for (sysid, link, messages) in self.params.tick(now, AUTOPILOT_COMPONENT) {
-            if !self.identities.gate(sysid).allows(link) {
-                continue;
-            }
+        // Every identity change publishes, and publishing fails the exchanges the gate refuses,
+        // so a resend only ever goes on a link the gate allows.
+        for (_, link, messages) in self.params.tick(now, AUTOPILOT_COMPONENT) {
             for message in messages {
                 let _ = self.send(link, message);
             }

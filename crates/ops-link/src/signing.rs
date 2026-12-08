@@ -630,6 +630,18 @@ mod tests {
     }
 
     #[test]
+    fn a_broadcast_also_goes_under_an_older_key_a_vehicle_used_lately() {
+        let now = Instant::now();
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(1, 2, 100, 1), stamp(now));
+        assert_eq!(signing.keys(now).current, 2);
+        signing.check(&frame_from(1, 1, 101, 1), stamp(now));
+        assert_eq!(key_bytes(&signing.keys_for(None, now)), [2, 1]);
+        let quiet = now + PROMOTE_AFTER_SILENCE;
+        assert_eq!(key_bytes(&signing.keys_for(None, quiet)), [2]);
+    }
+
+    #[test]
     fn behind_lists_vehicles_that_signed_with_an_older_key_lately() {
         let now = Instant::now();
         let mut signing = fresh(keys(1, Some(2)));

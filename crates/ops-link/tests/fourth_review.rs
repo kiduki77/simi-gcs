@@ -280,6 +280,15 @@ async fn a_quiet_primary_comes_back_unroutable(fleet: &TwoBoards) {
         identity(manager, sysid(11)),
         restricted(1, vec![fleet.secondary_id])
     );
+    let restricted_on = |link: LinkId| {
+        manager
+            .link_statuses()
+            .into_iter()
+            .find(|status| status.id == link)
+            .map(|status| status.restricted)
+    };
+    assert_eq!(restricted_on(fleet.primary_id), Some(vec![sysid(11)]));
+    assert_eq!(restricted_on(fleet.secondary_id), Some(vec![]));
     let (p, s) = (primary.sent().len(), second.sent().len());
     let arm = send(manager, 11, CommandLong::arm());
     settle_all().await;
