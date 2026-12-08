@@ -49,7 +49,7 @@ class FakeSocket {
 
   frame() {
     this.onmessage?.({
-      data: JSON.stringify({ type: 'snapshot', data: { server_time: { mono_ms: 0, wall_ms: 0 }, vehicles: [] } }),
+      data: JSON.stringify({ type: 'snapshot', data: { server_time: { mono_ms: 0, wall_ms: 0 }, vehicles: [], alerts: [] } }),
     } as MessageEvent)
   }
 }

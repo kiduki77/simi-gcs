@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use ops_api::{
-    Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, Breach, ClearReason,
-    FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
-    IdentityState, LandHereWait, LinkState, MavlinkFrame, MissionCurrent, PadOrderWait, Pending,
-    Position, PositionBasis, Source, SourceSwitch, Stamp, SwitchReason, Sysid, TargetIntel,
-    TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
+    Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, BoardId, Breach,
+    ClearReason, FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
+    IdentityState, LandHereWait, LinkEpoch, LinkState, MavlinkFrame, MissionCurrent, PadOrderWait,
+    Pending, Position, PositionBasis, SensorHealth, Source, SourceSwitch, Stamp, SwitchReason,
+    Sysid, TargetIntel, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
 };
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -95,9 +95,10 @@ pub(crate) enum Input {
 /// the companion while it is heard. The rest always come from MAVLink.
 fn companion_reports(telemetry: &DecodedTelemetry) -> bool {
     match telemetry {
-        DecodedTelemetry::Profile(_) | DecodedTelemetry::Home(_) | DecodedTelemetry::Mission(_) => {
-            false
-        }
+        DecodedTelemetry::Profile(_)
+        | DecodedTelemetry::Home(_)
+        | DecodedTelemetry::Sensors(_)
+        | DecodedTelemetry::Mission(_) => false,
         DecodedTelemetry::Armed(_)
         | DecodedTelemetry::Mode(_)
         | DecodedTelemetry::CompanionMode(_)
@@ -121,6 +122,7 @@ pub(crate) fn now() -> Stamp {
 struct Vehicle {
     sysid: Sysid,
     link: LinkView,
+    link_epoch: LinkEpoch,
     profile: Profile,
     source: TelemetrySource,
     companion_heard: Option<Stamp>,
@@ -133,6 +135,7 @@ struct Vehicle {
     velocity: Fresh<Velocity>,
     battery: Fresh<Battery>,
     gps: Fresh<GpsFix>,
+    sensors: Fresh<SensorHealth>,
     home: Option<Home>,
     mission: Fresh<MissionCurrent>,
     target_intel: Option<TargetIntel>,
@@ -150,6 +153,7 @@ impl Vehicle {
         Self {
             sysid,
             link,
+            link_epoch: LinkEpoch::fresh(),
             profile: Profile::Unresolved,
             source: TelemetrySource {
                 current: Source::Mavlink,
@@ -165,6 +169,7 @@ impl Vehicle {
             velocity: Fresh::unknown(),
             battery: Fresh::unknown(),
             gps: Fresh::unknown(),
+            sensors: Fresh::unknown(),
             home: None,
             mission: Fresh::unknown(),
             target_intel: None,
@@ -242,6 +247,7 @@ impl Vehicle {
             DecodedTelemetry::Velocity(velocity) => self.velocity = Fresh::observed(velocity, at),
             DecodedTelemetry::Battery(battery) => self.battery = Fresh::observed(battery, at),
             DecodedTelemetry::Gps(gps) => self.gps = Fresh::observed(gps, at),
+            DecodedTelemetry::Sensors(sensors) => self.sensors = Fresh::observed(sensors, at),
             DecodedTelemetry::Home(home) => self.home = Some(home),
             DecodedTelemetry::Mission(mission) => self.mission = Fresh::observed(mission, at),
         }
@@ -360,12 +366,22 @@ impl Vehicle {
         .min()
     }
 
+    /// Begins a new link epoch when the live, trusted link ends or speaks for another board.
+    fn set_link(&mut self, view: LinkView) {
+        let before = trusted_board(&self.link);
+        if before.is_some() && before != trusted_board(&view) {
+            self.link_epoch = LinkEpoch::fresh();
+        }
+        self.link = view;
+    }
+
     fn snapshot(&self, updated: Stamp) -> VehicleSnapshot {
         let mut snapshot = VehicleSnapshot {
             sysid: self.sysid,
             origin: VehicleOrigin::Real,
             profile: self.profile,
             link: self.link.link,
+            link_epoch: self.link_epoch,
             identity: self.link.identity.clone(),
             source: self.source,
             armed: self.armed,
@@ -376,6 +392,7 @@ impl Vehicle {
             velocity: self.velocity,
             battery: self.battery,
             gps: self.gps,
+            sensors: self.sensors,
             home: self.home,
             mission: self.mission,
             target_intel: self.target_intel,
@@ -389,6 +406,17 @@ impl Vehicle {
         snapshot.availability = availability(&snapshot, &self.fences, updated.mono);
         snapshot
     }
+}
+
+/// The board a live link with a trusted identity speaks for (`Some(None)` while no board was
+/// singled out), or `None` when there is no such link.
+fn trusted_board(view: &LinkView) -> Option<Option<BoardId>> {
+    let live = matches!(view.link, LinkState::Alive { .. }) && view.identity.observations_trusted();
+    let kept = match &view.identity {
+        IdentityState::Restricted { kept, .. } => Some(*kept),
+        IdentityState::Ok | IdentityState::Conflict { .. } => None,
+    };
+    live.then_some(kept)
 }
 
 fn view_of(views: &LinkViews, sysid: Sysid) -> Option<LinkView> {
@@ -464,7 +492,7 @@ pub(crate) async fn run(
             changed = views.changed(), if views_open => match changed {
                 Ok(()) => {
                     if let Some(view) = view_of(&views.borrow_and_update(), sysid) {
-                        vehicle.link = view;
+                        vehicle.set_link(view);
                     }
                 }
                 Err(_) => views_open = false,
