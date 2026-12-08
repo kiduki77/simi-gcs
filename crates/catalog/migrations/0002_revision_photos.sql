@@ -23,7 +23,18 @@ CREATE TABLE catalog_parts (
     entry_sha256 TEXT NOT NULL,
     -- The entry's photo_sha256.
     photo_sha256 TEXT REFERENCES catalog_photos (sha256),
+    -- Who wrote the revision. Seeding adds a shipped revision only over a
+    -- shipped latest revision, so an admin import wins over a newer binary.
+    origin TEXT NOT NULL CHECK (origin IN ('shipped', 'imported')),
     PRIMARY KEY (id, revision)
 ) STRICT;
 
 CREATE INDEX catalog_parts_kind ON catalog_parts (kind);
+
+-- The entry hash of every part the running binary ships, replaced at each
+-- seeding. A hash no revision of its part has is a shipped update held back
+-- behind an imported revision.
+CREATE TABLE catalog_shipped (
+    id TEXT PRIMARY KEY,
+    entry_sha256 TEXT NOT NULL
+) STRICT;

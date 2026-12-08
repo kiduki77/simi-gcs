@@ -6,11 +6,9 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use catalog_api::{
-    CatalogSnapshot, MAX_SNAPSHOT_BYTES, PartDetail, PartId, PartKind, PartSummary, SnapshotError,
-};
+use catalog_api::{CatalogSnapshot, MAX_SNAPSHOT_BYTES, PartDetail, PartId, PartKind, PartSummary};
 use serde::Deserialize;
-use simi_http::{Actor, AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
+use simi_http::{Actor, AssistantClass, Audit, Auth, DomainError, Role, RouteSpec, Routes};
 use utoipa::IntoParams;
 
 use crate::db::{self, PhotoLookup};
@@ -43,7 +41,8 @@ impl Catalog {
                 RouteSpec {
                     auth: Auth::Session(Role::Admin),
                     audit: Audit::NotAudited(
-                        "audited in the import's own transaction, with the file digest and                          counts, so the row exists exactly when the import committed",
+                        "audited in the import's own transaction, with the file digest and \
+                         counts, so the row exists exactly when the import committed",
                     ),
                     assistant: AssistantClass::Forbidden,
                 },
@@ -95,12 +94,21 @@ async fn get_part(
     Ok(Json(part))
 }
 
-/// The part's product photo. Answers 304 when `If-None-Match` names the
-/// photo's current ETag.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct PhotoQuery {
+    /// The revision whose photo to send, so a `PartRef` shows the photo it
+    /// was made with. The latest when absent.
+    #[param(minimum = 1)]
+    revision: Option<u32>,
+}
+
+/// The photo of one revision of a part. Answers 304 when `If-None-Match`
+/// names the photo's ETag.
 #[utoipa::path(
     get,
     path = "/parts/{id}/photo",
-    params(("id" = PartId, Path)),
+    params(("id" = PartId, Path), PhotoQuery),
     responses(
         (status = 200, description = "The photo: webp, png, or jpeg", content_type = "image/*"),
         (status = 304, description = "The cached photo is current"),
@@ -109,9 +117,15 @@ async fn get_part(
 async fn part_photo(
     State(catalog): State<Catalog>,
     Path(id): Path<PartId>,
+    Query(query): Query<PhotoQuery>,
     headers: HeaderMap,
 ) -> Result<Response, CatalogError> {
-    let photo = match catalog.store.read(move |conn| db::photo(conn, &id)).await? {
+    let revision = query.revision;
+    let photo = match catalog
+        .store
+        .read(move |conn| db::photo(conn, &id, revision))
+        .await?
+    {
         PhotoLookup::Found(photo) => photo,
         PhotoLookup::NoPhoto => return Err(CatalogError::PhotoNotFound),
         PhotoLookup::NoPart => return Err(CatalogError::PartNotFound),
@@ -158,7 +172,7 @@ struct SnapshotFile(Vec<u8>);
 /// Imports a `.simicatalog` file, the request body as is. A part new to the
 /// catalog gets revision 1 and a part whose content differs from its latest
 /// revision gets the next one. Earlier revisions never change. A refused
-/// file imports nothing.
+/// file imports nothing. One import runs at a time.
 #[utoipa::path(
     post,
     path = "/snapshots",
@@ -174,6 +188,23 @@ async fn import_snapshot(
     State(catalog): State<Catalog>,
     body: Body,
 ) -> Result<Json<SnapshotImport>, CatalogError> {
+    let imported = import_file(&actor, &catalog, body).await;
+    if let Err(error) = &imported {
+        log_refusal(&actor, error);
+    }
+    Ok(Json(imported?))
+}
+
+async fn import_file(
+    actor: &Actor,
+    catalog: &Catalog,
+    body: Body,
+) -> Result<SnapshotImport, CatalogError> {
+    let _slot = catalog
+        .import_slot
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| CatalogError::SnapshotImportBusy)?;
     let bytes = axum::body::to_bytes(body, MAX_SNAPSHOT_BYTES)
         .await
         .map_err(|_| CatalogError::SnapshotTooLarge)?;
@@ -182,9 +213,27 @@ async fn import_snapshot(
     // async worker.
     let snapshot = tokio::task::spawn_blocking(move || CatalogSnapshot::read(&bytes))
         .await
-        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
-        .inspect_err(|error: &SnapshotError| {
-            tracing::warn!(?actor, %error, "catalog snapshot refused");
-        })?;
-    Ok(Json(catalog.import(&actor, snapshot, file_bytes).await?))
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))?;
+    catalog.import(actor, snapshot, file_bytes).await
+}
+
+/// The most of a refusal's params a log line carries.
+const LOGGED_PARAMS_CHARS: usize = 200;
+
+/// Logs a refused import by its code and envelope params, which hold only
+/// problem codes, part ids, photo digests, and numbers. Nothing of the
+/// file's text reaches the log. A refusal writes no audit row: it changed
+/// nothing, and an admin could otherwise fill the audit table with them.
+fn log_refusal(actor: &Actor, error: &CatalogError) {
+    let params: String = serde_json::Value::Object(error.params())
+        .to_string()
+        .chars()
+        .take(LOGGED_PARAMS_CHARS)
+        .collect();
+    tracing::warn!(
+        ?actor,
+        code = error.code(),
+        params,
+        "catalog snapshot refused"
+    );
 }

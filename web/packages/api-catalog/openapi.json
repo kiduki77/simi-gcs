@@ -407,7 +407,7 @@
         "description": "What a part list shows: the latest revision's name and specs.",
         "properties": {
           "has_photo": {
-            "description": "Whether `GET /parts/{id}/photo` has a photo.",
+            "description": "Whether `GET /parts/{id}/photo?revision=` has a photo for this\nrevision.",
             "type": "boolean"
           },
           "model_name": {
@@ -415,6 +415,10 @@
           },
           "part": {
             "$ref": "#/components/schemas/PartRef"
+          },
+          "shipped_update_available": {
+            "description": "The binary ships content for this part that no revision has, held\nback because the latest revision was imported. An admin import wins\nover shipped data, so seeding never writes over it.",
+            "type": "boolean"
           },
           "spec": {
             "$ref": "#/components/schemas/PartSpec"
@@ -428,7 +432,8 @@
           "vendor",
           "model_name",
           "spec",
-          "has_photo"
+          "has_photo",
+          "shipped_update_available"
         ],
         "type": "object"
       },
@@ -625,6 +630,17 @@
             "schema": {
               "$ref": "#/components/schemas/PartId"
             }
+          },
+          {
+            "description": "The revision whose photo to send, so a `PartRef` shows the photo it\nwas made with. The latest when absent.",
+            "in": "query",
+            "name": "revision",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 1,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -663,7 +679,7 @@
             "session": []
           }
         ],
-        "summary": "The part's product photo. Answers 304 when `If-None-Match` names the\nphoto's current ETag."
+        "summary": "The photo of one revision of a part. Answers 304 when `If-None-Match`\nnames the photo's ETag."
       }
     },
     "/api/catalog/v1/snapshots": {
@@ -718,7 +734,7 @@
             "session": []
           }
         ],
-        "summary": "Imports a `.simicatalog` file, the request body as is. A part new to the\ncatalog gets revision 1 and a part whose content differs from its latest\nrevision gets the next one. Earlier revisions never change. A refused\nfile imports nothing."
+        "summary": "Imports a `.simicatalog` file, the request body as is. A part new to the\ncatalog gets revision 1 and a part whose content differs from its latest\nrevision gets the next one. Earlier revisions never change. A refused\nfile imports nothing. One import runs at a time."
       }
     }
   }

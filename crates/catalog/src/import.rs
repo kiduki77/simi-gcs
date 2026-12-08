@@ -8,7 +8,7 @@ use simi_http::{Actor, EventKind};
 use simi_store::Durability;
 use utoipa::ToSchema;
 
-use crate::db::{self, Compare, Outcome, PutError};
+use crate::db::{self, Origin, Outcome, PutError};
 use crate::{Catalog, CatalogError};
 
 pub(crate) const IMPORT: EventKind = EventKind::setting("catalog.snapshot.import");
@@ -49,10 +49,11 @@ impl Catalog {
                 };
                 for entry in snapshot.parts() {
                     let photo = entry.photo_sha256.and_then(|sha| snapshot.photo(&sha));
-                    match db::put_revision(tx, entry, photo, Compare::LatestRevision) {
+                    match db::put_revision(tx, entry, photo, Origin::Imported) {
                         Ok(Outcome::Added(part)) => summary.added.push(part),
                         Ok(Outcome::Revised(part)) => summary.revised.push(part),
                         Ok(Outcome::Unchanged) => summary.unchanged += 1,
+                        Ok(Outcome::Held) => unreachable!("only seeding holds a revision back"),
                         Err(PutError::KindChanged(id)) => {
                             return Err(CatalogError::PartKindChanged(id));
                         }

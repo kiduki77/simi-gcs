@@ -26,6 +26,8 @@ pub enum CatalogError {
     /// The snapshot gives a part a kind other than the one the catalog has
     /// for it. Nothing was imported.
     PartKindChanged(PartId),
+    /// Another import is running. Nothing was read.
+    SnapshotImportBusy,
 }
 
 impl From<SnapshotError> for CatalogError {
@@ -50,6 +52,7 @@ impl DomainError for CatalogError {
             CatalogError::SnapshotVersionUnsupported(_) => "snapshot_version_unsupported",
             CatalogError::SnapshotInvalid(_) => "snapshot_invalid",
             CatalogError::PartKindChanged(_) => "part_kind_changed",
+            CatalogError::SnapshotImportBusy => "snapshot_import_busy",
         }
     }
 
@@ -61,7 +64,9 @@ impl DomainError for CatalogError {
             CatalogError::SnapshotVersionUnsupported(_) | CatalogError::SnapshotInvalid(_) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            CatalogError::PartKindChanged(_) => StatusCode::CONFLICT,
+            CatalogError::PartKindChanged(_) | CatalogError::SnapshotImportBusy => {
+                StatusCode::CONFLICT
+            }
         }
     }
 
@@ -95,7 +100,8 @@ impl DomainError for CatalogError {
             }
             CatalogError::PartNotFound
             | CatalogError::PhotoNotFound
-            | CatalogError::StorageUnavailable => {}
+            | CatalogError::StorageUnavailable
+            | CatalogError::SnapshotImportBusy => {}
         }
         params
     }

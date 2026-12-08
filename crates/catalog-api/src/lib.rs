@@ -23,8 +23,8 @@ use utoipa::ToSchema;
 pub use entry::{MAX_NAME_CHARS, MAX_NOTE_CHARS, PartEntry, PartPhoto, PartProblem, PhotoSha256};
 pub use simi_wire::ContentHash;
 pub use snapshot::{
-    CatalogSnapshot, MAX_PARTS, MAX_PHOTO_BYTES, MAX_SNAPSHOT_BYTES, PhotoProblem, SNAPSHOT_FORMAT,
-    SNAPSHOT_VERSION, SnapshotError, SnapshotPartProblem,
+    CatalogSnapshot, MAX_PARTS, MAX_PHOTO_BYTES, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_VALUES,
+    PhotoProblem, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError, SnapshotPartProblem,
 };
 
 pub type CatalogFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -281,8 +281,13 @@ pub struct PartSummary {
     pub vendor: String,
     pub model_name: String,
     pub spec: PartSpec,
-    /// Whether `GET /parts/{id}/photo` has a photo.
+    /// Whether `GET /parts/{id}/photo?revision=` has a photo for this
+    /// revision.
     pub has_photo: bool,
+    /// The binary ships content for this part that no revision has, held
+    /// back because the latest revision was imported. An admin import wins
+    /// over shipped data, so seeding never writes over it.
+    pub shipped_update_available: bool,
 }
 
 /// One revision in full.

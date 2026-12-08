@@ -72,18 +72,27 @@ impl PartEntry {
         (text, hash)
     }
 
-    pub fn summary(&self, part: PartRef) -> Result<PartSummary, String> {
+    pub fn summary(
+        &self,
+        part: PartRef,
+        shipped_update_available: bool,
+    ) -> Result<PartSummary, String> {
         Ok(PartSummary {
             part,
             vendor: self.vendor.clone(),
             model_name: self.model_name.clone(),
             spec: self.spec()?,
             has_photo: self.photo_sha256.is_some(),
+            shipped_update_available,
         })
     }
 
-    pub fn detail(self, part: PartRef) -> Result<PartDetail, String> {
-        let summary = self.summary(part)?;
+    pub fn detail(
+        self,
+        part: PartRef,
+        shipped_update_available: bool,
+    ) -> Result<PartDetail, String> {
+        let summary = self.summary(part, shipped_update_available)?;
         Ok(PartDetail {
             summary,
             source_urls: self.source_urls,

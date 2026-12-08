@@ -1,6 +1,6 @@
 use catalog_api::{
-    CatalogSnapshot, ContentHash, MAX_PHOTO_BYTES, MAX_SNAPSHOT_BYTES, PartEntry, PartProblem,
-    PhotoProblem, PhotoSha256, SnapshotError, SnapshotPartProblem,
+    CatalogSnapshot, ContentHash, MAX_PHOTO_BYTES, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_VALUES,
+    PartEntry, PartProblem, PhotoProblem, PhotoSha256, SnapshotError, SnapshotPartProblem,
 };
 use serde_json::{Map, Value, json};
 
@@ -185,7 +185,14 @@ fn photos_must_match_their_sha256_and_be_images() {
     let text = base64_of(PIXEL);
     let short = base64_of(&PIXEL[..68]);
     assert!(short.ends_with('='));
+    // Same bytes, but the bits after the last byte are not zero.
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (head, tail) = short.split_at(short.len() - 2);
+    let last = alphabet.find(&tail[..1]).unwrap();
+    let trailing_bits = format!("{head}{}=", &alphabet[(last ^ 1)..=(last ^ 1)]);
     for loose in [
+        trailing_bits,
+        format!("{text}="),
         format!("{text}\n"),
         format!("{} {}", &text[..40], &text[40..]),
         format!("{}-", &text[..text.len() - 1]),
@@ -402,6 +409,69 @@ fn deep_nesting_is_refused() {
         CatalogSnapshot::read(nested.as_bytes()),
         Err(SnapshotError::Unreadable(_))
     ));
+}
+
+/// Text that keeps going past the value cap and then breaks off. Read to
+/// its end it would be a syntax error, so `TooManyValues` shows the reader
+/// stopped at the cap.
+#[test]
+fn the_value_cap_refuses_a_large_array_early() {
+    let mut text = br#"{"format":"simi-catalog-snapshot","version":1,"parts":["#.to_vec();
+    text.extend("0,".repeat(MAX_SNAPSHOT_VALUES).bytes());
+    text.extend(b"0, broken");
+    assert!(text.len() < MAX_SNAPSHOT_BYTES);
+    assert_eq!(
+        CatalogSnapshot::read(&text),
+        Err(SnapshotError::TooManyValues)
+    );
+}
+
+/// The canonical text and hash of one entry, fixed so Studio can test its
+/// writer against the same bytes. Python's `json.dumps` gives them too.
+/// Integers stay integers and floats stay floats, so `6` and `1.0` keep
+/// their form and `1` and `1.0` hash differently.
+#[test]
+fn an_entry_has_fixed_canonical_bytes() {
+    let mut entry: PartEntry = serde_json::from_str(
+        r#"{
+            "id": "simi-test__battery-2",
+            "kind": "battery",
+            "vendor": "Simi Test",
+            "model_name": "시험 배터리 6S",
+            "source_urls": ["https://example.com/battery-2"],
+            "note": null,
+            "items": {
+                "cells_s": { "value": 6, "basis": "datasheet" },
+                "mass_kg": { "value": 1.0, "basis": "measured" },
+                "internal_resistance_ohm": {
+                    "value": 0.00001, "basis": "estimated", "evidence": "1e-5 Ω"
+                }
+            },
+            "photo_sha256": null
+        }"#,
+    )
+    .unwrap();
+    let (text, hash) = entry.canonical();
+    assert_eq!(
+        text,
+        concat!(
+            r#"{"id":"simi-test__battery-2","items":{"cells_s":{"basis":"datasheet","value":6},"#,
+            r#""internal_resistance_ohm":{"basis":"estimated","evidence":"1e-5 Ω","value":1e-05},"#,
+            r#""mass_kg":{"basis":"measured","value":1.0}},"kind":"battery","#,
+            r#""model_name":"시험 배터리 6S","note":null,"photo_sha256":null,"#,
+            r#""source_urls":["https://example.com/battery-2"],"vendor":"Simi Test"}"#,
+        )
+    );
+    assert_eq!(
+        hash.to_string(),
+        "479ba07fd5d5a2149267b99ede650d64ebb9d43427d2f1d9830d95abc02a5bc5"
+    );
+
+    entry.items["mass_kg"]["value"] = json!(1);
+    assert_eq!(
+        entry.canonical().1.to_string(),
+        "a881964a71178cec2b88fb8d36ca6cc950b6527512979d20917147cee91b84ae"
+    );
 }
 
 fn base64_of(bytes: &[u8]) -> String {

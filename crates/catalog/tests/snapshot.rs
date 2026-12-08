@@ -1,13 +1,17 @@
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use catalog::{Catalog, SeedSummary, SnapshotImport};
 use catalog_api::{
     CatalogRead, CatalogSnapshot, ContentHash, MAX_SNAPSHOT_BYTES, PartDetail, PartEntry, PartId,
     PartKind, PartRef, PartSummary, PhotoSha256,
 };
+use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, ErrorEnvelope, Role};
 use simi_store::{Store, StoreError};
@@ -103,6 +107,15 @@ impl Server {
         self.send(request.body(Body::from(file)).unwrap()).await
     }
 
+    /// An admin import whose body is `body`, sent without Content-Length.
+    fn streamed_import(body: Body) -> Request<Body> {
+        Request::post(format!("{PREFIX}/snapshots"))
+            .header(header::HOST, "localhost")
+            .header(ADMIN.0, ADMIN.1)
+            .body(body)
+            .unwrap()
+    }
+
     async fn imported(&self, file: Vec<u8>) -> SnapshotImport {
         let (status, body) = self.import(Some(ADMIN), file).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
@@ -119,6 +132,10 @@ impl Server {
             .header(header::HOST, "localhost")
             .header(OPERATOR.0, OPERATOR.1);
         self.send(request.body(Body::empty()).unwrap()).await
+    }
+
+    async fn get_owned(&self, path: String) -> (StatusCode, Vec<u8>) {
+        self.get(&path).await
     }
 
     async fn list(&self) -> Vec<PartSummary> {
@@ -365,6 +382,7 @@ async fn existing_part_refs_keep_their_values() {
             added: 0,
             revised: 0,
             unchanged: SHIPPED_PARTS,
+            held: 0,
         },
         "a restart does not put the shipped values back"
     );
@@ -427,4 +445,126 @@ async fn hostile_files_import_nothing() {
     );
 
     assert_eq!(server.rows().await, before);
+}
+
+#[tokio::test]
+async fn each_revision_keeps_its_photo() {
+    let server = Server::seeded().await;
+    let as_shipped = shipped_entry(&server, SONY, Some(SONY_PHOTO)).await;
+    let mut changed_photo = as_shipped.clone();
+    set_value(&mut changed_photo, "sensor_width_m", json!(0.0358));
+    changed_photo.photo_sha256 = Some(PhotoSha256::of(PIXEL));
+    server
+        .imported(file(vec![changed_photo.clone()], vec![PIXEL]))
+        .await;
+    let mut no_photo = changed_photo;
+    no_photo.photo_sha256 = None;
+    let third = server.imported(file(vec![no_photo], Vec::new())).await;
+    assert_eq!(third.revised[0].revision, 3);
+
+    let photo = |query: &'static str| server.get_owned(format!("/parts/{SONY}/photo{query}"));
+    assert_eq!(
+        photo("?revision=1").await,
+        (StatusCode::OK, SONY_PHOTO.to_vec())
+    );
+    assert_eq!(photo("?revision=2").await, (StatusCode::OK, PIXEL.to_vec()));
+    for (query, code) in [
+        ("?revision=3", "part_photo_not_found"),
+        ("", "part_photo_not_found"),
+        ("?revision=4", "part_not_found"),
+    ] {
+        let (status, body) = photo(query).await;
+        let error: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            (status, error.code.as_str()),
+            (StatusCode::NOT_FOUND, code),
+            "{query}"
+        );
+    }
+}
+
+/// The audit row is written in the import's transaction: when it fails,
+/// no part or photo of the file is left behind.
+#[tokio::test]
+async fn a_failed_audit_row_imports_nothing() {
+    let server = Server::seeded().await;
+    server
+        .store
+        .write(simi_store::Durability::Normal, |tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events
+                 BEGIN SELECT RAISE(ABORT, 'audit refused'); END;",
+            )
+            .map_err(StoreError::from)
+        })
+        .await
+        .unwrap();
+    let before = server.rows().await;
+    let (status, error) = server.refused(MINIMAL.to_vec()).await;
+    assert_eq!(
+        (status, error.code.as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable")
+    );
+    assert_eq!(server.rows().await, before);
+    assert_eq!(server.list().await.len(), SHIPPED_PARTS);
+}
+
+/// A body of spaces with no Content-Length is cut off while it streams, at
+/// the first mebibyte past the cap, and refused as too large unparsed.
+#[tokio::test]
+async fn a_streamed_body_over_the_cap_is_refused_before_parsing() {
+    static MIB: [u8; 1 << 20] = [b' '; 1 << 20];
+    let server = Server::seeded().await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counter = sent.clone();
+    let chunks = futures_util::stream::repeat_with(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Ok::<_, Infallible>(Bytes::from_static(&MIB))
+    });
+    let request = Server::streamed_import(Body::from_stream(chunks.take(100)));
+    assert_eq!(request.headers().get(header::CONTENT_LENGTH), None);
+    let (status, body) = server.send(request).await;
+    let error: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        (status, error.code.as_str()),
+        (StatusCode::PAYLOAD_TOO_LARGE, "snapshot_too_large")
+    );
+    assert_eq!(error.params["max_bytes"], MAX_SNAPSHOT_BYTES);
+    assert_eq!(
+        sent.load(Ordering::Relaxed),
+        MAX_SNAPSHOT_BYTES / MIB.len() + 1
+    );
+}
+
+#[tokio::test]
+async fn imports_run_one_at_a_time() {
+    let server = Server::seeded().await;
+    let (started, polled) = tokio::sync::oneshot::channel();
+    let mut started = Some(started);
+    let stalled = futures_util::stream::poll_fn(move |_| {
+        if let Some(started) = started.take() {
+            started.send(()).unwrap();
+        }
+        Poll::<Option<Result<Bytes, Infallible>>>::Pending
+    });
+    let first = tokio::spawn(
+        server
+            .router
+            .clone()
+            .oneshot(Server::streamed_import(Body::from_stream(stalled))),
+    );
+    polled.await.unwrap();
+
+    let before = server.rows().await;
+    let (status, error) = server.refused(MINIMAL.to_vec()).await;
+    assert_eq!(
+        (status, error.code.as_str()),
+        (StatusCode::CONFLICT, "snapshot_import_busy")
+    );
+    assert_eq!(server.rows().await, before);
+
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    let imported = server.imported(MINIMAL.to_vec()).await;
+    assert_eq!(imported.added.len(), 2, "a cancelled import frees the slot");
 }

@@ -12,16 +12,22 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use simi_wire::{ContentHash, canonical_json, strict_text};
+use simi_wire::{ContentHash, StrictJsonError, canonical_json, strict_text};
 
 use crate::PartId;
 use crate::entry::{PartEntry, PartPhoto, PartProblem, PhotoSha256};
 
 pub const SNAPSHOT_FORMAT: &str = "simi-catalog-snapshot";
 pub const SNAPSHOT_VERSION: u64 = 1;
-/// The whole file. The reader holds it, its parsed form, and the decoded
-/// photos at once, so a file at the cap costs a few times this in memory.
+/// The whole file. The reader holds it, its parsed form, its canonical
+/// text, and the decoded photos at once.
 pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+/// JSON values in the file, counting every scalar, array, and object. A
+/// parsed value costs tens of bytes beyond its text, so 64 MiB of `0,` would
+/// otherwise take gigabytes. The shipped catalog averages 145 values a part
+/// (its motors' thrust tables reach 1 048), so `MAX_PARTS` parts at that
+/// average take 1.45 million.
+pub const MAX_SNAPSHOT_VALUES: usize = 2_000_000;
 /// One decoded photo, the same cap as a Studio part photo.
 pub const MAX_PHOTO_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_PARTS: usize = 10_000;
@@ -86,8 +92,13 @@ impl CatalogSnapshot {
         if bytes.len() > MAX_SNAPSHOT_BYTES {
             return Err(SnapshotError::TooLarge);
         }
-        let mut object = strict_text::parse_object(bytes)
-            .map_err(|error| SnapshotError::Unreadable(error.to_string()))?;
+        let mut object =
+            strict_text::parse_object_capped(bytes, MAX_SNAPSHOT_VALUES).map_err(|error| {
+                match error {
+                    StrictJsonError::TooManyValues(_) => SnapshotError::TooManyValues,
+                    error => SnapshotError::Unreadable(error.to_string()),
+                }
+            })?;
         if object.get("format").and_then(Value::as_str) != Some(SNAPSHOT_FORMAT) {
             return Err(SnapshotError::NotASnapshot);
         }
@@ -107,8 +118,8 @@ impl CatalogSnapshot {
             _ => return Err(SnapshotError::Unreadable("digest is missing".to_owned())),
         };
         let body = Value::Object(object);
-        let computed =
-            ContentHash::of(&body).map_err(|error| SnapshotError::Unreadable(error.to_string()))?;
+        let computed = ContentHash::of_value(&body)
+            .map_err(|error| SnapshotError::Unreadable(error.to_string()))?;
         if computed != digest {
             return Err(SnapshotError::DigestMismatch);
         }
@@ -188,17 +199,14 @@ fn body_value(
     }
 }
 
-/// Refuses text over the photo cap before decoding it, and any text the
-/// encoder would not write back the same.
+/// Refuses text over the photo cap before decoding it. `STANDARD` refuses
+/// any text it would not write back the same: other letters, whitespace,
+/// missing or extra padding, and nonzero bits after the last byte.
 fn decode(text: &str) -> Result<Vec<u8>, PhotoProblem> {
     if text.len() > MAX_PHOTO_BYTES.div_ceil(3) * 4 {
         return Err(PhotoProblem::TooLarge);
     }
-    let bytes = STANDARD.decode(text).map_err(|_| PhotoProblem::NotBase64)?;
-    if STANDARD.encode(&bytes) != text {
-        return Err(PhotoProblem::NotBase64);
-    }
-    Ok(bytes)
+    STANDARD.decode(text).map_err(|_| PhotoProblem::NotBase64)
 }
 
 fn check_photo(sha256: PhotoSha256, bytes: Vec<u8>) -> Result<PartPhoto, SnapshotError> {
@@ -260,6 +268,8 @@ pub enum SnapshotError {
     DigestMismatch,
     #[error("snapshot has over {MAX_PARTS} parts")]
     TooManyParts,
+    #[error("snapshot has over {MAX_SNAPSHOT_VALUES} JSON values")]
+    TooManyValues,
     #[error("snapshot photo {sha256}: {problem}")]
     Photo {
         sha256: PhotoSha256,
@@ -282,6 +292,7 @@ impl SnapshotError {
             SnapshotError::Unreadable(_) => "unreadable",
             SnapshotError::DigestMismatch => "digest_mismatch",
             SnapshotError::TooManyParts => "too_many_parts",
+            SnapshotError::TooManyValues => "too_many_values",
             SnapshotError::Photo { problem, .. } => problem.code(),
             SnapshotError::Part { problem, .. } => problem.code(),
         }
