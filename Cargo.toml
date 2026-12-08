@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ops-api",
     "crates/ops-link",
+    "crates/simi-http",
     "crates/simi-mavlink",
     "crates/simi-store",
     "crates/simi-wire",

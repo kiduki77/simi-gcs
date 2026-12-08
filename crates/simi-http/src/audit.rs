@@ -1,0 +1,75 @@
+//! Two-phase audit. A row is written as `result_unknown` before the handler
+//! runs and set to `accepted` or `rejected` after. `result_unknown` means
+//! unknown, not pending. A row stays there when the process stopped, the
+//! client went away, the handler panicked, or the second phase failed while
+//! the handler ran, so nobody knows whether the change took effect.
+
+use axum::http::StatusCode;
+use simi_store::{Durability, MigrationSet, Store, StoreError};
+
+/// The `audit_events` table. Apply it with the other domains' sets.
+pub const MIGRATIONS: MigrationSet = simi_store::migrations!("audit", ["0001_audit_events"]);
+
+pub(crate) struct AuditRow {
+    pub(crate) actor: String,
+    pub(crate) kind: &'static str,
+    pub(crate) target: String,
+    pub(crate) params_json: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AuditResult {
+    Accepted,
+    Rejected,
+}
+
+impl AuditResult {
+    pub(crate) fn of(status: StatusCode) -> AuditResult {
+        if status.is_client_error() || status.is_server_error() {
+            AuditResult::Rejected
+        } else {
+            AuditResult::Accepted
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            AuditResult::Accepted => "accepted",
+            AuditResult::Rejected => "rejected",
+        }
+    }
+}
+
+/// Queues the first phase at once and resolves to the row id.
+pub(crate) fn open(
+    store: &Store,
+    row: AuditRow,
+    durability: Durability,
+) -> impl Future<Output = Result<i64, StoreError>> + Send + 'static {
+    store.write(durability, move |tx| {
+        tx.execute(
+            "INSERT INTO audit_events (actor, kind, target, params_json, result)
+             VALUES (?1, ?2, ?3, ?4, 'result_unknown')",
+            (&row.actor, row.kind, &row.target, &row.params_json),
+        )?;
+        Ok(tx.last_insert_rowid())
+    })
+}
+
+/// Queues the second phase without making the response wait for it. If it
+/// fails the row stays `result_unknown`, which is still true, and the
+/// failure is logged.
+pub(crate) fn close(store: &Store, id: i64, result: AuditResult) {
+    let closed = store.write(Durability::Normal, move |tx| {
+        tx.execute(
+            "UPDATE audit_events SET result = ?2 WHERE id = ?1",
+            (id, result.as_str()),
+        )?;
+        Ok::<_, StoreError>(())
+    });
+    tokio::spawn(async move {
+        if let Err(error) = closed.await {
+            tracing::error!(id, %error, "audit result not written, row stays result_unknown");
+        }
+    });
+}
