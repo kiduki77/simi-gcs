@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use design_api::{ContentHash, MAX_DESIGN_BYTES};
 use ops_api::Sysid;
@@ -80,44 +80,59 @@ pub fn removal_routes(registry: Registry, removal: Removal) -> Routes {
         .with_state(Removing { registry, removal })
 }
 
+#[derive(Debug, Deserialize, ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ConfirmQuery {
+    /// The `vehicle_name` a `confirm_required` answer named, to remove a vehicle that has no live
+    /// link or was never seen.
+    confirm: Option<String>,
+}
+
 /// Releases a companion device from its vehicle, then tells its agent to forget this GCS. The
-/// vehicle stays registered. Refused while the vehicle is armed or not known to be disarmed.
-/// A released device changes nothing, and its agent is told again.
-#[utoipa::path(delete, path = "/devices/{device_id}/pairing", params(("device_id" = String, Path)),
+/// vehicle stays registered. Refused while the vehicle is armed, or live but last seen disarmed
+/// too long ago. A vehicle with no live link or never seen first gets 409 `confirm_required`
+/// with `vehicle_name`, and the same call with `?confirm=<vehicle_name>` unpairs it. A released
+/// device changes nothing, and its agent is told again.
+#[utoipa::path(delete, path = "/devices/{device_id}/pairing",
+    params(("device_id" = String, Path), ConfirmQuery),
     responses(
         (status = 200, body = Unpaired),
         (status = 404, description = "`device_not_found`"),
-        (status = 409, description = "`maintenance_blocked`; `params.blockers` lists the vehicle and why"),
+        (status = 409, description = "`maintenance_blocked`, where `params.blockers` lists the vehicle and why; or `confirm_required`, where `params` has `vehicle_name` and `reason` (`link_lost` or `armed_unknown`)"),
     ))]
 async fn unpair_device(
     actor: Actor,
     State(removing): State<Removing>,
     Path(device_id): Path<String>,
+    Query(query): Query<ConfirmQuery>,
 ) -> Result<Json<Unpaired>, RegistryError> {
     let unpaired = removing
         .registry
-        .unpair(&device_id, &removing.removal, actor)
+        .unpair(&device_id, query.confirm, &removing.removal, actor)
         .await?;
     Ok(Json(unpaired))
 }
 
 /// Deletes a vehicle from the registry in one transaction: its device is released, its open
 /// mounts end, it leaves its site, and the audit row is written. History stays readable.
-/// Refused while the vehicle is armed or not known to be disarmed.
-#[utoipa::path(delete, path = "/vehicles/{sysid}", params(("sysid" = u8, Path)),
+/// Refused while the vehicle is armed, or live but last seen disarmed too long ago. A vehicle with
+/// no live link or never seen first gets 409 `confirm_required` with `vehicle_name`, and the same
+/// call with `?confirm=<vehicle_name>` deletes it.
+#[utoipa::path(delete, path = "/vehicles/{sysid}", params(("sysid" = u8, Path), ConfirmQuery),
     responses(
         (status = 200, body = VehicleDeleted),
         (status = 404, description = "`vehicle_not_registered`"),
-        (status = 409, description = "`maintenance_blocked`; `params.blockers` lists the vehicle and why"),
+        (status = 409, description = "`maintenance_blocked`, where `params.blockers` lists the vehicle and why; or `confirm_required`, where `params` has `vehicle_name` and `reason` (`link_lost` or `armed_unknown`)"),
     ))]
 async fn delete_vehicle(
     actor: Actor,
     State(removing): State<Removing>,
     Path(number): Path<u8>,
+    Query(query): Query<ConfirmQuery>,
 ) -> Result<Json<VehicleDeleted>, RegistryError> {
     let deleted = removing
         .registry
-        .delete_vehicle(sysid(number)?, &removing.removal, actor)
+        .delete_vehicle(sysid(number)?, query.confirm, &removing.removal, actor)
         .await?;
     Ok(Json(deleted))
 }

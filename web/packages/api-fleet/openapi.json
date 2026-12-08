@@ -2472,6 +2472,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The `vehicle_name` a `confirm_required` answer named, to remove a vehicle that has no live\nlink or was never seen.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2488,7 +2497,7 @@
             "description": "`device_not_found`"
           },
           "409": {
-            "description": "`maintenance_blocked`; `params.blockers` lists the vehicle and why"
+            "description": "`maintenance_blocked`, where `params.blockers` lists the vehicle and why; or `confirm_required`, where `params` has `vehicle_name` and `reason` (`link_lost` or `armed_unknown`)"
           },
           "4XX": {
             "content": {
@@ -2516,7 +2525,7 @@
             "session": []
           }
         ],
-        "summary": "Releases a companion device from its vehicle, then tells its agent to forget this GCS. The\nvehicle stays registered. Refused while the vehicle is armed or not known to be disarmed.\nA released device changes nothing, and its agent is told again."
+        "summary": "Releases a companion device from its vehicle, then tells its agent to forget this GCS. The\nvehicle stays registered. Refused while the vehicle is armed, or live but last seen disarmed\ntoo long ago. A vehicle with no live link or never seen first gets 409 `confirm_required`\nwith `vehicle_name`, and the same call with `?confirm=<vehicle_name>` unpairs it. A released\ndevice changes nothing, and its agent is told again."
       }
     },
     "/api/fleet/v1/enrollments": {
@@ -3662,6 +3671,15 @@
               "minimum": 0,
               "type": "integer"
             }
+          },
+          {
+            "description": "The `vehicle_name` a `confirm_required` answer named, to remove a vehicle that has no live\nlink or was never seen.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3678,7 +3696,7 @@
             "description": "`vehicle_not_registered`"
           },
           "409": {
-            "description": "`maintenance_blocked`; `params.blockers` lists the vehicle and why"
+            "description": "`maintenance_blocked`, where `params.blockers` lists the vehicle and why; or `confirm_required`, where `params` has `vehicle_name` and `reason` (`link_lost` or `armed_unknown`)"
           },
           "4XX": {
             "content": {
@@ -3706,7 +3724,7 @@
             "session": []
           }
         ],
-        "summary": "Deletes a vehicle from the registry in one transaction: its device is released, its open\nmounts end, it leaves its site, and the audit row is written. History stays readable.\nRefused while the vehicle is armed or not known to be disarmed."
+        "summary": "Deletes a vehicle from the registry in one transaction: its device is released, its open\nmounts end, it leaves its site, and the audit row is written. History stays readable.\nRefused while the vehicle is armed, or live but last seen disarmed too long ago. A vehicle with\nno live link or never seen first gets 409 `confirm_required` with `vehicle_name`, and the same\ncall with `?confirm=<vehicle_name>` deletes it."
       },
       "patch": {
         "operationId": "patch_vehicle",

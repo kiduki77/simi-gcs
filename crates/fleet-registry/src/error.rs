@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use catalog_api::PartKind;
 use design_api::{DESIGN_VERSION, DesignError, DesignId, MAX_DESIGN_BYTES};
-use ops_api::{BlockReason, Blocker};
+use ops_api::{Blocker, Confirmation};
 use simi_http::{ApiError, DomainError, Params};
 use simi_store::StoreError;
 
@@ -118,7 +118,8 @@ pub enum RegistryError {
     InvalidTime,
     /// This GCS never paired a device with this id.
     DeviceNotFound,
-    /// Appendix B refuses the vehicle: armed, or not known to be disarmed. Nothing changed.
+    /// Appendix B refuses the vehicle: armed, or live but last seen disarmed too long ago.
+    /// Nothing changed.
     MaintenanceBlocked(Vec<Blocker>),
     /// A sim vehicle may not take a sysid that has a registry row.
     SimSysidRegistered {
@@ -128,6 +129,9 @@ pub enum RegistryError {
     SimDeviceKnown {
         device_id: String,
     },
+    /// The vehicle has no live link or was never seen, so the GCS cannot tell whether it flies.
+    /// Send again with the vehicle's name. Nothing changed.
+    ConfirmRequired(Confirmation),
     Storage,
 }
 
@@ -203,6 +207,7 @@ impl DomainError for RegistryError {
             RegistryError::MaintenanceBlocked(_) => "maintenance_blocked",
             RegistryError::SimSysidRegistered { .. } => "sim_sysid_registered",
             RegistryError::SimDeviceKnown { .. } => "sim_device_known",
+            RegistryError::ConfirmRequired(_) => "confirm_required",
             RegistryError::Storage => "internal_error",
         }
     }
@@ -253,7 +258,8 @@ impl DomainError for RegistryError {
             | RegistryError::PayloadUnitMounted { .. }
             | RegistryError::MaintenanceBlocked(_)
             | RegistryError::SimSysidRegistered { .. }
-            | RegistryError::SimDeviceKnown { .. } => StatusCode::CONFLICT,
+            | RegistryError::SimDeviceKnown { .. }
+            | RegistryError::ConfirmRequired(_) => StatusCode::CONFLICT,
             RegistryError::PairingLocked { .. } => StatusCode::TOO_MANY_REQUESTS,
             RegistryError::AgentUnreachable
             | RegistryError::NotAnAgent
@@ -328,16 +334,17 @@ impl DomainError for RegistryError {
                 blockers
                     .iter()
                     .map(|blocker| {
-                        let reason = match blocker.reason {
-                            BlockReason::Armed => "armed",
-                            BlockReason::ArmedUnknown => "armed_unknown",
-                            BlockReason::Stale => "stale",
-                            BlockReason::LinkLost => "link_lost",
-                        };
-                        serde_json::json!({ "sysid": blocker.sysid.get(), "reason": reason })
+                        serde_json::json!({
+                            "sysid": blocker.sysid.get(),
+                            "reason": blocker.reason.as_str(),
+                        })
                     })
                     .collect(),
             ),
+            RegistryError::ConfirmRequired(asked) => {
+                put("vehicle_name", asked.vehicle_name.as_str().into());
+                put("reason", asked.reason.as_str().into());
+            }
             _ => {}
         }
         params
