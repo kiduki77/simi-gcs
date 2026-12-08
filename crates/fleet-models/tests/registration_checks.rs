@@ -161,7 +161,9 @@ fn registration_checks_match_python() {
             continue;
         }
         if let Some(error) = case.get("python_error") {
-            failures.push(format!("{id}: python raised {error}; list the case in STRICTER"));
+            failures.push(format!(
+                "{id}: python raised {error}; list the case in STRICTER"
+            ));
             continue;
         }
         let mut check = |what: &str, ours: Value, theirs: &Value| {

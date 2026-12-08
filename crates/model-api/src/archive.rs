@@ -323,7 +323,11 @@ impl<R: Read + Seek> Archive<R> {
     /// central directory and copies the entry to `out`. The entry must yield
     /// exactly its declared size with the declared CRC-32; at most one byte
     /// past the declared size is ever decompressed.
-    pub(crate) fn copy_entry(&mut self, index: usize, out: &mut impl Write) -> Result<(), Rejected> {
+    pub(crate) fn copy_entry(
+        &mut self,
+        index: usize,
+        out: &mut impl Write,
+    ) -> Result<(), Rejected> {
         let entry = &self.entries[index];
         if entry.flags & (FLAG_COMPRESSED_PATCH | FLAG_STRONG_ENCRYPTION) != 0 {
             return Err(reject("corrupt_entry"));
@@ -504,21 +508,33 @@ mod tests {
 
         let mut hundred = many(100, 100, 100 * RECORD_LEN);
         assert_eq!(open_reason(&mut hundred), "too_many_entries");
-        assert!(hundred.bytes_read <= 64, "read {} bytes", hundred.bytes_read);
+        assert!(
+            hundred.bytes_read <= 64,
+            "read {} bytes",
+            hundred.bytes_read
+        );
     }
 
     #[test]
     fn a_central_directory_too_big_for_the_limit_is_refused_unread() {
         let mut lying_count = many(MILLION, 3, MILLION * RECORD_LEN);
         assert_eq!(open_reason(&mut lying_count), "too_many_entries");
-        assert!(lying_count.bytes_read <= 64, "read {} bytes", lying_count.bytes_read);
+        assert!(
+            lying_count.bytes_read <= 64,
+            "read {} bytes",
+            lying_count.bytes_read
+        );
     }
 
     #[test]
     fn the_walk_stops_at_the_first_record_past_the_limit() {
         let mut lying_both = many(MILLION, 3, 1000 * RECORD_LEN);
         assert_eq!(open_reason(&mut lying_both), "too_many_entries");
-        assert!(lying_both.bytes_read <= 16 * 1024, "read {} bytes", lying_both.bytes_read);
+        assert!(
+            lying_both.bytes_read <= 16 * 1024,
+            "read {} bytes",
+            lying_both.bytes_read
+        );
     }
 
     #[test]

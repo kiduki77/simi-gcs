@@ -254,7 +254,10 @@ fn an_entry_inflating_past_its_declared_size_is_refused() {
         "corrupt_entry"
     );
     let unpacked = std::fs::metadata(staging.join(package::MODEL_FILE)).map_or(0, |m| m.len());
-    assert!(unpacked <= 1001, "{unpacked} bytes unpacked for 1000 declared");
+    assert!(
+        unpacked <= 1001,
+        "{unpacked} bytes unpacked for 1000 declared"
+    );
 }
 
 #[test]
@@ -317,7 +320,7 @@ fn raw_zip(entries: &[Raw]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for entry in entries {
-        let crc = entry.crc.unwrap_or_else(|| crc32(&entry.data));
+        let crc = entry.crc.unwrap_or_else(|| crc32fast::hash(&entry.data));
         let compressed = entry.data.len() as u32;
         let size = entry.declared_size.unwrap_or(compressed);
         let local_name = entry.local_name.as_ref().unwrap_or(&entry.name);
@@ -361,21 +364,6 @@ fn raw_zip(entries: &[Raw]) -> Vec<u8> {
     out.extend_from_slice(&u32le(central_at));
     out.extend_from_slice(&u16le(0));
     out
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                crc >> 1 ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
 }
 
 fn valid_raw() -> Vec<Raw> {
@@ -464,7 +452,7 @@ fn symlinks_are_refused_whatever_host_made_them() {
 fn a_unicode_path_field_never_renames_an_entry() {
     // Python 3.12 would read this entry as `evil.txt`.
     let mut field = vec![0x75, 0x70, 13, 0, 1];
-    field.extend_from_slice(&crc32(package::LABELS_FILE.as_bytes()).to_le_bytes());
+    field.extend_from_slice(&crc32fast::hash(package::LABELS_FILE.as_bytes()).to_le_bytes());
     field.extend_from_slice(b"evil.txt");
     let renamed = labels_with(|e| e.central_extra = field);
     assert_eq!(read(&renamed), "invalid_entry_name");
@@ -486,7 +474,7 @@ fn an_entry_must_yield_exactly_its_declared_size() {
         let package = labels_with(|e| e.declared_size = Some((e.data.len() as i64 + skew) as u32));
         assert_eq!(read(&package), "corrupt_entry", "declared {skew:+} bytes");
     }
-    let wrong_crc = labels_with(|e| e.crc = Some(crc32(&e.data) ^ 1));
+    let wrong_crc = labels_with(|e| e.crc = Some(crc32fast::hash(&e.data) ^ 1));
     assert_eq!(read(&wrong_crc), "corrupt_entry");
 }
 
