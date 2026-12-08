@@ -10,7 +10,6 @@ mod decimal;
 pub mod detection;
 mod digest;
 mod file_name;
-pub mod geo;
 pub mod jcs;
 mod pystr;
 pub mod release;

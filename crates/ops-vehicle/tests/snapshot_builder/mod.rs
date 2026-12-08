@@ -3,11 +3,11 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use ops_api::{
-    Altitude, Armed, ArmedBasis, Availabilities, Availability, BoardId, FenceName, Fresh, Heading,
-    Home, IdentityState, LinkId, LinkState, Position, Priority, Profile, RouteSummary, Stamp,
-    Sysid, VehicleOrigin, VehicleSnapshot,
+    Altitude, Armed, ArmedBasis, Availabilities, Availability, BoardId, FenceBlock, FenceName,
+    Fresh, Heading, Home, IdentityState, LinkId, LinkState, Position, Priority, Profile,
+    RouteSummary, Stamp, Sysid, VehicleOrigin, VehicleSnapshot,
 };
-use ops_vehicle::{Clamp, FenceCheck, MoveCheck};
+use ops_vehicle::{Clamp, FenceCheck, FenceRefusal, MoveCheck};
 use simi_mavlink::{Firmware, Mode, VehicleClass};
 
 pub const ARDUCOPTER: Profile = Profile::Resolved {
@@ -209,12 +209,16 @@ impl FenceCheck for TestFences {
 impl MoveCheck for TestFences {
     fn check_move(
         &self,
-        _: &VehicleSnapshot,
+        _: Sysid,
+        _: Option<Position>,
         target: Position,
-    ) -> Result<Option<Clamp>, FenceName> {
+    ) -> Result<Option<Clamp>, FenceRefusal> {
         match self {
             Self::NotLoaded | Self::None => Ok(None),
-            Self::Blocks(fence) => Err(fence.clone()),
+            Self::Blocks(fence) => Err(FenceRefusal {
+                fence: fence.clone(),
+                why: FenceBlock::Target,
+            }),
             Self::Clamps(applied, fence) => Ok(Some(Clamp {
                 requested: target,
                 applied: *applied,

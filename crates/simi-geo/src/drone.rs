@@ -1,5 +1,5 @@
 //! Pixel to ground and ground to gimbal geometry, ported from the drone's `dxsky_geo` so both ends
-//! agree number for number (`vectors/vectors-geo.json`).
+//! agree number for number (`vectors/vectors-geo.json`, pinned in `parity/pins.toml`).
 //!
 //! Conventions: WGS84 for exchange, local NED for computation, vehicle FRD with `q_body_to_ned` as a
 //! Hamilton `[w, x, y, z]` quaternion. Gimbal angles follow MAVLink (degrees, pitch up +, yaw right +,
