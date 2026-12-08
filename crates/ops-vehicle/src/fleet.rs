@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ops_api::{
-    FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid, VehicleSnapshot,
-    VehicleStates,
+    FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid, TargetIntel,
+    VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -20,7 +20,7 @@ use crate::decode::{DecodedTelemetry, SourceTag, Tagged};
 use crate::fence::Fences;
 
 const VEHICLE_QUEUE: usize = 1_024;
-const COMPANION_QUEUE: usize = 1_024;
+const INPUT_QUEUE: usize = 1_024;
 const EVENT_BUFFER: usize = 1_024;
 
 /// How the link manager sees one vehicle.
@@ -49,7 +49,7 @@ pub struct CompanionQueueFull;
 /// The handle to every vehicle actor. Clones share the fleet; dropping the last one stops it.
 #[derive(Debug, Clone)]
 pub struct Fleet {
-    companion: mpsc::Sender<(Sysid, Tagged)>,
+    inputs: mpsc::Sender<(Sysid, Input)>,
     snapshots: watch::Receiver<FleetSnapshot>,
     events: broadcast::Sender<VehicleEvent>,
 }
@@ -68,7 +68,7 @@ impl Fleet {
     where
         L: Send + Sync + 'static,
     {
-        let (companion, companion_rx) = mpsc::channel(COMPANION_QUEUE);
+        let (inputs, inputs_rx) = mpsc::channel(INPUT_QUEUE);
         let (snapshots_tx, snapshots) = watch::channel(FleetSnapshot::default());
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (views, _) = watch::channel(Arc::new(LinkViews::new()));
@@ -79,9 +79,9 @@ impl Fleet {
             events: events.clone(),
             fences,
         };
-        tokio::spawn(router.run(frames, links, view, companion_rx));
+        tokio::spawn(router.run(frames, links, view, inputs_rx));
         Self {
-            companion,
+            inputs,
             snapshots,
             events,
         }
@@ -99,9 +99,21 @@ impl Fleet {
             at,
             telemetry,
         };
-        self.companion
-            .try_send((sysid, tagged))
+        self.inputs
+            .try_send((sysid, Input::Companion(tagged)))
             .map_err(|_| CompanionQueueFull)
+    }
+
+    /// The companion computer's latest target-intel capability report, `None` once it reports
+    /// none (spec A-13).
+    pub async fn target_intel(&self, sysid: Sysid, intel: Option<TargetIntel>) {
+        self.input(sysid, Input::TargetIntel(intel)).await;
+    }
+
+    /// Waits for room rather than dropping: these inputs are not repeated by the next telemetry.
+    pub(crate) async fn input(&self, sysid: Sysid, input: Input) {
+        // A closed queue means the fleet stopped; nobody reads the state any more.
+        let _ = self.inputs.send((sysid, input)).await;
     }
 
     pub fn events(&self) -> VehicleEvents {
@@ -133,7 +145,7 @@ impl Router {
         mut frames: broadcast::Receiver<MavlinkFrame>,
         mut links: watch::Receiver<L>,
         view: fn(&L) -> LinkViews,
-        mut companion: mpsc::Receiver<(Sysid, Tagged)>,
+        mut inputs: mpsc::Receiver<(Sysid, Input)>,
     ) where
         L: Send + Sync + 'static,
     {
@@ -159,9 +171,9 @@ impl Router {
                     }
                     Err(broadcast::error::RecvError::Closed) => frames_open = false,
                 },
-                sample = companion.recv() => match sample {
+                input = inputs.recv() => match input {
                     None => return,
-                    Some((sysid, tagged)) => self.deliver(sysid, Input::Companion(tagged)),
+                    Some((sysid, input)) => self.deliver(sysid, input),
                 },
             }
         }

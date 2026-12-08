@@ -134,6 +134,12 @@ impl Reader {
                 .iter()
                 .map(|breach| self.breach(breach))
                 .collect(),
+            availability: snapshot
+                .availability
+                .iter()
+                .map(|(verb, availability)| VerbAvailability::of(verb, availability))
+                .collect(),
+            gimbal_pointing: self.pointing(snapshot.pointing),
             updated: self.moment(snapshot.updated),
         }
     }
@@ -153,6 +159,18 @@ impl Reader {
                 }),
             },
             distance_m: breach.distance_m,
+        }
+    }
+
+    fn pointing(&self, pointing: api::GimbalPointing) -> GimbalPointing {
+        match pointing {
+            api::GimbalPointing::Unknown => GimbalPointing::Unknown,
+            api::GimbalPointing::Active { at, since } => GimbalPointing::Active {
+                at: Position::from(at),
+                since: self.moment(since),
+            },
+            api::GimbalPointing::Cleared => GimbalPointing::Cleared,
+            api::GimbalPointing::Overridden => GimbalPointing::Overridden,
         }
     }
 
@@ -215,6 +233,11 @@ pub struct Vehicle {
     /// or stale. Always sent; optional in the schema only until the web fixtures carry it.
     #[schema(required = false)]
     pub breaches: Vec<FenceBreach>,
+    /// For every verb, whether issuing it now would pass validation and why not. The same
+    /// function decides at issue time (spec OPS-07). Link-stage refusals are not shown here.
+    pub availability: Vec<VerbAvailability>,
+    /// This server's last map pointing request (spec OPS-10).
+    pub gimbal_pointing: GimbalPointing,
     /// When the vehicle actor last published this vehicle.
     pub updated: Moment,
 }
@@ -517,6 +540,92 @@ impl From<mav::ModeCategory> for ModeCategory {
             mav::ModeCategory::Other => Self::Other,
         }
     }
+}
+
+/// One verb's verdict. `reason` and `params` are the error code and params issuing it would get.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct VerbAvailability {
+    pub verb: VerbName,
+    pub allowed: bool,
+    pub reason: Option<&'static str>,
+    #[schema(value_type = Object)]
+    pub params: Params,
+}
+
+impl VerbAvailability {
+    fn of(verb: api::Verb, availability: &api::Availability) -> Self {
+        let (allowed, reason, params) = match availability {
+            api::Availability::Allowed => (true, None, Params::new()),
+            api::Availability::Blocked(reason) => {
+                let (code, params) = crate::command::http::reject(reason);
+                (false, Some(code), params)
+            }
+        };
+        Self {
+            verb: VerbName::from(verb),
+            allowed,
+            reason,
+            params,
+        }
+    }
+}
+
+macro_rules! verb_names {
+    ($($verb:ident,)+) => {
+        /// Every verb, as the command body's `verb` names it.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+        #[serde(rename_all = "snake_case")]
+        pub enum VerbName {
+            $($verb,)+
+        }
+
+        impl From<api::Verb> for VerbName {
+            fn from(verb: api::Verb) -> Self {
+                match verb {
+                    $(api::Verb::$verb => Self::$verb,)+
+                }
+            }
+        }
+    };
+}
+
+verb_names! {
+    Arm,
+    Disarm,
+    Takeoff,
+    Land,
+    Rtl,
+    SetMode,
+    ChangeSpeed,
+    Pause,
+    Continue,
+    MissionStart,
+    SetCurrent,
+    Goto,
+    LandHere,
+    ChangeAltitude,
+    SetYaw,
+    HoldYaw,
+    Capture,
+    Gimbal,
+    PointGimbalAt,
+    PointGimbalClear,
+    StopTracking,
+    MotorTest,
+    MotorStop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum GimbalPointing {
+    /// None since the server started. One made before a restart may still hold.
+    Unknown,
+    Active {
+        at: Position,
+        since: Moment,
+    },
+    Cleared,
+    Overridden,
 }
 
 /// WGS84 degrees.

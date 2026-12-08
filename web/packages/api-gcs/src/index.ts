@@ -125,6 +125,21 @@ export interface components {
             /** @enum {string} */
             type: "fence_changed";
         };
+        GimbalPointing: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Position"];
+            since: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "active";
+        } | {
+            /** @enum {string} */
+            state: "cleared";
+        } | {
+            /** @enum {string} */
+            state: "overridden";
+        };
         GpsFix: {
             fix: components["schemas"]["FixType"];
             /** Format: int32 */
@@ -404,12 +419,19 @@ export interface components {
         Vehicle: {
             altitude: components["schemas"]["Observed_Altitude"];
             armed: components["schemas"]["Observed_ArmedState"];
+            /**
+             * @description For every verb, whether issuing it now would pass validation and why not. The same
+             *     function decides at issue time (spec OPS-07). Link-stage refusals are not shown here.
+             */
+            availability: components["schemas"]["VerbAvailability"][];
             battery: components["schemas"]["Observed_Battery"];
             /**
              * @description Open geofence breaches, by fence name. A breach stays open while the position is unknown
              *     or stale. Always sent; optional in the schema only until the web fixtures carry it.
              */
             breaches?: components["schemas"]["FenceBreach"][];
+            /** @description This server's last map pointing request (spec OPS-10). */
+            gimbal_pointing: components["schemas"]["GimbalPointing"];
             gps: components["schemas"]["Observed_GpsFix"];
             heading: components["schemas"]["Observed_Heading"];
             home?: components["schemas"]["Home"] | null;
@@ -492,6 +514,18 @@ export interface components {
         };
         /** @enum {string} */
         VehicleStatus: "unknown" | "offline" | "landed" | "ready" | "flying" | "returning";
+        /** @description One verb's verdict. `reason` and `params` are the error code and params issuing it would get. */
+        VerbAvailability: {
+            allowed: boolean;
+            params: Record<string, unknown>;
+            reason?: string | null;
+            verb: components["schemas"]["VerbName"];
+        };
+        /**
+         * @description Every verb, as the command body's `verb` names it.
+         * @enum {string}
+         */
+        VerbName: "arm" | "disarm" | "takeoff" | "land" | "rtl" | "set_mode" | "change_speed" | "pause" | "continue" | "mission_start" | "set_current" | "goto" | "land_here" | "change_altitude" | "set_yaw" | "hold_yaw" | "capture" | "gimbal" | "point_gimbal_at" | "point_gimbal_clear" | "stop_tracking" | "motor_test" | "motor_stop";
     };
     responses: never;
     parameters: never;

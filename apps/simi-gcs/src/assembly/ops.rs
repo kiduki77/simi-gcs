@@ -7,7 +7,7 @@ use ops_api::{ArmedGuard, SystemClock, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, Recorder};
 use ops_vehicle::{
-    Delivery, FenceRegistry, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind,
+    Commander, Delivery, FenceRegistry, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind,
 };
 use simi_store::Store;
 
@@ -19,6 +19,8 @@ pub struct Ops {
     /// The fleet, the one source of vehicle state: the vehicle routes, the stream and the guard
     /// read it.
     pub vehicles: Arc<dyn VehicleStates>,
+    /// Issues operator commands to the fleet's vehicles through the link manager.
+    pub commander: Commander,
     /// Flush it before the store closes.
     pub recorder: Recorder,
     pub book: Arc<LinkBook>,
@@ -53,12 +55,20 @@ impl Ops {
             fences.subscribe(),
         );
         tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
+        // The companion log download hook arrives with the fleet agent.
+        let commander = Commander::new(
+            fleet.clone(),
+            Arc::new(manager.clone()),
+            fences.subscribe(),
+            None,
+        );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet);
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
         let book = LinkBook::open(manager.clone(), links, guard, names).await?;
         Ok(Ops {
             manager,
             vehicles,
+            commander,
             recorder,
             book: Arc::new(book),
             fences,
@@ -103,6 +113,8 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
                 fence: fence.as_str().to_owned(),
                 reason,
             },
+            // Not a recorded event: the stream shows it and the snapshot keeps it.
+            VehicleEventKind::GimbalPointing(_) => continue,
         };
         recorder.record(GcsEvent {
             at,

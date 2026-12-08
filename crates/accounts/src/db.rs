@@ -356,16 +356,25 @@ fn ensure_not_last_admin(tx: &Transaction<'_>, user: &User) -> Result<(), AuthEr
     }
 }
 
-/// Revokes every live session of the user and returns their keys, so the
-/// caller can end them in memory once the transaction commits.
-fn revoke_user_sessions(tx: &Transaction<'_>, user_id: i64) -> Result<Vec<SessionKey>, AuthError> {
+/// Revokes every live session of the user but `keep` and returns their
+/// keys, so the caller can end them in memory once the transaction commits.
+fn revoke_user_sessions(
+    tx: &Transaction<'_>,
+    user_id: i64,
+    keep: Option<&SessionKey>,
+) -> Result<Vec<SessionKey>, AuthError> {
+    let keep = keep.map(SessionKey::as_str);
     let keys = tx
-        .prepare("SELECT id_hash FROM sessions WHERE user_id = ?1 AND revoked = 0")?
-        .query_map([user_id], |row| Ok(SessionKey::from_column(row.get(0)?)))?
+        .prepare(
+            "SELECT id_hash FROM sessions WHERE user_id = ?1 AND revoked = 0 AND id_hash IS NOT ?2",
+        )?
+        .query_map((user_id, keep), |row| {
+            Ok(SessionKey::from_column(row.get(0)?))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     tx.execute(
-        "UPDATE sessions SET revoked = 1 WHERE user_id = ?1",
-        [user_id],
+        "UPDATE sessions SET revoked = 1 WHERE user_id = ?1 AND id_hash IS NOT ?2",
+        (user_id, keep),
     )?;
     Ok(keys)
 }
@@ -387,7 +396,7 @@ pub(crate) fn set_role(
         (user_id, role_column(role)),
     )?;
     user.role = role;
-    Ok((user, revoke_user_sessions(tx, user_id)?))
+    Ok((user, revoke_user_sessions(tx, user_id, None)?))
 }
 
 /// Sets a new password the user must change at next login, and ends their
@@ -404,7 +413,7 @@ pub(crate) fn reset_password(
     if updated == 0 {
         return Err(AuthError::UserNotFound);
     }
-    revoke_user_sessions(tx, user_id)
+    revoke_user_sessions(tx, user_id, None)
 }
 
 /// Deletes the account with its sessions. Returns the account as it was.
@@ -414,8 +423,66 @@ pub(crate) fn delete_user(
 ) -> Result<(User, Vec<SessionKey>), AuthError> {
     let user = directory_user_by_id(tx, user_id)?.ok_or(AuthError::UserNotFound)?;
     ensure_not_last_admin(tx, &user)?;
-    let keys = revoke_user_sessions(tx, user_id)?;
+    let keys = revoke_user_sessions(tx, user_id, None)?;
     tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
     tx.execute("DELETE FROM users WHERE id = ?1", [user_id])?;
     Ok((user, keys))
+}
+
+pub(crate) fn password_hash_of(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<Option<String>, AuthError> {
+    Ok(conn
+        .query_row(
+            "SELECT password_hash FROM users WHERE id = ?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Replaces the password the user just proved they know, clears
+/// `must_change`, and revokes every session of theirs but `keep`. A reset
+/// that landed since the check makes `verified_hash` stale, and the change
+/// is refused.
+pub(crate) fn change_own_password(
+    tx: &Transaction<'_>,
+    user_id: i64,
+    verified_hash: &str,
+    new_hash: &str,
+    keep: &SessionKey,
+) -> Result<(SessionUser, Vec<SessionKey>), AuthError> {
+    let updated = tx.execute(
+        "UPDATE users SET password_hash = ?3, must_change = 0 WHERE id = ?1 AND password_hash = ?2",
+        (user_id, verified_hash, new_hash),
+    )?;
+    if updated == 0 {
+        return Err(AuthError::CurrentPasswordIncorrect);
+    }
+    let ended = revoke_user_sessions(tx, user_id, Some(keep))?;
+    let user = user_by_id(tx, user_id)?.ok_or(AuthError::SessionExpired)?;
+    Ok((user, ended))
+}
+
+/// The account CLI's reset, by username: a new password the user must
+/// change at next login, and every session of theirs revoked.
+pub(crate) fn reset_password_by_name(
+    tx: &Transaction<'_>,
+    username: &str,
+    password_hash: &str,
+) -> Result<SessionUser, AuthError> {
+    let user = tx
+        .query_row(
+            &format!("SELECT {USER_COLUMNS} FROM users WHERE username = ?1"),
+            [username],
+            user,
+        )
+        .optional()?
+        .ok_or(AuthError::UserNotFound)?;
+    reset_password(tx, user.id, password_hash)?;
+    Ok(SessionUser {
+        must_change: true,
+        ..user
+    })
 }

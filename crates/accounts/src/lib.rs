@@ -22,10 +22,17 @@
 //! out after 8 h; the 24 h limit still closes it.
 //!
 //! An admin changing a user's role or password, or deleting the user, ends
-//! that user's sessions in this process at once.
+//! that user's sessions in this process at once. A user changing their own
+//! password ends their other sessions.
+//!
+//! An account flagged `must_change` (after an admin or [`reset_password_locally`]
+//! reset) may only read `/me`, change its password, and log out. Every other
+//! route answers 403 `password_change_required` and a WebSocket closes with
+//! 4403.
 
 mod db;
 mod error;
+mod local;
 mod password;
 mod routes;
 mod session;
@@ -45,11 +52,12 @@ use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use utoipa::ToSchema;
 
 pub use error::AuthError;
-pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me};
+pub use local::{LocalResetError, reset_password_locally};
+pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me, PasswordChange};
 pub use signup::{FieldError, FieldErrorCode, SignupField, SignupFieldErrors, SignupRequest};
 pub use users::{PasswordReset, PendingSignup, SignupNotice, User, UserDirectory, UserPatch};
 
-use session::{Lookup, SessionKey, Sessions, Token};
+use session::{Lookup, SessionKey, SessionUser, Sessions, Token};
 use throttle::LoginThrottle;
 
 /// The `users`, `sessions`, and `signup_requests` tables.
@@ -135,10 +143,10 @@ impl Accounts {
         self.inner.signups.subscribe()
     }
 
-    async fn session_actor(&self, key: SessionKey) -> Result<Actor, AuthError> {
+    async fn session_user(&self, key: SessionKey) -> Result<SessionUser, AuthError> {
         let inner = &self.inner;
         match inner.sessions.lookup(&key, Instant::now()) {
-            Lookup::Live(actor) => return Ok(actor),
+            Lookup::Live(user) => return Ok(user),
             Lookup::Ended => return Err(AuthError::SessionExpired),
             Lookup::Unknown => {}
         }
@@ -149,9 +157,24 @@ impl Accounts {
             .await?
             .ok_or(AuthError::SessionExpired)?;
         match inner.sessions.admit(key, stored, Instant::now()) {
-            Lookup::Live(actor) => Ok(actor),
+            Lookup::Live(user) => Ok(user),
             Lookup::Ended | Lookup::Unknown => Err(AuthError::SessionExpired),
         }
+    }
+
+    fn identify_user<'a>(
+        &'a self,
+        headers: &HeaderMap,
+        admit: fn(SessionUser) -> Result<Actor, AuthError>,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let token = Token::from_headers(headers);
+        Box::pin(async move {
+            let Some(token) = token else {
+                return Ok(None);
+            };
+            let user = self.session_user(token.key()).await?;
+            Ok(Some(admit(user)?))
+        })
     }
 
     /// A place in the hashing queue, or `locked` for a second when it is
@@ -185,20 +208,26 @@ impl Authenticator for Accounts {
     /// No cookie: `Ok(None)`, which the gate answers with 401
     /// `unauthorized`. A cookie naming no live session: 401
     /// `session_expired`. Storage failure: 503 `storage_unavailable`.
+    /// A user who must change their password: 403
+    /// `password_change_required`.
     fn identify<'a>(
         &'a self,
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
-        let token = Token::from_headers(headers);
-        Box::pin(async move {
-            let Some(token) = token else {
-                return Ok(None);
-            };
-            self.session_actor(token.key())
-                .await
-                .map(Some)
-                .map_err(ApiError::from)
+        self.identify_user(headers, |user| {
+            if user.must_change {
+                Err(AuthError::PasswordChangeRequired)
+            } else {
+                Ok(user.actor())
+            }
         })
+    }
+
+    fn identify_own_account<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        self.identify_user(headers, |user| Ok(user.actor()))
     }
 
     /// Resolves when the session in the request's cookie ends: logout,

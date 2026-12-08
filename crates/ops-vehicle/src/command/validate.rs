@@ -5,6 +5,7 @@
 //! Freshness is read as of the `now` the caller passes. The actor previews at its own clock and
 //! the issuer validates at issue time, so a snapshot nobody refreshed ages like its fields do.
 
+use std::num::NonZeroU8;
 use std::time::Instant;
 
 use ops_api::{
@@ -13,6 +14,7 @@ use ops_api::{
 };
 use simi_mavlink::{ModeTable, SettableMode};
 
+use crate::command::gimbal;
 use crate::command::types::{Clamp, Command};
 use crate::fence::FenceRefusal;
 use crate::status::AIRBORNE_ALT_M;
@@ -130,10 +132,8 @@ pub(crate) fn verdict(
             airborne_only(reading)?;
             guided_if_ardupilot(reading)
         }
-        // The snapshot carries no tracking capability yet, so no tracking component is known.
-        Verb::PointGimbalAt | Verb::PointGimbalClear | Verb::StopTracking => {
-            Err(RejectReason::NoTrackingComponent)
-        }
+        Verb::PointGimbalAt => reading.pointing_component().map(drop),
+        Verb::PointGimbalClear | Verb::StopTracking => reading.tracking_component().map(drop),
         Verb::MotorTest => {
             motor_firmware(reading)?;
             match reading.armed() {
@@ -281,6 +281,19 @@ impl<'a> Reading<'a> {
     fn mode_table(&self) -> Result<&'static ModeTable, RejectReason> {
         self.profile()
             .map(|(firmware, class)| simi_mavlink::mode_table(firmware, class))
+    }
+
+    fn tracking_component(&self) -> Result<NonZeroU8, RejectReason> {
+        gimbal::tracking_component(self.vehicle).ok_or(RejectReason::NoTrackingComponent)
+    }
+
+    /// A-13. Pointing at a location also needs the companion to say it can point now.
+    fn pointing_component(&self) -> Result<NonZeroU8, RejectReason> {
+        let component = self.tracking_component()?;
+        match self.vehicle.target_intel {
+            Some(intel) if intel.available && intel.pointing => Ok(component),
+            _ => Err(RejectReason::PointingUnavailable),
+        }
     }
 
     fn home_amsl_m(&self) -> Result<f64, RejectReason> {

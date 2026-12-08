@@ -40,7 +40,7 @@ const U: u64 = 100_000;
 fn send(m: &LinkManager, v: u8, c: CommandLong) -> JoinHandle<Result<(), SendError>> {
     let m = m.clone();
     tokio::spawn(async move {
-        m.send_command_long(sysid(v), TargetComponent::Autopilot, c)
+        m.send_command(sysid(v), TargetComponent::Autopilot, c.into())
             .await
     })
 }
@@ -194,7 +194,11 @@ async fn an_identical_retry_supersedes_the_quarantine_and_resolves_normally() {
     fake.deliver(autopilot_heartbeat(11));
     settle_all().await;
     let disarm = manager
-        .send_command_long(sysid(11), TargetComponent::Autopilot, CommandLong::disarm())
+        .send_command(
+            sysid(11),
+            TargetComponent::Autopilot,
+            CommandLong::disarm().into(),
+        )
         .await;
     assert_eq!(
         disarm,
@@ -255,10 +259,10 @@ async fn an_emergency_command_supersedes_a_waiting_one() {
     assert_eq!(commands_sent(&fake, SET_MODE, mark), 1);
     assert_eq!(to_guided.await.unwrap(), Err(SendError::Superseded));
     let same_hold = manager
-        .send_command_long(
+        .send_command(
             sysid(11),
             TargetComponent::Autopilot,
-            CommandLong::set_mode(table.hold().unwrap()),
+            CommandLong::set_mode(table.hold().unwrap()).into(),
         )
         .await;
     assert_eq!(
@@ -589,7 +593,7 @@ async fn only_emergency_commands_pass_a_conflict() {
     for command in [CommandLong::arm(), CommandLong::mission_start(0)] {
         assert_eq!(
             manager
-                .send_command_long(sysid(11), TargetComponent::Autopilot, command)
+                .send_command(sysid(11), TargetComponent::Autopilot, command.into())
                 .await,
             Err(conflict())
         );
@@ -637,7 +641,11 @@ async fn a_discovered_link_never_serves_a_vehicle_a_configured_link_heard() {
     assert_eq!(route_link(&manager, sysid(11)), None);
     assert_eq!(
         manager
-            .send_command_long(sysid(11), TargetComponent::Autopilot, CommandLong::rtl())
+            .send_command(
+                sysid(11),
+                TargetComponent::Autopilot,
+                CommandLong::rtl().into()
+            )
             .await,
         Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute))
     );
@@ -1175,7 +1183,11 @@ async fn a_stuck_store_never_stops_the_manager() {
     });
     let rtl = tokio::time::timeout(
         Duration::from_secs(1),
-        manager.send_command_long(sysid(11), TargetComponent::Autopilot, CommandLong::rtl()),
+        manager.send_command(
+            sysid(11),
+            TargetComponent::Autopilot,
+            CommandLong::rtl().into(),
+        ),
     );
     let mark = link.sent().len();
     let answered = tokio::time::timeout(Duration::from_millis(500), async {

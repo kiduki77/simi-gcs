@@ -31,7 +31,7 @@ const UNITS_PER_S: u64 = 100_000;
 fn send(m: &LinkManager, v: u8, c: CommandLong) -> JoinHandle<Result<(), SendError>> {
     let m = m.clone();
     tokio::spawn(async move {
-        m.send_command_long(sysid(v), TargetComponent::Autopilot, c)
+        m.send_command(sysid(v), TargetComponent::Autopilot, c.into())
             .await
     })
 }
@@ -145,7 +145,11 @@ async fn late_ack_after_timeout_is_quarantined() {
     fakes[0].deliver(autopilot_heartbeat(11));
     settle_all().await;
     let held = manager
-        .send_command_long(sysid(11), TargetComponent::Autopilot, CommandLong::disarm())
+        .send_command(
+            sysid(11),
+            TargetComponent::Autopilot,
+            CommandLong::disarm().into(),
+        )
         .await;
     assert_eq!(
         held,
@@ -279,7 +283,11 @@ async fn conflict_fails_pending_commands_and_ends_when_one_board_goes_silent() {
         "board 1 is kept, on the link that named it"
     );
     let refused = manager
-        .send_command_long(sysid(11), TargetComponent::Autopilot, CommandLong::rtl())
+        .send_command(
+            sysid(11),
+            TargetComponent::Autopilot,
+            CommandLong::rtl().into(),
+        )
         .await;
     assert_ne!(
         refused,

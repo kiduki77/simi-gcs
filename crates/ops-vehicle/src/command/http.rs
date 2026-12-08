@@ -1,0 +1,630 @@
+//! `POST /vehicles/{sysid}/commands` (spec OPS-06). The body is one [`CommandBody`], told apart
+//! by `verb`. Any field the verb does not have is refused with 400, `source` included, because
+//! only the server says where a command came from (spec A-22). A value out of its range is 400
+//! `invalid_param` naming the field. The answer is a [`CommandAccepted`] only when the vehicle
+//! accepted the command; every other result is an error code, ambiguity included.
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use ops_api::{
+    FieldGroup, LinkUnavailable, ParamFault, RejectReason, SendError, Sysid, VehicleResult,
+};
+use serde::{Deserialize, Serialize};
+use simi_http::{
+    ApiError, AssistantClass, Audit, Auth, DomainError, EventKind, Params, Role, RouteSpec, Routes,
+};
+use utoipa::ToSchema;
+
+use crate::command::issue::{CommandOutcome, Commander, Confirmation, IssueError};
+use crate::command::types::{
+    AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
+    TestSecs, ThrottlePct, TurnDeg, YawTarget,
+};
+use crate::fence::http::FenceBlockName;
+use crate::http::Position;
+
+/// One operator command. Ranges are checked on arrival.
+#[derive(Debug, Clone, PartialEq, Deserialize, ToSchema)]
+#[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CommandBody {
+    Arm {},
+    /// Refused in the air (spec A-1).
+    Disarm {},
+    Takeoff {
+        /// Metres above home.
+        #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
+        alt_m: f64,
+    },
+    Land {},
+    Rtl {},
+    SetMode {
+        mode: String,
+    },
+    ChangeSpeed {
+        /// Ground speed in metres per second.
+        #[schema(exclusive_minimum = 0.0, maximum = 100.0)]
+        mps: f64,
+    },
+    Pause {},
+    Continue {},
+    MissionStart {
+        #[serde(default)]
+        first_item: u16,
+    },
+    SetCurrent {
+        item: u16,
+    },
+    Goto {
+        #[schema(minimum = -90.0, maximum = 90.0)]
+        lat: f64,
+        #[schema(minimum = -180.0, maximum = 180.0)]
+        lon: f64,
+        /// Metres above home.
+        #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
+        alt_m: f64,
+    },
+    LandHere {
+        #[schema(minimum = -90.0, maximum = 90.0)]
+        lat: f64,
+        #[schema(minimum = -180.0, maximum = 180.0)]
+        lon: f64,
+    },
+    ChangeAltitude {
+        /// Metres above home.
+        #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
+        alt_m: f64,
+    },
+    SetYaw {
+        /// A heading 0 to 360, or with `relative` a turn -360 to 360, positive clockwise.
+        #[schema(minimum = -360.0, maximum = 360.0)]
+        heading_deg: f64,
+        #[serde(default)]
+        relative: bool,
+    },
+    HoldYaw {},
+    Capture {},
+    Gimbal {
+        /// Positive up.
+        #[schema(minimum = -90.0, maximum = 90.0)]
+        pitch_deg: f64,
+        /// From the nose, positive right.
+        #[schema(minimum = -180.0, maximum = 180.0)]
+        yaw_deg: f64,
+    },
+    PointGimbalAt {
+        #[schema(minimum = -90.0, maximum = 90.0)]
+        lat: f64,
+        #[schema(minimum = -180.0, maximum = 180.0)]
+        lon: f64,
+    },
+    PointGimbalClear {},
+    StopTracking {},
+    MotorTest {
+        #[schema(minimum = 1)]
+        motor: u8,
+        #[schema(exclusive_minimum = 0.0, maximum = 30.0)]
+        throttle_pct: f64,
+        #[schema(exclusive_minimum = 0.0, maximum = 3.0)]
+        duration_s: f64,
+    },
+    MotorStop {
+        /// Required on PX4, ignored on ArduPilot.
+        #[schema(minimum = 1)]
+        motor: Option<u8>,
+    },
+}
+
+impl CommandBody {
+    /// The command, or the first field out of its range.
+    pub fn command(self) -> Result<Command, CommandError> {
+        fn field<T, E>(name: &'static str, value: Result<T, E>) -> Result<T, CommandError> {
+            value.map_err(|_| CommandError::InvalidParam(name))
+        }
+        Ok(match self {
+            Self::Arm {} => Command::Arm,
+            Self::Disarm {} => Command::Disarm,
+            Self::Takeoff { alt_m } => Command::Takeoff {
+                alt_m: field("alt_m", AltM::new(alt_m))?,
+            },
+            Self::Land {} => Command::Land,
+            Self::Rtl {} => Command::Rtl,
+            Self::SetMode { mode } => Command::SetMode {
+                mode: field("mode", ModeName::new(&mode))?,
+            },
+            Self::ChangeSpeed { mps } => Command::ChangeSpeed {
+                mps: field("mps", Mps::new(mps))?,
+            },
+            Self::Pause {} => Command::Pause,
+            Self::Continue {} => Command::Continue,
+            Self::MissionStart { first_item } => Command::MissionStart {
+                first_item: ItemNo(first_item),
+            },
+            Self::SetCurrent { item } => Command::SetCurrent { item: ItemNo(item) },
+            Self::Goto { lat, lon, alt_m } => Command::Goto {
+                lat: field("lat", Lat::new(lat))?,
+                lon: field("lon", Lon::new(lon))?,
+                alt_m: field("alt_m", AltM::new(alt_m))?,
+            },
+            Self::LandHere { lat, lon } => Command::LandHere {
+                lat: field("lat", Lat::new(lat))?,
+                lon: field("lon", Lon::new(lon))?,
+            },
+            Self::ChangeAltitude { alt_m } => Command::ChangeAltitude {
+                alt_m: field("alt_m", AltM::new(alt_m))?,
+            },
+            Self::SetYaw {
+                heading_deg,
+                relative,
+            } => Command::SetYaw {
+                target: if relative {
+                    YawTarget::Relative(field("heading_deg", TurnDeg::new(heading_deg))?)
+                } else {
+                    YawTarget::Absolute(field("heading_deg", HeadingDeg::new(heading_deg))?)
+                },
+            },
+            Self::HoldYaw {} => Command::HoldYaw,
+            Self::Capture {} => Command::Capture,
+            Self::Gimbal { pitch_deg, yaw_deg } => Command::Gimbal {
+                pitch: field("pitch_deg", GimbalPitch::new(pitch_deg))?,
+                yaw: field("yaw_deg", GimbalYaw::new(yaw_deg))?,
+            },
+            Self::PointGimbalAt { lat, lon } => Command::PointGimbalAt {
+                lat: field("lat", Lat::new(lat))?,
+                lon: field("lon", Lon::new(lon))?,
+            },
+            Self::PointGimbalClear {} => Command::PointGimbalClear,
+            Self::StopTracking {} => Command::StopTracking,
+            Self::MotorTest {
+                motor,
+                throttle_pct,
+                duration_s,
+            } => Command::MotorTest {
+                motor: field("motor", MotorNo::new(motor))?,
+                throttle_pct: field("throttle_pct", ThrottlePct::new(throttle_pct))?,
+                duration: field("duration_s", TestSecs::new(duration_s))?,
+            },
+            Self::MotorStop { motor } => Command::MotorStop {
+                motor: motor
+                    .map(|motor| field("motor", MotorNo::new(motor)))
+                    .transpose()?,
+            },
+        })
+    }
+}
+
+/// The vehicle accepted the command.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct CommandAccepted {
+    pub confirmed_by: ConfirmedBy,
+    /// Set when a fence pulled the target in; the vehicle was sent `applied`.
+    pub adjusted: Option<Adjustment>,
+    /// An ArduPilot arm paused the companion's flight log download first.
+    pub log_download_paused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmedBy {
+    /// The vehicle's ACK for this command.
+    Ack,
+    /// The ACK could have been another command's, and the vehicle's telemetry after the send
+    /// showed the mode the command asked for.
+    ModeObserved,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct Adjustment {
+    pub requested: Position,
+    pub applied: Position,
+    pub fence: String,
+}
+
+impl From<CommandOutcome> for CommandAccepted {
+    fn from(outcome: CommandOutcome) -> Self {
+        Self {
+            confirmed_by: match outcome.confirmed_by {
+                Confirmation::Ack => ConfirmedBy::Ack,
+                Confirmation::ModeObserved => ConfirmedBy::ModeObserved,
+            },
+            adjusted: outcome.adjusted.map(|clamp| Adjustment {
+                requested: Position::from(clamp.requested),
+                applied: Position::from(clamp.applied),
+                fence: clamp.fence.as_str().to_owned(),
+            }),
+            log_download_paused: outcome.log_download_paused,
+        }
+    }
+}
+
+/// Every way a command request ends without the vehicle's accept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandError {
+    /// Not JSON, an unknown verb, a missing field, or a field the verb does not have.
+    InvalidCommand,
+    /// The named field is outside its range.
+    InvalidParam(&'static str),
+    Issue(IssueError),
+}
+
+impl From<IssueError> for CommandError {
+    fn from(error: IssueError) -> Self {
+        Self::Issue(error)
+    }
+}
+
+fn field_name(field: FieldGroup) -> &'static str {
+    match field {
+        FieldGroup::Armed => "armed",
+        FieldGroup::Position => "position",
+        FieldGroup::Heading => "heading",
+    }
+}
+
+/// The error code and params of a validation refusal, for an issue error and for availability.
+pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
+    let mut params = Params::new();
+    match reason {
+        RejectReason::Unknown(field) | RejectReason::Stale(field) => {
+            params.insert("field".to_owned(), field_name(*field).into());
+        }
+        RejectReason::GeofenceBlocked { fence, why } => {
+            params.insert("fence".to_owned(), fence.as_str().into());
+            let why = serde_json::to_value(FenceBlockName::from(*why)).expect("an enum serializes");
+            params.insert("why".to_owned(), why);
+        }
+        RejectReason::InvalidParam(ParamFault::MotorRequired) => {
+            params.insert("field".to_owned(), "motor".into());
+        }
+        _ => {}
+    }
+    (reject_code(reason), params)
+}
+
+fn reject_code(reason: &RejectReason) -> &'static str {
+    match reason {
+        RejectReason::Airborne => "airborne",
+        RejectReason::NotAirborne => "not_airborne",
+        RejectReason::AlreadyArmed => "already_armed",
+        RejectReason::AlreadyDisarmed => "already_disarmed",
+        RejectReason::Disarmed => "disarmed",
+        RejectReason::ArmedForMotorTest => "armed_for_motor_test",
+        RejectReason::Unknown(_) => "observation_unknown",
+        RejectReason::Stale(_) => "observation_stale",
+        RejectReason::IdentityUnverified => "identity_unverified",
+        RejectReason::ProfileUnresolved => "profile_unresolved",
+        RejectReason::FirmwareUnsupported => "unsupported_firmware",
+        RejectReason::HomeUnknown => "home_unknown",
+        RejectReason::ModeNotGuided => "mode_not_guided",
+        RejectReason::GeofenceBlocked { .. } => "geofence_blocked",
+        RejectReason::GeofenceUnknown => "geofence_unknown",
+        RejectReason::PadOrderHeld => "pad_order_held",
+        RejectReason::NoTrackingComponent => "no_tracking_component",
+        RejectReason::PointingUnavailable => "pointing_unavailable",
+        RejectReason::InvalidParam(ParamFault::UnknownMode) => "unknown_mode",
+        RejectReason::InvalidParam(ParamFault::MotorRequired) => "invalid_param",
+    }
+}
+
+fn vehicle_result(result: VehicleResult) -> &'static str {
+    match result {
+        VehicleResult::TemporarilyRejected => "temporarily_rejected",
+        VehicleResult::Denied => "denied",
+        VehicleResult::Unsupported => "unsupported",
+        VehicleResult::Failed => "failed",
+        VehicleResult::Cancelled => "cancelled",
+    }
+}
+
+impl DomainError for CommandError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidCommand => "invalid_command",
+            Self::InvalidParam(_) => "invalid_param",
+            Self::Issue(IssueError::UnknownVehicle) => "unknown_vehicle",
+            Self::Issue(IssueError::Rejected(reason)) => reject_code(reason),
+            Self::Issue(IssueError::ArmCancelled) => "arm_cancelled",
+            Self::Issue(IssueError::NotWired(_)) => "not_implemented",
+            Self::Issue(IssueError::Send(error)) => match error {
+                SendError::LinkUnavailable(LinkUnavailable::NoRoute) => "link_down",
+                SendError::LinkUnavailable(LinkUnavailable::IdentityConflict) => {
+                    "vehicle_identity_conflict"
+                }
+                SendError::LinkUnavailable(LinkUnavailable::IdentityRestricted) => {
+                    "vehicle_identity_restricted"
+                }
+                SendError::LinkUnavailable(LinkUnavailable::SigningPending) => {
+                    "link_signing_pending"
+                }
+                SendError::LinkUnavailable(LinkUnavailable::Congested) => "link_congested",
+                SendError::RequestInFlight => "request_in_flight",
+                SendError::NoAck => "ack_timeout",
+                SendError::VehicleRejected(_) => "vehicle_rejected",
+                SendError::Superseded => "superseded",
+                SendError::AckAmbiguous => "ack_ambiguous",
+            },
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::InvalidCommand | Self::InvalidParam(_) => StatusCode::BAD_REQUEST,
+            Self::Issue(IssueError::UnknownVehicle) => StatusCode::NOT_FOUND,
+            Self::Issue(IssueError::Rejected(RejectReason::InvalidParam(_))) => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::Issue(IssueError::Rejected(_) | IssueError::ArmCancelled) => StatusCode::CONFLICT,
+            Self::Issue(IssueError::NotWired(_)) => StatusCode::NOT_IMPLEMENTED,
+            Self::Issue(IssueError::Send(error)) => match error {
+                SendError::LinkUnavailable(
+                    LinkUnavailable::NoRoute | LinkUnavailable::Congested,
+                ) => StatusCode::SERVICE_UNAVAILABLE,
+                SendError::LinkUnavailable(_)
+                | SendError::RequestInFlight
+                | SendError::VehicleRejected(_)
+                | SendError::Superseded => StatusCode::CONFLICT,
+                // Sent, and the vehicle may or may not have acted.
+                SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
+            },
+        }
+    }
+
+    fn params(&self) -> Params {
+        let mut params = Params::new();
+        match self {
+            Self::InvalidParam(field) => {
+                params.insert("field".to_owned(), (*field).into());
+            }
+            Self::Issue(IssueError::Rejected(reason)) => return reject(reason).1,
+            Self::Issue(IssueError::Send(SendError::VehicleRejected(result))) => {
+                params.insert("result".to_owned(), vehicle_result(*result).into());
+            }
+            _ => {}
+        }
+        params
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[
+            "dispatch_condition_yaw_firmware_gate_unsupported_firmware",
+            "dispatch_encode_change_altitude_position_unknown",
+            "dispatch_encode_hold_unsupported_firmware",
+            "dispatch_encode_hold_yaw_heading_unknown",
+            "dispatch_encode_mode_change_unsupported_firmware",
+            "dispatch_encode_motor_stop_unsupported_firmware",
+            "dispatch_encode_motor_test_unsupported_firmware",
+            "dispatch_home_relative_frame_home_unknown",
+            "errors_command_ack_timeout",
+            "errors_command_geofence_blocked",
+            "errors_command_geofence_unknown",
+            "errors_command_invalid_param",
+            "errors_command_link_down",
+            "errors_command_link_signing_pending",
+            "errors_command_missing_param",
+            "errors_command_precondition_failed",
+            "errors_command_rejected",
+            "errors_command_request_in_flight",
+            "errors_command_send_failed",
+            "errors_command_target_intel_unavailable",
+            "errors_command_unknown_mode",
+            "errors_command_unknown_vehicle",
+            "errors_command_unsupported_verb",
+            "errors_command_vehicle_identity_conflict",
+        ]
+    }
+}
+
+impl IntoResponse for CommandError {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}
+
+/// `POST /vehicles/{sysid}/commands`, for `/api/ops/v1`.
+pub fn routes(commander: Commander) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(issue_command),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::Audited(EventKind::flight_command("ops.vehicle.command")),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(commander)
+}
+
+/// Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency
+/// command its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,
+/// where the vehicle may or may not have acted.
+#[utoipa::path(
+    post,
+    path = "/vehicles/{sysid}/commands",
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250)),
+    request_body = CommandBody,
+    responses((status = 200, body = CommandAccepted))
+)]
+async fn issue_command(
+    State(commander): State<Commander>,
+    Path(sysid): Path<u8>,
+    body: Bytes,
+) -> Result<Json<CommandAccepted>, CommandError> {
+    let command = parse(&body)?;
+    let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle)?;
+    let outcome = commander.issue(sysid, command).await?;
+    Ok(Json(CommandAccepted::from(outcome)))
+}
+
+/// serde also reads a tagged enum from an array such as `["arm"]`; only an object is a command.
+fn parse(body: &[u8]) -> Result<Command, CommandError> {
+    if body.trim_ascii_start().first() != Some(&b'{') {
+        return Err(CommandError::InvalidCommand);
+    }
+    serde_json::from_slice::<CommandBody>(body)
+        .map_err(|_| CommandError::InvalidCommand)?
+        .command()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::types::OutOfRange;
+
+    fn parse(json: &str) -> Result<Command, CommandError> {
+        super::parse(json.as_bytes())
+    }
+
+    #[test]
+    fn a_body_names_its_verb_and_only_that_verbs_fields() {
+        assert_eq!(parse(r#"{"verb":"arm"}"#), Ok(Command::Arm));
+        assert_eq!(
+            parse(r#"{"verb":"mission_start"}"#),
+            Ok(Command::MissionStart {
+                first_item: ItemNo(0)
+            })
+        );
+        assert_eq!(
+            parse(r#"{"verb":"goto","lat":1,"lon":2}"#),
+            Err(CommandError::InvalidCommand),
+            "missing alt_m"
+        );
+        assert_eq!(
+            parse(r#"{"verb":"fly_away"}"#),
+            Err(CommandError::InvalidCommand)
+        );
+        assert_eq!(parse("not json"), Err(CommandError::InvalidCommand));
+        assert_eq!(parse(r#" {"verb":"arm"}"#), Ok(Command::Arm));
+        for array in [r#"["arm"]"#, r#"["takeoff", 10]"#, r#" ["rtl"]"#] {
+            assert_eq!(parse(array), Err(CommandError::InvalidCommand), "{array}");
+        }
+    }
+
+    /// A value MAVLink would carry as f32 inf or 0 is refused, not sent.
+    #[test]
+    fn altitude_and_speed_have_an_upper_bound() {
+        for body in [
+            r#"{"verb":"takeoff","alt_m":1e39}"#,
+            r#"{"verb":"takeoff","alt_m":1e-50}"#,
+            r#"{"verb":"takeoff","alt_m":10000.001}"#,
+            r#"{"verb":"change_altitude","alt_m":1e39}"#,
+            r#"{"verb":"goto","lat":1,"lon":2,"alt_m":1e39}"#,
+        ] {
+            let error = parse(body).unwrap_err();
+            assert_eq!(error, CommandError::InvalidParam("alt_m"), "{body}");
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        }
+        for body in [
+            r#"{"verb":"change_speed","mps":1e39}"#,
+            r#"{"verb":"change_speed","mps":1e-50}"#,
+            r#"{"verb":"change_speed","mps":100.001}"#,
+        ] {
+            assert_eq!(
+                parse(body),
+                Err(CommandError::InvalidParam("mps")),
+                "{body}"
+            );
+        }
+        assert!(parse(r#"{"verb":"takeoff","alt_m":10000}"#).is_ok());
+        assert!(parse(r#"{"verb":"change_speed","mps":100}"#).is_ok());
+        assert_eq!(AltM::new(1e39), Err(OutOfRange("AltM")));
+    }
+
+    #[test]
+    fn a_telemetry_confirmation_says_so() {
+        let accepted = CommandAccepted::from(CommandOutcome {
+            confirmed_by: Confirmation::ModeObserved,
+            adjusted: None,
+            log_download_paused: false,
+        });
+        assert_eq!(
+            serde_json::to_value(accepted).unwrap(),
+            serde_json::json!({
+                "confirmed_by": "mode_observed",
+                "adjusted": null,
+                "log_download_paused": false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_vehicle_refusal_is_a_conflict_naming_the_result() {
+        let error = CommandError::Issue(IssueError::Send(SendError::VehicleRejected(
+            VehicleResult::Denied,
+        )));
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "vehicle_rejected");
+        assert_eq!(error.params().get("result"), Some(&"denied".into()));
+    }
+
+    /// Spec A-22: only the server says where a command came from.
+    #[test]
+    fn a22_client_cannot_set_source() {
+        for body in [
+            r#"{"verb":"arm","source":"pad_order"}"#,
+            r#"{"verb":"mission_start","source":"operator"}"#,
+            r#"{"verb":"land_here","lat":1,"lon":2,"source":"land_here"}"#,
+        ] {
+            let error = parse(body).unwrap_err();
+            assert_eq!(error, CommandError::InvalidCommand, "{body}");
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[test]
+    fn a_value_out_of_range_names_its_field() {
+        assert_eq!(
+            parse(r#"{"verb":"goto","lat":91,"lon":2,"alt_m":10}"#),
+            Err(CommandError::InvalidParam("lat"))
+        );
+        assert_eq!(
+            parse(r#"{"verb":"motor_test","motor":1,"throttle_pct":31,"duration_s":1}"#),
+            Err(CommandError::InvalidParam("throttle_pct"))
+        );
+        assert_eq!(
+            parse(r#"{"verb":"set_yaw","heading_deg":-10}"#),
+            Err(CommandError::InvalidParam("heading_deg")),
+            "an absolute heading is 0 to 360"
+        );
+        assert!(parse(r#"{"verb":"set_yaw","heading_deg":-10,"relative":true}"#).is_ok());
+        assert_eq!(
+            parse(r#"{"verb":"change_speed","mps":0}"#),
+            Err(CommandError::InvalidParam("mps"))
+        );
+        assert_eq!(
+            CommandError::InvalidParam("mps").status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn ambiguity_and_no_ack_are_never_success() {
+        for error in [
+            SendError::AckAmbiguous,
+            SendError::NoAck,
+            SendError::Superseded,
+        ] {
+            let error = CommandError::Issue(IssueError::Send(error));
+            assert!(!error.status().is_success(), "{}", error.code());
+        }
+        assert_eq!(
+            CommandError::Issue(IssueError::Send(SendError::AckAmbiguous)).code(),
+            "ack_ambiguous"
+        );
+    }
+
+    #[test]
+    fn every_situation_is_an_ops_row_of_the_table() {
+        let table = include_str!("../../../../parity/error_semantics/table.tsv");
+        for situation in CommandError::situations() {
+            assert!(
+                table.lines().any(|line| {
+                    let mut cells = line.split('\t');
+                    cells.next() == Some(situation) && cells.nth(2) == Some("ops")
+                }),
+                "{situation} is not an ops row of table.tsv"
+            );
+        }
+    }
+}
