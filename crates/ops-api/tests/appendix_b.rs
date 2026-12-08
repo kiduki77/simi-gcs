@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ops_api::{
-    Armed, ArmedBasis, ArmedGuard, BlockReason, Blocker, Clock, ConfigPath, FleetSnapshot, Fresh,
-    GuardDecision, GuardPolicy, GuardScope, GuardSite, IdentityState, LinkId, LinkState, Priority,
-    RouteSummary, Stamp, Sysid, SysidSet, VehicleOrigin, VehicleSnapshot, VehicleStates,
+    Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, BlockReason, Blocker, BoardId,
+    Clock, ConfigPath, FleetSnapshot, Fresh, GuardDecision, GuardPolicy, GuardScope, GuardSite,
+    IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SysidSet,
+    VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::watch;
 
@@ -109,6 +110,7 @@ impl World {
                 VehicleOrigin::Real,
                 link,
                 IdentityState::Ok,
+                Availabilities::from_fn(|_| Availability::Allowed),
                 self.t0,
             )
         }
@@ -492,6 +494,35 @@ fn identity_conflict_blocks_every_site() {
             "{site:?} trusts an armed value mixed from two devices"
         );
     }
+}
+
+#[test]
+fn kept_board_heard_on_no_trusted_link_blocks_every_site() {
+    let w = World::new();
+    let mut unroutable = w.vehicle(1, w.fresh(Armed::Disarmed, TELEMETRY), w.alive());
+    unroutable.identity = IdentityState::Restricted {
+        kept: BoardId::Uid(1),
+        routable: vec![],
+    };
+    let mut routable = w.vehicle(2, w.fresh(Armed::Disarmed, TELEMETRY), w.alive());
+    routable.identity = IdentityState::Restricted {
+        kept: BoardId::Uid(2),
+        routable: vec![LinkId::new(1)],
+    };
+    w.put(vec![unroutable, routable]);
+
+    for &site in GuardSite::ALL {
+        assert_eq!(
+            w.check(site, 1),
+            blocked(1, BlockReason::ArmedUnknown),
+            "{site:?} trusts a disarm that may be the dropped board's"
+        );
+    }
+    assert_eq!(
+        w.check(GuardSite::ParamWrite, 2),
+        GuardDecision::Clear,
+        "a kept board heard on a trusted link is observed like any vehicle"
+    );
 }
 
 #[test]

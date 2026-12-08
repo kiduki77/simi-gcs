@@ -150,3 +150,28 @@ async fn frames_reach_subscribers_after_the_manager() {
     assert_eq!(frame.header.system_id, 11);
     assert!(!frame.signed);
 }
+
+#[tokio::test(start_paused = true)]
+async fn link_status_carries_the_radio_rssi() {
+    use simi_mavlink::mavlink::dialects::ardupilotmega::RADIO_STATUS_DATA;
+
+    let (_net, manager, fake) = one_vehicle().await;
+    assert_eq!(manager.link_statuses()[0].radio, None);
+    let radio = RADIO_STATUS_DATA {
+        rxerrors: 0,
+        fixed: 0,
+        rssi: 180,
+        remrssi: 255,
+        txbuf: 100,
+        noise: 40,
+        remnoise: 38,
+    };
+    fake.deliver(from(51, 68, &MavMessage::RADIO_STATUS(radio)));
+    settle_all().await;
+    let status = manager.link_statuses()[0]
+        .radio
+        .expect("RADIO_STATUS shows");
+    assert_eq!(status.rssi, Some(180));
+    assert_eq!(status.remote_rssi, None, "255 means unknown");
+    assert_eq!((status.noise, status.remote_noise), (Some(40), Some(38)));
+}

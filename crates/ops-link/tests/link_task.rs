@@ -57,7 +57,7 @@ fn interval_requests(message: &MavMessage) -> Option<(MavCmd, u32)> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn streams_requested_on_first_heartbeat_then_every_30s() {
+async fn streams_requested_on_first_heartbeat_on_rate_change_and_every_30s() {
     let fake = FakeLink::default();
     let start = now();
     let (link, mut rx) = spawn(&fake);
@@ -85,7 +85,8 @@ async fn streams_requested_on_first_heartbeat_then_every_30s() {
         [
             (Duration::ZERO, Some(10)),
             (Duration::from_secs(30), Some(10)),
-            (Duration::from_secs(60), Some(4)),
+            (Duration::from_secs(31), Some(4)),
+            (Duration::from_secs(61), Some(4)),
         ]
     );
 

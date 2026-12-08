@@ -52,14 +52,19 @@ pub enum LinkState {
     },
 }
 
-/// A host name or IP literal. Never empty, no whitespace, no commas.
+/// A host name or IP literal, lowercase, so two spellings of one host are one value. Never empty,
+/// at most 253 characters (the DNS name limit), no whitespace, no commas.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Host(String);
 
 impl Host {
+    pub const MAX_CHARS: usize = 253;
+
     pub fn new(value: &str) -> Option<Self> {
-        let valid = !value.is_empty() && !value.chars().any(|c| c.is_whitespace() || c == ',');
-        valid.then(|| Self(value.to_owned()))
+        let valid = !value.is_empty()
+            && value.chars().count() <= Self::MAX_CHARS
+            && !value.chars().any(|c| c.is_whitespace() || c == ',');
+        valid.then(|| Self(value.to_lowercase()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -185,6 +190,17 @@ pub struct SigningKeys {
     pub behind: Vec<Sysid>,
 }
 
+/// The last RADIO_STATUS a telemetry radio on the link reported. Each value is in the radio's own
+/// units; `None` where the radio said unknown (255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RadioStatus {
+    pub rssi: Option<u8>,
+    pub remote_rssi: Option<u8>,
+    pub noise: Option<u8>,
+    pub remote_noise: Option<u8>,
+    pub at: Stamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkStatus {
     pub id: LinkId,
@@ -199,6 +215,8 @@ pub struct LinkStatus {
     pub restricted: Vec<Sysid>,
     /// `None` on an unsigned link.
     pub signing: Option<SigningKeys>,
+    /// `None` until a radio on the link sends RADIO_STATUS.
+    pub radio: Option<RadioStatus>,
 }
 
 /// One frame as a link task received it, for code that needs raw messages (setup wizard,
@@ -424,6 +442,13 @@ mod tests {
         assert!(Host::new("10.0.0.1, 10.0.0.2").is_none());
         assert!(Host::new("drone 1").is_none());
         assert!(Host::new("192.168.0.10").is_some());
+        assert!(Host::new(&"a".repeat(Host::MAX_CHARS)).is_some());
+        assert!(Host::new(&"a".repeat(Host::MAX_CHARS + 1)).is_none());
+        assert_eq!(Host::new("Drone-1.LOCAL"), Host::new("drone-1.local"));
+        assert_eq!(
+            Host::new("Drone-1.LOCAL").unwrap().as_str(),
+            "drone-1.local"
+        );
         assert!(SerialDevice::new("").is_none());
         assert!(SerialDevice::new("COM3\0").is_none());
         assert!(Baud::new(1_199).is_none());

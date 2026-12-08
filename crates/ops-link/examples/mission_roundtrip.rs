@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ops_api::{Host, LinkControl, LinkEndpoint, LinkOrigin, LinkRole, LinkSpec, Sysid};
-use ops_link::{LinkManager, ManagerConfig, MemorySigningTimestamps, MissionError, StreamRate};
+use ops_link::{LinkManager, ManagerConfig, MemorySigningTimestamps, MissionError, StreamRates};
 use serde_json::{Value, json};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{MISSION_ITEM_INT_DATA, MavCmd, MavFrame};
 use simi_mavlink::{CodecError, FenceKind, FencePolygon, MissionKind, Vertex, WireItem};
@@ -33,7 +33,7 @@ async fn main() -> ExitCode {
     let sysid = sysid.parse().ok().and_then(Sysid::new).expect("sysid");
 
     let manager = LinkManager::spawn(ManagerConfig {
-        stream_rate: StreamRate::new(4).expect("rate"),
+        stream_rates: StreamRates::DEFAULT,
         discovery: None,
         signing_timestamps: std::sync::Arc::new(MemorySigningTimestamps::default()),
     });

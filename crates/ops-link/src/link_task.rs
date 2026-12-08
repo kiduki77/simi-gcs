@@ -39,6 +39,7 @@ use tokio::time::{sleep_until, timeout};
 use crate::codec::{FrameParser, autopilot_heartbeat, encode};
 use crate::route_expiry::VehicleRoutes;
 use crate::signing::{Signing, SigningPhase, Verdict};
+use crate::stream::StreamRate;
 use crate::transport::{Connect, Destination, Inbound, Transport};
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -74,24 +75,6 @@ const CONTROL_QUEUE: usize = 256;
 /// Reads already waiting that a deadline check takes in first, so a HEARTBEAT that arrived while
 /// the task was not scheduled still counts.
 const DRAIN_MAX: usize = 256;
-
-/// Requested telemetry rate for MAV_DATA_STREAM_ALL, 1 to 50 Hz. ArduPilot follows it; PX4
-/// streams by its own MAVLink instance settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamRate(u8);
-
-impl StreamRate {
-    pub const fn new(hz: u8) -> Option<Self> {
-        match hz {
-            1..=50 => Some(Self(hz)),
-            _ => None,
-        }
-    }
-
-    pub const fn hz(self) -> u8 {
-        self.0
-    }
-}
 
 /// How a link starts.
 #[derive(Debug, Clone)]
@@ -205,7 +188,7 @@ impl LinkHandle {
             })
     }
 
-    /// Takes effect at the next periodic stream request and for every vehicle heard after now.
+    /// Every vehicle heard on the link is asked again at once, at the new rate.
     pub fn set_stream_rate(&self, rate: StreamRate) {
         self.stream_rate.send_replace(rate);
     }
@@ -357,6 +340,7 @@ enum Wake<T> {
     Outbound(Option<Outbound>),
     Signing,
     Retire,
+    StreamRate,
     Room(Result<mpsc::OwnedPermit<LinkEvent>, mpsc::error::SendError<()>>),
     Transport(TransportWake<T>),
 }
@@ -442,6 +426,7 @@ impl<C: Connect> LinkTask<C> {
                 message = outbound.recv() => Wake::Outbound(message),
                 Ok(()) = signing_rx.changed() => Wake::Signing,
                 Ok(()) = retire_rx.changed() => Wake::Retire,
+                Ok(()) = self.stream_rate.changed() => Wake::StreamRate,
                 permit = self.events.clone().reserve_owned(), if backlogged => Wake::Room(permit),
                 woke = self.slot.next() => Wake::Transport(woke),
             };
@@ -465,6 +450,10 @@ impl<C: Connect> LinkTask<C> {
                         signing.retire_through(version);
                     }
                     self.report_signing();
+                    Ok(())
+                }
+                Wake::StreamRate => {
+                    self.streams_due = at.mono;
                     Ok(())
                 }
                 Wake::Room(Ok(permit)) => {
