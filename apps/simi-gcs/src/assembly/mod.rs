@@ -2,6 +2,7 @@
 //! one gate, one OpenAPI document, and one `Host` check.
 
 mod stream;
+pub mod studio_link;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -25,6 +26,7 @@ use simi_http::{
     Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
 };
 use simi_store::Store;
+use studio_link::StudioLink;
 use tower::ServiceExt;
 use tower::util::service_fn;
 use tower_http::services::{ServeDir, ServeFile};
@@ -35,16 +37,22 @@ pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
 pub const FLEET_API: &str = "/api/fleet/v1";
 pub const OPS_API: &str = "/api/ops/v1";
+pub const PLATFORM_API: &str = "/api/platform/v1";
 pub const APP: &str = "/gcs";
 
 /// The router to serve and the OpenAPI document it serves at
 /// `/api/gcs/v1/openapi.json`. `web_dir` holds the built GCS app.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the composition root takes every domain"
+)]
 pub fn assemble(
     store: Store,
     accounts: &Accounts,
     catalog: &Catalog,
     models: &fleet_models::FleetModels,
     vehicles: Arc<dyn VehicleStates>,
+    studio_link: &StudioLink,
     web_dir: &Path,
     hosts: AllowedHosts,
 ) -> (Router, OpenApi) {
@@ -58,6 +66,8 @@ pub fn assemble(
         .nest(GCS_API, stream::routes(vehicles.as_ref(), reader.clone()))
         .nest(FLEET_API, models.routes())
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
+        .nest(PLATFORM_API, accounts.service_token_routes())
+        .nest(PLATFORM_API, studio_link.admin_routes())
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
@@ -69,6 +79,12 @@ pub fn assemble(
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
     (router, openapi)
+}
+
+/// The router the studio-link TLS listener serves. Same store, accounts,
+/// and audit table as [`assemble`]'s; none of its routes.
+pub fn studio_link_router(store: Store, accounts: &Accounts, studio_link: &StudioLink) -> Router {
+    studio_link.router(ApiContext::new(store, Arc::new(accounts.clone())))
 }
 
 type Document = Arc<OnceLock<Value>>;

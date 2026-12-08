@@ -377,12 +377,16 @@ mod tests {
         )
         .await
         .unwrap();
+        let (identity, _) =
+            simi_identity::GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))
+                .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &accounts,
             &Catalog::new(store),
             &models,
             Arc::new(fleet),
+            &super::super::studio_link::StudioLink::new(&identity, accounts.clone()),
             dir.path(),
             AllowedHosts::new(&[]),
         );
