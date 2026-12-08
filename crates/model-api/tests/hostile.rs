@@ -288,6 +288,7 @@ struct Raw {
     external_attr: u32,
     central_extra: Vec<u8>,
     declared_size: Option<u32>,
+    crc: Option<u32>,
     local_crc: Option<u32>,
 }
 
@@ -304,6 +305,7 @@ impl Raw {
             external_attr: 0o100_644 << 16,
             central_extra: Vec::new(),
             declared_size: None,
+            crc: None,
             local_crc: None,
         }
     }
@@ -315,7 +317,7 @@ fn raw_zip(entries: &[Raw]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for entry in entries {
-        let crc = crc32(&entry.data);
+        let crc = entry.crc.unwrap_or_else(|| crc32(&entry.data));
         let compressed = entry.data.len() as u32;
         let size = entry.declared_size.unwrap_or(compressed);
         let local_name = entry.local_name.as_ref().unwrap_or(&entry.name);
@@ -484,6 +486,8 @@ fn an_entry_must_yield_exactly_its_declared_size() {
         let package = labels_with(|e| e.declared_size = Some((e.data.len() as i64 + skew) as u32));
         assert_eq!(read(&package), "corrupt_entry", "declared {skew:+} bytes");
     }
+    let wrong_crc = labels_with(|e| e.crc = Some(crc32(&e.data) ^ 1));
+    assert_eq!(read(&wrong_crc), "corrupt_entry");
 }
 
 #[test]

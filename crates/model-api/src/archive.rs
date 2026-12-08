@@ -501,6 +501,10 @@ mod tests {
         let mut honest = many(MILLION, u16::MAX, MILLION * RECORD_LEN);
         assert_eq!(open_reason(&mut honest), "too_many_entries");
         assert!(honest.bytes_read <= 64, "read {} bytes", honest.bytes_read);
+
+        let mut hundred = many(100, 100, 100 * RECORD_LEN);
+        assert_eq!(open_reason(&mut hundred), "too_many_entries");
+        assert!(hundred.bytes_read <= 64, "read {} bytes", hundred.bytes_read);
     }
 
     #[test]
