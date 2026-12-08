@@ -695,6 +695,7 @@ mod tests {
             api::VehicleOrigin::Real,
             api::LinkState::NeverSeen,
             api::IdentityState::Ok,
+            api::Availabilities::from_fn(|_| api::Availability::Allowed),
             at,
         );
         snapshot.position = api::Fresh::observed(

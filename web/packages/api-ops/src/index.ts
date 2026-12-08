@@ -4,6 +4,116 @@
  */
 
 export interface paths {
+    "/api/ops/v1/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recorded GCS events, newest first. */
+        get: operations["list_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every link and every vehicle a link hears, with why a vehicle may refuse normal commands. */
+        get: operations["list_links"];
+        put?: never;
+        /** Adds a link and saves it, so it comes back after a restart. */
+        post: operations["add_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/links/serial-ports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The serial ports this PC has, for a radio link. */
+        get: operations["serial_ports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/links/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes an operator's link. When that leaves a vehicle that may be armed with no route, the
+         *     first call answers 409 `confirm_required` with `vehicle_name`, and a second call with
+         *     `?confirm=<vehicle_name>` removes it.
+         */
+        delete: operations["remove_link"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/links/{id}/signing/retire/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stops accepting and using the link's retired signing key if its version is `version` or
+         *     older. Retire it once `signing.behind` is empty.
+         */
+        post: operations["retire_signing_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/stream-rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_stream_rates"];
+        /** Saves the rates and asks every vehicle again at once. */
+        put: operations["put_stream_rates"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles": {
         parameters: {
             query?: never;
@@ -47,6 +157,43 @@ export interface paths {
         };
         /** The paired companion agent's health as it observes it, apart from what it declares it can do. */
         get: operations["vehicle_diagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/identity/trust/{board}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ends an identity conflict (spec A-15) by trusting `board` as `sysid`. The board must be one a
+         *     link hearing the sysid reported, as `boards` lists it.
+         */
+        post: operations["trust_board"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A vehicle's STATUSTEXT lines, newest first. */
+        get: operations["list_messages"];
         put?: never;
         post?: never;
         delete?: never;
@@ -126,6 +273,20 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /**
+         * @description The `kind` column and the `kind` filter.
+         * @enum {string}
+         */
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "events_dropped" | "messages_dropped";
+        EventPage: {
+            /** @description Newest first. */
+            events: components["schemas"]["RecordedEvent"][];
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next older page. `None` when this page is the last.
+             */
+            next_before?: number | null;
+        };
         /** @enum {string} */
         Firmware: "px4" | "ardupilot";
         /** @description MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list. */
@@ -151,6 +312,69 @@ export interface components {
             amsl_m: number;
             position: components["schemas"]["Position"];
         };
+        /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
+        LinkEndpointBody: {
+            /** Format: int32 */
+            baud: number;
+            device: string;
+            /** @enum {string} */
+            transport: "serial";
+        } | {
+            address: string;
+            /** Format: int32 */
+            port: number;
+            /** @enum {string} */
+            transport: "udp_listen";
+        } | {
+            host: string;
+            /** Format: int32 */
+            port: number;
+            /** @enum {string} */
+            transport: "udp_client";
+        } | {
+            host: string;
+            /** Format: int32 */
+            port: number;
+            /** @enum {string} */
+            transport: "tcp_client";
+        };
+        /** @enum {string} */
+        LinkOriginName: "fixed" | "manual" | "discovered" | "registry" | "sim";
+        /** @description `age_ms` counts from when the phase began (opening, dead) or from the last HEARTBEAT (alive). */
+        LinkPhaseView: {
+            /** Format: int64 */
+            age_ms: number;
+            /** @enum {string} */
+            state: "opening";
+        } | {
+            /** Format: int64 */
+            age_ms: number;
+            /** @enum {string} */
+            state: "alive";
+        } | {
+            /** Format: int64 */
+            age_ms: number;
+            /** @enum {string} */
+            state: "dead";
+        };
+        /**
+         * @description The last RADIO_STATUS of a telemetry radio on the link, in the radio's units. `null` where
+         *     the radio said unknown.
+         */
+        LinkRadioView: {
+            /** Format: int64 */
+            age_ms: number;
+            /** Format: int32 */
+            noise?: number | null;
+            /** Format: int32 */
+            remote_noise?: number | null;
+            /** Format: int32 */
+            remote_rssi?: number | null;
+            /** Format: int32 */
+            rssi?: number | null;
+        };
+        /** @enum {string} */
+        LinkRoleName: "primary" | "secondary" | "recovery";
         LinkRoute: {
             /** Format: int32 */
             autopilot_component: number;
@@ -162,6 +386,61 @@ export interface components {
              */
             priority: number;
             signed: boolean;
+        };
+        /** @description The signing keys a signed link uses, by version. */
+        LinkSigningView: {
+            /**
+             * @description Vehicles heard lately that still sign with an older key than the newest. A key change
+             *     waits for them.
+             */
+            behind: number[];
+            /** Format: int32 */
+            current: number;
+            /** Format: int32 */
+            pending?: number | null;
+            /** Format: int32 */
+            retired?: number | null;
+        };
+        LinkView: {
+            endpoint: components["schemas"]["LinkEndpointBody"];
+            /**
+             * Format: int32
+             * @description Valid until the GCS restarts; a saved link comes back with a new id.
+             */
+            id: number;
+            origin: components["schemas"]["LinkOriginName"];
+            phase: components["schemas"]["LinkPhaseView"];
+            radio?: components["schemas"]["LinkRadioView"] | null;
+            /**
+             * @description Vehicles in `vehicles` that get only emergency commands (RTL, LAND, mode and speed
+             *     changes) on this link, because of their identity state (spec A-15).
+             */
+            restricted: number[];
+            role: components["schemas"]["LinkRoleName"];
+            signing?: components["schemas"]["LinkSigningView"] | null;
+            /** @description Vehicles whose autopilot this link hears. */
+            vehicles: number[];
+        };
+        LinkedVehicleView: {
+            /** @description The flight controller boards heard as this sysid. An admin trusts one of these. */
+            boards: string[];
+            identity: components["schemas"]["VehicleIdentityView"];
+            route: components["schemas"]["VehicleRouteView"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        LinksView: {
+            links: components["schemas"]["LinkView"][];
+            vehicles: components["schemas"]["LinkedVehicleView"][];
+        };
+        MessagePage: {
+            /** @description Newest first. */
+            messages: components["schemas"]["VehicleMessage"][];
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next older page. `None` when this page is the last.
+             */
+            next_before?: number | null;
         };
         /** @enum {string} */
         ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
@@ -178,6 +457,10 @@ export interface components {
              * @description Unix time in milliseconds.
              */
             wall_ms: number;
+        };
+        NewLink: {
+            endpoint: components["schemas"]["LinkEndpointBody"];
+            role?: components["schemas"]["LinkRoleName"] | null;
         };
         /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
         Observed_Altitude: {
@@ -411,15 +694,61 @@ export interface components {
             /** @enum {string} */
             code: "unreadable";
         };
+        RecordedEvent: {
+            /**
+             * Format: int64
+             * @description Microseconds on the recorder's monotonic clock.
+             */
+            at_mono: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at_wall: number;
+            /** Format: int64 */
+            id: number;
+            kind: components["schemas"]["EventKindName"];
+            /** @description Depends on `kind`. */
+            params: Record<string, unknown>;
+            /** Format: int32 */
+            sysid?: number | null;
+        };
+        SerialPortView: {
+            description?: string | null;
+            device: string;
+            manufacturer?: string | null;
+            /** Format: int32 */
+            pid?: number | null;
+            /** Format: int32 */
+            vid?: number | null;
+        };
         ServiceHealth: {
             active: string;
             unit: string;
         };
+        /**
+         * @description MAV_SEVERITY.
+         * @enum {string}
+         */
+        Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
             at: components["schemas"]["Moment"];
             reason: components["schemas"]["SwitchReason"];
+        };
+        /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
+        StreamRatesBody: {
+            /**
+             * Format: int32
+             * @description UDP and TCP links. 10 Hz unless set.
+             */
+            ip_hz: number;
+            /**
+             * Format: int32
+             * @description Serial links. 4 Hz unless set.
+             */
+            radio_hz: number;
         };
         SubsystemHealth: {
             /**
@@ -480,6 +809,20 @@ export interface components {
             /** @enum {string} */
             state: "restricted";
         };
+        /** @description Spec A-15. A board is `uid:<16 hex>` or `uid2:<36 hex>`. */
+        VehicleIdentityView: {
+            /** @enum {string} */
+            state: "ok";
+        } | {
+            links: number[];
+            /** @enum {string} */
+            state: "conflict";
+        } | {
+            kept: string;
+            routable: number[];
+            /** @enum {string} */
+            state: "restricted";
+        };
         /** @description Whether the vehicle has a live route. Losing it keeps every observation. */
         VehicleLink: {
             /** @enum {string} */
@@ -498,6 +841,26 @@ export interface components {
         VehicleList: {
             server_time: components["schemas"]["Moment"];
             vehicles: components["schemas"]["Vehicle"][];
+        };
+        VehicleMessage: {
+            /**
+             * Format: int64
+             * @description Microseconds on the recorder's monotonic clock.
+             */
+            at_mono: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds when the last chunk arrived.
+             */
+            at_wall: number;
+            /** Format: int32 */
+            component: number;
+            /** Format: int64 */
+            id: number;
+            severity: components["schemas"]["Severity"];
+            /** Format: int32 */
+            sysid: number;
+            text: string;
         };
         VehicleOrigin: {
             /** @enum {string} */
@@ -521,6 +884,26 @@ export interface components {
             server_time: components["schemas"]["Moment"];
             vehicle: components["schemas"]["Vehicle"];
         };
+        /** @description How a vehicle is reached. `link` is the route its commands take. */
+        VehicleRouteView: {
+            /** @enum {string} */
+            state: "never_seen";
+        } | {
+            /** Format: int32 */
+            link: number;
+            /** Format: int32 */
+            priority: number;
+            signed: boolean;
+            /** @enum {string} */
+            state: "alive";
+        } | {
+            /** Format: int64 */
+            age_ms: number;
+            /** Format: int32 */
+            last_link: number;
+            /** @enum {string} */
+            state: "lost";
+        };
         /** @enum {string} */
         VehicleStatus: "unknown" | "offline" | "landed" | "ready" | "flying" | "returning";
     };
@@ -532,6 +915,328 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_events: {
+        parameters: {
+            query?: {
+                /** @description Unix milliseconds, inclusive. */
+                from?: number;
+                /** @description Unix milliseconds, exclusive. */
+                to?: number;
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "events_dropped" | "messages_dropped";
+                sysid?: number;
+                /** @description Only events older than this id. */
+                before?: number;
+                /** @description 1 to 500. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinksView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewLink"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    serial_ports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SerialPortView"][];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_link: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The `vehicle_name` a `confirm_required` answer named, to remove the only route of a
+                 *     vehicle that is armed or whose armed state is unknown.
+                 */
+                confirm?: string;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    retire_signing_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_stream_rates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamRatesBody"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_stream_rates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StreamRatesBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamRatesBody"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_vehicles: {
         parameters: {
             query?: never;
@@ -625,6 +1330,88 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Diagnostics"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    trust_board: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+                board: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_messages: {
+        parameters: {
+            query?: {
+                /** @description Only lines older than this id. */
+                before?: number;
+                /** @description 1 to 500. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagePage"];
                 };
             };
             /** @description ErrorEnvelope */

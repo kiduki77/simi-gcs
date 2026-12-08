@@ -15,7 +15,7 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
 };
 use simi_mavlink::mavlink::{MAVLinkV2MessageRaw, MavHeader};
 
-use super::{FakeLink, rate, settle};
+use super::{FakeLink, settle};
 
 /// Fake links by endpoint. A link the manager opens to an endpoint talks to the same fake the
 /// test holds for it.
@@ -39,7 +39,7 @@ impl FakeNet {
     pub fn manager_with(&self, discovery: Option<DiscoveryInput>) -> LinkManager {
         let net = self.clone();
         let config = ManagerConfig {
-            stream_rate: rate(10),
+            stream_rates: ops_link::StreamRates::DEFAULT,
             discovery,
             signing_timestamps: self.timestamps.clone(),
         };

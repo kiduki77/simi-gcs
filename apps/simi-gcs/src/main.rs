@@ -12,10 +12,9 @@ use accounts::Accounts;
 use catalog::Catalog;
 use fleet_agent::FleetAgent;
 use fleet_models::FleetModels;
-use ops_vehicle::{Fleet, LinkViews};
 use simi_store::Store;
-use tokio::sync::{broadcast, watch};
 
+use crate::assembly::ops::Ops;
 use crate::assembly::{AllowedHosts, NoRegistry};
 use crate::config::GcsConfig;
 
@@ -81,10 +80,13 @@ async fn serve(root: &Path) -> Result<(), Error> {
             accounts::MIGRATIONS,
             catalog::MIGRATIONS,
             fleet_models::MIGRATIONS,
+            ops_link::MIGRATIONS,
+            ops_records::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
+    let ops = Ops::start(store.clone(), config.mavlink_ports).await?;
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
@@ -113,7 +115,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         &catalog,
         &models,
         &agent,
-        Arc::new(fleet_without_links()),
+        &ops,
         &web_dir,
         AllowedHosts::new(&config.hostnames),
     );
@@ -132,6 +134,7 @@ async fn serve(root: &Path) -> Result<(), Error> {
         let _ = tokio::signal::ctrl_c().await;
     })
     .await?;
+    ops.recorder.flush().await;
     tracing::info!("stopped");
     Ok(())
 }
@@ -158,6 +161,10 @@ async fn print_openapi() -> Result<(), Error> {
         },
     )
     .await?;
+    store
+        .migrate(&[ops_link::MIGRATIONS, ops_records::MIGRATIONS])
+        .await?;
+    let ops = Ops::start(store.clone(), GcsConfig::default().mavlink_ports).await?;
     let agent = FleetAgent::open(&dir.path().join("gcs-identity.key"), Arc::new(NoRegistry))?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
@@ -165,7 +172,7 @@ async fn print_openapi() -> Result<(), Error> {
         &catalog,
         &models,
         &agent,
-        Arc::new(fleet_without_links()),
+        &ops,
         dir.path(),
         AllowedHosts::new(&[]),
     );
@@ -173,11 +180,4 @@ async fn print_openapi() -> Result<(), Error> {
     store.close().await?;
     println!("{}", openapi.to_pretty_json()?);
     Ok(())
-}
-
-/// The vehicle fleet with nothing feeding it, until the link manager is started here (G2-09).
-fn fleet_without_links() -> Fleet {
-    let (_, frames) = broadcast::channel(1);
-    let (_, links) = watch::channel(LinkViews::new());
-    Fleet::spawn(frames, links, LinkViews::clone)
 }

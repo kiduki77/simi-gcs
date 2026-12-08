@@ -331,3 +331,40 @@ mod tests {
         );
     }
 }
+
+/// A serial port this PC has, as the operating system describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SerialPortInfo {
+    pub device: String,
+    pub description: Option<String>,
+    pub manufacturer: Option<String>,
+    pub vid: Option<u16>,
+    pub pid: Option<u16>,
+}
+
+/// The serial ports this PC has, sorted by device name without case. Blocks while the system
+/// enumerates them.
+pub fn serial_ports() -> io::Result<Vec<SerialPortInfo>> {
+    let mut ports: Vec<SerialPortInfo> = tokio_serial::available_ports()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .map(|port| match port.port_type {
+            tokio_serial::SerialPortType::UsbPort(usb) => SerialPortInfo {
+                device: port.port_name,
+                description: usb.product,
+                manufacturer: usb.manufacturer,
+                vid: Some(usb.vid),
+                pid: Some(usb.pid),
+            },
+            _ => SerialPortInfo {
+                device: port.port_name,
+                description: None,
+                manufacturer: None,
+                vid: None,
+                pid: None,
+            },
+        })
+        .collect();
+    ports.sort_by_key(|port| port.device.to_lowercase());
+    Ok(ports)
+}
