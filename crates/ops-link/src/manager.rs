@@ -1,9 +1,10 @@
 //! The link manager: one actor that owns every link task and the `sysid -> Route` table, and
 //! through them every frame the GCS sends to a vehicle.
 //!
-//! A send passes, in order, the identity check (A-15), the route (A-21), the signing hold (A-16)
+//! A send passes, in order, the route (A-21), the identity gate (A-15), the signing hold (A-16)
 //! and single flight (A-17), then waits for the reply that matches it exactly (A-18). An A-26
-//! emergency command to a sysid in identity conflict goes to every link that hears the sysid.
+//! emergency command goes to every link that hears the sysid while the identity gate refuses any
+//! of them, and only an ACK from a link the gate allows answers it cleanly.
 //!
 //! The actor never waits on anyone. Callers get answers on oneshot channels, readers watch
 //! snapshots, frame subscribers read a broadcast that drops what a slow reader misses, and link
