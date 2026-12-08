@@ -47,8 +47,16 @@ class FakeGcs {
       return json(200, me(user))
     }
     if (path === '/api/auth/v1/signup') {
-      const { username, name, organization, contact, password } = body
-      this.requests.push({ id: 7, username, name, organization, contact, password, created_at: '2026-12-08T01:00:00Z' })
+      const field = (name: string) => body[name] ?? ''
+      this.requests.push({
+        id: 7,
+        username: field('username'),
+        name: field('name'),
+        organization: field('organization'),
+        contact: field('contact'),
+        password: field('password'),
+        created_at: '2026-12-08T01:00:00Z',
+      })
       return new Response(null, { status: 201 })
     }
     if (path === '/api/auth/v1/users') {
