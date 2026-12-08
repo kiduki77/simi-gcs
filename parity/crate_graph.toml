@@ -65,7 +65,7 @@ dev = []
 
 [ops-vehicle]
 allow = ["ops-api", "simi-mavlink", "simi-geo", "simi-store", "simi-http"]
-dev = []
+dev = ["ops-link"]
 
 [ops-records]
 allow = ["ops-api", "record-api", "simi-geo", "simi-store", "simi-http"]

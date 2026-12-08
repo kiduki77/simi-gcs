@@ -1,0 +1,347 @@
+//! One actor per vehicle. Each input runs one reduce: decode, merge by source rule, derive the
+//! status, publish the snapshot on the fleet `watch`, then broadcast what changed. The actor does
+//! no I/O and never waits on anyone but its inputs and its own deadline.
+
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use ops_api::{
+    Altitude, Armed, ArmedBasis, Battery, FleetSnapshot, Fresh, GpsFix, Heading, Home,
+    IdentityState, LinkState, MavlinkFrame, Position, Source, SourceSwitch, Stamp, SwitchReason,
+    Sysid, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
+};
+use simi_mavlink::{Mode, Profile};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::sleep_until;
+
+use crate::decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
+use crate::fleet::{LinkView, LinkViews};
+use crate::fresh::{COMPANION_SILENCE, OFFLINE_AFTER, STALE_AFTER, companion_silent, crossing};
+use crate::status::derive_status;
+
+/// Something that happened to a vehicle, for the event recorder and alerts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleEvent {
+    pub sysid: Sysid,
+    pub at: Stamp,
+    pub kind: VehicleEventKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VehicleEventKind {
+    ArmedChanged(Armed),
+    ModeChanged(Mode),
+    SourceSwitched {
+        to: Source,
+        reason: SwitchReason,
+    },
+    StatusChanged {
+        from: VehicleStatus,
+        to: VehicleStatus,
+    },
+}
+
+/// What a subscriber gets. A subscriber that falls behind loses the oldest events and learns how
+/// many it lost, so a gap is never silent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivery {
+    Event(VehicleEvent),
+    Missed(u64),
+}
+
+pub struct VehicleEvents(pub(crate) broadcast::Receiver<VehicleEvent>);
+
+impl VehicleEvents {
+    /// `None` once the fleet is gone.
+    pub async fn recv(&mut self) -> Option<Delivery> {
+        match self.0.recv().await {
+            Ok(event) => Some(Delivery::Event(event)),
+            Err(broadcast::error::RecvError::Lagged(missed)) => Some(Delivery::Missed(missed)),
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Input {
+    Frame(Box<MavlinkFrame>),
+    Companion(Tagged),
+}
+
+/// Spec OPS-03 reduce step 2, as one table: the groups the companion computer reports lead from
+/// the companion while it is heard. The rest always come from MAVLink.
+fn companion_reports(telemetry: &DecodedTelemetry) -> bool {
+    match telemetry {
+        DecodedTelemetry::Profile(_) | DecodedTelemetry::Home(_) => false,
+        DecodedTelemetry::Armed(_)
+        | DecodedTelemetry::Mode(_)
+        | DecodedTelemetry::CompanionMode(_)
+        | DecodedTelemetry::Position(_)
+        | DecodedTelemetry::Altitude(_)
+        | DecodedTelemetry::Heading(_)
+        | DecodedTelemetry::Velocity(_)
+        | DecodedTelemetry::Battery(_)
+        | DecodedTelemetry::Gps(_) => true,
+    }
+}
+
+pub(crate) fn now() -> Stamp {
+    Stamp {
+        wall: SystemTime::now(),
+        mono: tokio::time::Instant::now().into_std(),
+    }
+}
+
+/// The merged state of one vehicle. Pure; the task around it owns time and channels.
+struct Vehicle {
+    sysid: Sysid,
+    link: LinkView,
+    profile: Profile,
+    source: TelemetrySource,
+    companion_heard: Option<Stamp>,
+    last_heard: Option<Stamp>,
+    armed: Fresh<(Armed, ArmedBasis)>,
+    mode: Fresh<Mode>,
+    position: Fresh<Position>,
+    altitude: Fresh<Altitude>,
+    heading: Fresh<Heading>,
+    velocity: Fresh<Velocity>,
+    battery: Fresh<Battery>,
+    gps: Fresh<GpsFix>,
+    home: Option<Home>,
+    status: VehicleStatus,
+}
+
+impl Vehicle {
+    fn new(sysid: Sysid, link: LinkView) -> Self {
+        Self {
+            sysid,
+            link,
+            profile: Profile::Unresolved,
+            source: TelemetrySource {
+                current: Source::Mavlink,
+                switched: None,
+            },
+            companion_heard: None,
+            last_heard: None,
+            armed: Fresh::unknown(),
+            mode: Fresh::unknown(),
+            position: Fresh::unknown(),
+            altitude: Fresh::unknown(),
+            heading: Fresh::unknown(),
+            velocity: Fresh::unknown(),
+            battery: Fresh::unknown(),
+            gps: Fresh::unknown(),
+            home: None,
+            status: VehicleStatus::Unknown,
+        }
+    }
+
+    fn apply(&mut self, tagged: Tagged, now: Stamp, events: &mut Vec<VehicleEventKind>) {
+        let at = tagged.at;
+        if self.last_heard.is_none_or(|heard| heard.mono < at.mono) {
+            self.last_heard = Some(at);
+        }
+        match tagged.source {
+            SourceTag::Companion => {
+                self.companion_heard = Some(at);
+                self.switch(Source::Companion, SwitchReason::CompanionHeard, now, events);
+            }
+            SourceTag::Mavlink(_) => self.fall_back_if_companion_silent(now, events),
+        }
+        let mavlink_yields = matches!(tagged.source, SourceTag::Mavlink(_))
+            && self.source.current == Source::Companion;
+        for telemetry in tagged.telemetry {
+            if mavlink_yields && companion_reports(&telemetry) {
+                continue;
+            }
+            self.observe(telemetry, at, events);
+        }
+    }
+
+    fn observe(
+        &mut self,
+        telemetry: DecodedTelemetry,
+        at: Stamp,
+        events: &mut Vec<VehicleEventKind>,
+    ) {
+        match telemetry {
+            DecodedTelemetry::Profile(profile) => self.profile = profile,
+            DecodedTelemetry::Armed(armed) => {
+                if self.armed.value().map(|(previous, _)| *previous) != Some(armed) {
+                    events.push(VehicleEventKind::ArmedChanged(armed));
+                }
+                self.armed = Fresh::observed((armed, ArmedBasis::Telemetry), at);
+            }
+            DecodedTelemetry::Mode(mode) => self.observe_mode(mode, at, events),
+            DecodedTelemetry::CompanionMode(name) => {
+                self.observe_mode(companion_mode(&name, self.profile), at, events);
+            }
+            DecodedTelemetry::Position(position) => self.position = Fresh::observed(position, at),
+            DecodedTelemetry::Altitude(altitude) => self.altitude = Fresh::observed(altitude, at),
+            DecodedTelemetry::Heading(heading) => self.heading = Fresh::observed(heading, at),
+            DecodedTelemetry::Velocity(velocity) => self.velocity = Fresh::observed(velocity, at),
+            DecodedTelemetry::Battery(battery) => self.battery = Fresh::observed(battery, at),
+            DecodedTelemetry::Gps(gps) => self.gps = Fresh::observed(gps, at),
+            DecodedTelemetry::Home(home) => self.home = Some(home),
+        }
+    }
+
+    fn observe_mode(&mut self, mode: Mode, at: Stamp, events: &mut Vec<VehicleEventKind>) {
+        if self.mode.value() != Some(&mode) {
+            events.push(VehicleEventKind::ModeChanged(mode));
+        }
+        self.mode = Fresh::observed(mode, at);
+    }
+
+    fn fall_back_if_companion_silent(&mut self, now: Stamp, events: &mut Vec<VehicleEventKind>) {
+        let silent = self
+            .companion_heard
+            .is_none_or(|heard| companion_silent(heard, now.mono));
+        if self.source.current == Source::Companion && silent {
+            self.switch(Source::Mavlink, SwitchReason::CompanionSilent, now, events);
+        }
+    }
+
+    fn switch(
+        &mut self,
+        to: Source,
+        reason: SwitchReason,
+        now: Stamp,
+        events: &mut Vec<VehicleEventKind>,
+    ) {
+        if self.source.current == to {
+            return;
+        }
+        self.source = TelemetrySource {
+            current: to,
+            switched: Some(SourceSwitch { reason, at: now }),
+        };
+        events.push(VehicleEventKind::SourceSwitched { to, reason });
+    }
+
+    /// Applies what time alone changes: the source fallback and the status.
+    fn settle(&mut self, now: Stamp, events: &mut Vec<VehicleEventKind>) {
+        self.fall_back_if_companion_silent(now, events);
+        let status = derive_status(
+            &self.armed,
+            &self.mode,
+            &self.altitude,
+            self.last_heard,
+            now.mono,
+        );
+        if status != self.status {
+            events.push(VehicleEventKind::StatusChanged {
+                from: self.status,
+                to: status,
+            });
+            self.status = status;
+        }
+    }
+
+    /// The next instant at which time alone changes the source or the status.
+    fn next_wake(&self, now: Instant) -> Option<Instant> {
+        let companion = (self.source.current == Source::Companion)
+            .then(|| crossing(self.companion_heard, COMPANION_SILENCE, now))
+            .flatten();
+        [
+            companion,
+            crossing(self.last_heard, OFFLINE_AFTER, now),
+            crossing(self.armed.at(), STALE_AFTER, now),
+            crossing(self.mode.at(), STALE_AFTER, now),
+            crossing(self.altitude.at(), STALE_AFTER, now),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn snapshot(&self, updated: Stamp) -> VehicleSnapshot {
+        VehicleSnapshot {
+            sysid: self.sysid,
+            origin: VehicleOrigin::Real,
+            profile: self.profile,
+            link: self.link.link,
+            identity: self.link.identity.clone(),
+            source: self.source,
+            armed: self.armed,
+            mode: self.mode,
+            position: self.position,
+            altitude: self.altitude,
+            heading: self.heading,
+            velocity: self.velocity,
+            battery: self.battery,
+            gps: self.gps,
+            home: self.home,
+            status: self.status,
+            updated,
+        }
+    }
+}
+
+fn view_of(views: &LinkViews, sysid: Sysid) -> Option<LinkView> {
+    views.get(&sysid).cloned()
+}
+
+/// A vehicle heard only from its companion computer, before the link manager lists it.
+const NEVER_SEEN: LinkView = LinkView {
+    link: LinkState::NeverSeen,
+    identity: IdentityState::Ok,
+};
+
+pub(crate) struct Outputs {
+    pub fleet: Arc<watch::Sender<FleetSnapshot>>,
+    pub events: broadcast::Sender<VehicleEvent>,
+}
+
+pub(crate) async fn run(
+    sysid: Sysid,
+    mut inputs: mpsc::Receiver<Input>,
+    mut views: watch::Receiver<Arc<LinkViews>>,
+    outputs: Outputs,
+) {
+    let initial = view_of(&views.borrow_and_update(), sysid).unwrap_or(NEVER_SEEN);
+    let mut vehicle = Vehicle::new(sysid, initial);
+    let mut views_open = true;
+    let mut events = Vec::new();
+    loop {
+        let stamp = now();
+        vehicle.settle(stamp, &mut events);
+        let snapshot = Arc::new(vehicle.snapshot(stamp));
+        outputs.fleet.send_modify(|fleet| {
+            Arc::make_mut(fleet).insert(sysid, snapshot);
+        });
+        for kind in events.drain(..) {
+            // No subscriber is not a loss: nobody was listening.
+            let _ = outputs.events.send(VehicleEvent {
+                sysid,
+                at: stamp,
+                kind,
+            });
+        }
+
+        let wake = vehicle
+            .next_wake(stamp.mono)
+            .map(tokio::time::Instant::from_std);
+        tokio::select! {
+            input = inputs.recv() => match input {
+                None => return,
+                Some(Input::Frame(frame)) => {
+                    if let Some(tagged) = decode(&frame) {
+                        vehicle.apply(tagged, now(), &mut events);
+                    }
+                }
+                Some(Input::Companion(tagged)) => vehicle.apply(tagged, now(), &mut events),
+            },
+            changed = views.changed(), if views_open => match changed {
+                Ok(()) => {
+                    if let Some(view) = view_of(&views.borrow_and_update(), sysid) {
+                        vehicle.link = view;
+                    }
+                }
+                Err(_) => views_open = false,
+            },
+            () = sleep_until(wake.unwrap_or_else(tokio::time::Instant::now)), if wake.is_some() => {}
+        }
+    }
+}

@@ -7,7 +7,7 @@ use std::time::Duration;
 use ops_api::{
     Armed, ArmedBasis, ArmedGuard, BlockReason, Blocker, Clock, ConfigPath, FleetSnapshot, Fresh,
     GuardDecision, GuardPolicy, GuardScope, GuardSite, IdentityState, LinkId, LinkState, Priority,
-    Profile, RouteSummary, Stamp, Sysid, SysidSet, VehicleOrigin, VehicleSnapshot, VehicleStates,
+    RouteSummary, Stamp, Sysid, SysidSet, VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::watch;
 
@@ -103,14 +103,14 @@ impl World {
         link: LinkState,
     ) -> VehicleSnapshot {
         VehicleSnapshot {
-            sysid: sysid(id),
-            origin: VehicleOrigin::Real,
-            profile: Profile::Unresolved,
-            link,
-            identity: IdentityState::Ok,
             armed,
-            mode: Fresh::unknown(),
-            updated: self.t0,
+            ..VehicleSnapshot::unobserved(
+                sysid(id),
+                VehicleOrigin::Real,
+                link,
+                IdentityState::Ok,
+                self.t0,
+            )
         }
     }
 

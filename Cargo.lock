@@ -1218,6 +1218,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ops-vehicle"
+version = "0.0.0"
+dependencies = [
+ "ops-api",
+ "ops-link",
+ "serde",
+ "serde_json",
+ "simi-mavlink",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
