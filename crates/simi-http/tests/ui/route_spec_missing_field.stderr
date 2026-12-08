@@ -1,0 +1,17 @@
+error[E0063]: missing field `audit` in initializer of `RouteSpec`
+ --> tests/ui/route_spec_missing_field.rs:4:21
+  |
+4 |     let _no_audit = RouteSpec {
+  |                     ^^^^^^^^^ missing `audit`
+
+error[E0063]: missing field `assistant` in initializer of `RouteSpec`
+ --> tests/ui/route_spec_missing_field.rs:8:25
+  |
+8 |     let _no_assistant = RouteSpec {
+  |                         ^^^^^^^^^ missing `assistant`
+
+error[E0063]: missing field `auth` in initializer of `RouteSpec`
+  --> tests/ui/route_spec_missing_field.rs:12:20
+   |
+12 |     let _no_auth = RouteSpec {
+   |                    ^^^^^^^^^ missing `auth`

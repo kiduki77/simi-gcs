@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/route_takes_only_the_handler_macro.rs:13:9
+   |
+12 |     let _ = Routes::<()>::new().route(
+   |                                 ----- arguments to this method are incorrect
+13 |         (schemas, paths, router.delete(delete_things)),
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Handler<()>`, found `(Vec<(String, RefOr<Schema>)>, Paths, _)`
+   |
+   = note: expected struct `simi_http::Handler<()>`
+               found tuple `(Vec<(std::string::String, utoipa::openapi::RefOr<Schema>)>, Paths, MethodRouter<_>)`
+note: method defined here
+  --> src/route.rs
+   |
+   |     pub fn route(mut self, handler: Handler<S>, spec: RouteSpec) -> Self {
+   |            ^^^^^

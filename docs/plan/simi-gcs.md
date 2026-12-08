@@ -581,7 +581,7 @@ pub enum GcsStreamMessage {
 - **기능.** 없음(부록 B)
 - **의존.** G2-01, G0-06
 - **만든다.** `crates/simi-http/src/`
-  - `route.rs`. `RouteSpec { method, path, auth: Auth /* Public | Session(Role) | ServiceToken(Scope) */, audit: Audit /* Audited(EventKind) | NotAudited(&'static str) */, assistant: AssistantClass /* Read | Proposal | Forbidden */ }`. 세 칸이 빠지면 컴파일되지 않는다.
+  - `route.rs`. method와 path는 핸들러의 `#[utoipa::path]`에서 온다. `RouteSpec { auth: Auth /* Public | Session(Role) | ServiceToken(Scope) */, audit: Audit /* Audited(EventKind) | NotAudited(&'static str) */, assistant: AssistantClass /* Read | Proposal | Forbidden */ }`. 세 칸이 빠지면 컴파일되지 않는다.
   - `error.rs`. `DomainError` trait, 봉투 `{ code, status, params }`. 문장은 보내지 않는다.
   - `parity/error_semantics/extract.py`에 `domain_error` 원천을 더한다. 옛 코드가 `api_error(503, result.error.code)`처럼 영역 `Error` 코드를 그대로 내보내는 31곳과, 표에 없는 literal `Error("code")` 81개가 그 대상이다. 그래야 영역 enum의 `situations()`가 옛 서버가 구별한 상황을 모두 덮는다.
   - `origin.rs`. 쓰기 요청의 Origin이 GCS 출처가 아니면 403 `origin_mismatch`.
