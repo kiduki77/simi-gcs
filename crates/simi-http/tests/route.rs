@@ -158,3 +158,85 @@ async fn static_files_serve_reads_and_answer_errors_as_envelopes() {
         );
     }
 }
+
+#[expect(dead_code, reason = "only the schemas are read")]
+mod accounts {
+    #[derive(utoipa::ToSchema)]
+    pub struct FieldError {
+        pub field: String,
+    }
+
+    #[derive(utoipa::ToSchema)]
+    pub struct Moment {
+        pub unix_ms: i64,
+    }
+
+    #[utoipa::path(get, path = "/field-error", responses((status = 200, body = FieldError)))]
+    pub async fn field_error() -> axum::http::StatusCode {
+        axum::http::StatusCode::OK
+    }
+
+    #[utoipa::path(get, path = "/moment", responses((status = 200, body = Moment)))]
+    pub async fn moment() -> axum::http::StatusCode {
+        axum::http::StatusCode::OK
+    }
+}
+
+#[expect(dead_code, reason = "only the schemas are read")]
+mod settings {
+    #[derive(utoipa::ToSchema)]
+    pub struct FieldError {
+        pub key: String,
+        pub reason: String,
+    }
+
+    #[derive(utoipa::ToSchema)]
+    pub struct Moment {
+        pub unix_ms: i64,
+    }
+
+    #[utoipa::path(get, path = "/field-error", responses((status = 200, body = FieldError)))]
+    pub async fn field_error() -> axum::http::StatusCode {
+        axum::http::StatusCode::OK
+    }
+
+    #[utoipa::path(get, path = "/moment", responses((status = 200, body = Moment)))]
+    pub async fn moment() -> axum::http::StatusCode {
+        axum::http::StatusCode::OK
+    }
+}
+
+async fn assemble(accounts: Routes, settings: Routes) -> serde_json::Value {
+    let base = common::test_api(|_| Routes::new()).await;
+    let ctx = ApiContext::new(base.store.clone(), base.auth.clone());
+    let (_, openapi) = Api::new(ctx)
+        .nest("/api/accounts/v1", accounts)
+        .nest("/api/settings/v1", settings)
+        .into_parts();
+    serde_json::to_value(&openapi).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(
+    expected = "schema \"FieldError\" has two different definitions, from GET /api/accounts/v1/field-error and from GET /api/settings/v1/field-error"
+)]
+async fn two_domains_cannot_define_one_schema_name_differently() {
+    assemble(
+        Routes::new().route(simi_http::handler!(accounts::field_error), READ),
+        Routes::new().route(simi_http::handler!(settings::field_error), READ),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_domains_may_share_an_identical_schema() {
+    let doc = assemble(
+        Routes::new().route(simi_http::handler!(accounts::moment), READ),
+        Routes::new().route(simi_http::handler!(settings::moment), READ),
+    )
+    .await;
+    assert_eq!(
+        doc["components"]["schemas"]["Moment"]["required"],
+        serde_json::json!(["unix_ms"])
+    );
+}

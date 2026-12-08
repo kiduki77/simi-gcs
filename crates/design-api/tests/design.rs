@@ -1,7 +1,7 @@
 use design_api::{
-    Airframe, BomLine, CodeVersion, ContentHash, DesignError, DesignFile, DesignId, DesignProblem,
-    DesignSummary, Environment, MAX_DESIGN_BYTES, MultirotorLayout, OperatingPoint, ParamBaseline,
-    ParamName, PartEntry, PartRef, Position, Rotor, Spin, Station, StationId, VehicleDesign,
+    Airframe, BodyPosition, BomLine, CodeVersion, ContentHash, DesignError, DesignFile, DesignId,
+    DesignProblem, DesignSummary, Environment, MAX_DESIGN_BYTES, MultirotorLayout, OperatingPoint,
+    ParamBaseline, ParamName, PartEntry, PartRef, Rotor, Spin, Station, StationId, VehicleDesign,
     read_design, verify,
 };
 use serde_json::{Map, Value, json};
@@ -79,7 +79,7 @@ fn quad_x() -> VehicleDesign {
     let rotors = corners
         .into_iter()
         .map(|(forward_m, right_m, spin)| Rotor {
-            position: Position {
+            position: BodyPosition {
                 forward_m,
                 right_m,
                 down_m: -0.05,
@@ -107,7 +107,7 @@ fn quad_x() -> VehicleDesign {
         },
         summary: DesignSummary {
             takeoff_mass_kg: 2.1,
-            center_of_mass: Some(Position {
+            center_of_mass: Some(BodyPosition {
                 forward_m: 0.0,
                 right_m: 0.0,
                 down_m: 0.01,
@@ -143,7 +143,7 @@ fn quad_x() -> VehicleDesign {
         stations: vec![Station {
             id: StationId::parse("primary").unwrap(),
             label: "기체 아래 짐벌 자리".to_owned(),
-            position: Position {
+            position: BodyPosition {
                 forward_m: 0.05,
                 right_m: 0.0,
                 down_m: 0.08,
