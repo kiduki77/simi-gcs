@@ -135,7 +135,9 @@ async fn the_dropped_board_never_gets_a_command_once_the_kept_one_goes_quiet() {
     assert_eq!(arm_sent(&primary, p), 0);
     assert_eq!(
         arm.await.unwrap(),
-        Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute)),
+        Err(SendError::LinkUnavailable(
+            LinkUnavailable::IdentityRestricted
+        )),
         "only the dropped board is heard"
     );
     drop(second);
@@ -154,7 +156,13 @@ async fn a_board_dropped_for_silence_is_never_commanded_on_its_link() {
         }
         settle_all().await;
     }
-    assert_eq!(identity(&manager, sysid(11)), Some(IdentityState::Ok));
+    assert_eq!(
+        identity(&manager, sysid(11)),
+        Some(IdentityState::Restricted {
+            kept: BoardId::Uid(1),
+            routable: vec![secondary]
+        })
+    );
     assert_eq!(
         vehicle(&manager, sysid(11)).unwrap().boards,
         [BoardId::Uid(1)]
@@ -325,11 +333,15 @@ async fn an_old_key_holder_neither_pulls_a_vehicle_back_nor_stalls_the_rollout()
     settle_all().await;
     let sent = keys_to(&link, 11, mark);
     assert!(
-        !sent.is_empty() && sent.iter().all(|keys| *keys == (false, true)),
+        sent.contains(&(false, true)) && sent.iter().all(|keys| *keys != (false, false)),
         "a frame on the old key does not move 11 back: {sent:?}"
     );
     assert_eq!(keys().pending, Some(2));
-    assert_eq!(keys().behind, [sysid(13)], "13 holds the rollout");
+    assert_eq!(
+        keys().behind,
+        [sysid(11), sysid(13)],
+        "11 signed with the old key lately and 13 holds the rollout"
+    );
 
     assert_eq!(PROMOTE_DEADLINE, Duration::from_secs(10 * 60));
     let start = now();

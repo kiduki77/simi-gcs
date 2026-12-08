@@ -193,6 +193,10 @@ pub struct LinkStatus {
     pub origin: LinkOrigin,
     pub phase: LinkPhase,
     pub vehicles: Vec<Sysid>,
+    /// The vehicles in `vehicles` this link carries no command to but A-26 emergency commands,
+    /// because of their identity state (spec A-15): in conflict, or kept on a board this link did
+    /// not name in its last AUTOPILOT_VERSION.
+    pub restricted: Vec<Sysid>,
     /// `None` on an unsigned link.
     pub signing: Option<SigningKeys>,
 }
@@ -245,6 +249,9 @@ pub enum LinkUnavailable {
     NoRoute,
     /// Two devices answer as this sysid (spec A-15).
     IdentityConflict,
+    /// One board is kept for this sysid and no link that hears it named that board in its last
+    /// AUTOPILOT_VERSION (spec A-15). Emergency commands still go out.
+    IdentityRestricted,
     /// The route's signed link does not know the flight controller's clock yet (spec A-16).
     SigningPending,
     /// The route's link has not caught up with earlier messages. Nothing was sent.

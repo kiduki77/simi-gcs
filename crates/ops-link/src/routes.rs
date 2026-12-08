@@ -3,7 +3,7 @@
 //! candidate is strictly better. Re-picking the newest link on every HEARTBEAT would flap between
 //! a radio and LTE.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ops_api::{LinkId, LinkRole, LinkState, Priority, RouteSummary, Stamp, Sysid};
 
@@ -117,17 +117,17 @@ impl RouteTable {
         }
     }
 
-    /// The route a send to `sysid` uses when no link in `avoid` may carry it: the current route,
-    /// or else the best candidate outside `avoid`.
-    pub fn route_avoiding(&self, sysid: Sysid, avoid: &BTreeSet<LinkId>) -> Option<Route> {
+    /// The route a send to `sysid` uses when only links `allowed` accepts may carry it: the current
+    /// route, or else the best allowed candidate.
+    pub fn route_within(&self, sysid: Sysid, allowed: impl Fn(LinkId) -> bool) -> Option<Route> {
         let current = self.route(sysid)?;
-        if !avoid.contains(&current.link) {
+        if allowed(current.link) {
             return Some(current);
         }
         self.vehicles[&sysid]
             .candidates
             .values()
-            .filter(|route| !avoid.contains(&route.link))
+            .filter(|route| allowed(route.link))
             .min_by_key(|route| (route.priority(), route.link))
             .copied()
     }
@@ -167,15 +167,15 @@ impl RouteTable {
             .is_none_or(|vehicle| vehicle.candidates.is_empty())
     }
 
-    /// The vehicle's link state, naming the route [`Self::route_avoiding`] picks while one exists.
-    pub fn state(&self, sysid: Sysid, avoid: &BTreeSet<LinkId>) -> LinkState {
+    /// The vehicle's link state, naming the route [`Self::route_within`] picks while one exists.
+    pub fn state(&self, sysid: Sysid, allowed: impl Fn(LinkId) -> bool) -> LinkState {
         let Some(vehicle) = self.vehicles.get(&sysid) else {
             return LinkState::NeverSeen;
         };
         match vehicle.current {
             Current::Via(link) => {
                 let route = self
-                    .route_avoiding(sysid, avoid)
+                    .route_within(sysid, allowed)
                     .unwrap_or(vehicle.candidates[&link]);
                 LinkState::Alive {
                     route: route.summary(),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::watch;
 
-use crate::link::{LinkId, LinkState};
+use crate::link::{BoardId, LinkId, LinkState};
 use crate::time::{Fresh, Stamp};
 
 /// A vehicle's MAVLink system id. 0 is broadcast and 251..=255 belong to ground stations.
@@ -55,7 +55,16 @@ pub enum VehicleOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IdentityState {
     Ok,
-    Conflict { links: Vec<LinkId> },
+    Conflict {
+        links: Vec<LinkId>,
+    },
+    /// One board is kept after another was dropped or an administrator chose it. Commands other
+    /// than A-26 emergency commands go only on `routable`, the links that hear the sysid and whose
+    /// last AUTOPILOT_VERSION named `kept`. Empty when no such link exists.
+    Restricted {
+        kept: BoardId,
+        routable: Vec<LinkId>,
+    },
 }
 
 /// One vehicle as the vehicle actor last published it. Immutable; the actor publishes a new one at

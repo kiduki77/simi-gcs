@@ -5,15 +5,16 @@
 //! another requester asked.
 //!
 //! Each command key keeps every command an ACK may still answer. One rule settles every overlap:
-//! an ACK that either of two commands on the key could have caused, or that two devices answering
-//! as one sysid could have sent, never resolves the waiting command as a clean result. The caller
-//! hears `AckAmbiguous` and telemetry decides.
+//! an ACK that either of two commands on the key could have caused, or that came on a link where
+//! the identity rule does not trust the device (A-15), never resolves the waiting command as a
+//! clean result. The caller hears `AckAmbiguous` and telemetry decides.
 //! - A second send while a command on the key waits for its ACK is `request_in_flight`. An A-26
 //!   emergency command that differs from the waiting one is never refused: it goes out and the
 //!   waiting caller hears `Superseded`.
 //! - IN_PROGRESS answers the caller as accepted and frees the key (A-19). The command stays on the
 //!   key until its final ACK, or until [`ACK_TIMEOUT`] plus [`ACK_QUARANTINE`] pass without an
-//!   IN_PROGRESS, so its final ACK cannot confirm the next command.
+//!   IN_PROGRESS, and never before a later command on the key stops waiting, so its final ACK
+//!   cannot confirm the next command.
 //! - A command answered without its own ACK (timeout, identity conflict, superseded, ambiguous)
 //!   holds the key for [`ACK_QUARANTINE`] more. Only a byte-identical command or an emergency
 //!   command goes out then.
@@ -179,9 +180,9 @@ pub(crate) struct Ack<'a> {
 type Reply = oneshot::Sender<Result<(), SendError>>;
 
 enum Stage {
-    /// The caller waits for the first ACK. `two_devices` when it went out during an identity
-    /// conflict, so any ACK may come from the other device.
-    Awaiting { reply: Reply, two_devices: bool },
+    /// The caller waits for the first ACK. Only an ACK from a link in `clean` may answer it
+    /// cleanly. Another link may carry a device the identity rule does not trust (A-15).
+    Awaiting { reply: Reply, clean: Vec<LinkId> },
     /// IN_PROGRESS answered the caller and freed the key. Each IN_PROGRESS keeps the command on
     /// the key longer; the final ACK ends it.
     Running,
@@ -220,12 +221,10 @@ impl Outstanding {
 }
 
 /// Applies an ACK that only `command` could have caused. True when the command is done.
-fn answer_one(command: &mut Outstanding, result: MavResult, now: Instant) -> bool {
+fn answer_one(command: &mut Outstanding, link: LinkId, result: MavResult, now: Instant) -> bool {
     let running = result == MavResult::MAV_RESULT_IN_PROGRESS;
-    match command.stage {
-        Stage::Awaiting {
-            two_devices: true, ..
-        } => {
+    match &command.stage {
+        Stage::Awaiting { clean, .. } if !clean.contains(&link) => {
             command.end(SendError::AckAmbiguous, now);
             false
         }
@@ -268,27 +267,32 @@ impl CommandWaits {
         Ok(())
     }
 
-    /// Records a command [`Self::admit`] let out on `links`. It replaces earlier identical
-    /// commands and supersedes the one waiting.
+    /// Records a command [`Self::admit`] let out on `links`, answered cleanly only from `clean`.
+    /// It replaces earlier identical commands and supersedes the one waiting. A running command
+    /// stays answerable at least as long as the new one waits, so its final ACK cannot confirm it.
     pub fn insert(
         &mut self,
         key: CommandKey,
         sent: Sent,
         links: Vec<LinkId>,
-        two_devices: bool,
+        clean: Vec<LinkId>,
         now: Instant,
         reply: Reply,
     ) {
         let outstanding = self.keys.entry(key).or_default();
         outstanding.retain(|earlier| earlier.sent != sent);
+        let until = now + ACK_TIMEOUT;
         for earlier in outstanding.iter_mut() {
+            if matches!(earlier.stage, Stage::Running) {
+                earlier.until = earlier.until.max(until);
+            }
             earlier.end(SendError::Superseded, now);
         }
         outstanding.push(Outstanding {
             sent,
             links,
-            until: now + ACK_TIMEOUT,
-            stage: Stage::Awaiting { reply, two_devices },
+            until,
+            stage: Stage::Awaiting { reply, clean },
         });
     }
 
@@ -323,7 +327,7 @@ impl CommandWaits {
         match candidates.as_slice() {
             [] => {}
             [index] => {
-                if answer_one(&mut outstanding[*index], result, now) {
+                if answer_one(&mut outstanding[*index], link, result, now) {
                     outstanding.remove(*index);
                 }
             }

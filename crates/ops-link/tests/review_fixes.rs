@@ -270,7 +270,14 @@ async fn conflict_fails_pending_commands_and_ends_when_one_board_goes_silent() {
         settle_all().await;
     }
     assert!(quiet + HEARTBEAT_TIMEOUT <= now());
-    assert_eq!(identity(&manager, sysid(11)), Some(IdentityState::Ok));
+    assert!(
+        matches!(
+            identity(&manager, sysid(11)),
+            Some(IdentityState::Restricted { kept: ops_api::BoardId::Uid(1), ref routable })
+                if routable.len() == 1
+        ),
+        "board 1 is kept, on the link that named it"
+    );
     let refused = manager
         .send_command_long(sysid(11), TargetComponent::Autopilot, CommandLong::rtl())
         .await;

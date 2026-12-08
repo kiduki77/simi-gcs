@@ -35,7 +35,7 @@ use crate::beacon::{
     Beacon, Discoveries, Discovery, MAX_DISCOVERED_LINKS, MAX_SYSIDS_PER_DISCOVERED_LINK,
 };
 use crate::codec::autopilot_heartbeat;
-use crate::identity::{Evidence, Identities, board_of};
+use crate::identity::{Evidence, Gate, Identities, board_of};
 use crate::link_task::{
     AUTOPILOT_COMPONENT, HEARTBEAT_TIMEOUT, LINK_TASK_COMPONENT_ID, LinkConfig, LinkEvent,
     LinkHandle, QueueError, StreamRate, autopilot_version_request, clock, now, spawn_link,
@@ -89,6 +89,7 @@ pub type VehicleLinks = Arc<BTreeMap<Sysid, VehicleLink>>;
 pub struct MissionTransaction {
     sysid: Sysid,
     link: LinkId,
+    ended: watch::Receiver<Option<SendError>>,
     _flight: Flight,
 }
 
@@ -100,6 +101,19 @@ impl MissionTransaction {
     pub fn link(&self) -> LinkId {
         self.link
     }
+
+    /// Why the manager ended the exchange: its link may no longer carry it (A-15). `None` while
+    /// it may go on.
+    pub fn ended(&self) -> Option<SendError> {
+        *self.ended.borrow()
+    }
+}
+
+/// The manager's side of one open [`MissionTransaction`].
+struct OpenMission {
+    sysid: Sysid,
+    link: LinkId,
+    end: watch::Sender<Option<SendError>>,
 }
 
 /// The handle every other area uses. Dropping the last clone stops the manager and every link.
@@ -236,6 +250,7 @@ impl LinkManager {
             flights: InFlight::default(),
             commands: CommandWaits::default(),
             params: ParamWaits::default(),
+            missions: Vec::new(),
             discoveries: Discoveries::default(),
             link_port,
             muted: Arc::default(),
@@ -489,6 +504,7 @@ struct Actor<F> {
     flights: InFlight,
     commands: CommandWaits,
     params: ParamWaits,
+    missions: Vec<OpenMission>,
     discoveries: Discoveries,
     link_port: Option<NonZeroU16>,
     muted: Arc<BTreeSet<Sysid>>,
@@ -504,13 +520,13 @@ enum Wake {
     Beacon(Beacon),
 }
 
-/// A command that went out: its key, what it was, the links it left on, and whether two devices
-/// answer as its sysid.
+/// A command that went out: its key, what it was, the links it left on, and those whose ACK may
+/// answer it cleanly.
 struct SentCommand {
     key: CommandKey,
     sent: Sent,
     links: Vec<LinkId>,
-    two_devices: bool,
+    clean: Vec<LinkId>,
 }
 
 fn to_param_error(error: SendError) -> ParamError {
@@ -572,7 +588,7 @@ where
     fn on_timers(&mut self, now: Instant) {
         self.commands.expire(now);
         for (sysid, link, messages) in self.params.tick(now, AUTOPILOT_COMPONENT) {
-            if self.identities.in_conflict(sysid) {
+            if !self.identities.gate(sysid).allows(link) {
                 continue;
             }
             for message in messages {
@@ -649,7 +665,7 @@ where
                 board,
                 reply,
             } => {
-                let result = if self.identities.acknowledge(sysid, board) {
+                let result = if self.identities.acknowledge(sysid, board, now) {
                     tracing::warn!(sysid = sysid.get(), ?board, "identity acknowledged");
                     self.publish();
                     Ok(())
@@ -684,14 +700,8 @@ where
                 reply,
             } => match self.command(sysid, component, command, now) {
                 Ok(sent) => {
-                    self.commands.insert(
-                        sent.key,
-                        sent.sent,
-                        sent.links,
-                        sent.two_devices,
-                        now,
-                        reply,
-                    );
+                    self.commands
+                        .insert(sent.key, sent.sent, sent.links, sent.clean, now, reply);
                 }
                 Err(error) => {
                     let _ = reply.send(Err(error));
@@ -745,9 +755,17 @@ where
             Request::BeginMission { sysid, reply } => {
                 let result = self.ready_route(sysid, now).and_then(|route| {
                     let flight = self.flights.claim(FlightKey::Mission(sysid))?;
+                    let (end, ended) = watch::channel(None);
+                    self.missions.retain(|open| !open.end.is_closed());
+                    self.missions.push(OpenMission {
+                        sysid,
+                        link: route.link,
+                        end,
+                    });
                     Ok(MissionTransaction {
                         sysid,
                         link: route.link,
+                        ended,
                         _flight: flight,
                     })
                 });
@@ -847,12 +865,15 @@ where
     /// The route a send to `sysid` may use now, or why there is none.
     fn ready_route(&self, sysid: Sysid, now: Instant) -> Result<Route, SendError> {
         let unavailable = |reason| Err(SendError::LinkUnavailable(reason));
-        if self.identities.in_conflict(sysid) {
+        if self.routes.route(sysid).is_none() {
+            return unavailable(LinkUnavailable::NoRoute);
+        }
+        let gate = self.identities.gate(sysid);
+        if gate == Gate::Conflict {
             return unavailable(LinkUnavailable::IdentityConflict);
         }
-        let excluded = self.identities.excluded(sysid);
-        let Some(route) = self.routes.route_avoiding(sysid, &excluded) else {
-            return unavailable(LinkUnavailable::NoRoute);
+        let Some(route) = self.routes.route_within(sysid, |link| gate.allows(link)) else {
+            return unavailable(LinkUnavailable::IdentityRestricted);
         };
         if self.held(route.link, now) {
             return unavailable(LinkUnavailable::SigningPending);
@@ -893,8 +914,9 @@ where
         })
     }
 
-    /// Sends a command on its route, or, for an emergency command to a sysid in identity
-    /// conflict, on every link that hears the sysid (spec A-15 as decided, A-26).
+    /// Sends a command on its route. An emergency command goes on every link that hears the sysid
+    /// instead while the identity gate refuses one of them (spec A-15 as decided, A-26), and only
+    /// an ACK from a link the gate allows answers it cleanly.
     fn command(
         &mut self,
         sysid: Sysid,
@@ -903,11 +925,11 @@ where
         now: Instant,
     ) -> Result<SentCommand, SendError> {
         let sent = Sent::of(&command);
-        let two_devices = self.identities.in_conflict(sysid) && sent.emergency();
-        let routes = if two_devices {
-            let routes: Vec<Route> = self
-                .routes
-                .candidates(sysid)
+        let gate = self.identities.gate(sysid);
+        let candidates = self.routes.candidates(sysid);
+        let fan_out = sent.emergency() && candidates.iter().any(|route| !gate.allows(route.link));
+        let routes = if fan_out {
+            let routes: Vec<Route> = candidates
                 .into_iter()
                 .filter(|route| !self.held(route.link, now))
                 .collect();
@@ -918,6 +940,7 @@ where
         } else {
             vec![self.ready_route(sysid, now)?]
         };
+        let past_mute = gate == Gate::Conflict;
         let component = |route: &Route| match component {
             TargetComponent::Autopilot => route.autopilot_component,
             TargetComponent::Id(id) => id.get(),
@@ -931,7 +954,7 @@ where
                 system: sysid.get(),
                 component: component(route),
             };
-            match self.queue(route.link, command.to_message(target), two_devices) {
+            match self.queue(route.link, command.to_message(target), past_mute) {
                 Ok(()) => links.push(route.link),
                 Err(error) => refused = error,
             }
@@ -939,11 +962,16 @@ where
         if links.is_empty() {
             return Err(refused);
         }
+        let clean = links
+            .iter()
+            .copied()
+            .filter(|link| gate.allows(*link))
+            .collect();
         Ok(SentCommand {
             key,
             sent,
             links,
-            two_devices,
+            clean,
         })
     }
 
@@ -1179,8 +1207,6 @@ where
                     let now = frame.received.mono;
                     self.commands
                         .fail_vehicle(sysid, SendError::LinkUnavailable(CONFLICT), now);
-                    self.params
-                        .fail_vehicle(sysid, &ParamError::LinkUnavailable(CONFLICT));
                 }
                 self.publish();
             }
@@ -1290,8 +1316,43 @@ where
         self.identities.retain(|sysid| !routes.unheard(sysid));
     }
 
-    /// Publishes the mute list, link statuses and vehicle links when they changed.
+    /// Ends the parameter and mission exchanges pinned to a link the identity gate no longer
+    /// allows for their vehicle (A-15).
+    fn close_refused_exchanges(&mut self, gates: &BTreeMap<Sysid, Gate>) {
+        let refusal = |gate: &Gate| match gate {
+            Gate::Open => None,
+            Gate::Conflict => Some(LinkUnavailable::IdentityConflict),
+            Gate::Kept(_) => Some(LinkUnavailable::IdentityRestricted),
+        };
+        for (sysid, gate) in gates {
+            if let Some(reason) = refusal(gate) {
+                let refused = |link| !gate.allows(link);
+                self.params
+                    .fail(*sysid, refused, &ParamError::LinkUnavailable(reason));
+            }
+        }
+        self.missions.retain(|open| {
+            let gate = gates.get(&open.sysid).unwrap_or(&Gate::Open);
+            match refusal(gate).filter(|_| !gate.allows(open.link)) {
+                Some(reason) => {
+                    open.end
+                        .send_replace(Some(SendError::LinkUnavailable(reason)));
+                    false
+                }
+                None => !open.end.is_closed(),
+            }
+        });
+    }
+
+    /// Applies the identity gates to open exchanges, then publishes the mute list, link statuses
+    /// and vehicle links when they changed.
     fn publish(&mut self) {
+        let gates: BTreeMap<Sysid, Gate> = self
+            .routes
+            .vehicles()
+            .map(|sysid| (sysid, self.identities.gate(sysid)))
+            .collect();
+        self.close_refused_exchanges(&gates);
         let muted = Arc::new(self.identities.conflicted());
         if muted != self.muted {
             self.muted = muted;
@@ -1302,14 +1363,23 @@ where
         let statuses: Vec<LinkStatus> = self
             .links
             .iter()
-            .map(|(id, entry)| LinkStatus {
-                id: *id,
-                endpoint: entry.spec.endpoint.clone(),
-                role: entry.spec.role,
-                origin: entry.spec.origin,
-                phase: entry.phase,
-                vehicles: self.routes.heard_on(*id),
-                signing: entry.spec.signing.as_ref().and(entry.keys.clone()),
+            .map(|(id, entry)| {
+                let vehicles = self.routes.heard_on(*id);
+                let restricted = vehicles
+                    .iter()
+                    .copied()
+                    .filter(|sysid| gates.get(sysid).is_some_and(|gate| !gate.allows(*id)))
+                    .collect();
+                LinkStatus {
+                    id: *id,
+                    endpoint: entry.spec.endpoint.clone(),
+                    role: entry.spec.role,
+                    origin: entry.spec.origin,
+                    phase: entry.phase,
+                    vehicles,
+                    restricted,
+                    signing: entry.spec.signing.as_ref().and(entry.keys.clone()),
+                }
             })
             .collect();
         self.statuses.send_if_modified(|current| {
@@ -1323,8 +1393,9 @@ where
             .routes
             .vehicles()
             .map(|sysid| {
+                let gate = &gates[&sysid];
                 let link = VehicleLink {
-                    link: self.routes.state(sysid, &self.identities.excluded(sysid)),
+                    link: self.routes.state(sysid, |link| gate.allows(link)),
                     identity: self.identities.state(sysid),
                     boards: self.identities.boards(sysid),
                 };

@@ -86,6 +86,35 @@ pub(crate) enum Verdict {
     Replay,
 }
 
+/// The keys one vehicle's autopilot signed with.
+#[derive(Debug, Clone)]
+struct VehicleKeys {
+    /// The furthest key along the rollout it signed with, and when it last did.
+    key: SigningKey,
+    heard: Instant,
+    /// An older key it signed with after moving to `key`, and when it last did. A frame for the
+    /// vehicle goes out under both while this is recent: the vehicle may not have kept the new
+    /// key, or a second device answers as its sysid.
+    older: Option<(SigningKey, Instant)>,
+}
+
+fn recent(heard: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(heard) < PROMOTE_AFTER_SILENCE
+}
+
+impl VehicleKeys {
+    /// The keys the vehicle signed with lately, furthest first.
+    fn lately(&self, now: Instant) -> impl Iterator<Item = &SigningKey> {
+        let key = recent(self.heard, now).then_some(&self.key);
+        let older = self
+            .older
+            .as_ref()
+            .filter(|(_, heard)| recent(*heard, now))
+            .map(|(key, _)| key);
+        key.into_iter().chain(older)
+    }
+}
+
 /// The key that was current before the last promotion.
 struct Retired {
     key: VersionedKey,
@@ -101,8 +130,8 @@ pub(crate) struct Signing {
     streams: SigningTimestamps,
     /// Newest accepted timestamp in this run and when it arrived. Outgoing timestamps follow it.
     observed: Option<(u64, Instant)>,
-    /// The key each vehicle's autopilot last signed with, and when.
-    vehicles: HashMap<u8, (SigningKey, Instant)>,
+    /// The keys each vehicle's autopilot signed with.
+    vehicles: HashMap<u8, VehicleKeys>,
     last_sent: Option<u64>,
     following: bool,
     phase: SigningPhase,
@@ -143,9 +172,7 @@ impl Signing {
         let mut behind: Vec<Sysid> = self
             .vehicles
             .iter()
-            .filter(|(_, (key, heard))| {
-                key != newest && now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE
-            })
+            .filter(|(_, vehicle)| vehicle.lately(now).any(|key| key != newest))
             .filter_map(|(system, _)| Sysid::new(*system))
             .collect();
         behind.sort_unstable();
@@ -266,15 +293,29 @@ impl Signing {
         }
     }
 
-    /// Records the key a vehicle's autopilot signed with, unless that key is behind the one the
-    /// vehicle already moved to.
+    /// Records the key a vehicle's autopilot signed with. A key behind the one the vehicle already
+    /// moved to does not move it back; it is kept as the vehicle's older key.
     fn vehicle_signed(&mut self, system: u8, key: SigningKey, now: Instant) {
         let behind = self
             .vehicles
             .get(&system)
-            .is_some_and(|(moved_to, _)| self.step(&key) < self.step(moved_to));
-        if !behind {
-            self.vehicles.insert(system, (key, now));
+            .is_some_and(|vehicle| self.step(&key) < self.step(&vehicle.key));
+        match self.vehicles.get_mut(&system) {
+            Some(vehicle) if behind => vehicle.older = Some((key, now)),
+            Some(vehicle) => {
+                vehicle.key = key;
+                vehicle.heard = now;
+            }
+            None => {
+                self.vehicles.insert(
+                    system,
+                    VehicleKeys {
+                        key,
+                        heard: now,
+                        older: None,
+                    },
+                );
+            }
         }
     }
 
@@ -285,12 +326,12 @@ impl Signing {
             return;
         };
         let since = *self.pending_since.get_or_insert(now);
-        let mut recent = self
+        let mut lately = self
             .vehicles
             .values()
-            .filter(|(_, heard)| now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE)
+            .filter(|vehicle| recent(vehicle.heard, now))
             .peekable();
-        let all_moved = recent.peek().is_some() && recent.all(|(key, _)| *key == pending.key);
+        let all_moved = lately.peek().is_some() && lately.all(|vehicle| vehicle.key == pending.key);
         if !all_moved && now.saturating_duration_since(since) < PROMOTE_DEADLINE {
             return;
         }
@@ -341,30 +382,36 @@ impl Signing {
         self.streams.values().copied().max().unwrap_or(0)
     }
 
-    /// The key a frame to `to` is signed with, or, for a broadcast, every key a vehicle heard on
+    /// The keys a frame to `to` is signed with: the furthest key the vehicle moved to, plus an
+    /// older key it still signed with lately. A broadcast goes under every key a vehicle heard on
     /// the link lately signs with, current first.
     pub fn keys_for(&mut self, to: Option<Sysid>, now: Instant) -> Vec<SigningKey> {
         self.expire_retired(now);
         let active = |key: &SigningKey| self.ring().any(|ring| ring == key);
         let current = self.keys.current.key.clone();
-        let Some(to) = to else {
-            let mut keys = vec![current];
-            for (key, heard) in self.vehicles.values() {
-                let recent = now.saturating_duration_since(*heard) < PROMOTE_AFTER_SILENCE;
-                if recent && active(key) && !keys.contains(key) {
-                    keys.push(key.clone());
+        let mut keys = Vec::new();
+        let mut add = |key: &SigningKey| {
+            if active(key) && !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        };
+        match to {
+            None => {
+                add(&current);
+                for vehicle in self.vehicles.values() {
+                    vehicle.lately(now).for_each(&mut add);
                 }
             }
-            return keys;
-        };
-        let key = self
-            .vehicles
-            .get(&to.get())
-            .map(|(key, _)| key)
-            .filter(|key| active(key))
-            .cloned()
-            .unwrap_or(current);
-        vec![key]
+            Some(to) => {
+                let vehicle = self.vehicles.get(&to.get());
+                let moved_to = vehicle.map(|vehicle| &vehicle.key);
+                add(moved_to.filter(|key| active(key)).unwrap_or(&current));
+                vehicle
+                    .into_iter()
+                    .for_each(|v| v.lately(now).for_each(&mut add));
+            }
+        }
+        keys
     }
 
     /// Signs a frame serialized with the signed flag set.
@@ -566,17 +613,39 @@ mod tests {
         let to = |system| Sysid::new(system);
         assert_eq!(
             key_bytes(&signing.keys_for(to(1), now)),
-            [2],
-            "not moved back"
+            [2, 1],
+            "not moved back, and a copy goes out under the key it used lately"
         );
-        assert_eq!(signing.keys(now).behind, [Sysid::new(2).unwrap()]);
-        signing.check(&frame_from(2, 2, 101, 1), stamp(now));
-        assert_eq!(signing.keys(now).retired, Some(1));
-        signing.check(&frame_from(2, 1, 102, 1), stamp(now));
+        let quiet = now + PROMOTE_AFTER_SILENCE;
+        signing.check(&frame_from(1, 2, 102, 1), stamp(quiet));
+        assert_eq!(key_bytes(&signing.keys_for(to(1), quiet)), [2]);
+        signing.check(&frame_from(2, 2, 101, 1), stamp(quiet));
+        assert_eq!(signing.keys(quiet).retired, Some(1));
+        signing.check(&frame_from(2, 1, 102, 1), stamp(quiet));
         assert_eq!(
-            key_bytes(&signing.keys_for(to(2), now)),
-            [2],
+            key_bytes(&signing.keys_for(to(2), quiet)),
+            [2, 1],
             "a retired-key frame does not move it back either"
+        );
+    }
+
+    #[test]
+    fn behind_lists_vehicles_that_signed_with_an_older_key_lately() {
+        let now = Instant::now();
+        let mut signing = fresh(keys(1, Some(2)));
+        signing.check(&frame_from(1, 2, 100, 1), stamp(now));
+        signing.check(&frame_from(2, 2, 100, 1), stamp(now));
+        signing.check(&frame_from(3, 2, 100, 1), stamp(now));
+        signing.check(&frame_from(2, 1, 101, 1), stamp(now));
+        let nearly = now + PROMOTE_AFTER_SILENCE - Duration::from_millis(1);
+        signing.check(&frame_from(1, 2, 101, 1), stamp(nearly));
+        signing.check(&frame_from(3, 2, 101, 1), stamp(nearly));
+        assert_eq!(signing.keys(nearly).behind, [Sysid::new(2).unwrap()]);
+        let quiet = now + PROMOTE_AFTER_SILENCE;
+        signing.check(&frame_from(1, 2, 102, 1), stamp(quiet));
+        assert!(
+            signing.keys(quiet).behind.is_empty(),
+            "the old-key frame is {PROMOTE_AFTER_SILENCE:?} old"
         );
     }
 

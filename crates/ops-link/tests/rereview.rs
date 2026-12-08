@@ -436,7 +436,11 @@ async fn a_spoofed_board_stops_counting_once_only_the_real_one_answers() {
         if second == 29 {
             assert_eq!(probes_sent(&fake, mark), 3, "every 10 s while in conflict");
         }
-        if cleared_at.is_none() && identity(&manager, sysid(11)) == Some(IdentityState::Ok) {
+        let in_conflict = matches!(
+            identity(&manager, sysid(11)),
+            Some(IdentityState::Conflict { .. })
+        );
+        if cleared_at.is_none() && !in_conflict {
             cleared_at = Some(second);
         }
     }
@@ -492,15 +496,33 @@ async fn an_acknowledged_board_is_trusted_until_the_sysid_is_silent_everywhere()
             .await,
         Ok(())
     );
-    assert_eq!(identity(&manager, sysid(11)), Some(IdentityState::Ok));
+    let link = route_link(&manager, sysid(11)).unwrap();
+    let trusted = |routable: Vec<_>| {
+        Some(IdentityState::Restricted {
+            kept: BoardId::Uid(2),
+            routable,
+        })
+    };
+    assert_eq!(identity(&manager, sysid(11)), trusted(vec![link]));
     fake.deliver(autopilot_version(11, 1));
     settle_all().await;
     assert_eq!(
         identity(&manager, sysid(11)),
-        Some(IdentityState::Ok),
-        "the other board is ignored"
+        trusted(vec![]),
+        "the other board starts no conflict, but its link last named it"
     );
     let mark = fake.sent().len();
+    let arm = send(&manager, 11, CommandLong::arm());
+    settle_all().await;
+    assert_eq!(commands_sent(&fake, ARM, mark), 0);
+    assert_eq!(
+        arm.await.unwrap(),
+        Err(SendError::LinkUnavailable(
+            LinkUnavailable::IdentityRestricted
+        ))
+    );
+    fake.deliver(autopilot_version(11, 2));
+    settle_all().await;
     let _arm = send(&manager, 11, CommandLong::arm());
     settle_all().await;
     assert_eq!(commands_sent(&fake, ARM, mark), 1);

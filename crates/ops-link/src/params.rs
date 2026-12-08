@@ -278,16 +278,18 @@ impl ParamWaits {
         resend
     }
 
-    /// Fails every read, write and fetch of `sysid` with `error`.
-    pub fn fail_vehicle(&mut self, sysid: Sysid, error: &ParamError) {
+    /// Fails every read, write and fetch of `sysid` pinned to a link `on` accepts with `error`.
+    pub fn fail(&mut self, sysid: Sysid, on: impl Fn(LinkId) -> bool, error: &ParamError) {
         let (failed, kept): (Vec<ParamWait>, Vec<ParamWait>) = std::mem::take(&mut self.singles)
             .into_iter()
-            .partition(|wait| wait.sysid == sysid);
+            .partition(|wait| wait.sysid == sysid && on(wait.link));
         self.singles = kept;
         for wait in failed {
             let _ = wait.reply.send(Err(error.clone()));
         }
-        if let Some(fetch) = self.lists.remove(&sysid) {
+        if self.lists.get(&sysid).is_some_and(|fetch| on(fetch.link))
+            && let Some(fetch) = self.lists.remove(&sysid)
+        {
             let _ = fetch.reply.send(Err(error.clone()));
         }
     }
