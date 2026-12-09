@@ -198,6 +198,84 @@
         ],
         "type": "string"
       },
+      "AreaSurvey": {
+        "additionalProperties": false,
+        "description": "An area survey request: `POST /missions/survey/area`.",
+        "properties": {
+          "angle_deg": {
+            "description": "Line heading, degrees clockwise from true north.",
+            "format": "double",
+            "type": "number"
+          },
+          "area": {
+            "description": "The polygon ring as drawn, not closed.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "$ref": "#/components/schemas/SurveyPattern"
+          },
+          "survey_id": {
+            "description": "Names the survey in the plan's basis.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "survey_id",
+          "area",
+          "angle_deg",
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "AreaSurveyResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlannedSurvey"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "planned"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ArmedBasis": {
         "description": "An arm or disarm ACK shows at once; the next telemetry wins.",
         "enum": [
@@ -1174,6 +1252,26 @@
         ],
         "type": "string"
       },
+      "CreateMission": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "description": "`null` is the top level.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan": {
+            "$ref": "#/components/schemas/MissionPlan",
+            "description": "Its `name` is the mission's name."
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
       "Declarations": {
         "description": "`GET /api/v1/capabilities`: its headline fields, and the whole document as declared.",
         "properties": {
@@ -1326,6 +1424,92 @@
           "accepting_sorties",
           "sorties",
           "unreleased_bytes"
+        ],
+        "type": "object"
+      },
+      "Elevation": {
+        "description": "A ground height, or why there is none.",
+        "oneOf": [
+          {
+            "properties": {
+              "amsl_m": {
+                "description": "Metres above the source's geoid (AMSL).",
+                "format": "double",
+                "type": "number"
+              },
+              "source": {
+                "$ref": "#/components/schemas/TerrainSource"
+              },
+              "status": {
+                "enum": [
+                  "known"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "amsl_m",
+              "source",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/UnknownElevation"
+              },
+              "status": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ElevationsReply": {
+        "properties": {
+          "elevations": {
+            "description": "One per point, in order.",
+            "items": {
+              "$ref": "#/components/schemas/Elevation"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "description": "Every source a sample names.",
+            "items": {
+              "$ref": "#/components/schemas/TerrainSourceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "elevations",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "ElevationsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "points": {
+            "description": "1 to 500 points.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "points"
         ],
         "type": "object"
       },
@@ -1634,6 +1818,29 @@
           }
         ]
       },
+      "Footprint": {
+        "description": "What the camera sees from the survey altitude.",
+        "properties": {
+          "across_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "along_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "gsd_m_per_px": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "gsd_m_per_px",
+          "across_m",
+          "along_m"
+        ],
+        "type": "object"
+      },
       "Georeferencing": {
         "enum": [
           "gcp",
@@ -1737,6 +1944,99 @@
         ],
         "type": "object"
       },
+      "GridReply": {
+        "properties": {
+          "cols": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "east": {
+            "format": "double",
+            "type": "number"
+          },
+          "elevations": {
+            "description": "`rows` rows of `cols`, the first row along `south`, each row from `west` to `east`.",
+            "items": {
+              "$ref": "#/components/schemas/Elevation"
+            },
+            "type": "array"
+          },
+          "north": {
+            "format": "double",
+            "type": "number"
+          },
+          "rows": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/TerrainSourceInfo"
+            },
+            "type": "array"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east",
+          "cols",
+          "rows",
+          "elevations",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "GridRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "description": "Points a side, 2 to 192. Left out, 96. Fewer when the data is coarser.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "east": {
+            "description": "At most 0.25 degrees east of `west`.",
+            "format": "double",
+            "type": "number"
+          },
+          "north": {
+            "description": "At most 0.25 degrees north of `south`.",
+            "format": "double",
+            "type": "number"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east"
+        ],
+        "type": "object"
+      },
       "HealthReading": {
         "description": "Observed values.",
         "oneOf": [
@@ -1785,6 +2085,12 @@
           "failed",
           "unknown",
           "disabled"
+        ],
+        "type": "string"
+      },
+      "HeightDatum": {
+        "enum": [
+          "egm2008"
         ],
         "type": "string"
       },
@@ -1872,6 +2178,21 @@
         ],
         "type": "object"
       },
+      "Imported": {
+        "properties": {
+          "mission": {
+            "$ref": "#/components/schemas/Mission"
+          },
+          "not_imported": {
+            "$ref": "#/components/schemas/NotImported"
+          }
+        },
+        "required": [
+          "mission",
+          "not_imported"
+        ],
+        "type": "object"
+      },
       "LandHereWait": {
         "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
         "properties": {
@@ -1885,6 +2206,88 @@
         "required": [
           "target",
           "deadline"
+        ],
+        "type": "object"
+      },
+      "LegApproach": {
+        "description": "Where two legs come closest. When some segments of the pair break the minimum, the closest of\nthose is reported instead: the closest pair overall may be split by altitude, and showing it\nwould hide the conflict.",
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/LegRef"
+          },
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint",
+            "description": "Halfway between the two closest points."
+          },
+          "b": {
+            "$ref": "#/components/schemas/LegRef"
+          },
+          "conflict": {
+            "type": "boolean"
+          },
+          "horizontal_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "horizontal_m",
+          "vertical_m",
+          "at",
+          "conflict"
+        ],
+        "type": "object"
+      },
+      "LegRef": {
+        "description": "Which leg: plan `plan` (its index in the request), lane `lane`, or the plan's head and tail when\nit has no lanes.",
+        "properties": {
+          "lane": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The lane's name, or the plan's when it has no lanes.",
+            "type": "string"
+          },
+          "plan": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan",
+          "name"
+        ],
+        "type": "object"
+      },
+      "LineSegment": {
+        "description": "One stretch of a sweep line, flown from `from` to `to`.",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "line": {
+            "description": "The sweep line, from 1. A concave area cuts one line into several segments.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "line",
+          "from",
+          "to"
         ],
         "type": "object"
       },
@@ -2321,6 +2724,35 @@
           "messages"
         ],
         "type": "object"
+      },
+      "Mission": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/MissionSummary"
+          },
+          {
+            "properties": {
+              "plan": {
+                "$ref": "#/components/schemas/MissionPlan"
+              }
+            },
+            "required": [
+              "plan"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MissionFile": {
+        "description": "An exported file: a Simi plan, or a QGC `.plan` for one lane.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/MissionPlan"
+          },
+          {
+            "$ref": "#/components/schemas/QgcPlanFile"
+          }
+        ]
       },
       "MissionFirmware": {
         "enum": [
@@ -2767,6 +3199,26 @@
           }
         ]
       },
+      "MissionKey": {
+        "description": "A mission's key: 32 lowercase hex digits, made by the server.",
+        "pattern": "^[0-9a-f]{32}$",
+        "type": "string"
+      },
+      "MissionList": {
+        "properties": {
+          "missions": {
+            "description": "Missions not deleted, by folder then name.",
+            "items": {
+              "$ref": "#/components/schemas/MissionSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "missions"
+        ],
+        "type": "object"
+      },
       "MissionPlan": {
         "additionalProperties": false,
         "properties": {
@@ -2822,6 +3274,62 @@
         ],
         "type": "object"
       },
+      "MissionRevision": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RevisionInfo"
+          },
+          {
+            "properties": {
+              "plan": {
+                "$ref": "#/components/schemas/MissionPlan"
+              }
+            },
+            "required": [
+              "plan"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MissionSummary": {
+        "properties": {
+          "folder": {
+            "description": "`null` is the top level.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "$ref": "#/components/schemas/MissionKey"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "revision",
+          "updated_by",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "ModeCategory": {
         "enum": [
           "manual",
@@ -2856,6 +3364,19 @@
         ],
         "type": "object"
       },
+      "MoveMission": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "description": "The folder to move to; `null` is the top level.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "NewLink": {
         "additionalProperties": false,
         "properties": {
@@ -2876,6 +3397,30 @@
         },
         "required": [
           "endpoint"
+        ],
+        "type": "object"
+      },
+      "NotImported": {
+        "description": "What a file held that the plan does not keep.",
+        "properties": {
+          "fence_circles": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fence_polygons": {
+            "description": "Fences are registered on their own (`/fences`), not carried in a plan.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rally_points": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fence_polygons",
+          "fence_circles",
+          "rally_points"
         ],
         "type": "object"
       },
@@ -3899,6 +4444,25 @@
           }
         ]
       },
+      "Overlap": {
+        "additionalProperties": false,
+        "description": "Forward and side overlap of neighbouring photos, each in `0..1`.",
+        "properties": {
+          "front": {
+            "format": "double",
+            "type": "number"
+          },
+          "side": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "front",
+          "side"
+        ],
+        "type": "object"
+      },
       "PadBlocker": {
         "properties": {
           "reason": {
@@ -4007,6 +4571,104 @@
         "required": [
           "sysid",
           "layer_m"
+        ],
+        "type": "object"
+      },
+      "PathLeg": {
+        "description": "The stretch between two path points.",
+        "properties": {
+          "ceiling": {
+            "$ref": "#/components/schemas/Elevation",
+            "description": "The highest post of every cell the leg passes through. No height along the leg is above\nit, so a clearance check against it cannot miss a ridge between samples."
+          },
+          "length_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "length_m",
+          "ceiling"
+        ],
+        "type": "object"
+      },
+      "PathReply": {
+        "properties": {
+          "legs": {
+            "description": "One per pair of consecutive points.",
+            "items": {
+              "$ref": "#/components/schemas/PathLeg"
+            },
+            "type": "array"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/PathSample"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/TerrainSourceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "samples",
+          "legs",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "PathRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "max_spacing_m": {
+            "description": "The longest gap between two samples, at least 1 m. At most 10,000 samples in all.",
+            "format": "double",
+            "type": "number"
+          },
+          "points": {
+            "description": "2 to 500 points.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "points",
+          "max_spacing_m"
+        ],
+        "type": "object"
+      },
+      "PathSample": {
+        "description": "One sample of a path.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "distance_m": {
+            "description": "Along the path from its first point.",
+            "format": "double",
+            "type": "number"
+          },
+          "elevation": {
+            "$ref": "#/components/schemas/Elevation"
+          },
+          "leg": {
+            "description": "The leg the sample is on, from 0. A leg's end point is the next leg's first sample.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "distance_m",
+          "leg",
+          "elevation"
         ],
         "type": "object"
       },
@@ -4162,7 +4824,15 @@
           "outside_keep_in",
           "inside_keep_out",
           "path_leaves_keep_in",
-          "path_crosses_keep_out"
+          "path_crosses_keep_out",
+          "survey_area_invalid",
+          "survey_too_large",
+          "survey_zero_coverage",
+          "survey_too_many_photos",
+          "survey_altitude_out_of_range",
+          "share_grid_invalid",
+          "share_too_thin",
+          "share_disjoint"
         ],
         "type": "string"
       },
@@ -4246,6 +4916,23 @@
         ],
         "type": "object"
       },
+      "PlannedSurvey": {
+        "description": "A planned area survey and the plan step that flies it.",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/SurveyIntent",
+            "description": "Ready to put in a plan as `MissionIntent::Survey`."
+          },
+          "lines": {
+            "$ref": "#/components/schemas/SurveyLines"
+          }
+        },
+        "required": [
+          "lines",
+          "intent"
+        ],
+        "type": "object"
+      },
       "Position": {
         "description": "WGS84 degrees.",
         "properties": {
@@ -4320,6 +5007,247 @@
         "required": [
           "kind",
           "polygon"
+        ],
+        "type": "object"
+      },
+      "QgcFencePolygon": {
+        "properties": {
+          "inclusion": {
+            "description": "A keep-in zone; a keep-out zone is `false`.",
+            "type": "boolean"
+          },
+          "polygon": {
+            "description": "`[latitude, longitude]` pairs, the ring not closed.",
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inclusion",
+          "polygon",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QgcGeoFence": {
+        "properties": {
+          "circles": {
+            "description": "Always empty: Simi fences are polygons.",
+            "items": {},
+            "type": "array"
+          },
+          "polygons": {
+            "items": {
+              "$ref": "#/components/schemas/QgcFencePolygon"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "circles",
+          "polygons",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QgcItem": {
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QgcItemAltitude",
+                "description": "Present on items with a position."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "autoContinue": {
+                "type": "boolean"
+              },
+              "command": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "doJumpId": {
+                "description": "The item's number from 1. A jump's param1 names it.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frame": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "params": {
+                "description": "param1 to param4, latitude, longitude, altitude. `null` is NaN.",
+                "items": {
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "type": "array"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "autoContinue",
+              "command",
+              "doJumpId",
+              "frame",
+              "params",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "QgcItemAltitude": {
+        "properties": {
+          "AMSLAltAboveTerrain": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "Altitude": {
+            "format": "double",
+            "type": "number"
+          },
+          "AltitudeMode": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "Altitude",
+          "AltitudeMode"
+        ],
+        "type": "object"
+      },
+      "QgcMission": {
+        "properties": {
+          "firmwareType": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "globalPlanAltitudeMode": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QgcItem"
+            },
+            "type": "array"
+          },
+          "plannedHomePosition": {
+            "description": "`[latitude, longitude, altitude]`. The altitude is 0: plan altitudes are not above sea\nlevel.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "vehicleType": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "firmwareType",
+          "globalPlanAltitudeMode",
+          "items",
+          "plannedHomePosition",
+          "vehicleType",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QgcPlanFile": {
+        "properties": {
+          "fileType": {
+            "type": "string"
+          },
+          "geoFence": {
+            "$ref": "#/components/schemas/QgcGeoFence"
+          },
+          "groundStation": {
+            "type": "string"
+          },
+          "mission": {
+            "$ref": "#/components/schemas/QgcMission"
+          },
+          "rallyPoints": {
+            "$ref": "#/components/schemas/QgcRallyPoints"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fileType",
+          "geoFence",
+          "groundStation",
+          "mission",
+          "rallyPoints",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QgcRallyPoints": {
+        "properties": {
+          "points": {
+            "description": "Always empty: rally points are not in a version 1 plan.",
+            "items": {},
+            "type": "array"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "points",
+          "version"
         ],
         "type": "object"
       },
@@ -4567,10 +5495,190 @@
         ],
         "type": "object"
       },
+      "RevertMission": {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "description": "The revision the screen shows as current.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision": {
+            "description": "The revision whose plan to save again.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "base_revision",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "RevisionInfo": {
+        "properties": {
+          "reverted_from": {
+            "description": "Set when this revision is a revert: the revision whose plan it copies.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "saved_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "saved_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "saved_by",
+          "saved_at"
+        ],
+        "type": "object"
+      },
+      "RevisionList": {
+        "properties": {
+          "revisions": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/RevisionInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "revisions"
+        ],
+        "type": "object"
+      },
       "SafetyProfile": {
         "additionalProperties": false,
         "description": "Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it\nas fields, so a version 1 document reads as \"nothing set\".",
         "type": "object"
+      },
+      "SeparationMinimum": {
+        "additionalProperties": false,
+        "description": "Below both of these, two legs are in conflict.",
+        "properties": {
+          "horizontal_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "horizontal_m",
+          "vertical_m"
+        ],
+        "type": "object"
+      },
+      "SeparationReport": {
+        "properties": {
+          "approaches": {
+            "description": "Every pair of legs with points, in leg order.",
+            "items": {
+              "$ref": "#/components/schemas/LegApproach"
+            },
+            "type": "array"
+          },
+          "minimum": {
+            "$ref": "#/components/schemas/SeparationMinimum"
+          }
+        },
+        "required": [
+          "minimum",
+          "approaches"
+        ],
+        "type": "object"
+      },
+      "SeparationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "minimum": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SeparationMinimum",
+                "description": "Left out, 30 m horizontal and 15 m vertical."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plans": {
+            "description": "Every lane of every plan is a leg; a plan without lanes is one.",
+            "items": {
+              "$ref": "#/components/schemas/MissionPlan"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "type": "object"
+      },
+      "SeparationResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeparationReport"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "measured"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SerialPortView": {
         "properties": {
@@ -4726,6 +5834,84 @@
           "groundspeed"
         ],
         "type": "string"
+      },
+      "SplitShape": {
+        "description": "How the area is cut. `columns` cuts across the sweep heading's x axis, `rows` along it, and\n`grid` into rows times columns, both at least 2.",
+        "enum": [
+          "columns",
+          "rows",
+          "grid"
+        ],
+        "type": "string"
+      },
+      "SplitSurvey": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "Vehicles to split between, 1 to 16.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shape": {
+            "$ref": "#/components/schemas/SplitShape"
+          },
+          "survey": {
+            "$ref": "#/components/schemas/AreaSurvey"
+          }
+        },
+        "required": [
+          "survey",
+          "count",
+          "shape"
+        ],
+        "type": "object"
+      },
+      "SplitSurveyResult": {
+        "oneOf": [
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "planned"
+                ],
+                "type": "string"
+              },
+              "shares": {
+                "items": {
+                  "$ref": "#/components/schemas/SurveyShare"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "shares",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "StreamRatesBody": {
         "additionalProperties": false,
@@ -4955,6 +6141,59 @@
         ],
         "type": "object"
       },
+      "SurveyHeight": {
+        "description": "How high the survey flies: an altitude above home, or the altitude where the camera sees the\nground at `m_per_px`, which must fall inside `min_alt_m..=max_alt_m`.",
+        "oneOf": [
+          {
+            "properties": {
+              "alt_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "altitude"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "gsd"
+                ],
+                "type": "string"
+              },
+              "m_per_px": {
+                "format": "double",
+                "type": "number"
+              },
+              "max_alt_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "min_alt_m": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "m_per_px",
+              "min_alt_m",
+              "max_alt_m",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SurveyIntent": {
         "additionalProperties": false,
         "description": "An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says.",
@@ -4994,6 +6233,64 @@
         ],
         "type": "object"
       },
+      "SurveyLines": {
+        "description": "A planned survey: its segments in flight order and where the photos fall.",
+        "properties": {
+          "alt": {
+            "$ref": "#/components/schemas/PlanAltitude"
+          },
+          "footprint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Footprint",
+                "description": "`null` when the spacing was given by hand."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "line_total": {
+            "description": "Sweep lines that cross the area.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "photo_distance_m": {
+            "description": "`null` when the survey takes no photos.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "photos": {
+            "description": "Where the vehicle triggers, one photo distance apart along the whole path from the first\nwaypoint, turns included.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/LineSegment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "alt",
+          "line_spacing_m",
+          "line_total",
+          "segments",
+          "photos"
+        ],
+        "type": "object"
+      },
       "SurveyPath": {
         "additionalProperties": false,
         "properties": {
@@ -5011,6 +6308,105 @@
         "required": [
           "planned_for",
           "waypoints"
+        ],
+        "type": "object"
+      },
+      "SurveyPattern": {
+        "description": "What decides the line spacing and the photo distance.",
+        "oneOf": [
+          {
+            "description": "Spacing given by hand. No photos when `photo_distance_m` is `null`.",
+            "properties": {
+              "alt_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "spacing"
+                ],
+                "type": "string"
+              },
+              "line_spacing_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "photo_distance_m": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "alt_m",
+              "line_spacing_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Spacing and photo distance from the camera footprint and the overlap, nadir.",
+            "properties": {
+              "camera": {
+                "$ref": "#/components/schemas/SurveyCamera"
+              },
+              "height": {
+                "$ref": "#/components/schemas/SurveyHeight"
+              },
+              "kind": {
+                "enum": [
+                  "camera"
+                ],
+                "type": "string"
+              },
+              "overlap": {
+                "$ref": "#/components/schemas/Overlap"
+              }
+            },
+            "required": [
+              "camera",
+              "overlap",
+              "height",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SurveyShare": {
+        "description": "One vehicle's piece and its survey.",
+        "properties": {
+          "area": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "area_m2": {
+            "format": "double",
+            "type": "number"
+          },
+          "index": {
+            "description": "From 0, in cutting order.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/SurveyIntent",
+            "description": "Without a basis: each piece is planned alone, so its line numbers are not the survey's."
+          },
+          "lines": {
+            "$ref": "#/components/schemas/SurveyLines"
+          }
+        },
+        "required": [
+          "index",
+          "area",
+          "area_m2",
+          "lines",
+          "intent"
         ],
         "type": "object"
       },
@@ -5043,6 +6439,53 @@
         ],
         "type": "object"
       },
+      "TerrainSource": {
+        "enum": [
+          "copernicus_glo30"
+        ],
+        "type": "string"
+      },
+      "TerrainSourceInfo": {
+        "description": "What a [`TerrainSource`] is.",
+        "properties": {
+          "attribution": {
+            "description": "Shown wherever the data is shown.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/TerrainSource"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resolution_m": {
+            "description": "North-south post spacing. East-west spacing is this times cos(latitude).",
+            "format": "double",
+            "type": "number"
+          },
+          "surface": {
+            "$ref": "#/components/schemas/TerrainSurface"
+          },
+          "vertical_datum": {
+            "$ref": "#/components/schemas/HeightDatum"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "surface",
+          "vertical_datum",
+          "resolution_m",
+          "attribution"
+        ],
+        "type": "object"
+      },
+      "TerrainSurface": {
+        "enum": [
+          "dsm"
+        ],
+        "type": "string"
+      },
       "UnknownCauseName": {
         "enum": [
           "unreachable",
@@ -5050,6 +6493,35 @@
           "not_configured"
         ],
         "type": "string"
+      },
+      "UnknownElevation": {
+        "enum": [
+          "void",
+          "no_coverage",
+          "offline",
+          "fallback_off",
+          "unreadable"
+        ],
+        "type": "string"
+      },
+      "UpdateMission": {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "description": "The revision the edit started from.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/MissionPlan"
+          }
+        },
+        "required": [
+          "base_revision",
+          "plan"
+        ],
+        "type": "object"
       },
       "UploadBody": {
         "additionalProperties": false,
@@ -6443,6 +7915,100 @@
         "summary": "Removes an operator's link. When that leaves a vehicle that may be armed with no route, the\nfirst call answers 409 `confirm_required` with `vehicle_name`, and a second call with\n`?confirm=<vehicle_name>` removes it."
       }
     },
+    "/api/ops/v1/missions": {
+      "get": {
+        "operationId": "list_missions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create_mission",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mission"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_mission` with the plan's `issues`, `invalid_mission_name` or `invalid_folder`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves a new mission as revision 1. A plan that does not pass the plan check is not stored."
+      }
+    },
     "/api/ops/v1/missions/firmware-support": {
       "get": {
         "operationId": "firmware_support",
@@ -6483,6 +8049,255 @@
           }
         ],
         "summary": "Which mission commands each firmware accepts. Fixed for this GCS build."
+      }
+    },
+    "/api/ops/v1/missions/import": {
+      "post": {
+        "operationId": "import_mission",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "format",
+            "required": true,
+            "schema": {
+              "enum": [
+                "simi",
+                "qgc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "The mission's name. Needed for `qgc`; for `simi` it replaces the plan's own.",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`null` or left out is the top level.",
+            "in": "query",
+            "name": "folder",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "description": "A mission file's bytes.",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "A Simi plan (.json) or a QGC .plan file",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Imported"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`import_too_large`, with `max_bytes`"
+          },
+          "422": {
+            "description": "An `import_` or `qgc_` code naming what the file got wrong, or `invalid_mission` with the plan's `issues`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Imports a file, the request body as is, as a new mission at revision 1. A name another\nmission has gets ` (2)`. A QGC file is read exactly or refused; what a plan does not keep\n(fences, rally points) is counted in `not_imported`."
+      }
+    },
+    "/api/ops/v1/missions/separation": {
+      "post": {
+        "operationId": "leg_separation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeparationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeparationResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "How close every pair of legs of the plans comes, and which pairs are in conflict."
+      }
+    },
+    "/api/ops/v1/missions/survey/area": {
+      "post": {
+        "operationId": "survey_area",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AreaSurvey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AreaSurveyResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Plans an area survey: its lines, photo points, and the plan step that flies them."
+      }
+    },
+    "/api/ops/v1/missions/survey/split": {
+      "post": {
+        "operationId": "survey_split",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitSurvey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitSurveyResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Splits an area survey into pieces of equal area and plans each. All pieces or none."
       }
     },
     "/api/ops/v1/missions/validate": {
@@ -6535,6 +8350,510 @@
           }
         ],
         "summary": "Checks a plan, each lane as its vehicle flies it, against the registered fences that apply to\nit: those the plan names and those for every vehicle. Issues come back as data; a plan with\nissues is still a 200."
+      }
+    },
+    "/api/ops/v1/missions/{key}": {
+      "delete": {
+        "operationId": "delete_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`unknown_mission`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Takes a mission off the list. Its revisions stay for the records that name them."
+      },
+      "get": {
+        "operationId": "get_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mission"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_mission`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "update_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mission"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_mission`"
+          },
+          "409": {
+            "description": "`revision_conflict`, with `current_revision`"
+          },
+          "422": {
+            "description": "`invalid_mission` with the plan's `issues`, or `invalid_mission_name`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves the plan as the next revision. Refused with `revision_conflict` and `current_revision`\nwhen another save got there first; nothing changes, and the screen offers to reload or save\nunder a new name."
+      }
+    },
+    "/api/ops/v1/missions/{key}/export": {
+      "get": {
+        "operationId": "export_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": true,
+            "schema": {
+              "enum": [
+                "simi",
+                "qgc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "For `qgc`: the lane whose vehicle the file is for. Left out for a plan without lanes.",
+            "in": "query",
+            "name": "lane",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionFile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_mission`"
+          },
+          "422": {
+            "description": "`invalid_mission` with the lane's `issues` (an unknown or missing lane is `unknown_lane`), or `qgc_no_home`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`fences_unknown`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The mission as a file. `simi` is the plan as stored. `qgc` is the `.plan` one vehicle flies,\nwith the items upload sends and the fences the plan flies under."
+      }
+    },
+    "/api/ops/v1/missions/{key}/move": {
+      "post": {
+        "operationId": "move_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveMission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionSummary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_mission`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Moves a mission to another folder. Not a new revision."
+      }
+    },
+    "/api/ops/v1/missions/{key}/revert": {
+      "post": {
+        "operationId": "revert_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevertMission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mission"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_mission` or `unknown_revision`"
+          },
+          "409": {
+            "description": "`revision_conflict`, with `current_revision`"
+          },
+          "422": {
+            "description": "`invalid_mission`: the old plan fails today's plan check"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves an old revision's plan as the next revision. History is never rewritten."
+      }
+    },
+    "/api/ops/v1/missions/{key}/revisions": {
+      "get": {
+        "operationId": "list_revisions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_mission`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ops/v1/missions/{key}/revisions/{revision}": {
+      "get": {
+        "operationId": "get_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionRevision"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_mission` or `unknown_revision`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/ops/v1/pad-orders": {
@@ -6724,6 +9043,162 @@
           }
         ],
         "summary": "Saves the rates and asks every vehicle again at once."
+      }
+    },
+    "/api/ops/v1/terrain/elevations": {
+      "post": {
+        "operationId": "elevations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElevationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElevationsReply"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ground heights at points."
+      }
+    },
+    "/api/ops/v1/terrain/grid": {
+      "post": {
+        "operationId": "grid",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GridRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridReply"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The terrain surface over a box, for the 3D view."
+      }
+    },
+    "/api/ops/v1/terrain/path": {
+      "post": {
+        "operationId": "path",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathReply"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ground heights along a path, and the highest ground each leg can meet."
       }
     },
     "/api/ops/v1/vehicles": {

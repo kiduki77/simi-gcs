@@ -173,6 +173,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_missions"];
+        put?: never;
+        /** Saves a new mission as revision 1. A plan that does not pass the plan check is not stored. */
+        post: operations["create_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/firmware-support": {
         parameters: {
             query?: never;
@@ -184,6 +201,78 @@ export interface paths {
         get: operations["firmware_support"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imports a file, the request body as is, as a new mission at revision 1. A name another
+         *     mission has gets ` (2)`. A QGC file is read exactly or refused; what a plan does not keep
+         *     (fences, rally points) is counted in `not_imported`.
+         */
+        post: operations["import_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/separation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** How close every pair of legs of the plans comes, and which pairs are in conflict. */
+        post: operations["leg_separation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/area": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plans an area survey: its lines, photo points, and the plan step that flies them. */
+        post: operations["survey_area"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Splits an area survey into pieces of equal area and plans each. All pieces or none. */
+        post: operations["survey_split"];
         delete?: never;
         options?: never;
         head?: never;
@@ -205,6 +294,114 @@ export interface paths {
          *     issues is still a 200.
          */
         post: operations["validate_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_mission"];
+        put?: never;
+        post?: never;
+        /** Takes a mission off the list. Its revisions stay for the records that name them. */
+        delete: operations["delete_mission"];
+        options?: never;
+        head?: never;
+        /**
+         * Saves the plan as the next revision. Refused with `revision_conflict` and `current_revision`
+         *     when another save got there first; nothing changes, and the screen offers to reload or save
+         *     under a new name.
+         */
+        patch: operations["update_mission"];
+        trace?: never;
+    };
+    "/api/ops/v1/missions/{key}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The mission as a file. `simi` is the plan as stored. `qgc` is the `.plan` one vehicle flies,
+         *     with the items upload sends and the fences the plan flies under.
+         */
+        get: operations["export_mission"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/{key}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Moves a mission to another folder. Not a new revision. */
+        post: operations["move_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/{key}/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Saves an old revision's plan as the next revision. History is never rewritten. */
+        post: operations["revert_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/{key}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/{key}/revisions/{revision}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_revision"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -262,6 +459,57 @@ export interface paths {
         /** Saves the rates and asks every vehicle again at once. */
         put: operations["put_stream_rates"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/terrain/elevations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ground heights at points. */
+        post: operations["elevations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/terrain/grid": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The terrain surface over a box, for the 3D view. */
+        post: operations["grid"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/terrain/path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ground heights along a path, and the highest ground each leg can meet. */
+        post: operations["path"];
         delete?: never;
         options?: never;
         head?: never;
@@ -627,6 +875,27 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        /** @description An area survey request: `POST /missions/survey/area`. */
+        AreaSurvey: {
+            /**
+             * Format: double
+             * @description Line heading, degrees clockwise from true north.
+             */
+            angle_deg: number;
+            /** @description The polygon ring as drawn, not closed. */
+            area: components["schemas"]["PlanPoint"][];
+            pattern: components["schemas"]["SurveyPattern"];
+            /** @description Names the survey in the plan's basis. */
+            survey_id: string;
+        };
+        AreaSurveyResult: (components["schemas"]["PlannedSurvey"] & {
+            /** @enum {string} */
+            outcome: "planned";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
          * @enum {string}
@@ -906,6 +1175,12 @@ export interface components {
         };
         /** @enum {string} */
         ConfirmedBy: "ack" | "mode_observed";
+        CreateMission: {
+            /** @description `null` is the top level. */
+            folder?: string | null;
+            /** @description Its `name` is the mission's name. */
+            plan: components["schemas"]["MissionPlan"];
+        };
         /** @description `GET /api/v1/capabilities`: its headline fields, and the whole document as declared. */
         Declarations: {
             agent_version: string;
@@ -951,6 +1226,31 @@ export interface components {
             total_bytes: number;
             /** Format: int64 */
             unreleased_bytes: number;
+        };
+        /** @description A ground height, or why there is none. */
+        Elevation: {
+            /**
+             * Format: double
+             * @description Metres above the source's geoid (AMSL).
+             */
+            amsl_m: number;
+            source: components["schemas"]["TerrainSource"];
+            /** @enum {string} */
+            status: "known";
+        } | {
+            reason: components["schemas"]["UnknownElevation"];
+            /** @enum {string} */
+            status: "unknown";
+        };
+        ElevationsReply: {
+            /** @description One per point, in order. */
+            elevations: components["schemas"]["Elevation"][];
+            /** @description Every source a sample names. */
+            sources: components["schemas"]["TerrainSourceInfo"][];
+        };
+        ElevationsRequest: {
+            /** @description 1 to 500 points. */
+            points: components["schemas"]["PlanPoint"][];
         };
         /** @description The body of every error response. */
         ErrorEnvelope: {
@@ -1036,6 +1336,15 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        /** @description What the camera sees from the survey altitude. */
+        Footprint: {
+            /** Format: double */
+            across_m: number;
+            /** Format: double */
+            along_m: number;
+            /** Format: double */
+            gsd_m_per_px: number;
+        };
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
@@ -1063,6 +1372,44 @@ export interface components {
             /** Format: int32 */
             satellites?: number | null;
         };
+        GridReply: {
+            /** Format: int32 */
+            cols: number;
+            /** Format: double */
+            east: number;
+            /** @description `rows` rows of `cols`, the first row along `south`, each row from `west` to `east`. */
+            elevations: components["schemas"]["Elevation"][];
+            /** Format: double */
+            north: number;
+            /** Format: int32 */
+            rows: number;
+            sources: components["schemas"]["TerrainSourceInfo"][];
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
+        };
+        GridRequest: {
+            /**
+             * Format: int32
+             * @description Points a side, 2 to 192. Left out, 96. Fewer when the data is coarser.
+             */
+            cells?: number | null;
+            /**
+             * Format: double
+             * @description At most 0.25 degrees east of `west`.
+             */
+            east: number;
+            /**
+             * Format: double
+             * @description At most 0.25 degrees north of `south`.
+             */
+            north: number;
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
+        };
         /** @description Observed values. */
         HealthReading: {
             report: components["schemas"]["AgentHealth"];
@@ -1075,6 +1422,8 @@ export interface components {
         };
         /** @enum {string} */
         HealthStatus: "ok" | "degraded" | "failed" | "unknown" | "disabled";
+        /** @enum {string} */
+        HeightDatum: "egm2008";
         /** @description The altitude is above mean sea level. */
         Home: {
             /** Format: double */
@@ -1107,6 +1456,10 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        Imported: {
+            mission: components["schemas"]["Mission"];
+            not_imported: components["schemas"]["NotImported"];
+        };
         /**
          * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
          *     less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
@@ -1115,6 +1468,42 @@ export interface components {
         LandHereWait: {
             deadline: components["schemas"]["Moment"];
             target: components["schemas"]["Position"];
+        };
+        /**
+         * @description Where two legs come closest. When some segments of the pair break the minimum, the closest of
+         *     those is reported instead: the closest pair overall may be split by altitude, and showing it
+         *     would hide the conflict.
+         */
+        LegApproach: {
+            a: components["schemas"]["LegRef"];
+            /** @description Halfway between the two closest points. */
+            at: components["schemas"]["PlanPoint"];
+            b: components["schemas"]["LegRef"];
+            conflict: boolean;
+            /** Format: double */
+            horizontal_m: number;
+            /** Format: double */
+            vertical_m: number;
+        };
+        /**
+         * @description Which leg: plan `plan` (its index in the request), lane `lane`, or the plan's head and tail when
+         *     it has no lanes.
+         */
+        LegRef: {
+            lane?: string | null;
+            /** @description The lane's name, or the plan's when it has no lanes. */
+            name: string;
+            plan: number;
+        };
+        /** @description One stretch of a sweep line, flown from `from` to `to`. */
+        LineSegment: {
+            from: components["schemas"]["PlanPoint"];
+            /**
+             * Format: int32
+             * @description The sweep line, from 1. A concave area cuts one line into several segments.
+             */
+            line: number;
+            to: components["schemas"]["PlanPoint"];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -1242,6 +1631,11 @@ export interface components {
              */
             next_before?: number | null;
         };
+        Mission: components["schemas"]["MissionSummary"] & {
+            plan: components["schemas"]["MissionPlan"];
+        };
+        /** @description An exported file: a Simi plan, or a QGC `.plan` for one lane. */
+        MissionFile: components["schemas"]["MissionPlan"] | components["schemas"]["QgcPlanFile"];
         /** @enum {string} */
         MissionFirmware: "ardupilot" | "px4";
         /**
@@ -1357,6 +1751,12 @@ export interface components {
             /** @enum {string} */
             kind: "intent";
         };
+        /** @description A mission's key: 32 lowercase hex digits, made by the server. */
+        MissionKey: string;
+        MissionList: {
+            /** @description Missions not deleted, by folder then name. */
+            missions: components["schemas"]["MissionSummary"][];
+        };
         MissionPlan: {
             /**
              * @description Registered fences (`/fences`) this plan is flown under, by name. Fences for every vehicle
@@ -1374,6 +1774,23 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        MissionRevision: components["schemas"]["RevisionInfo"] & {
+            plan: components["schemas"]["MissionPlan"];
+        };
+        MissionSummary: {
+            /** @description `null` is the top level. */
+            folder?: string | null;
+            key: components["schemas"]["MissionKey"];
+            name: string;
+            /** Format: int32 */
+            revision: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at: number;
+            updated_by: string;
+        };
         /** @enum {string} */
         ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
         /** @description One instant on both server clocks. */
@@ -1390,9 +1807,20 @@ export interface components {
              */
             wall_ms: number;
         };
+        MoveMission: {
+            /** @description The folder to move to; `null` is the top level. */
+            folder?: string | null;
+        };
         NewLink: {
             endpoint: components["schemas"]["LinkEndpointBody"];
             role?: components["schemas"]["LinkRoleName"] | null;
+        };
+        /** @description What a file held that the plan does not keep. */
+        NotImported: {
+            fence_circles: number;
+            /** @description Fences are registered on their own (`/fences`), not carried in a plan. */
+            fence_polygons: number;
+            rally_points: number;
         };
         /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
         Observed_Altitude: {
@@ -1686,6 +2114,13 @@ export interface components {
             outcome: "unknown";
             reason_code: string;
         };
+        /** @description Forward and side overlap of neighbouring photos, each in `0..1`. */
+        Overlap: {
+            /** Format: double */
+            front: number;
+            /** Format: double */
+            side: number;
+        };
         PadBlocker: {
             reason: components["schemas"]["WaitReason"];
             /** Format: int32 */
@@ -1717,6 +2152,46 @@ export interface components {
             layer_m: number;
             /** Format: int32 */
             sysid: number;
+        };
+        /** @description The stretch between two path points. */
+        PathLeg: {
+            /**
+             * @description The highest post of every cell the leg passes through. No height along the leg is above
+             *     it, so a clearance check against it cannot miss a ridge between samples.
+             */
+            ceiling: components["schemas"]["Elevation"];
+            /** Format: double */
+            length_m: number;
+        };
+        PathReply: {
+            /** @description One per pair of consecutive points. */
+            legs: components["schemas"]["PathLeg"][];
+            samples: components["schemas"]["PathSample"][];
+            sources: components["schemas"]["TerrainSourceInfo"][];
+        };
+        PathRequest: {
+            /**
+             * Format: double
+             * @description The longest gap between two samples, at least 1 m. At most 10,000 samples in all.
+             */
+            max_spacing_m: number;
+            /** @description 2 to 500 points. */
+            points: components["schemas"]["PlanPoint"][];
+        };
+        /** @description One sample of a path. */
+        PathSample: {
+            at: components["schemas"]["PlanPoint"];
+            /**
+             * Format: double
+             * @description Along the path from its first point.
+             */
+            distance_m: number;
+            elevation: components["schemas"]["Elevation"];
+            /**
+             * Format: int32
+             * @description The leg the sample is on, from 0. A leg's end point is the next leg's first sample.
+             */
+            leg: number;
         };
         Pending: {
             land_here?: components["schemas"]["LandHereWait"] | null;
@@ -1756,7 +2231,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "altitude_frame_unsupported" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "altitude_frame_unsupported" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
         PlanLane: {
             id: string;
             name: string;
@@ -1778,6 +2253,12 @@ export interface components {
             checked: components["schemas"]["PlanCheck"][];
             issues: components["schemas"]["PlanIssue"][];
         };
+        /** @description A planned area survey and the plan step that flies it. */
+        PlannedSurvey: {
+            /** @description Ready to put in a plan as `MissionIntent::Survey`. */
+            intent: components["schemas"]["SurveyIntent"];
+            lines: components["schemas"]["SurveyLines"];
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -1797,6 +2278,75 @@ export interface components {
             kind: components["schemas"]["FenceKindName"];
             /** @description A GeoJSON Polygon geometry, one ring of `[lon, lat]`, closed. */
             polygon: Record<string, unknown>;
+        };
+        QgcFencePolygon: {
+            /** @description A keep-in zone; a keep-out zone is `false`. */
+            inclusion: boolean;
+            /** @description `[latitude, longitude]` pairs, the ring not closed. */
+            polygon: number[][];
+            /** Format: int32 */
+            version: number;
+        };
+        QgcGeoFence: {
+            /** @description Always empty: Simi fences are polygons. */
+            circles: unknown[];
+            polygons: components["schemas"]["QgcFencePolygon"][];
+            /** Format: int32 */
+            version: number;
+        };
+        QgcItem: (components["schemas"]["QgcItemAltitude"] | null) & {
+            autoContinue: boolean;
+            /** Format: int32 */
+            command: number;
+            /**
+             * Format: int32
+             * @description The item's number from 1. A jump's param1 names it.
+             */
+            doJumpId: number;
+            /** Format: int32 */
+            frame: number;
+            /** @description param1 to param4, latitude, longitude, altitude. `null` is NaN. */
+            params: (number | null)[];
+            type: string;
+        };
+        QgcItemAltitude: {
+            /** Format: double */
+            AMSLAltAboveTerrain?: number | null;
+            /** Format: double */
+            Altitude: number;
+            /** Format: int32 */
+            AltitudeMode: number;
+        };
+        QgcMission: {
+            /** Format: int32 */
+            firmwareType: number;
+            /** Format: int32 */
+            globalPlanAltitudeMode: number;
+            items: components["schemas"]["QgcItem"][];
+            /**
+             * @description `[latitude, longitude, altitude]`. The altitude is 0: plan altitudes are not above sea
+             *     level.
+             */
+            plannedHomePosition: number[];
+            /** Format: int32 */
+            vehicleType: number;
+            /** Format: int32 */
+            version: number;
+        };
+        QgcPlanFile: {
+            fileType: string;
+            geoFence: components["schemas"]["QgcGeoFence"];
+            groundStation: string;
+            mission: components["schemas"]["QgcMission"];
+            rallyPoints: components["schemas"]["QgcRallyPoints"];
+            /** Format: int32 */
+            version: number;
+        };
+        QgcRallyPoints: {
+            /** @description Always empty: rally points are not in a version 1 plan. */
+            points: unknown[];
+            /** Format: int32 */
+            version: number;
         };
         /** @description Why one read gave nothing. */
         ReadFailure: {
@@ -1872,11 +2422,67 @@ export interface components {
              */
             vertical_minimum_m?: number | null;
         };
+        RevertMission: {
+            /**
+             * Format: int32
+             * @description The revision the screen shows as current.
+             */
+            base_revision: number;
+            /**
+             * Format: int32
+             * @description The revision whose plan to save again.
+             */
+            revision: number;
+        };
+        RevisionInfo: {
+            /**
+             * Format: int32
+             * @description Set when this revision is a revert: the revision whose plan it copies.
+             */
+            reverted_from?: number | null;
+            /** Format: int32 */
+            revision: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            saved_at: number;
+            saved_by: string;
+        };
+        RevisionList: {
+            /** @description Newest first. */
+            revisions: components["schemas"]["RevisionInfo"][];
+        };
         /**
          * @description Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it
          *     as fields, so a version 1 document reads as "nothing set".
          */
         SafetyProfile: Record<string, unknown>;
+        /** @description Below both of these, two legs are in conflict. */
+        SeparationMinimum: {
+            /** Format: double */
+            horizontal_m: number;
+            /** Format: double */
+            vertical_m: number;
+        };
+        SeparationReport: {
+            /** @description Every pair of legs with points, in leg order. */
+            approaches: components["schemas"]["LegApproach"][];
+            minimum: components["schemas"]["SeparationMinimum"];
+        };
+        SeparationRequest: {
+            minimum?: components["schemas"]["SeparationMinimum"] | null;
+            /** @description Every lane of every plan is a leg; a plan without lanes is one. */
+            plans: components["schemas"]["MissionPlan"][];
+        };
+        SeparationResult: (components["schemas"]["SeparationReport"] & {
+            /** @enum {string} */
+            outcome: "measured";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         SerialPortView: {
             description?: string | null;
             device: string;
@@ -1917,6 +2523,30 @@ export interface components {
         };
         /** @enum {string} */
         SpeedType: "airspeed" | "groundspeed";
+        /**
+         * @description How the area is cut. `columns` cuts across the sweep heading's x axis, `rows` along it, and
+         *     `grid` into rows times columns, both at least 2.
+         * @enum {string}
+         */
+        SplitShape: "columns" | "rows" | "grid";
+        SplitSurvey: {
+            /**
+             * Format: int32
+             * @description Vehicles to split between, 1 to 16.
+             */
+            count: number;
+            shape: components["schemas"]["SplitShape"];
+            survey: components["schemas"]["AreaSurvey"];
+        };
+        SplitSurveyResult: {
+            /** @enum {string} */
+            outcome: "planned";
+            shares: components["schemas"]["SurveyShare"][];
+        } | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
         StreamRatesBody: {
             /**
@@ -2002,6 +2632,25 @@ export interface components {
             /** Format: double */
             line_spacing_m: number;
         };
+        /**
+         * @description How high the survey flies: an altitude above home, or the altitude where the camera sees the
+         *     ground at `m_per_px`, which must fall inside `min_alt_m..=max_alt_m`.
+         */
+        SurveyHeight: {
+            /** Format: double */
+            alt_m: number;
+            /** @enum {string} */
+            kind: "altitude";
+        } | {
+            /** @enum {string} */
+            kind: "gsd";
+            /** Format: double */
+            m_per_px: number;
+            /** Format: double */
+            max_alt_m: number;
+            /** Format: double */
+            min_alt_m: number;
+        };
         /** @description An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says. */
         SurveyIntent: {
             basis?: components["schemas"]["SurveyBasis"] | null;
@@ -2009,10 +2658,61 @@ export interface components {
             geometry: components["schemas"]["SurveyGeometry"];
             path?: components["schemas"]["SurveyPath"] | null;
         };
+        /** @description A planned survey: its segments in flight order and where the photos fall. */
+        SurveyLines: {
+            alt: components["schemas"]["PlanAltitude"];
+            footprint?: components["schemas"]["Footprint"] | null;
+            /** Format: double */
+            line_spacing_m: number;
+            /**
+             * Format: int32
+             * @description Sweep lines that cross the area.
+             */
+            line_total: number;
+            /**
+             * Format: double
+             * @description `null` when the survey takes no photos.
+             */
+            photo_distance_m?: number | null;
+            /**
+             * @description Where the vehicle triggers, one photo distance apart along the whole path from the first
+             *     waypoint, turns included.
+             */
+            photos: components["schemas"]["PlanPoint"][];
+            segments: components["schemas"]["LineSegment"][];
+        };
         SurveyPath: {
             /** @description The geometry the planner was given. */
             planned_for: components["schemas"]["SurveyGeometry"];
             waypoints: components["schemas"]["PlanPoint"][];
+        };
+        /** @description What decides the line spacing and the photo distance. */
+        SurveyPattern: {
+            /** Format: double */
+            alt_m: number;
+            /** @enum {string} */
+            kind: "spacing";
+            /** Format: double */
+            line_spacing_m: number;
+            /** Format: double */
+            photo_distance_m?: number | null;
+        } | {
+            camera: components["schemas"]["SurveyCamera"];
+            height: components["schemas"]["SurveyHeight"];
+            /** @enum {string} */
+            kind: "camera";
+            overlap: components["schemas"]["Overlap"];
+        };
+        /** @description One vehicle's piece and its survey. */
+        SurveyShare: {
+            area: components["schemas"]["PlanPoint"][];
+            /** Format: double */
+            area_m2: number;
+            /** @description From 0, in cutting order. */
+            index: number;
+            /** @description Without a basis: each piece is planned alone, so its line numbers are not the survey's. */
+            intent: components["schemas"]["SurveyIntent"];
+            lines: components["schemas"]["SurveyLines"];
         };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
@@ -2021,7 +2721,35 @@ export interface components {
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
         /** @enum {string} */
+        TerrainSource: "copernicus_glo30";
+        /** @description What a [`TerrainSource`] is. */
+        TerrainSourceInfo: {
+            /** @description Shown wherever the data is shown. */
+            attribution: string;
+            id: components["schemas"]["TerrainSource"];
+            name: string;
+            /**
+             * Format: double
+             * @description North-south post spacing. East-west spacing is this times cos(latitude).
+             */
+            resolution_m: number;
+            surface: components["schemas"]["TerrainSurface"];
+            vertical_datum: components["schemas"]["HeightDatum"];
+        };
+        /** @enum {string} */
+        TerrainSurface: "dsm";
+        /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
+        /** @enum {string} */
+        UnknownElevation: "void" | "no_coverage" | "offline" | "fallback_off" | "unreadable";
+        UpdateMission: {
+            /**
+             * Format: int32
+             * @description The revision the edit started from.
+             */
+            base_revision: number;
+            plan: components["schemas"]["MissionPlan"];
+        };
         UploadBody: {
             /** @description What the flight controller does on a breach. There is no default. */
             action: components["schemas"]["BreachActionName"];
@@ -2675,6 +3403,91 @@ export interface operations {
             };
         };
     };
+    list_missions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMission"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Mission"];
+                };
+            };
+            /** @description `invalid_mission` with the plan's `issues`, `invalid_mission_name` or `invalid_folder` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     firmware_support: {
         parameters: {
             query?: never;
@@ -2690,6 +3503,191 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FirmwareSupportTable"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_mission: {
+        parameters: {
+            query: {
+                format: "simi" | "qgc";
+                /** @description The mission's name. Needed for `qgc`; for `simi` it replaces the plan's own. */
+                name?: string;
+                /** @description `null` or left out is the top level. */
+                folder?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A Simi plan (.json) or a QGC .plan file */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Imported"];
+                };
+            };
+            /** @description `import_too_large`, with `max_bytes` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description An `import_` or `qgc_` code naming what the file got wrong, or `invalid_mission` with the plan's `issues` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    leg_separation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeparationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeparationResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_area: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AreaSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AreaSurveyResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_split: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SplitSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitSurveyResult"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -2732,6 +3730,431 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PlanValidation"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Mission"];
+                };
+            };
+            /** @description `unknown_mission` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unknown_mission` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMission"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Mission"];
+                };
+            };
+            /** @description `unknown_mission` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `revision_conflict`, with `current_revision` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_mission` with the plan's `issues`, or `invalid_mission_name` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    export_mission: {
+        parameters: {
+            query: {
+                format: "simi" | "qgc";
+                /** @description For `qgc`: the lane whose vehicle the file is for. Left out for a plan without lanes. */
+                lane?: string;
+            };
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionFile"];
+                };
+            };
+            /** @description `unknown_mission` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_mission` with the lane's `issues` (an unknown or missing lane is `unknown_lane`), or `qgc_no_home` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `fences_unknown` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    move_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveMission"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionSummary"];
+                };
+            };
+            /** @description `unknown_mission` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revert_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevertMission"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Mission"];
+                };
+            };
+            /** @description `unknown_mission` or `unknown_revision` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `revision_conflict`, with `current_revision` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_mission`: the old plan fails today's plan check */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_revisions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionList"];
+                };
+            };
+            /** @description `unknown_mission` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                revision: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionRevision"];
+                };
+            };
+            /** @description `unknown_mission` or `unknown_revision` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -2887,6 +4310,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StreamRatesBody"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    elevations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElevationsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElevationsReply"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    grid: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GridRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridReply"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    path: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PathRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PathReply"];
                 };
             };
             /** @description ErrorEnvelope */

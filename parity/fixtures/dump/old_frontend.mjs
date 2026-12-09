@@ -4,6 +4,8 @@
 // expand:   { plan, laneId, vehicle } -> { block, mission | rejected, origins }
 //           block is plan_upload.uploadBlockReason, the upload dialog's gate. mission is what
 //           plan_upload.buildOrderedMission builds, origins the command id each step came from.
+// qgc:      { plan, laneId, geofences } -> { file | rejected }
+//           file is the QGC .plan text qgc_plan_export.exportQgcPlan writes, parsed back as QGC reads it.
 // validate: { plan, vehicle } -> { issues, jumpTargets, lanes }
 //           issues is mission_command_validation.planCommandIssues, jumpTargets what each do_jump
 //           number points at in each lane's flight order (plan_segments.commandIndexOfNumber), and
@@ -26,6 +28,7 @@ const validation = await load('plan/mission_command_validation.ts')
 const lanes = await load('plan/plan_lanes.ts')
 const segments = await load('plan/plan_segments.ts')
 const survey = await load('plan/plan_survey.ts')
+const qgc = await load('plan/qgc_plan_export.ts')
 
 function withFingerprints(plan) {
   const fill = (command) =>
@@ -103,9 +106,23 @@ function validate({ plan, vehicle }) {
   return { issues, jumpTargets, lanes: expanded }
 }
 
+function qgcExport({ plan, laneId, geofences }) {
+  plan = withFingerprints(plan)
+  try {
+    const text = qgc.exportQgcPlan({ commands: lanes.resolvePlanCommands(plan, laneId), geofences })
+    return { file: JSON.parse(text) }
+  } catch (error) {
+    return { rejected: rejection(error) }
+  }
+}
+
 let input = ''
 for await (const chunk of process.stdin) input += chunk
 const cases = JSON.parse(input)
 process.stdout.write(
-  JSON.stringify({ expand: cases.expand.map(expand), validate: cases.validate.map(validate) }),
+  JSON.stringify({
+    expand: cases.expand.map(expand),
+    validate: cases.validate.map(validate),
+    qgc: (cases.qgc ?? []).map(qgcExport),
+  }),
 )

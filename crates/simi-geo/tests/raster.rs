@@ -1,0 +1,162 @@
+//! The raster reader against what the old backend read from the same files with rasterio
+//! (`parity/fixtures/terrain/elevations.json`), and the chunk cache's byte budget.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use simi_geo::LonLat;
+use simi_geo::raster::{Bounds, ChunkCache, GeoRaster, Grid};
+
+#[derive(Deserialize)]
+struct Fixture {
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Case {
+    Nearest {
+        tile: String,
+        lat: f64,
+        lon: f64,
+        elevation_m: Option<f64>,
+    },
+    Post {
+        tile: String,
+        lat: f64,
+        lon: f64,
+        row: u32,
+        col: u32,
+        elevation_m: Option<f64>,
+    },
+    Grid {
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        resolution_m: f64,
+        cells: u32,
+        cols: u32,
+        rows: u32,
+    },
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/fixtures/terrain")
+}
+
+fn read(cache: &ChunkCache, raster: &GeoRaster, row: u32, col: u32) -> Option<f64> {
+    let value = cache.post(raster, row, col).unwrap();
+    (!raster.is_void(value)).then_some(f64::from(value))
+}
+
+#[test]
+fn raster_matches_python() {
+    let text = std::fs::read_to_string(fixtures().join("elevations.json")).unwrap();
+    let fixture: Fixture = serde_json::from_str(&text).unwrap();
+    let mut rasters = std::collections::HashMap::new();
+    let cache = ChunkCache::new(1 << 20);
+    let mut counts = [0; 3];
+    for case in fixture.cases {
+        match case {
+            Case::Nearest {
+                tile,
+                lat,
+                lon,
+                elevation_m,
+            } => {
+                let raster = rasters
+                    .entry(tile.clone())
+                    .or_insert_with(|| GeoRaster::open(&fixtures().join(&tile)).unwrap());
+                let (row, col) = raster.nearest_post(LonLat { lon, lat }).unwrap();
+                assert_eq!(
+                    read(&cache, raster, row, col),
+                    elevation_m,
+                    "{tile} {lat},{lon}"
+                );
+                counts[0] += 1;
+            }
+            Case::Post {
+                tile,
+                lat,
+                lon,
+                row,
+                col,
+                elevation_m,
+            } => {
+                let raster = rasters
+                    .entry(tile.clone())
+                    .or_insert_with(|| GeoRaster::open(&fixtures().join(&tile)).unwrap());
+                let post = raster.georef().post(row, col);
+                assert!((post.lon - lon).abs() < 1e-9 && (post.lat - lat).abs() < 1e-9);
+                assert_eq!(raster.nearest_post(LonLat { lon, lat }), Some((row, col)));
+                assert_eq!(
+                    read(&cache, raster, row, col),
+                    elevation_m,
+                    "{tile} {row},{col}"
+                );
+                counts[1] += 1;
+            }
+            Case::Grid {
+                south,
+                west,
+                north,
+                east,
+                resolution_m,
+                cells,
+                cols,
+                rows,
+            } => {
+                let bounds = Bounds {
+                    south,
+                    west,
+                    north,
+                    east,
+                };
+                let grid = Grid::new(bounds, resolution_m, cells);
+                assert_eq!((grid.cols, grid.rows), (cols, rows), "{bounds:?}");
+                counts[2] += 1;
+            }
+        }
+    }
+    assert_eq!(counts, [600, 3127, 100]);
+}
+
+#[test]
+fn glo30_layout_puts_the_first_post_on_the_whole_degree() {
+    let raster = GeoRaster::open(&fixtures().join("glo30_N37E127.tif")).unwrap();
+    let georef = raster.georef();
+    assert_eq!((raster.width(), raster.height()), (40, 40));
+    assert!((georef.west_post_lon - 127.0).abs() < 1e-12);
+    assert!((georef.north_post_lat - 38.0).abs() < 1e-12);
+    assert_eq!(raster.nodata(), None);
+    let area = GeoRaster::open(&fixtures().join("area_lzw_nodata.tif")).unwrap();
+    assert!((area.georef().west_post_lon - 127.3002).abs() < 1e-12);
+    assert!((area.georef().north_post_lat - 36.51985).abs() < 1e-12);
+    assert_eq!(area.nodata(), Some(-32768.0));
+}
+
+#[test]
+fn chunk_cache_never_holds_more_than_its_budget() {
+    let raster = GeoRaster::open(&fixtures().join("glo30_N37E127.tif")).unwrap();
+    let chunk_bytes = 16 * 16 * 4;
+    let cache = ChunkCache::new(2 * chunk_bytes);
+    let full = ChunkCache::new(1 << 20);
+    for row in 0..40 {
+        for col in 0..40 {
+            assert_eq!(
+                cache.post(&raster, row, col).unwrap(),
+                full.post(&raster, row, col).unwrap()
+            );
+            assert!(cache.resident_bytes() <= 2 * chunk_bytes);
+        }
+    }
+    // Nine 16 by 16 chunks, the edge ones narrower.
+    assert_eq!(full.resident_bytes(), 40 * 40 * 4);
+    let tiny = ChunkCache::new(chunk_bytes - 1);
+    assert_eq!(
+        tiny.post(&raster, 0, 0).unwrap(),
+        full.post(&raster, 0, 0).unwrap()
+    );
+    assert_eq!(tiny.resident_bytes(), 0);
+}

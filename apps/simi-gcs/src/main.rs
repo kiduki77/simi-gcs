@@ -125,6 +125,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             fleet_models::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
+            ops_mission::MIGRATIONS,
             ops_records::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::settings::MIGRATIONS,
@@ -218,6 +219,13 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         NetworkBinding::of(&config),
         restart,
     );
+    let terrain = assembly::terrain::terrain(
+        &var,
+        assembly::terrain::Glo30Https::new(
+            assembly::platform::settings::Settings::new(store.clone()),
+            ops_mission::terrain::GLO30_BASE_URL,
+        ),
+    );
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -240,6 +248,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             health: &health,
             host: &host,
             first_run: &first_run,
+            terrain: &terrain,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -487,6 +496,7 @@ async fn print_openapi() -> Result<(), Error> {
             fleet_config::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
+            ops_mission::MIGRATIONS,
             ops_records::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
@@ -555,6 +565,13 @@ async fn print_openapi() -> Result<(), Error> {
             ),
             host: &host,
             first_run: &first_run,
+            terrain: &assembly::terrain::terrain(
+                dir.path(),
+                assembly::terrain::Glo30Https::new(
+                    assembly::platform::settings::Settings::new(store.clone()),
+                    ops_mission::terrain::GLO30_BASE_URL,
+                ),
+            ),
         },
         dir.path(),
         AllowedHosts::new(&[]),

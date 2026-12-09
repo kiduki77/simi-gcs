@@ -1,0 +1,282 @@
+//! Reading heights off GLO-30 posts once the tiles are prepared. Positions are in global post
+//! units: `gx = lon * ppd`, `gy = lat * ppd`, so post `(ix, iy)` is a pair of integers.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use simi_geo::LonLat;
+use simi_geo::raster::{ChunkCache, GeoRaster, bilinear};
+
+use super::glo30::{TileKey, Tiles};
+use super::{
+    Elevation, PathLeg, PathProfile, PathSample, TerrainSource, UnknownElevation, leg_length_m,
+};
+use crate::plan::PlanPoint;
+
+/// A position this close to a post line, in post spacings (0.03 mm for GLO-30), is on it.
+const SNAP: f64 = 1e-6;
+
+pub struct Posts<'a> {
+    tiles: &'a Tiles,
+    cache: &'a ChunkCache,
+    available: &'a HashMap<TileKey, Result<(), UnknownElevation>>,
+    rasters: HashMap<TileKey, Result<Arc<GeoRaster>, UnknownElevation>>,
+}
+
+impl<'a> Posts<'a> {
+    pub fn new(
+        tiles: &'a Tiles,
+        cache: &'a ChunkCache,
+        available: &'a HashMap<TileKey, Result<(), UnknownElevation>>,
+    ) -> Posts<'a> {
+        Posts {
+            tiles,
+            cache,
+            available,
+            rasters: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, (ix, iy): (i64, i64)) -> Result<f64, UnknownElevation> {
+        let ppd = self.tiles.posts_per_degree();
+        let key = TileKey::of_post(ix, iy, ppd);
+        let (tiles, available) = (self.tiles, self.available);
+        let raster = self
+            .rasters
+            .entry(key)
+            .or_insert_with(|| match available.get(&key) {
+                Some(Ok(())) => tiles.open(key),
+                Some(Err(reason)) => Err(*reason),
+                None => unreachable!("every post read was in the prepared tiles"),
+            })
+            .clone()?;
+        let (row, col) = key.row_col(ix, iy, ppd);
+        let value = self.cache.post(&raster, row, col).map_err(|error| {
+            tracing::warn!(?key, %error, "terrain chunk unreadable");
+            UnknownElevation::Unreadable
+        })?;
+        if raster.is_void(value) {
+            Err(UnknownElevation::Void)
+        } else {
+            Ok(f64::from(value))
+        }
+    }
+}
+
+fn snap(g: f64) -> f64 {
+    let post = g.round();
+    if (g - post).abs() < SNAP { post } else { g }
+}
+
+fn global(p: LonLat, ppd: u32) -> (f64, f64) {
+    let ppd = f64::from(ppd);
+    (snap(p.lon * ppd), snap(p.lat * ppd))
+}
+
+/// Degrees within +-180 times posts a degree fit an i64.
+fn floor(g: f64) -> i64 {
+    g.floor() as i64
+}
+
+/// The south-west post and the fraction of a spacing east and north of it.
+fn cell_at(p: LonLat, ppd: u32) -> ((i64, i64), f64, f64) {
+    let (gx, gy) = global(p, ppd);
+    let (ix, iy) = (floor(gx), floor(gy));
+    let (east, north) = (gx - ix as f64, gy - iy as f64);
+    ((ix, iy), east, north)
+}
+
+/// The four posts around `p` (south-west, south-east, north-west, north-east), `None` where the
+/// post carries no weight.
+fn weighted_posts(p: LonLat, ppd: u32) -> ([Option<(i64, i64)>; 4], f64, f64) {
+    let ((ix, iy), east, north) = cell_at(p, ppd);
+    let posts = [
+        Some((ix, iy)),
+        (east > 0.0).then_some((ix + 1, iy)),
+        (north > 0.0).then_some((ix, iy + 1)),
+        (east > 0.0 && north > 0.0).then_some((ix + 1, iy + 1)),
+    ];
+    (posts, east, north)
+}
+
+pub fn point_tiles(p: LonLat, ppd: u32) -> impl Iterator<Item = TileKey> {
+    weighted_posts(p, ppd)
+        .0
+        .into_iter()
+        .flatten()
+        .map(move |(ix, iy)| TileKey::of_post(ix, iy, ppd))
+}
+
+pub fn point(posts: &mut Posts<'_>, p: LonLat) -> Elevation {
+    let (weighted, east, north) = weighted_posts(p, posts.tiles.posts_per_degree());
+    let mut values = [0.0; 4];
+    for (value, post) in values.iter_mut().zip(weighted) {
+        if let Some(post) = post {
+            match posts.get(post) {
+                Ok(height) => *value = height,
+                Err(reason) => return Elevation::Unknown { reason },
+            }
+        }
+    }
+    Elevation::Known {
+        amsl_m: bilinear(values, east, north),
+        source: TerrainSource::CopernicusGlo30,
+    }
+}
+
+/// One stretch of a path, with its sampling decided.
+pub struct Leg {
+    a: LonLat,
+    b: LonLat,
+    pub length_m: f64,
+    /// Samples after `a`, the last one at `b`.
+    pub steps: usize,
+    first_cell: (i64, i64),
+    last_cell: (i64, i64),
+    ga: (f64, f64),
+    gb: (f64, f64),
+}
+
+impl Leg {
+    pub fn new(a: LonLat, b: LonLat, max_spacing_m: f64, ppd: u32) -> Leg {
+        let length_m = leg_length_m(a, b);
+        // Bounded by the caller's sample cap before anything is allocated for it.
+        let steps = ((length_m / max_spacing_m).ceil() as usize).max(1);
+        let (ga, gb) = (global(a, ppd), global(b, ppd));
+        let (dx, dy) = (gb.0 - ga.0, gb.1 - ga.1);
+        Leg {
+            a,
+            b,
+            length_m,
+            steps,
+            first_cell: (first_cell(ga.0, dx), first_cell(ga.1, dy)),
+            last_cell: (last_cell(gb.0, dx), last_cell(gb.1, dy)),
+            ga,
+            gb,
+        }
+    }
+
+    pub fn cell_count(&self) -> usize {
+        let span = |a: i64, b: i64| usize::try_from(a.abs_diff(b)).unwrap_or(usize::MAX);
+        span(self.first_cell.0, self.last_cell.0)
+            .saturating_add(span(self.first_cell.1, self.last_cell.1))
+            .saturating_add(1)
+    }
+
+    /// The cells the leg passes through, by their south-west post, in order. Where the leg runs
+    /// exactly through a post, both cells beside it count.
+    fn cells(&self) -> Vec<(i64, i64)> {
+        let (dx, dy) = (self.gb.0 - self.ga.0, self.gb.1 - self.ga.1);
+        let (mut cx, mut cy) = self.first_cell;
+        let step = |d: f64| if d > 0.0 { 1 } else { -1 };
+        let next = |cell: i64, g: f64, d: f64| match d {
+            d if d > 0.0 => (cell as f64 + 1.0 - g) / d,
+            d if d < 0.0 => (cell as f64 - g) / d,
+            _ => f64::INFINITY,
+        };
+        let (mut tx, mut ty) = (next(cx, self.ga.0, dx), next(cy, self.ga.1, dy));
+        let (delta_x, delta_y) = (1.0 / dx.abs(), 1.0 / dy.abs());
+        let mut out = Vec::with_capacity(self.cell_count());
+        out.push((cx, cy));
+        while (cx, cy) != self.last_cell {
+            if cy == self.last_cell.1 || (cx != self.last_cell.0 && tx < ty) {
+                cx += step(dx);
+                tx += delta_x;
+            } else {
+                cy += step(dy);
+                ty += delta_y;
+            }
+            out.push((cx, cy));
+        }
+        out
+    }
+
+    pub fn tiles(&self, ppd: u32) -> BTreeSet<TileKey> {
+        let mut tiles: BTreeSet<TileKey> = self
+            .cells()
+            .into_iter()
+            .flat_map(|(ix, iy)| corners(ix, iy))
+            .map(|(ix, iy)| TileKey::of_post(ix, iy, ppd))
+            .collect();
+        tiles.extend(point_tiles(self.a, ppd).chain(point_tiles(self.b, ppd)));
+        tiles
+    }
+
+    fn at(&self, step: usize) -> LonLat {
+        if step == self.steps {
+            return self.b;
+        }
+        let t = step as f64 / self.steps as f64;
+        LonLat {
+            lon: self.a.lon + (self.b.lon - self.a.lon) * t,
+            lat: self.a.lat + (self.b.lat - self.a.lat) * t,
+        }
+    }
+
+    fn ceiling(&self, posts: &mut Posts<'_>) -> Elevation {
+        let mut highest = f64::NEG_INFINITY;
+        for (ix, iy) in self.cells() {
+            for post in corners(ix, iy) {
+                match posts.get(post) {
+                    Ok(height) => highest = highest.max(height),
+                    Err(reason) => return Elevation::Unknown { reason },
+                }
+            }
+        }
+        Elevation::Known {
+            amsl_m: highest,
+            source: TerrainSource::CopernicusGlo30,
+        }
+    }
+}
+
+fn corners(ix: i64, iy: i64) -> [(i64, i64); 4] {
+    [(ix, iy), (ix + 1, iy), (ix, iy + 1), (ix + 1, iy + 1)]
+}
+
+/// The cell a leg starts in. Starting on a post line and heading back across it starts in the
+/// cell behind the line.
+fn first_cell(g: f64, d: f64) -> i64 {
+    if d < 0.0 && g == g.floor() {
+        floor(g) - 1
+    } else {
+        floor(g)
+    }
+}
+
+/// The cell a leg ends in. Ending on a post line it has just reached ends in the cell before it.
+fn last_cell(g: f64, d: f64) -> i64 {
+    if d > 0.0 && g == g.floor() {
+        floor(g) - 1
+    } else {
+        floor(g)
+    }
+}
+
+pub fn path(posts: &mut Posts<'_>, legs: &[Leg]) -> PathProfile {
+    let mut samples = Vec::new();
+    let mut out = Vec::with_capacity(legs.len());
+    let mut distance_m = 0.0;
+    for (index, leg) in legs.iter().enumerate() {
+        let first = usize::from(index > 0);
+        for step in first..=leg.steps {
+            let p = leg.at(step);
+            let along = leg.length_m * step as f64 / leg.steps as f64;
+            samples.push(PathSample {
+                at: PlanPoint {
+                    lat_deg: p.lat,
+                    lon_deg: p.lon,
+                },
+                distance_m: distance_m + along,
+                leg: u32::try_from(index).unwrap_or(u32::MAX),
+                elevation: point(posts, p),
+            });
+        }
+        distance_m += leg.length_m;
+        out.push(PathLeg {
+            length_m: leg.length_m,
+            ceiling: leg.ceiling(posts),
+        });
+    }
+    PathProfile { samples, legs: out }
+}
