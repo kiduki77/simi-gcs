@@ -28,11 +28,11 @@ impl Period {
 }
 
 static RECENT_DAYS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:최근|지난)\s*(\d{1,3})\s*일|(?:last|past)\s+(\d{1,3})\s+days?")
+    Regex::new(r"(?i)(?:최근|지난)\s*([0-9]{1,3})\s*일|(?:last|past)\s+([0-9]{1,3})\s+days?")
         .expect("valid regex")
 });
 static RECENT_WEEKS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:최근|지난)\s*(\d{1,2})\s*주").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?:최근|지난)\s*([0-9]{1,2})\s*주").expect("valid regex"));
 static ONE_WEEK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"일주일|한\s*주(?:간|일)?").expect("valid regex"));
 static CALENDAR_WEEK: LazyLock<Regex> = LazyLock::new(|| {

@@ -23,7 +23,7 @@ utoipa = "6.0.0"
 [dev-dependencies]
 tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["macros"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use assistant::{
-    Assistant, BoxFuture, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
-    ProviderStatus, Providers, RawAnswer, Speaker,
+    Assistant, BoxFuture, MAX_CONVERSATIONS_PER_USER, Provider, ProviderAnswer, ProviderFailure,
+    ProviderRequest, ProviderStatus, Providers, RawAnswer, Speaker,
 };
 use axum::Router;
 use axum::body::Body;
@@ -56,6 +56,7 @@ impl Authenticator for FakeAuth {
 
 struct FakeProvider {
     status: Mutex<ProviderStatus>,
+    status_hangs: Mutex<bool>,
     answer: Mutex<Result<RawAnswer, ProviderFailure>>,
     seen: Mutex<Vec<ProviderRequest>>,
 }
@@ -64,6 +65,7 @@ impl FakeProvider {
     fn new(status: ProviderStatus) -> Arc<FakeProvider> {
         Arc::new(FakeProvider {
             status: Mutex::new(status),
+            status_hangs: Mutex::new(false),
             answer: Mutex::new(Ok(RawAnswer::default())),
             seen: Mutex::new(Vec::new()),
         })
@@ -85,7 +87,13 @@ impl FakeProvider {
 impl Provider for FakeProvider {
     fn status<'a>(&'a self, _: Option<&'a Secret>) -> BoxFuture<'a, ProviderStatus> {
         let status = *self.status.lock().unwrap();
-        Box::pin(async move { status })
+        let hangs = *self.status_hangs.lock().unwrap();
+        Box::pin(async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            status
+        })
     }
 
     fn answer<'a>(
@@ -155,6 +163,17 @@ impl Server {
         utterance: &str,
         conversation_id: Option<&str>,
     ) -> (StatusCode, Value) {
+        self.turn_on("/gcs/ops", actor, utterance, conversation_id)
+            .await
+    }
+
+    async fn turn_on(
+        &self,
+        route: &str,
+        actor: &str,
+        utterance: &str,
+        conversation_id: Option<&str>,
+    ) -> (StatusCode, Value) {
         self.call(
             Method::POST,
             "/turns",
@@ -163,7 +182,7 @@ impl Server {
                 "utterance": utterance,
                 "conversation_id": conversation_id,
                 "utc_offset_minutes": SEOUL,
-                "context": { "route": "/gcs/ops", "sysid": 3, "sortie": null },
+                "context": { "route": route, "sysid": 3, "sortie": null },
             })),
         )
         .await
@@ -355,7 +374,7 @@ async fn facts_and_guesses_must_name_rows_that_hold_them() {
             { "part": "fact", "problem": { "reason": "value_mismatch" } },
             { "part": "fact", "problem": { "reason": "not_in_evidence" } },
             { "part": "guess", "problem": { "reason": "unknown_source" } },
-            { "part": "next_check", "problem": { "reason": "unknown_numbers", "numbers": ["12"] } },
+            { "part": "next_check", "problem": { "reason": "unknown_identifiers", "identifiers": ["KARI-12"] } },
         ])
     );
 }
@@ -580,4 +599,86 @@ fn assistant_for(server: &Server) -> Assistant {
         },
         Arc::new(SystemTime::now),
     )
+}
+
+#[tokio::test]
+async fn the_screen_route_is_never_evidence_for_a_number() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server.claude.answers(
+        json!({ "reply": "44번 기체입니다.", "facts": [], "guesses": [], "next_checks": [] }),
+    );
+
+    let (status, reply) = server
+        .turn_on("/gcs/vehicles/44", "operator", "이 기체 뭐야?", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["reply"], Value::Null);
+    assert_eq!(
+        reply["withheld"],
+        json!({ "reason": "unknown_numbers", "numbers": ["44"] })
+    );
+
+    let (status, reply) = server
+        .turn_on("/m/１２", "operator", "이 기체 뭐야?", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+#[tokio::test]
+async fn a_provider_whose_status_never_comes_is_unreachable() {
+    let server = server().await;
+    server.enable(true, false).await;
+    *server.claude.status_hangs.lock().unwrap() = true;
+    tokio::time::pause();
+
+    let (status, list) = server
+        .call(Method::GET, "/providers", "operator", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list["providers"][0]["status"],
+        json!({ "state": "unreachable" })
+    );
+    let (status, error) = server.turn("operator", "지금 몇 시야?", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error["code"], "assistant_no_provider");
+}
+
+async fn open_conversation(server: &Server) -> String {
+    let (status, reply) = server.turn("operator", "안녕", None).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    reply["conversation_id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn conversations_are_capped_per_user_and_failed_turns_open_none() {
+    let server = server().await;
+    server.enable(true, false).await;
+    let ok = json!({ "reply": "네.", "facts": [], "guesses": [], "next_checks": [] });
+    server.claude.answers(ok.clone());
+
+    let kept = open_conversation(&server).await;
+    server.claude.fails(ProviderFailure::Unreachable);
+    for _ in 0..MAX_CONVERSATIONS_PER_USER {
+        let (status, _) = server.turn("operator", "안녕", None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    server.claude.answers(ok);
+    let mut others = Vec::new();
+    for _ in 1..MAX_CONVERSATIONS_PER_USER {
+        others.push(open_conversation(&server).await);
+    }
+    let (status, _) = server.turn("operator", "이어서", Some(&kept)).await;
+    assert_eq!(status, StatusCode::OK, "failed turns took no place");
+
+    open_conversation(&server).await;
+    let (status, _) = server.turn("operator", "이어서", Some(&others[0])).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the least recently used conversation made room"
+    );
+    let (status, _) = server.turn("operator", "이어서", Some(&kept)).await;
+    assert_eq!(status, StatusCode::OK);
 }

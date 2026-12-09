@@ -2,9 +2,14 @@
 //!
 //! A fact survives only when a row holds the same value under the same source id and field, and
 //! the answer then carries the row's value. Prose (the reply, guesses, next checks) survives only
-//! when every number and identifier in it is found in the rows. Dates are numbers like any other:
-//! "10월 19일~25일" passes because a row holds 2026-10-19 and 2026-10-25, which the turn's own
-//! period row does when the question named that week. The rule is never looser for dates.
+//! when every number and identifier in it is found in the rows.
+//!
+//! A number in prose must be a JSON number value of some row, sign included, within rounding. A
+//! unit written after it must agree with the unit the field's name carries (`alt_m`, `_s`,
+//! `_pct`). Seconds may be said in minutes. Source ids and string values add no numbers;
+//! identifiers such as `KARI-7` in string values pass by their own rule. Dates and clock times
+//! must match a timestamp in a row: "10월 19일~25일" passes because the turn's own period row
+//! holds 2026-10-19 and 2026-10-25 when the question named that week.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -16,6 +21,7 @@ use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use utoipa::ToSchema;
 
 use crate::provider::RawAnswer;
+use crate::unit::{self, Unit};
 
 /// One row the answer may cite: a source id and the fields read under it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -84,36 +90,44 @@ pub struct CheckedAnswer {
 
 static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?",
+        r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)?",
     )
     .expect("valid regex")
 });
+/// A number as written, sign included. Whether a leading `-` is a sign is decided by what comes
+/// before it, in [`signed`].
 static NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)?").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"-?[0-9]+(?:\.[0-9]+)?").expect("valid regex"));
 /// A list number at the start of a line. Mid-sentence "37." may be a value, so it stays.
 static LIST_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*(?:\d{1,2}\.|\d{1,2}\)|\(\d{1,2}\))[ \t]").expect("valid regex")
+    Regex::new(r"(?m)^[ \t]*(?:[0-9]{1,2}\.|[0-9]{1,2}\)|\([0-9]{1,2}\))[ \t]")
+        .expect("valid regex")
 });
 /// "10월 19일", "2026년 10월 19일", and ranges "10월 19일~25일", "10월 30일~11월 2일".
 static KOREAN_DATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일(?:\s*[~\-–]\s*(?:(\d{1,2})월\s*)?(\d{1,2})일)?",
+        r"(?:([0-9]{4})년\s*)?([0-9]{1,2})월\s*([0-9]{1,2})일(?:\s*[~\-–]\s*(?:([0-9]{1,2})월\s*)?([0-9]{1,2})일)?",
     )
     .expect("valid regex")
 });
-static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{4})년").expect("valid regex"));
-static MONTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,2})월").expect("valid regex"));
-static DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,2})일").expect("valid regex"));
+static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9]{4})년").expect("valid regex"));
+static MONTH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([0-9]{1,2})월").expect("valid regex"));
+static DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9]{1,2})일").expect("valid regex"));
 static AGO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:(\d+)\s*시간\s*)?(?:(\d+)\s*분\s*)?(?:(\d+)\s*초\s*)?전").expect("valid regex")
+    Regex::new(r"(?:([0-9]+)\s*시간\s*)?(?:([0-9]+)\s*분\s*)?(?:([0-9]+)\s*초\s*)?전")
+        .expect("valid regex")
 });
 static CLOCK_COLON: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(\d{1,2}):(\d{2})(?::(\d{2}))?").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?").expect("valid regex"));
 static CLOCK_KOREAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\d{1,2})시(?:\s*(\d{1,2})분)?(?:\s*(\d{1,2})초)?").expect("valid regex")
+    Regex::new(r"([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?(?:\s*([0-9]{1,2})초)?").expect("valid regex")
 });
 static IDENTIFIER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[A-Za-z]+-\d+").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"[A-Za-z]+-[0-9]+").expect("valid regex"));
+
+/// Fields that hold the operator's own text, not a fact. They feed no check.
+const OPERATOR_TEXT: &[(&str, &str)] = &[("turn/screen", "route")];
 
 /// How a span of the text fared against the rows.
 enum Verdict {
@@ -123,46 +137,48 @@ enum Verdict {
     Unknown,
 }
 
+/// A number value a row holds, in the unit its field name carries.
+struct KnownNumber {
+    value: f64,
+    unit: Option<Unit>,
+    /// Seconds read as minutes. A reply must say "분" to use it, so "2대" never matches 120 s.
+    as_minutes: bool,
+}
+
 /// What the rows say, read once per turn.
 pub struct Evidence {
     rows: Vec<EvidenceRow>,
     now: OffsetDateTime,
-    /// Numbers outside timestamps. A value of 60 or more also counts divided by 60, so 90 s may
-    /// read as 1.5 min.
-    pool: Vec<f64>,
+    /// JSON number values only. Strings and source ids add none.
+    numbers: Vec<KnownNumber>,
     dates: Vec<Date>,
     /// Wall clocks of the timestamps, in their own offset and in the turn's.
     walls: Vec<Time>,
     instants: Vec<OffsetDateTime>,
+    /// Identifiers such as `KARI-7` written in string values.
     identifiers: HashSet<String>,
 }
 
 impl Evidence {
     /// `now` is the turn's local time; "3분 전" is measured from it.
     pub fn new(rows: Vec<EvidenceRow>, now: OffsetDateTime) -> Evidence {
-        let dumped = serde_json::to_string(&rows).expect("rows serialize");
         let mut evidence = Evidence {
-            rows,
+            rows: Vec::new(),
             now,
-            pool: Vec::new(),
+            numbers: Vec::new(),
             dates: Vec::new(),
             walls: Vec::new(),
             instants: Vec::new(),
-            identifiers: IDENTIFIER
-                .find_iter(&dumped)
-                .map(|m| m.as_str().to_owned())
-                .collect(),
+            identifiers: HashSet::new(),
         };
-        for caps in TIMESTAMP.captures_iter(&dumped) {
-            evidence.add_timestamp(&caps);
-        }
-        for m in NUMBER.find_iter(&TIMESTAMP.replace_all(&dumped, " ")) {
-            let value: f64 = m.as_str().parse().expect("digits parse");
-            evidence.pool.push(value);
-            if value >= 60.0 {
-                evidence.pool.push(value / 60.0);
+        for row in &rows {
+            for (field, value) in &row.fields {
+                if !OPERATOR_TEXT.contains(&(row.source_id.as_str(), field.as_str())) {
+                    evidence.read(field, value);
+                }
             }
         }
+        evidence.rows = rows;
         evidence
     }
 
@@ -172,6 +188,48 @@ impl Evidence {
 
     pub fn into_rows(self) -> Vec<EvidenceRow> {
         self.rows
+    }
+
+    /// Reads one field's value. Nested values take the unit of their own key.
+    fn read(&mut self, field: &str, value: &Value) {
+        match value {
+            Value::Number(number) => {
+                let Some(value) = number.as_f64() else {
+                    return;
+                };
+                let unit = unit::of_field(field);
+                self.numbers.push(KnownNumber {
+                    value,
+                    unit,
+                    as_minutes: false,
+                });
+                if unit == Some(Unit::Seconds) {
+                    self.numbers.push(KnownNumber {
+                        value: value / 60.0,
+                        unit: Some(Unit::Minutes),
+                        as_minutes: true,
+                    });
+                }
+            }
+            Value::String(text) => {
+                for caps in TIMESTAMP.captures_iter(text) {
+                    self.add_timestamp(&caps);
+                }
+                self.identifiers
+                    .extend(IDENTIFIER.find_iter(text).map(|m| m.as_str().to_owned()));
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.read(field, item);
+                }
+            }
+            Value::Object(fields) => {
+                for (field, value) in fields {
+                    self.read(field, value);
+                }
+            }
+            Value::Null | Value::Bool(_) => {}
+        }
     }
 
     fn add_timestamp(&mut self, caps: &Captures<'_>) {
@@ -196,18 +254,32 @@ impl Evidence {
             return;
         };
         let instant = PrimitiveDateTime::new(date, clock).assume_offset(offset);
-        let local = instant.to_offset(self.now.offset());
-        self.walls.push(local.time());
-        self.dates.push(local.date());
         self.instants.push(instant);
+        if let Some(local) = instant.checked_to_offset(self.now.offset()) {
+            self.walls.push(local.time());
+            self.dates.push(local.date());
+        }
     }
 
-    fn near(&self, token: &str) -> bool {
-        let value: f64 = token.parse().expect("digits parse");
-        let tolerance = if token.contains('.') { 0.051 } else { 0.51 };
-        self.pool
-            .iter()
-            .any(|known| (value - known).abs() <= tolerance)
+    /// Whether a row holds the number `token`, read with the unit written after it in `rest`.
+    /// An integer matches within rounding to a whole number, a decimal within its last place.
+    fn holds(&self, token: &str, rest: &str) -> bool {
+        let Ok(value) = token.parse::<f64>() else {
+            return false;
+        };
+        let places = token
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len());
+        let tolerance = 0.5 * 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX)) + 1e-9;
+        let said = unit::after_number(rest);
+        self.numbers.iter().any(|known| {
+            let unit_fits = match (said, known.unit) {
+                (None, _) => !known.as_minutes,
+                (Some(_), None) => true,
+                (Some(said), Some(unit)) => said == unit,
+            };
+            unit_fits && (value - known.value).abs() <= tolerance
+        })
     }
 
     fn has_date(&self, year: Option<i32>, month: u8, day: u8) -> bool {
@@ -251,7 +323,15 @@ impl Evidence {
     /// in the rows.
     pub fn text_problem(&self, text: &str) -> Option<EvidenceProblem> {
         let mut missing = Vec::new();
-        let text = LIST_MARKER.replace_all(text, " ").into_owned();
+        let mut unknown_identifiers = Vec::new();
+        let text = text.replace('\u{2212}', "-");
+        let text = LIST_MARKER.replace_all(&text, " ").into_owned();
+        let text = sweep(&text, &IDENTIFIER, &mut Vec::new(), |caps, _| {
+            if !self.identifiers.contains(&caps[0]) {
+                unknown_identifiers.push(caps[0].to_owned());
+            }
+            Verdict::Known
+        });
         let text = sweep(&text, &TIMESTAMP, &mut missing, |caps, _| {
             let Some(date) = date_of(&caps[1], &caps[2], &caps[3]) else {
                 return Verdict::Unknown;
@@ -267,9 +347,11 @@ impl Evidence {
             known(date_known && clock_known)
         });
         let text = sweep(&text, &KOREAN_DATE, &mut missing, |caps, _| {
-            let year = caps
-                .get(1)
-                .map(|m| m.as_str().parse().expect("digits parse"));
+            let year = match caps.get(1).map(|m| m.as_str().parse::<i32>()) {
+                None => None,
+                Some(Ok(year)) => Some(year),
+                Some(Err(_)) => return Verdict::Unknown,
+            };
             let month = number(&caps[2]);
             let start = self.has_date(year, month, number(&caps[3]));
             let end = caps.get(5).is_none_or(|day| {
@@ -279,7 +361,9 @@ impl Evidence {
             known(start && end)
         });
         let text = sweep(&text, &YEAR, &mut missing, |caps, _| {
-            let year: i32 = caps[1].parse().expect("digits parse");
+            let Ok(year) = caps[1].parse::<i32>() else {
+                return Verdict::Unknown;
+            };
             known(self.dates.iter().any(|date| date.year() == year))
         });
         let text = sweep(&text, &MONTH, &mut missing, |caps, _| {
@@ -288,12 +372,12 @@ impl Evidence {
                 self.dates
                     .iter()
                     .any(|date| u8::from(date.month()) == month)
-                    || self.near(&caps[1]),
+                    || self.holds(&caps[1], ""),
             )
         });
         let text = sweep(&text, &DAY, &mut missing, |caps, _| {
             let day = number(&caps[1]);
-            known(self.dates.iter().any(|date| date.day() == day) || self.near(&caps[1]))
+            known(self.dates.iter().any(|date| date.day() == day) || self.holds(&caps[1], ""))
         });
         let text = sweep(&text, &AGO, &mut missing, |caps, rest| {
             let parts = [1, 2, 3].map(|i| {
@@ -341,25 +425,35 @@ impl Evidence {
             ))
         });
         for m in NUMBER.find_iter(&text) {
-            if !self.near(m.as_str()) {
-                missing.push(m.as_str().to_owned());
+            let token = signed(&text, m.start(), m.as_str());
+            if !self.holds(token, &text[m.end()..]) {
+                missing.push(token.to_owned());
             }
         }
+        // Digits from other scripts, such as "１２" or "٣٢", cannot be checked, so they fail.
+        // Superscripts stay, for "m²".
+        let unreadable = |c: char| {
+            c.is_numeric() && !c.is_ascii_digit() && !matches!(c, '¹' | '²' | '³' | '⁰'..='⁹')
+        };
+        missing.extend(
+            text.split(|c: char| !unreadable(c))
+                .filter(|run| !run.is_empty())
+                .map(str::to_owned),
+        );
         if !missing.is_empty() {
-            missing.sort_by(|a, b| {
-                let (a, b): (f64, f64) = (a.parse().expect("digits"), b.parse().expect("digits"));
-                a.total_cmp(&b)
-            });
+            missing.sort_by(
+                |a, b| match (a.parse::<f64>().ok(), b.parse::<f64>().ok()) {
+                    (Some(x), Some(y)) => x.total_cmp(&y),
+                    (x, y) => x.is_none().cmp(&y.is_none()).then_with(|| a.cmp(b)),
+                },
+            );
             missing.dedup();
             return Some(EvidenceProblem::UnknownNumbers { numbers: missing });
         }
-        let mut identifiers: Vec<String> = IDENTIFIER
-            .find_iter(&text)
-            .map(|m| m.as_str().to_owned())
-            .filter(|id| !self.identifiers.contains(id))
-            .collect();
-        identifiers.dedup();
-        (!identifiers.is_empty()).then_some(EvidenceProblem::UnknownIdentifiers { identifiers })
+        unknown_identifiers.dedup();
+        (!unknown_identifiers.is_empty()).then_some(EvidenceProblem::UnknownIdentifiers {
+            identifiers: unknown_identifiers,
+        })
     }
 
     fn check_fact(
@@ -494,7 +588,7 @@ fn sweep(
             Verdict::Unknown => missing.extend(
                 NUMBER
                     .find_iter(whole.as_str())
-                    .map(|m| m.as_str().to_owned()),
+                    .map(|m| signed(whole.as_str(), m.start(), m.as_str()).to_owned()),
             ),
         }
         out.push_str(&text[last..whole.start()]);
@@ -503,6 +597,22 @@ fn sweep(
     }
     out.push_str(&text[last..]);
     out
+}
+
+/// `token` without its `-` when the dash joins two words or numbers, as in "10-12", rather than
+/// signing the number.
+fn signed<'a>(text: &str, start: usize, token: &'a str) -> &'a str {
+    match token.strip_prefix('-') {
+        Some(unsigned)
+            if text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric) =>
+        {
+            unsigned
+        }
+        _ => token,
+    }
 }
 
 /// Equal as JSON values, with numbers compared by value and booleans never equal to numbers.
@@ -575,8 +685,8 @@ mod tests {
         assert_eq!(evidence.text_problem("1. KARI-7 임무\n2. 구간 12개"), None);
         assert_eq!(
             evidence.text_problem("KARI-8 임무"),
-            Some(EvidenceProblem::UnknownNumbers {
-                numbers: vec!["8".to_owned()]
+            Some(EvidenceProblem::UnknownIdentifiers {
+                identifiers: vec!["KARI-8".to_owned()]
             })
         );
         assert_eq!(
@@ -584,5 +694,50 @@ mod tests {
             None,
             "an identifier needs digits after the dash"
         );
+    }
+
+    #[test]
+    fn non_ascii_digits_and_far_years_never_panic() {
+        let evidence = evidence(json!([
+            { "source_id": "turn/screen", "fields": { "route": "/m/１２", "device_id": "٣٢", "sortie_id": "s-١" } },
+            { "source_id": "log/1", "fields": { "at": "9999-12-31T23:59:59Z" } },
+        ]));
+        assert!(evidence.text_problem("１２번 기체").is_some());
+        assert!(evidence.text_problem("٣٢").is_some());
+        assert_eq!(evidence.text_problem("9999-12-31에 기록됐습니다."), None);
+    }
+
+    #[test]
+    fn numbers_come_only_from_number_values_in_their_units() {
+        let evidence = evidence(json!([
+            { "source_id": "vehicle/3", "fields": {
+                "battery": 81.5, "alt_m": 120, "name": "KARI-7", "flight_time_s": 90,
+            } },
+            { "source_id": "turn/screen", "fields": { "route": "/gcs/vehicles/44" } },
+        ]));
+        let cases = [
+            ("3대", false),
+            ("7분", false),
+            ("2대", false),
+            ("1대", false),
+            ("고도 120km", false),
+            ("고도 -120m", false),
+            ("44번 기체", false),
+            ("1.5", false),
+            ("90m", false),
+            ("KARI-7 고도 120m", true),
+            ("고도 120 m, 배터리 81.5%", true),
+            ("배터리 82%", true),
+            ("면적 120m²", true),
+            ("비행 90초, 1.5분", true),
+        ];
+        for (text, passes) in cases {
+            assert_eq!(
+                evidence.text_problem(text).is_none(),
+                passes,
+                "{text}: {:?}",
+                evidence.text_problem(text)
+            );
+        }
     }
 }

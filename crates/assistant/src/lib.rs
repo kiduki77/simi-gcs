@@ -12,6 +12,7 @@ mod provider;
 mod routes;
 mod settings;
 mod turn;
+mod unit;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -34,13 +35,17 @@ pub use provider::{
 pub use settings::{
     AssistantSettings, EnabledProviders, ModelName, ProviderId, TaskKind, TaskRoute, TaskRoutes,
 };
-pub use turn::{AnsweredBy, OpenSortie, ScreenContext, TurnReply, TurnRequest};
+pub use turn::{
+    AnsweredBy, MAX_CONVERSATIONS_PER_USER, OpenSortie, ScreenContext, TurnReply, TurnRequest,
+};
 
 pub const MIGRATIONS: simi_store::MigrationSet =
     simi_store::migrations!("assistant", ["0001_settings"]);
 
 /// A turn that takes longer than this gives up.
 pub const TURN_TIMEOUT: Duration = Duration::from_secs(60);
+/// A provider that does not report its state within this long is unreachable.
+pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_KEY_CHARS: usize = 4096;
 
 /// One adapter per provider.
@@ -141,11 +146,10 @@ impl Assistant {
 
     async fn status(&self, provider: ProviderId) -> ProviderStatus {
         let key = self.key(provider).await;
-        self.inner
-            .providers
-            .get(provider)
-            .status(key.as_ref())
+        let status = self.inner.providers.get(provider).status(key.as_ref());
+        tokio::time::timeout(STATUS_TIMEOUT, status)
             .await
+            .unwrap_or(ProviderStatus::Unreachable)
     }
 
     pub async fn providers(&self) -> Result<ProviderList, AssistantError> {
@@ -225,13 +229,16 @@ impl Assistant {
         let (provider, model, tools) =
             turn::route_for(task, &settings, |provider| statuses[&provider])
                 .ok_or(AssistantError::NoProvider)?;
-        let (conversation_id, history) = self
-            .inner
-            .conversations
-            .lock()
-            .expect("conversations lock")
-            .begin(user_id, request.conversation_id.as_deref(), Instant::now())
-            .ok_or(AssistantError::ConversationNotFound)?;
+        let history = match request.conversation_id.as_deref() {
+            Some(id) => self
+                .inner
+                .conversations
+                .lock()
+                .expect("conversations lock")
+                .history(user_id, id, Instant::now())
+                .ok_or(AssistantError::ConversationNotFound)?,
+            None => Vec::new(),
+        };
         let offset =
             UtcOffset::from_whole_seconds(i32::from(request.utc_offset_minutes.get()) * 60)
                 .expect("offsets are bounded to ±14 h");
@@ -264,7 +271,22 @@ impl Assistant {
             ProviderFailure::BadAnswer => AssistantError::OutputRejected(provider),
         })?;
         let checked = evidence.check(answer.answer);
-        let reply = TurnReply {
+        let conversation_id = self
+            .inner
+            .conversations
+            .lock()
+            .expect("conversations lock")
+            .remember(
+                user_id,
+                request.conversation_id.as_deref(),
+                Message {
+                    speaker: Speaker::Operator,
+                    text: request.utterance().to_owned(),
+                },
+                turn::remembered(checked.reply.as_deref(), &checked.facts),
+                Instant::now(),
+            );
+        Ok(TurnReply {
             conversation_id,
             task,
             answered_by: AnsweredBy {
@@ -278,19 +300,6 @@ impl Assistant {
             next_checks: checked.next_checks,
             dropped: checked.dropped,
             evidence: evidence.into_rows(),
-        };
-        self.inner
-            .conversations
-            .lock()
-            .expect("conversations lock")
-            .remember(
-                &reply.conversation_id,
-                Message {
-                    speaker: Speaker::Operator,
-                    text: request.utterance().to_owned(),
-                },
-                turn::remembered(&reply),
-            );
-        Ok(reply)
+        })
     }
 }

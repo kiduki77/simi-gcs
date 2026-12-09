@@ -18,6 +18,10 @@ const MAX_REF_CHARS: usize = 128;
 const OFFSET_MINUTES: std::ops::RangeInclusive<i16> = -720..=840;
 const HISTORY_MESSAGES: usize = 10;
 const CONVERSATION_IDLE: std::time::Duration = std::time::Duration::from_secs(8 * 60 * 60);
+/// Open conversations one user may hold. A new one closes their least recently used.
+pub const MAX_CONVERSATIONS_PER_USER: usize = 8;
+const MAX_CONVERSATIONS: usize = 256;
+const MAX_REMEMBERED_CHARS: usize = 2000;
 
 /// What the operator said: 1 to 500 characters, not blank.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
@@ -225,80 +229,130 @@ pub fn route_for(
 }
 
 struct Conversation {
-    owner: i64,
+    id: String,
     history: VecDeque<Message>,
     used: Instant,
 }
 
-/// Open conversations, in memory. Only the owner may continue or close one.
+/// Open conversations, in memory, each owner's least recently used first. Only the owner may
+/// continue or close one. A conversation opens only once its first turn was answered.
 #[derive(Default)]
 pub(crate) struct Conversations {
-    open: HashMap<String, Conversation>,
+    by_owner: HashMap<i64, VecDeque<Conversation>>,
+    count: usize,
 }
 
 impl Conversations {
-    /// The conversation's history, or a new conversation when `id` is `None`. `None` back means
-    /// no conversation by that id belongs to `owner`.
-    pub(crate) fn begin(
+    /// The history of `owner`'s conversation `id`. `None`: there is none, or it sat idle too long.
+    pub(crate) fn history(&mut self, owner: i64, id: &str, now: Instant) -> Option<Vec<Message>> {
+        let open = self.by_owner.get(&owner)?;
+        let at = open.iter().position(|c| c.id == id)?;
+        if now.duration_since(open[at].used) >= CONVERSATION_IDLE {
+            self.take(owner, at);
+            return None;
+        }
+        Some(open[at].history.iter().cloned().collect())
+    }
+
+    /// Records an answered turn and returns its conversation id. With `id` `None` a conversation
+    /// opens, closing the owner's least recently used one past the per-user cap, or the least
+    /// recently used of all past the global cap. A conversation closed during the turn stays
+    /// closed.
+    pub(crate) fn remember(
         &mut self,
         owner: i64,
         id: Option<&str>,
+        said: Message,
+        answered: Option<Message>,
         now: Instant,
-    ) -> Option<(String, Vec<Message>)> {
-        self.open
-            .retain(|_, conversation| now.duration_since(conversation.used) < CONVERSATION_IDLE);
-        match id {
+    ) -> String {
+        let mut conversation = match id {
             Some(id) => {
-                let conversation = self.open.get_mut(id).filter(|c| c.owner == owner)?;
-                conversation.used = now;
-                Some((
-                    id.to_owned(),
-                    conversation.history.iter().cloned().collect(),
-                ))
+                let found = self
+                    .by_owner
+                    .get(&owner)
+                    .and_then(|open| open.iter().position(|c| c.id == id));
+                match found {
+                    Some(at) => self.take(owner, at),
+                    None => return id.to_owned(),
+                }
             }
             None => {
-                let id = new_id();
-                self.open.insert(
-                    id.clone(),
-                    Conversation {
-                        owner,
-                        history: VecDeque::new(),
-                        used: now,
-                    },
-                );
-                Some((id, Vec::new()))
+                self.make_room(owner, now);
+                Conversation {
+                    id: new_id(),
+                    history: VecDeque::new(),
+                    used: now,
+                }
             }
-        }
-    }
-
-    pub(crate) fn remember(&mut self, id: &str, said: Message, answered: Option<Message>) {
-        let Some(conversation) = self.open.get_mut(id) else {
-            return;
         };
+        conversation.used = now;
         conversation.history.push_back(said);
         conversation.history.extend(answered);
         while conversation.history.len() > HISTORY_MESSAGES {
             conversation.history.pop_front();
         }
+        let id = conversation.id.clone();
+        self.by_owner
+            .entry(owner)
+            .or_default()
+            .push_back(conversation);
+        self.count += 1;
+        id
     }
 
     /// Whether a conversation of `owner`'s was closed.
     pub(crate) fn close(&mut self, owner: i64, id: &str) -> bool {
-        if self.open.get(id).is_some_and(|c| c.owner == owner) {
-            self.open.remove(id);
-            true
-        } else {
-            false
+        let found = self
+            .by_owner
+            .get(&owner)
+            .and_then(|open| open.iter().position(|c| c.id == id));
+        found.map(|at| self.take(owner, at)).is_some()
+    }
+
+    fn take(&mut self, owner: i64, at: usize) -> Conversation {
+        let open = self
+            .by_owner
+            .get_mut(&owner)
+            .expect("owner has conversations");
+        let conversation = open.remove(at).expect("position is in range");
+        if open.is_empty() {
+            self.by_owner.remove(&owner);
+        }
+        self.count -= 1;
+        conversation
+    }
+
+    fn make_room(&mut self, owner: i64, now: Instant) {
+        if let Some(open) = self.by_owner.get(&owner) {
+            let idle = open
+                .iter()
+                .take_while(|c| now.duration_since(c.used) >= CONVERSATION_IDLE)
+                .count();
+            let over = (open.len() + 1).saturating_sub(MAX_CONVERSATIONS_PER_USER);
+            for _ in 0..idle.max(over) {
+                self.take(owner, 0);
+            }
+        }
+        if self.count >= MAX_CONVERSATIONS {
+            let oldest = self
+                .by_owner
+                .iter()
+                .min_by_key(|(_, open)| open.front().map(|c| c.used))
+                .map(|(&owner, _)| owner);
+            if let Some(oldest) = oldest {
+                self.take(oldest, 0);
+            }
         }
     }
 }
 
-/// What the next turn's model is told this turn answered. Never more than the check kept.
-pub(crate) fn remembered(reply: &TurnReply) -> Option<Message> {
-    let text = match &reply.reply {
-        Some(text) => text.clone(),
-        None if !reply.facts.is_empty() => reply
-            .facts
+/// What the next turn's model is told this turn answered. Never more than the check kept, and
+/// never more than [`MAX_REMEMBERED_CHARS`].
+pub(crate) fn remembered(reply: Option<&str>, facts: &[EvidenceFact]) -> Option<Message> {
+    let text = match reply {
+        Some(text) => text.to_owned(),
+        None if !facts.is_empty() => facts
             .iter()
             .map(|fact| format!("{} {}={}", fact.source_id, fact.field, fact.value))
             .collect::<Vec<_>>()
@@ -307,7 +361,7 @@ pub(crate) fn remembered(reply: &TurnReply) -> Option<Message> {
     };
     Some(Message {
         speaker: Speaker::Assistant,
-        text,
+        text: text.chars().take(MAX_REMEMBERED_CHARS).collect(),
     })
 }
 
@@ -351,15 +405,50 @@ mod tests {
         assert_eq!(route_for(TaskKind::Lookup, &settings, only_codex), None);
     }
 
+    fn said(text: &str) -> Message {
+        Message {
+            speaker: Speaker::Operator,
+            text: text.to_owned(),
+        }
+    }
+
     #[test]
     fn a_conversation_answers_only_its_owner() {
         let mut conversations = Conversations::default();
         let now = Instant::now();
-        let (id, _) = conversations.begin(1, None, now).unwrap();
-        assert!(conversations.begin(2, Some(&id), now).is_none());
+        let id = conversations.remember(1, None, said("안녕"), None, now);
+        assert!(conversations.history(2, &id, now).is_none());
         assert!(!conversations.close(2, &id));
-        assert!(conversations.begin(1, Some(&id), now).is_some());
+        assert_eq!(conversations.history(1, &id, now).unwrap(), [said("안녕")]);
         assert!(conversations.close(1, &id));
-        assert!(conversations.begin(1, Some(&id), now).is_none());
+        assert!(conversations.history(1, &id, now).is_none());
+    }
+
+    #[test]
+    fn conversations_are_capped_for_everyone_and_idle_ones_end() {
+        let mut conversations = Conversations::default();
+        let start = Instant::now();
+        let first = conversations.remember(0, None, said("1"), None, start);
+        for user in 1..=MAX_CONVERSATIONS as i64 {
+            let used = start + std::time::Duration::from_millis(user.unsigned_abs());
+            conversations.remember(user, None, said("1"), None, used);
+        }
+        assert_eq!(conversations.count, MAX_CONVERSATIONS);
+        assert!(conversations.history(0, &first, start).is_none());
+
+        let used = start + std::time::Duration::from_secs(60);
+        let idle = conversations.remember(1, None, said("1"), None, used);
+        assert!(
+            conversations
+                .history(1, &idle, used + CONVERSATION_IDLE)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_remembered_reply_is_cut_to_its_cap() {
+        let reply = "가".repeat(MAX_REMEMBERED_CHARS * 2);
+        let text = remembered(Some(&reply), &[]).unwrap().text;
+        assert_eq!(text.chars().count(), MAX_REMEMBERED_CHARS);
     }
 }
