@@ -582,6 +582,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/shapes/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads a boundary or line file into WGS84 shapes. A refusal is one of the `ImportRefusal`
+         *     codes, with `index` or `crs` in its params.
+         */
+        post: operations["import_shapes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/spatial/features": {
         parameters: {
             query?: never;
@@ -1044,6 +1064,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/sorties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The vehicle's sorties: its companion's listing joined with the index. A companion that cannot
+         *     be read answers `200` with `reachable: false`, the reason, and the last listing read.
+         */
+        get: operations["vehicle_sorties"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1104,6 +1144,11 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        /**
+         * @description What the last archive check found on disk for the sortie.
+         * @enum {string}
+         */
+        ArchiveState: "ok" | "files_missing" | "hash_mismatch";
         /** @description An area survey request: `POST /missions/survey/area`. */
         AreaSurvey: {
             /**
@@ -1587,6 +1632,11 @@ export interface components {
             /** @enum {string} */
             outcome: "not_saved";
         };
+        /**
+         * @description Where a sortie stands between the vehicle and this GCS.
+         * @enum {string}
+         */
+        DownloadState: "vehicle_only" | "downloaded" | "partial" | "newer_generation_available";
         /** @description A ground height, or why there is none. */
         Elevation: {
             /**
@@ -1612,6 +1662,11 @@ export interface components {
             /** @description 1 to 500 points. */
             points: components["schemas"]["PlanPoint"][];
         };
+        /**
+         * @description How the vehicle closed the sortie. `Unknown` is a reason this GCS does not know, or none given.
+         * @enum {string}
+         */
+        EndReason: "disarm" | "disarm_unseen" | "unknown";
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -1734,6 +1789,9 @@ export interface components {
         } | {
             /** @enum {string} */
             reason: "too_many_features";
+        } | {
+            /** @enum {string} */
+            reason: "unconfirmed_not_found";
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";
@@ -1780,7 +1838,7 @@ export interface components {
             gsd_m_per_px: number;
         };
         /** @enum {string} */
-        Freshness: "fresh" | "stale";
+        Freshness: "fresh" | "stale" | "clock_untrusted";
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
@@ -1895,6 +1953,15 @@ export interface components {
         Imported: {
             mission: components["schemas"]["Mission"];
             not_imported: components["schemas"]["NotImported"];
+        };
+        ImportedShape: {
+            kind: components["schemas"]["ShapeKind"];
+            name?: string | null;
+            points: components["schemas"]["PlanPoint"][];
+            /** @description The feature's attributes as text: KML extended data, shapefile fields, GeoJSON properties. */
+            properties: {
+                [key: string]: string;
+            };
         };
         /**
          * @description Whether an issue stops the plan. Each code has one severity.
@@ -2111,6 +2178,28 @@ export interface components {
         LinksView: {
             links: components["schemas"]["LinkView"][];
             vehicles: components["schemas"]["LinkedVehicleView"][];
+        };
+        /** @description Why the companion's listing could not be read this time. */
+        ListingError: {
+            /** @enum {string} */
+            code: "unreachable";
+        } | {
+            /** @enum {string} */
+            code: "response_forged";
+        } | {
+            /** @enum {string} */
+            code: "companion_failed";
+            /** Format: int32 */
+            status: number;
+        } | {
+            /** @enum {string} */
+            code: "listing_too_large";
+        } | {
+            /** @enum {string} */
+            code: "schema_unsupported";
+        } | {
+            /** @enum {string} */
+            code: "listing_invalid";
         };
         MessagePage: {
             /** @description Newest first. */
@@ -2578,6 +2667,13 @@ export interface components {
                 ground_mps: number;
             };
         };
+        /** @enum {string} */
+        OfferRejection: "invalid" | "duplicate_sortie_id" | "duplicate_file" | "file_under_file";
+        /**
+         * @description The vehicle's own state for a listed sortie. An open sortie is never listed.
+         * @enum {string}
+         */
+        OfferState: "closed" | "complete" | "incomplete";
         OnboardFenceUploaded: {
             record: components["schemas"]["OnboardRecordView"];
             vertex_count: number;
@@ -2974,6 +3070,16 @@ export interface components {
              */
             vertical_minimum_m?: number | null;
         };
+        /** @description A sortie the listing named but the wire contract refused. The GCS shows it and never fetches it. */
+        RejectedOffer: {
+            detail: string;
+            /**
+             * Format: int32
+             * @description Position in the agent's `sorties` array.
+             */
+            index: number;
+            reason: components["schemas"]["OfferRejection"];
+        };
         RevertMission: {
             /**
              * Format: int32
@@ -3072,6 +3178,31 @@ export interface components {
         Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
         /** @enum {string} */
         SeverityName: "critical" | "warning";
+        ShapeImport: {
+            /**
+             * Format: int32
+             * @description The EPSG code of the CRS the file was read in.
+             */
+            crs: number;
+            /** @description Some coordinate carried a height other than 0, which the shapes leave out. */
+            dropped_z: boolean;
+            shapes: components["schemas"]["ImportedShape"][];
+        };
+        /** @description The multipart form of an import. Only `file` is required. */
+        ShapeImportForm: {
+            /**
+             * @description `5186` or `EPSG:5186`: the CRS of a DXF or of a shapefile without `.prj`. One of 4326, 5179
+             *     and 5185 to 5188. A file that names its own CRS is read in that one.
+             */
+            crs?: string | null;
+            /**
+             * Format: binary
+             * @description `.kml`, `.kmz`, `.zip` (shapefiles), `.geojson`, `.json` or `.dxf`, at most 20 MiB.
+             */
+            file: string;
+        };
+        /** @enum {string} */
+        ShapeKind: "polygon" | "polyline" | "point";
         /** @description Where a step sits in the plan. */
         SlotRef: {
             /** @enum {string} */
@@ -3083,6 +3214,17 @@ export interface components {
         } | {
             /** @enum {string} */
             kind: "tail";
+        };
+        /**
+         * @description A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256
+         *     in lowercase hex, and its size.
+         */
+        SortieFile: {
+            /** Format: int64 */
+            bytes: number;
+            path: string;
+            role: string;
+            sha256: string;
         };
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
@@ -3507,6 +3649,44 @@ export interface components {
             last_link: number;
             /** @enum {string} */
             state: "lost";
+        };
+        VehicleSortie: {
+            archive?: components["schemas"]["ArchiveState"] | null;
+            /** Format: int64 */
+            armed_at_ms?: number | null;
+            /** @description Listed files the GCS does not hold with the same sha256. */
+            changed_files: string[];
+            /** Format: int64 */
+            disarmed_at_ms?: number | null;
+            download_state: components["schemas"]["DownloadState"];
+            end: components["schemas"]["EndReason"];
+            /** @description As the vehicle lists them, or as held when the vehicle does not list the sortie. */
+            files: components["schemas"]["SortieFile"][];
+            held_files: string[];
+            /** Format: int64 */
+            held_generation?: number | null;
+            /** @description Whether the listing at `checked_at_ms` names it. `null` when no listing was ever read. */
+            on_vehicle?: boolean | null;
+            sortie_id: string;
+            /** Format: int64 */
+            vehicle_generation?: number | null;
+            vehicle_state?: components["schemas"]["OfferState"] | null;
+        };
+        VehicleSorties: {
+            /**
+             * Format: int64
+             * @description When the listing the rows reflect was read, in UTC milliseconds. `null` when none ever read.
+             */
+            checked_at_ms?: number | null;
+            device_id: string;
+            error?: components["schemas"]["ListingError"] | null;
+            /** @description Whether the companion's listing read on this request. */
+            reachable: boolean;
+            rejected: components["schemas"]["RejectedOffer"][];
+            /** @description The vehicle's sorties in its order, then those only the GCS still holds, by id. */
+            sorties: components["schemas"]["VehicleSortie"][];
+            /** Format: int32 */
+            sysid: number;
         };
         /** @enum {string} */
         VehicleStatus: "unknown" | "offline" | "landed" | "ready" | "flying" | "returning";
@@ -5167,6 +5347,47 @@ export interface operations {
             };
         };
     };
+    import_shapes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["ShapeImportForm"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShapeImport"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_features: {
         parameters: {
             query: {
@@ -6287,6 +6508,52 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ReadinessReading"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_sorties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleSorties"];
+                };
+            };
+            /** @description unknown_vehicle or device_not_paired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

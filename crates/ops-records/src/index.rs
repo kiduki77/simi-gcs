@@ -1,0 +1,386 @@
+//! The sortie index in `gcs.db` (spec REC-16, REC-24): which sorties this GCS holds in its archive,
+//! at which generation, and the files of each with their sha256.
+//!
+//! A sortie is named by the vehicle, `device_id/sortie_id`, never by the GCS. The archive keeps its
+//! files under `<root>/<device_id>/<sortie_id>/` exactly as the vehicle listed them. The index is
+//! the record that must not be lost; everything derived from the files lives in the cache.
+//!
+//! Writers take a [`Transaction`] so the step that fetched or imported the files indexes them in
+//! the same transaction as its own record.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+
+use ops_api::Sysid;
+use serde::Serialize;
+use simi_store::StoreError;
+use simi_store::rusqlite::{Connection, Transaction, params};
+use utoipa::ToSchema;
+
+use crate::RecordOrigin;
+
+/// The archive's directory under `var/`.
+pub const ARCHIVE_DIR: &str = "sorties";
+
+/// The longest device or sortie id. Real ones are 19 (`dx-` and 16 digits) and 36 (a UUID).
+const MAX_ID_BYTES: usize = 64;
+const WINDOWS_DEVICE_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// One archive directory name: ASCII letters, digits, `-` and `_`, at most 64 bytes, and not a
+/// Windows device name.
+fn is_directory_name(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_BYTES
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !WINDOWS_DEVICE_NAMES.contains(&id.to_ascii_lowercase().as_str())
+}
+
+/// The companion device a sortie came from, as the registry names it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DeviceId(String);
+
+impl DeviceId {
+    pub fn parse(id: &str) -> Option<Self> {
+        is_directory_name(id).then(|| Self(id.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A sortie id as the vehicle gave it. The wire contract checks its exact form; this checks only
+/// that it names one archive directory.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SortieId(String);
+
+impl SortieId {
+    pub fn parse(id: &str) -> Option<Self> {
+        is_directory_name(id).then(|| Self(id.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SortieId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SortieKey {
+    pub device: DeviceId,
+    pub sortie: SortieId,
+}
+
+/// How the vehicle closed the sortie. `Unknown` is a reason this GCS does not know, or none given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    Disarm,
+    /// The vehicle never saw the disarm, and closed the sortie later.
+    DisarmUnseen,
+    Unknown,
+}
+
+impl EndReason {
+    /// The vehicle's `close_reason`.
+    pub fn from_close_reason(reason: Option<&str>) -> Self {
+        match reason {
+            Some("disarm") => EndReason::Disarm,
+            Some("disarm_unseen") => EndReason::DisarmUnseen,
+            _ => EndReason::Unknown,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            EndReason::Disarm => "disarm",
+            EndReason::DisarmUnseen => "disarm_unseen",
+            EndReason::Unknown => "unknown",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [
+            EndReason::Disarm,
+            EndReason::DisarmUnseen,
+            EndReason::Unknown,
+        ]
+        .into_iter()
+        .find(|reason| reason.as_str() == text)
+    }
+}
+
+/// Whether the GCS took every file the vehicle offered at the held generation, or chose some.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holding {
+    All,
+    Some,
+}
+
+impl Holding {
+    fn as_str(self) -> &'static str {
+        match self {
+            Holding::All => "all",
+            Holding::Some => "some",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [Holding::All, Holding::Some]
+            .into_iter()
+            .find(|holding| holding.as_str() == text)
+    }
+}
+
+/// What the last archive check found on disk for the sortie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveState {
+    Ok,
+    FilesMissing,
+    HashMismatch,
+}
+
+impl ArchiveState {
+    fn as_str(self) -> &'static str {
+        match self {
+            ArchiveState::Ok => "ok",
+            ArchiveState::FilesMissing => "files_missing",
+            ArchiveState::HashMismatch => "hash_mismatch",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [
+            ArchiveState::Ok,
+            ArchiveState::FilesMissing,
+            ArchiveState::HashMismatch,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == text)
+    }
+}
+
+/// A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256
+/// in lowercase hex, and its size.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, ToSchema)]
+pub struct SortieFile {
+    pub path: String,
+    pub role: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// A held sortie. Times are UTC milliseconds, present only when the vehicle stamped them on GPS
+/// UTC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortieIndexRow {
+    pub key: SortieKey,
+    pub generation: NonZeroU64,
+    pub origin: RecordOrigin,
+    pub sysid: Option<Sysid>,
+    pub armed_at_ms: Option<i64>,
+    pub disarmed_at_ms: Option<i64>,
+    pub end: EndReason,
+    pub holding: Holding,
+    pub archive: ArchiveState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedSortie {
+    pub row: SortieIndexRow,
+    /// In path order.
+    pub files: Vec<SortieFile>,
+}
+
+/// Where the archive keeps sortie files.
+#[derive(Debug, Clone)]
+pub struct Archive {
+    root: PathBuf,
+}
+
+impl Archive {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The directory of one sortie. Its files sit under it at their listed paths.
+    pub fn sortie_dir(&self, key: &SortieKey) -> PathBuf {
+        self.root
+            .join(key.device.as_str())
+            .join(key.sortie.as_str())
+    }
+}
+
+/// Indexes `sortie`, replacing what was held for its key: a new generation replaces the old one and
+/// its file list. Write it in the transaction that placed the files.
+pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<(), StoreError> {
+    let row = &sortie.row;
+    let (device, id) = (row.key.device.as_str(), row.key.sortie.as_str());
+    tx.execute(
+        "DELETE FROM sortie_files WHERE device_id = ?1 AND sortie_id = ?2",
+        params![device, id],
+    )?;
+    tx.execute(
+        "INSERT INTO sorties (device_id, sortie_id, generation, origin, sysid, armed_at_ms,
+             disarmed_at_ms, end_reason, holding, archive_state, indexed_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT (device_id, sortie_id) DO UPDATE SET
+             generation = excluded.generation, origin = excluded.origin, sysid = excluded.sysid,
+             armed_at_ms = excluded.armed_at_ms, disarmed_at_ms = excluded.disarmed_at_ms,
+             end_reason = excluded.end_reason, holding = excluded.holding,
+             archive_state = excluded.archive_state, indexed_at_ms = excluded.indexed_at_ms",
+        params![
+            device,
+            id,
+            i64::try_from(row.generation.get()).unwrap_or(i64::MAX),
+            row.origin.as_str(),
+            row.sysid.map(Sysid::get),
+            row.armed_at_ms,
+            row.disarmed_at_ms,
+            row.end.as_str(),
+            row.holding.as_str(),
+            row.archive.as_str(),
+            now_ms,
+        ],
+    )?;
+    let mut insert = tx.prepare(
+        "INSERT INTO sortie_files (device_id, sortie_id, path, role, sha256, bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for file in &sortie.files {
+        insert.execute(params![
+            device,
+            id,
+            file.path,
+            file.role,
+            file.sha256,
+            i64::try_from(file.bytes).unwrap_or(i64::MAX),
+        ])?;
+    }
+    Ok(())
+}
+
+/// Every held sortie of `device` with its files, in sortie id order.
+pub fn of_device(conn: &Connection, device: &DeviceId) -> Result<Vec<IndexedSortie>, StoreError> {
+    read(conn, Some(device.as_str()), None)
+}
+
+/// One held sortie with its files.
+pub fn get(conn: &Connection, key: &SortieKey) -> Result<Option<IndexedSortie>, StoreError> {
+    let found = read(conn, Some(key.device.as_str()), Some(key.sortie.as_str()))?;
+    Ok(found.into_iter().next())
+}
+
+/// Every held sortie without its files, in key order.
+pub fn rows(conn: &Connection) -> Result<Vec<SortieIndexRow>, StoreError> {
+    let mut rows = conn.prepare(&format!("{SELECT_ROWS} ORDER BY device_id, sortie_id"))?;
+    let mut found = rows.query([])?;
+    let mut held = Vec::new();
+    while let Some(raw) = found.next()? {
+        held.push(index_row(raw)?);
+    }
+    Ok(held)
+}
+
+const SELECT_ROWS: &str = "SELECT device_id, sortie_id, generation, origin, sysid, armed_at_ms,
+    disarmed_at_ms, end_reason, holding, archive_state FROM sorties";
+
+/// Held sorties of `device`, or every one, narrowed to `sortie` when given.
+fn read(
+    conn: &Connection,
+    device: Option<&str>,
+    sortie: Option<&str>,
+) -> Result<Vec<IndexedSortie>, StoreError> {
+    let narrowed = "(?1 IS NULL OR device_id = ?1) AND (?2 IS NULL OR sortie_id = ?2)";
+    let mut rows = conn.prepare(&format!(
+        "{SELECT_ROWS} WHERE {narrowed} ORDER BY device_id, sortie_id"
+    ))?;
+    let mut held = BTreeMap::new();
+    let mut found = rows.query(params![device, sortie])?;
+    while let Some(raw) = found.next()? {
+        let row = index_row(raw)?;
+        held.insert(row.key.clone(), (row, Vec::new()));
+    }
+    let mut files = conn.prepare(&format!(
+        "SELECT device_id, sortie_id, path, role, sha256, bytes FROM sortie_files
+         WHERE {narrowed} ORDER BY device_id, sortie_id, path"
+    ))?;
+    let mut found = files.query(params![device, sortie])?;
+    while let Some(raw) = found.next()? {
+        let key = key(&raw.get::<_, String>(0)?, &raw.get::<_, String>(1)?)?;
+        let file = SortieFile {
+            path: raw.get(2)?,
+            role: raw.get(3)?,
+            sha256: raw.get(4)?,
+            bytes: u64::try_from(raw.get::<_, i64>(5)?).map_err(|_| corrupt("bytes"))?,
+        };
+        if let Some((_, files)) = held.get_mut(&key) {
+            files.push(file);
+        }
+    }
+    Ok(held
+        .into_values()
+        .map(|(row, files)| IndexedSortie { row, files })
+        .collect())
+}
+
+fn index_row(raw: &simi_store::rusqlite::Row<'_>) -> Result<SortieIndexRow, StoreError> {
+    let text = |index: usize| raw.get::<_, String>(index);
+    let generation = u64::try_from(raw.get::<_, i64>(2)?)
+        .ok()
+        .and_then(NonZeroU64::new)
+        .ok_or_else(|| corrupt("generation"))?;
+    let sysid = match raw.get::<_, Option<u8>>(4)? {
+        Some(sysid) => Some(Sysid::new(sysid).ok_or_else(|| corrupt("sysid"))?),
+        None => None,
+    };
+    Ok(SortieIndexRow {
+        key: key(&text(0)?, &text(1)?)?,
+        generation,
+        origin: RecordOrigin::parse(&text(3)?).ok_or_else(|| corrupt("origin"))?,
+        sysid,
+        armed_at_ms: raw.get(5)?,
+        disarmed_at_ms: raw.get(6)?,
+        end: EndReason::parse(&text(7)?).ok_or_else(|| corrupt("end_reason"))?,
+        holding: Holding::parse(&text(8)?).ok_or_else(|| corrupt("holding"))?,
+        archive: ArchiveState::parse(&text(9)?).ok_or_else(|| corrupt("archive_state"))?,
+    })
+}
+
+fn key(device: &str, sortie: &str) -> Result<SortieKey, StoreError> {
+    Ok(SortieKey {
+        device: DeviceId::parse(device).ok_or_else(|| corrupt("device_id"))?,
+        sortie: SortieId::parse(sortie).ok_or_else(|| corrupt("sortie_id"))?,
+    })
+}
+
+fn corrupt(column: &'static str) -> StoreError {
+    StoreError::from(simi_store::rusqlite::Error::FromSqlConversionFailure(
+        0,
+        simi_store::rusqlite::types::Type::Text,
+        format!("sorties.{column} holds a value this build does not read").into(),
+    ))
+}

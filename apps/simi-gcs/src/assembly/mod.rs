@@ -2,12 +2,14 @@
 //! one gate, one OpenAPI document, and one `Host` check.
 
 pub mod agents;
+pub mod assistant;
 pub mod basemap;
 mod fleet;
 mod links;
 mod missions;
 pub mod ops;
 pub mod platform;
+mod records;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -45,6 +47,7 @@ use tower::util::service_fn;
 use tower_http::services::{ServeDir, ServeFile};
 use utoipa::openapi::{Info, OpenApi};
 
+pub const ASSISTANT_API: &str = "/api/assistant/v1";
 pub const AUTH_API: &str = "/api/auth/v1";
 pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
@@ -57,6 +60,7 @@ pub const APP: &str = "/gcs";
 #[derive(Clone, Copy)]
 pub struct Domains<'a> {
     pub accounts: &'a Accounts,
+    pub assistant: &'a ::assistant::Assistant,
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
     pub profiles: &'a fleet_config::Profiles,
@@ -89,6 +93,7 @@ pub fn assemble(
 ) -> (Router, OpenApi) {
     let Domains {
         accounts,
+        assistant,
         catalog,
         models,
         profiles,
@@ -111,6 +116,13 @@ pub fn assemble(
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let sorties = ops_records::Sorties::new(
+        store.clone(),
+        Arc::new(records::AgentSorties {
+            registry: registry.clone(),
+            agent: agent.clone(),
+        }),
+    );
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
@@ -124,6 +136,7 @@ pub fn assemble(
         ops.manager.subscribe_frames(),
     );
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
+        .nest(ASSISTANT_API, assistant.routes())
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))
@@ -217,6 +230,7 @@ pub fn assemble(
         )
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
+        .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))

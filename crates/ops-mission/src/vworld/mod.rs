@@ -7,8 +7,12 @@
 //! - A layer's features and its fetch row are replaced together once the layer has arrived. A
 //!   failed layer changes nothing, so an offline PC keeps answering from the last fetch with
 //!   its date. A cancelled layer keeps what arrived as `partial`.
-//! - A layer is `stale` once its fetch is older than the `map.airspace.max_age_days` setting.
-//!   A layer never fetched is `not_fetched`. Neither is ever a clear airspace (G4-21).
+//! - A layer is `stale` once its fetch is older than the `map.airspace.max_age_days` setting,
+//!   and `clock_untrusted` when the PC clock reads before its fetch. A layer never fetched is
+//!   `not_fetched`. None of these is ever a clear airspace (G4-21).
+//! - A layer is `complete` only when every box sent every feature V-World counted. V-World's
+//!   `NOT_FOUND` does not tell an empty box from an unknown layer ID, so a blocking airspace layer
+//!   that answers `NOT_FOUND` in every box is not kept unless its ID is confirmed.
 
 pub mod client;
 pub mod http;
@@ -39,6 +43,9 @@ pub const DEFAULT_MAX_AGE_DAYS: u32 = 28;
 pub const MAX_REGION_NAME_CHARS: usize = 100;
 /// Features one `features` answer carries at most.
 pub const MAX_FEATURES: usize = 10_000;
+/// How far a fetch time may run ahead of this PC's clock and still count as drift between two
+/// clocks. Further ahead, the clock is wrong: a field PC with a dead RTC boots in 1970 or 2000.
+pub const CLOCK_SKEW_MS: i64 = 5 * 60_000;
 const DAY_MS: i64 = 86_400_000;
 
 /// A lon/lat box in EPSG:4326 degrees.
@@ -107,6 +114,9 @@ pub enum Freshness {
     Fresh,
     /// Fetched more than `max_age_days` ago.
     Stale,
+    /// The PC clock could not be read, or reads earlier than the fetch time by more than
+    /// [`CLOCK_SKEW_MS`]. The data's age is unknown, so it is never fresh.
+    ClockUntrusted,
 }
 
 /// What is kept of one layer in one region.
@@ -127,7 +137,7 @@ pub enum LayerState {
 }
 
 impl LayerState {
-    fn of(fetch: Option<&LayerFetch>, now: i64, max_age_days: u32) -> LayerState {
+    fn of(fetch: Option<&LayerFetch>, now: Option<i64>, max_age_days: u32) -> LayerState {
         match fetch {
             None => LayerState::NotFetched,
             Some(fetch) => LayerState::Fetched {
@@ -141,8 +151,13 @@ impl LayerState {
     }
 }
 
-fn freshness(fetched_at: i64, now: i64, max_age_days: u32) -> Freshness {
-    if now.saturating_sub(fetched_at) > i64::from(max_age_days) * DAY_MS {
+fn freshness(fetched_at: i64, now: Option<i64>, max_age_days: u32) -> Freshness {
+    let Some(now) = now else {
+        return Freshness::ClockUntrusted;
+    };
+    if fetched_at > now.saturating_add(CLOCK_SKEW_MS) {
+        Freshness::ClockUntrusted
+    } else if now.saturating_sub(fetched_at) > i64::from(max_age_days) * DAY_MS {
         Freshness::Stale
     } else {
         Freshness::Fresh
@@ -171,7 +186,7 @@ pub struct RegionView {
 }
 
 impl RegionView {
-    fn of(row: &RegionRow, now: i64, max_age_days: u32) -> RegionView {
+    fn of(row: &RegionRow, now: Option<i64>, max_age_days: u32) -> RegionView {
         RegionView {
             id: row.id,
             name: row.name.clone(),
@@ -385,7 +400,7 @@ impl Spatial {
         let row = self
             .inner
             .store
-            .create_region(name, bbox, created_by, now_ms())
+            .create_region(name, bbox, created_by, now_ms().unwrap_or(0))
             .await?;
         *running = Some(self.start(row.clone()));
         let max_age_days = self.inner.host.max_age_days().await;
@@ -435,8 +450,9 @@ impl Spatial {
         self.regions_at(now_ms()).await
     }
 
-    /// The kept regions with each layer's state at `now` (Unix milliseconds).
-    pub async fn regions_at(&self, now: i64) -> Result<RegionList, SpatialError> {
+    /// The kept regions with each layer's state at `now` (Unix milliseconds), `None` when the
+    /// clock could not be read.
+    pub async fn regions_at(&self, now: Option<i64>) -> Result<RegionList, SpatialError> {
         let max_age_days = self.inner.host.max_age_days().await;
         let regions = self
             .inner
@@ -456,30 +472,44 @@ impl Spatial {
         self.features_at(kind, bbox, now_ms()).await
     }
 
-    /// Kept features of `kind` that meet `bbox`, with their fetch's freshness at `now`.
+    /// Kept features of `kind` that meet `bbox`, with their fetch's freshness at `now`, `None`
+    /// when the clock could not be read.
     pub async fn features_at(
         &self,
         kind: LayerKind,
         bbox: Bbox,
-        now: i64,
+        now: Option<i64>,
     ) -> Result<FeatureList, SpatialError> {
         let max_age_days = self.inner.host.max_age_days().await;
         let (rows, truncated) = self.inner.store.features(kind, bbox, MAX_FEATURES).await?;
         let features = rows
             .into_iter()
-            .map(|row| FeatureView {
-                region_id: row.region_id,
-                kind,
-                geometry: serde_json::from_str(&row.geometry).unwrap_or(Value::Null),
-                properties: serde_json::from_str(&row.properties).unwrap_or(Value::Null),
-                fetched_at: row.fetch.fetched_at,
-                source_updated_at: row.fetch.source_updated_at,
-                status: row.fetch.status,
-                freshness: freshness(row.fetch.fetched_at, now, max_age_days),
-                layer: row.layer,
-                feature_id: row.feature_id,
+            .map(|row| {
+                let (Ok(geometry), Ok(properties)) = (
+                    serde_json::from_str(&row.geometry),
+                    serde_json::from_str(&row.properties),
+                ) else {
+                    tracing::error!(
+                        layer = row.layer,
+                        feature_id = row.feature_id,
+                        "kept feature unreadable"
+                    );
+                    return Err(SpatialError::Storage);
+                };
+                Ok(FeatureView {
+                    region_id: row.region_id,
+                    kind,
+                    geometry,
+                    properties,
+                    fetched_at: row.fetch.fetched_at,
+                    source_updated_at: row.fetch.source_updated_at,
+                    status: row.fetch.status,
+                    freshness: freshness(row.fetch.fetched_at, now, max_age_days),
+                    layer: row.layer,
+                    feature_id: row.feature_id,
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(FeatureList {
             features,
             truncated,
@@ -512,7 +542,7 @@ async fn run_job(inner: &Inner, job: u64, region: &RegionRow, cancel: &AtomicBoo
     let mut progress = SpatialFetch {
         job,
         region_id: region.id,
-        started_at: now_ms(),
+        started_at: now_ms().unwrap_or(0),
         ended: None,
         layers: LAYERS
             .iter()
@@ -538,26 +568,7 @@ async fn run_job(inner: &Inner, job: u64, region: &RegionRow, cancel: &AtomicBoo
                 }
                 LayerRun::Failed { error }
             }
-            Ok((status, features)) => {
-                let count = features.len() as u64;
-                let fetch = LayerFetch {
-                    fetched_at: now_ms(),
-                    source_updated_at: None,
-                    feature_count: count,
-                    status,
-                };
-                match inner
-                    .store
-                    .replace_layer(region.id, layer.id, fetch, features)
-                    .await
-                {
-                    Ok(true) => LayerRun::Kept {
-                        status,
-                        features: count,
-                    },
-                    Ok(false) | Err(_) => LayerRun::NotSaved,
-                }
-            }
+            Ok((status, features)) => keep_layer(inner, region.id, layer, status, features).await,
         };
         progress.layers[index].run = run;
         inner.progress.send_replace(Some(progress.clone()));
@@ -570,13 +581,45 @@ async fn run_job(inner: &Inner, job: u64, region: &RegionRow, cancel: &AtomicBoo
     }
     tracing::info!(job, region_id = region.id, ?outcome, "spatial fetch ended");
     progress.ended = Some(JobEnd {
-        at: now_ms(),
+        at: now_ms().unwrap_or(0),
         outcome,
     });
     inner.progress.send_replace(Some(progress));
 }
 
-/// Every box of one layer, deduplicated by feature ID. `Partial` when cancelled part way.
+async fn keep_layer(
+    inner: &Inner,
+    region_id: i64,
+    layer: &VworldLayer,
+    status: FetchStatus,
+    features: Vec<client::Feature>,
+) -> LayerRun {
+    let Some(fetched_at) = now_ms() else {
+        tracing::error!(layer = layer.id, "clock unreadable; layer not kept");
+        return LayerRun::NotSaved;
+    };
+    let count = features.len() as u64;
+    let fetch = LayerFetch {
+        fetched_at,
+        source_updated_at: None,
+        feature_count: count,
+        status,
+    };
+    match inner
+        .store
+        .replace_layer(region_id, layer.id, fetch, features)
+        .await
+    {
+        Ok(true) => LayerRun::Kept {
+            status,
+            features: count,
+        },
+        Ok(false) | Err(_) => LayerRun::NotSaved,
+    }
+}
+
+/// Every box of one layer, deduplicated by feature ID. `Partial` when cancelled part way or when
+/// a box sent fewer features than V-World counted.
 async fn fetch_layer(
     inner: &Inner,
     layer: &VworldLayer,
@@ -587,6 +630,8 @@ async fn fetch_layer(
 ) -> Result<(FetchStatus, Vec<client::Feature>), FetchError> {
     let boxes_total = u32::try_from(boxes.len()).unwrap_or(u32::MAX);
     let mut features = BTreeMap::new();
+    let mut status = FetchStatus::Complete;
+    let mut layer_known = layer.id_confirmed;
     for (done, &bbox) in boxes.iter().enumerate() {
         progress.layers[index].run = LayerRun::Fetching {
             boxes_done: u32::try_from(done).unwrap_or(u32::MAX),
@@ -599,14 +644,25 @@ async fn fetch_layer(
             .client
             .fetch_box(&key, layer.id, bbox, cancel, &mut features)
             .await?;
-        if fetched == BoxFetch::Cancelled {
-            return Ok((FetchStatus::Partial, features.into_values().collect()));
+        match fetched {
+            BoxFetch::Cancelled => {
+                return Ok((FetchStatus::Partial, features.into_values().collect()));
+            }
+            BoxFetch::Complete => layer_known = true,
+            BoxFetch::Short => {
+                layer_known = true;
+                status = FetchStatus::Partial;
+            }
+            BoxFetch::NotFound => {}
         }
     }
     if cancel.load(Ordering::Relaxed) {
         return Ok((FetchStatus::Partial, features.into_values().collect()));
     }
-    Ok((FetchStatus::Complete, features.into_values().collect()))
+    if !layer_known && layer.kind == LayerKind::AirspaceBlocking {
+        return Err(FetchError::UnconfirmedNotFound);
+    }
+    Ok((status, features.into_values().collect()))
 }
 
 fn region_name(name: &str) -> Result<String, SpatialError> {
@@ -630,12 +686,10 @@ pub(crate) fn trimmed_name(name: &str) -> Result<String, &'static str> {
     }
 }
 
-pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
+/// `None` when the clock reads before 1970.
+pub(crate) fn now_ms() -> Option<i64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 #[cfg(test)]

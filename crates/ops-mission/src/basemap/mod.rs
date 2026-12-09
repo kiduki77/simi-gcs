@@ -417,7 +417,7 @@ impl Basemap {
                 source: TileSource::Kept,
             });
         }
-        let now = now_ms();
+        let now = now_ms().unwrap_or(0);
         if now < self.inner.online_after.load(Ordering::Relaxed) {
             return Err(BasemapError::TileNotFound);
         }
@@ -465,7 +465,7 @@ impl Basemap {
             .flat_map(|&layer| tiles.iter().map(move |&tile| (layer, tile)))
             .collect();
         let total = wanted.len() as u64;
-        let started_at = now_ms();
+        let started_at = now_ms().unwrap_or(0);
         let (id, todo) = self
             .inner
             .tiles
@@ -652,7 +652,7 @@ async fn run_download(
     } else {
         BasemapRegionStatus::Partial
     };
-    let at = now_ms();
+    let at = now_ms().unwrap_or(0);
     if let Err(error) = inner
         .tiles
         .end_region(download.id, status, download.missing, at)
