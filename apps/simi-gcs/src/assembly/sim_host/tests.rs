@@ -211,6 +211,7 @@ async fn harness() -> Harness {
         store.clone(),
         crate::config::GcsConfig::default().mavlink_ports,
         Arc::new(move |sysid| names.name_of(sysid)),
+        crate::assembly::ops::SigningStart::default(),
     )
     .await
     .unwrap();

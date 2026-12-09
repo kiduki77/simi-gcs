@@ -111,6 +111,26 @@ pub enum LinkEndpoint {
     TcpClient { host: Host, port: NonZeroU16 },
 }
 
+impl LinkEndpoint {
+    /// A serial or USB cable, or an address on this machine: nobody else on a network can read
+    /// what crosses it. A key sent in the clear may cross only such a link unless an admin
+    /// acknowledges otherwise (spec A-16).
+    pub fn is_direct(&self) -> bool {
+        match self {
+            Self::Serial { .. } => true,
+            Self::UdpListen { bind } => bind.ip().to_canonical().is_loopback(),
+            Self::UdpClient { host, .. } | Self::TcpClient { host, .. } => {
+                host.as_str() == "localhost"
+                    || host
+                        .as_str()
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.to_canonical().is_loopback())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkRole {
     Primary,
@@ -133,10 +153,38 @@ pub enum LinkOrigin {
     },
 }
 
-/// One vehicle's MAVLink 2 signing keys (spec FLT-23). Every link verifies frames from the sysid
-/// with them and signs frames to it; a sysid with no entry is unsigned.
+/// One vehicle's MAVLink 2 signing (spec FLT-23). Every link verifies frames from the sysid by
+/// it and signs frames to it; a sysid with no entry is unsigned.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VehicleSigning {
+pub enum VehicleSigning {
+    Keys(VehicleKeys),
+    /// The vehicle enforces signing and its key is missing or unreadable. Every frame from the
+    /// sysid is dropped on every link and nothing is sent to it: enforcement never fails open.
+    KeyMissing,
+}
+
+impl VehicleSigning {
+    pub fn keys(&self) -> Option<&VehicleKeys> {
+        match self {
+            Self::Keys(keys) => Some(keys),
+            Self::KeyMissing => None,
+        }
+    }
+
+    /// Unsigned and badly signed frames from the sysid are dropped.
+    pub fn enforced(&self) -> bool {
+        self.keys().is_none_or(|keys| keys.enforce_inbound)
+    }
+
+    /// Only signed beacons count for the sysid (spec A-25).
+    pub fn requires_signed_beacon(&self) -> bool {
+        self.keys().is_none_or(|keys| keys.require_signed_beacon)
+    }
+}
+
+/// The keys of a signed vehicle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VehicleKeys {
     pub current: VersionedKey,
     /// The key the vehicle is moving to. Accepted inbound, and a link signs frames to the vehicle
     /// with it once the vehicle's autopilot signed a verified frame with it there. The key that
@@ -358,9 +406,6 @@ pub enum LinkAdminError {
     ManagerStopped,
     /// The board was not heard as this sysid.
     UnknownBoard,
-    /// The link's stored signing timestamps could not be read. Opening it would accept frames
-    /// recorded before the restart, so it stays closed.
-    SigningTimestampsUnreadable,
 }
 
 /// A flight controller's hardware id from AUTOPILOT_VERSION. ArduPilot often leaves `uid` zero
@@ -373,32 +418,49 @@ pub enum BoardId {
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The stored signing timestamps of a link could not be read.
+/// The stored signing floors could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SigningTimestampsUnreadable;
 
-/// How much a signing timestamp save must survive.
+/// How much a signing floor save must survive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SigningSave {
     /// The save that runs about once a second while timestamps advance. A power cut may lose it.
     Periodic,
-    /// A key change, a closing link or shutdown: on disk before the call returns.
+    /// A key change or shutdown: on disk before the call returns.
     Durable,
 }
 
-/// Keeps each link's newest accepted MAVLink signing timestamp per stream across restarts, so a
-/// frame recorded before a restart is still a replay after it. The link manager loads a link's
-/// timestamps before the link starts and never starts a link whose timestamps did not load. It
-/// saves them at most once a second while they advance, and durably at a key change and when the
-/// link closes. Both calls run on the blocking pool, never on the manager's actor.
-pub trait SigningTimestampStore: Send + Sync {
-    /// Empty when nothing was saved for the endpoint.
-    fn load(
-        &self,
-        endpoint: &LinkEndpoint,
-    ) -> Result<SigningTimestamps, SigningTimestampsUnreadable>;
+/// What keeps a frame recorded before a restart a replay after it: per vehicle, the newest
+/// accepted signing timestamp of every stream it signs on any link, and of its signed beacons.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SigningFloors {
+    /// A stream names its system, so these are per vehicle.
+    pub streams: SigningTimestamps,
+    /// The newest accepted signed beacon of each vehicle (spec A-25).
+    pub beacons: BTreeMap<Sysid, u64>,
+}
 
-    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps, how: SigningSave);
+impl SigningFloors {
+    /// Raises every floor to `other`'s where that is higher.
+    pub fn merge(&mut self, other: &SigningFloors) {
+        for (stream, newest) in &other.streams {
+            let kept = self.streams.entry(*stream).or_default();
+            *kept = (*kept).max(*newest);
+        }
+        for (sysid, newest) in &other.beacons {
+            let kept = self.beacons.entry(*sysid).or_default();
+            *kept = (*kept).max(*newest);
+        }
+    }
+}
+
+/// Keeps the signing floors across restarts. The app loads them before the link manager starts
+/// and never starts it when they did not load. The manager saves them at most once a second while
+/// they advance, and durably at a key change and at shutdown, on the blocking pool. A save never
+/// moves a stored floor back.
+pub trait SigningTimestampStore: Send + Sync {
+    fn save(&self, floors: &SigningFloors, how: SigningSave);
 }
 
 /// Security decisions about links that only an administrator makes. Only admin-gated HTTP

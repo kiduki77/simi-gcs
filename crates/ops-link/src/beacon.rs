@@ -30,7 +30,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use ops_api::{BeaconRejection, LinkId, Sysid, VehicleSigning};
+use ops_api::{BeaconRejection, LinkId, Sysid, VehicleKeys};
 use simi_mavlink::keyring::{is_signed, signed_by};
 use simi_mavlink::mavlink::{MAVLinkMessageRaw, MAVLinkV2MessageRaw};
 use tokio::net::UdpSocket;
@@ -98,16 +98,18 @@ impl Beacon {
 
 /// Spec A-25 for a vehicle whose beacons must be signed: the beacon counts when its current or
 /// pending key signed it and its timestamp is newer than `floor`, the last one accepted. Returns
-/// the timestamp to accept next time.
+/// the timestamp to accept next time. With no keys (the vehicle's key is missing) nothing passes.
 pub(crate) fn verify_beacon(
     beacon: &Beacon,
-    keys: &VehicleSigning,
+    keys: Option<&VehicleKeys>,
     floor: Option<u64>,
 ) -> Result<u64, BeaconRejection> {
     let Some(SignedBeacon(frame)) = &beacon.signed else {
         return Err(BeaconRejection::Unsigned);
     };
-    let ring = [Some(&keys.current), keys.pending.as_ref()];
+    let ring = keys
+        .map(|keys| [Some(&keys.current), keys.pending.as_ref()])
+        .unwrap_or_default();
     if !ring
         .into_iter()
         .flatten()

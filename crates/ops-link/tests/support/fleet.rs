@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use ops_api::{
     Host, IdentityState, LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkSpec, LinkState,
-    SigningKey, SigningObservation, SigningTable, Sysid, VehicleSigning, VersionedKey,
+    SigningKey, SigningObservation, SigningTable, Sysid, VehicleKeys, VehicleSigning, VersionedKey,
 };
 use ops_link::{DiscoveryInput, LinkManager, ManagerConfig, MemorySigningTimestamps, VehicleLink};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
@@ -37,10 +37,21 @@ impl FakeNet {
     }
 
     pub fn manager_with(&self, discovery: Option<DiscoveryInput>) -> LinkManager {
+        self.manager_signed(discovery, SigningTable::new())
+    }
+
+    /// A manager whose links start with `signing`, as the app starts it.
+    pub fn manager_signed(
+        &self,
+        discovery: Option<DiscoveryInput>,
+        signing: SigningTable,
+    ) -> LinkManager {
         let net = self.clone();
         let config = ManagerConfig {
             stream_rates: ops_link::StreamRates::DEFAULT,
             discovery,
+            signing,
+            signing_floors: self.timestamps.floors(),
             signing_timestamps: self.timestamps.clone(),
         };
         LinkManager::spawn_with(config, move |endpoint: &LinkEndpoint| net.link(endpoint))
@@ -83,12 +94,12 @@ pub fn vehicle_keys(
     pending: Option<[u8; 32]>,
     enforce_inbound: bool,
 ) -> VehicleSigning {
-    VehicleSigning {
+    VehicleSigning::Keys(VehicleKeys {
         current: versioned(current, 1),
         pending: pending.map(|key| versioned(key, 2)),
         enforce_inbound,
         require_signed_beacon: false,
-    }
+    })
 }
 
 pub fn signing_table(vehicles: &[(u8, VehicleSigning)]) -> SigningTable {
@@ -184,6 +195,14 @@ pub fn param_value(sysid: u8, name: &str, value: f32, index: u16, count: u16) ->
 }
 
 /// A frame from the vehicle signed with `key` at `timestamp`.
+/// The signing time when the test process started. Test timestamps count from here, so they are
+/// fresh against the GCS signing clock.
+pub fn signing_base() -> u64 {
+    static BASE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| simi_mavlink::keyring::timestamp_at(std::time::SystemTime::now()))
+}
+
+/// A frame signed `timestamp` units after [`signing_base`].
 pub fn signed(
     sysid: u8,
     component: u8,
@@ -191,6 +210,19 @@ pub fn signed(
     key: [u8; 32],
     timestamp: u64,
 ) -> Vec<u8> {
+    signed_on(0, sysid, component, message, key, timestamp)
+}
+
+/// Like [`signed`], on signing link id `link_id`: another stream of the same sender.
+pub fn signed_on(
+    link_id: u8,
+    sysid: u8,
+    component: u8,
+    message: &MavMessage,
+    key: [u8; 32],
+    timestamp: u64,
+) -> Vec<u8> {
+    let timestamp = signing_base() + timestamp;
     let header = MavHeader {
         system_id: u32::from(sysid),
         component_id: component,
@@ -200,7 +232,7 @@ pub fn signed(
     raw.serialize_message_for_signing(header, message);
     raw.signature_timestamp_bytes_mut()
         .copy_from_slice(&timestamp.to_le_bytes()[..6]);
-    *raw.signature_link_id_mut() = 0;
+    *raw.signature_link_id_mut() = link_id;
     let mut signature = [0u8; 6];
     raw.calculate_signature(&key, &mut signature);
     raw.signature_value_mut().copy_from_slice(&signature);

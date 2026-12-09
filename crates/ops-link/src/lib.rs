@@ -33,13 +33,14 @@ pub use link_task::{
 };
 pub use manager::{
     DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, SIGNING_OBSERVATIONS_EVERY,
-    SIGNING_SAVE_EVERY, VehicleLink, VehicleLinks,
+    VehicleLink, VehicleLinks,
 };
 pub use mission_tx::{MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT};
 pub use params::PARAM_TIMEOUT;
 pub use saved::{LinkStore, MIGRATIONS, SavedLink, SavedLinkId};
 pub use signing::{
-    KEY_IN_USE, MemorySigningTimestamps, RETIRED_KEY_TTL, SIGNING_PENDING, SigningPhase,
+    KEY_IN_USE, LOAD_MARGIN, MemorySigningTimestamps, RETIRED_KEY_TTL, SIGNING_PENDING,
+    SIGNING_SAVE_EVERY, SharedSigning, SigningPhase, SigningTrouble,
 };
 pub use stream::{StreamGroup, StreamRate, StreamRates};
 pub use transport::{

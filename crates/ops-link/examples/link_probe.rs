@@ -35,7 +35,6 @@ async fn main() {
         ops_link::LinkConfig {
             stream_rate: rate,
             signing: Default::default(),
-            timestamps: Default::default(),
             accept_from: None,
         },
         events,

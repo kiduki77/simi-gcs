@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use ops_api::{
     BoardId, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkRole,
-    LinkUnavailable, ParamError, ParamName, SendError, SigningSave, SigningTimestampStore,
-    SigningTimestamps, SigningTimestampsUnreadable, TargetComponent, VehicleSigning,
+    LinkUnavailable, ParamError, ParamName, SendError, SigningFloors, SigningSave,
+    SigningTimestampStore, TargetComponent, VehicleKeys, VehicleSigning,
 };
 use ops_link::{
     ACK_QUARANTINE, ACK_TIMEOUT, AGREEING_BEACONS, ANSWER_WINDOW, BEACON_MIN_GAP, Beacon,
@@ -950,12 +950,12 @@ async fn new_keys_after_a_promotion_keep_the_old_key_retired() {
     let (_net, manager, _at, link) = signed_vehicles(&[11], keys(true)).await;
     link.deliver(signed(11, 1, &hb(), NEW, 1_000));
     settle_all().await;
-    let next = VehicleSigning {
+    let next = VehicleSigning::Keys(VehicleKeys {
         current: versioned(NEW, 2),
         pending: Some(versioned(NEWER, 3)),
         enforce_inbound: true,
         require_signed_beacon: false,
-    };
+    });
     sign_vehicles(&manager, &[(11, next)]).await;
     link.deliver(signed(11, 1, &hb(), OLD, 1_001));
     link.deliver(signed(11, 1, &hb(), NEWER, 1_002));
@@ -1083,38 +1083,46 @@ async fn known_streams_move_forward_and_new_ones_get_60_s_after_a_restart() {
         settle_all().await;
         net.link(&at).deliver(signed(11, 1, &hb(), OLD, a));
         settle_all().await;
+        manager.save_signing_timestamps().await.unwrap();
     }
     store_settled().await;
-    let cases = [
-        ("known stream 59 s behind", 11, a - 59 * U, false),
-        ("new stream exactly 60 s behind", 12, a - 6_000_000, true),
-        ("new stream 60 s and 10 µs behind", 13, a - 6_000_001, false),
-    ];
-    for (label, vehicle, ts, accepted) in cases {
-        let manager = net.manager();
-        sign_vehicles(&manager, &[(vehicle, keys(false))]).await;
-        manager
-            .add_link(spec(at.clone(), LinkRole::Primary))
-            .await
-            .unwrap();
-        settle_all().await;
-        net.link(&at).deliver(signed(vehicle, 1, &hb(), OLD, ts));
-        settle_all().await;
-        assert_eq!(
-            route_link(&manager, sysid(vehicle)).is_some(),
-            accepted,
-            "{label}"
-        );
-        drop(manager);
-        store_settled().await;
-    }
+    let manager = net.manager();
+    sign_vehicles(&manager, &[(11, keys(false)), (12, keys(false))]).await;
+    manager
+        .add_link(spec(at.clone(), LinkRole::Primary))
+        .await
+        .unwrap();
+    settle_all().await;
+    let floor = a + units(ops_link::LOAD_MARGIN);
+    let link = net.link(&at);
+    link.deliver(signed(11, 1, &hb(), OLD, a - 59 * U));
+    link.deliver(signed_on(1, 11, 1, &hb(), OLD, floor + 1));
+    link.deliver(signed_on(2, 11, 1, &hb(), OLD, floor - 60 * U - 1));
+    link.deliver(signed(12, 1, &hb(), OLD, a - 60 * U - 1));
+    tokio::time::sleep(ops_link::SIGNING_OBSERVATIONS_EVERY).await;
+    settle_all().await;
+    let counts = observed(&manager, 11).counts;
+    assert_eq!(
+        (counts.verified, counts.replay),
+        (1, 2),
+        "a known stream gets no window; a new one of the same vehicle no more than 60 s"
+    );
+    assert_eq!(
+        observed(&manager, 12).counts.verified,
+        1,
+        "vehicle 11's timestamps bound no other vehicle"
+    );
+}
+
+fn units(duration: Duration) -> u64 {
+    simi_mavlink::keyring::units(duration)
 }
 
 /// A store whose calls block, once the test closes its gate, until the test opens it again.
 #[derive(Default)]
 struct GatedStore {
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    saved: Mutex<SigningTimestamps>,
+    saved: Mutex<SigningFloors>,
 }
 
 impl GatedStore {
@@ -1126,14 +1134,9 @@ impl GatedStore {
 }
 
 impl SigningTimestampStore for GatedStore {
-    fn load(&self, _: &LinkEndpoint) -> Result<SigningTimestamps, SigningTimestampsUnreadable> {
+    fn save(&self, floors: &SigningFloors, _: SigningSave) {
         self.wait();
-        Ok(self.saved.lock().unwrap().clone())
-    }
-
-    fn save(&self, _: &LinkEndpoint, timestamps: &SigningTimestamps, _: SigningSave) {
-        self.wait();
-        self.saved.lock().unwrap().extend(timestamps);
+        self.saved.lock().unwrap().merge(floors);
     }
 }
 
@@ -1146,6 +1149,8 @@ async fn a_stuck_store_never_stops_the_manager() {
         ManagerConfig {
             stream_rates: ops_link::StreamRates::DEFAULT,
             discovery: None,
+            signing: Default::default(),
+            signing_floors: Default::default(),
             signing_timestamps: store.clone(),
         },
         move |endpoint: &LinkEndpoint| connect.link(endpoint),
@@ -1195,11 +1200,12 @@ async fn a_stuck_store_never_stops_the_manager() {
         "the manager sent RTL while the store was stuck"
     );
     assert!(
-        !adding.is_finished(),
-        "the new link waits for its stored timestamps"
+        adding.is_finished(),
+        "a new link waits for nothing from the store"
     );
     drop(open);
     assert!(adding.await.unwrap().is_ok());
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(store.saved.lock().unwrap().values().max(), Some(&ts));
+    let saved = store.saved.lock().unwrap().streams.values().max().copied();
+    assert_eq!(saved, Some(signing_base() + ts));
 }

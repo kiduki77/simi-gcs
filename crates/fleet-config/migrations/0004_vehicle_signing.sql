@@ -15,5 +15,10 @@ CREATE TABLE vehicle_signing (
     delivery TEXT NOT NULL CHECK (delivery IN ('companion', 'link')),
     -- The admin a deferred rotation resumes for.
     rotated_by TEXT,
+    -- The rotation's run acknowledged that the key may cross a network link
+    -- in the clear, so a deferred resume may send it there too.
+    link_ack INTEGER NOT NULL DEFAULT 0 CHECK (link_ack IN (0, 1)),
+    -- The rotation drops the old key once the vehicle moves.
+    compromised INTEGER NOT NULL DEFAULT 0 CHECK (compromised IN (0, 1)),
     updated_at INTEGER NOT NULL
 ) STRICT;

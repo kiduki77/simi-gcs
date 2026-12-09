@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ops_api::{
-    LinkAdminError, LinkControl, LinkEndpoint, LinkRole, LinkSigningStatus, LinkState,
-    LinkUnavailable, SendError, SigningSave, SigningTimestampStore, SigningTimestamps,
-    SigningTimestampsUnreadable, TargetComponent,
+    LinkControl, LinkEndpoint, LinkRole, LinkSigningStatus, LinkState, LinkUnavailable, SendError,
+    SigningFloors, SigningSave, SigningTimestampStore, TargetComponent,
 };
 use ops_link::{LinkManager, ManagerConfig, SIGNING_OBSERVATIONS_EVERY, SIGNING_PENDING};
 use simi_mavlink::CommandLong;
@@ -235,7 +234,7 @@ async fn a_key_change_does_not_hold_a_verified_vehicle_again() {
 
     let next = [
         (11, vehicle_keys(KEY_A, Some(KEY_B), true)),
-        (12, vehicle_keys(KEY_C, None, true)),
+        (12, vehicle_keys(KEY_C, None, false)),
     ];
     sign_vehicles(&manager, &next).await;
     let mark = sent_bytes(&link, 0).len();
@@ -286,9 +285,22 @@ async fn setup_signing_gives_the_vehicle_its_key() {
         setups.collect()
     };
 
+    let (via, endpoint) = manager.signing_route(sysid(11)).await.unwrap();
+    assert!(!endpoint.is_direct(), "a network link, not a cable");
+    assert_eq!(manager.signing_route(sysid(12)).await, None);
+    let elsewhere = ops_api::LinkId::new(via.get() + 1);
+    assert_eq!(
+        manager
+            .setup_signing(sysid(11), versioned(KEY_A, 1), elsewhere)
+            .await,
+        Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute)),
+        "the route is not on the link the caller judged"
+    );
     let mark = sent_bytes(&link, 0).len();
     assert_eq!(
-        manager.setup_signing(sysid(11), versioned(KEY_A, 1)).await,
+        manager
+            .setup_signing(sysid(11), versioned(KEY_A, 1), via)
+            .await,
         Ok(())
     );
     settle_all().await;
@@ -312,7 +324,9 @@ async fn setup_signing_gives_the_vehicle_its_key() {
     settle_all().await;
     let mark = sent_bytes(&link, 0).len();
     assert_eq!(
-        manager.setup_signing(sysid(11), versioned(KEY_B, 2)).await,
+        manager
+            .setup_signing(sysid(11), versioned(KEY_B, 2), via)
+            .await,
         Ok(())
     );
     settle_all().await;
@@ -322,7 +336,9 @@ async fn setup_signing_gives_the_vehicle_its_key() {
     assert!(signed_with(&sent[0].0, KEY_A));
 
     assert_eq!(
-        manager.setup_signing(sysid(12), versioned(KEY_A, 1)).await,
+        manager
+            .setup_signing(sysid(12), versioned(KEY_A, 1), via)
+            .await,
         Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute))
     );
 
@@ -332,13 +348,101 @@ async fn setup_signing_gives_the_vehicle_its_key() {
     settle_all().await;
     let mark = sent_bytes(&link, 0).len();
     assert_eq!(
-        manager.setup_signing(sysid(11), versioned(KEY_B, 2)).await,
+        manager
+            .setup_signing(sysid(11), versioned(KEY_B, 2), via)
+            .await,
         Err(SendError::LinkUnavailable(
             LinkUnavailable::IdentityConflict
         ))
     );
     settle_all().await;
     assert!(setup_frames(mark).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsigned_route_carries_nothing_once_its_vehicle_enforces() {
+    let (_net, manager, link) = one_link(&[]).await;
+    link.deliver(autopilot_heartbeat(11));
+    settle_all().await;
+    assert_eq!(route_signed(&manager, 11), Some(false));
+    sign_vehicles(&manager, &[(11, vehicle_keys(KEY_A, None, true))]).await;
+    assert_eq!(
+        route_link(&manager, sysid(11)),
+        None,
+        "the route heard unsigned is gone the moment enforcement applies"
+    );
+    let refused = manager
+        .send_command(
+            sysid(11),
+            TargetComponent::Autopilot,
+            CommandLong::arm().into(),
+        )
+        .await;
+    assert_eq!(
+        refused,
+        Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute))
+    );
+    link.deliver(autopilot_heartbeat(11));
+    settle_all().await;
+    assert_eq!(
+        route_link(&manager, sysid(11)),
+        None,
+        "unsigned frames open nothing"
+    );
+    link.deliver(signed(11, 1, &hb(), KEY_A, 1_000));
+    settle_all().await;
+    assert_eq!(
+        route_signed(&manager, 11),
+        Some(true),
+        "a verified HEARTBEAT opens it, signed"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn links_start_enforced_when_the_manager_starts_with_the_table() {
+    let net = FakeNet::default();
+    let table = signing_table(&[(11, vehicle_keys(KEY_A, None, true))]);
+    let manager = net.manager_signed(None, table);
+    let at = endpoint("10.0.0.1", 14550);
+    manager
+        .add_link(spec(at.clone(), LinkRole::Primary))
+        .await
+        .unwrap();
+    settle_all().await;
+    net.link(&at).deliver(autopilot_heartbeat(11));
+    settle_all().await;
+    assert_eq!(
+        route_link(&manager, sysid(11)),
+        None,
+        "no window before enforcement"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_vehicle_whose_key_is_missing_is_heard_on_no_link() {
+    let net = FakeNet::default();
+    let table: ops_api::SigningTable = [(sysid(11), ops_api::VehicleSigning::KeyMissing)]
+        .into_iter()
+        .collect();
+    let manager = net.manager_signed(None, table);
+    let at = endpoint("10.0.0.1", 14550);
+    manager
+        .add_link(spec(at.clone(), LinkRole::Primary))
+        .await
+        .unwrap();
+    settle_all().await;
+    let link = net.link(&at);
+    link.deliver(autopilot_heartbeat(11));
+    link.deliver(signed(11, 1, &hb(), KEY_A, 1_000));
+    settle_all().await;
+    assert_eq!(
+        route_link(&manager, sysid(11)),
+        None,
+        "enforcement never fails open"
+    );
+    observations_published().await;
+    let counts = observed(&manager, 11).counts;
+    assert_eq!((counts.unsigned, counts.bad_signature), (1, 1));
 }
 
 fn autopilot_version_of(uid: u64) -> MavMessage {
@@ -371,23 +475,15 @@ async fn observations_change_a_few_times_a_second_however_many_frames_arrive() {
     assert_eq!(observed(&manager, 11).counts.verified, 200);
 }
 
-/// A store that records how each save was asked for and can refuse to load.
+/// A store that records how each save was asked for.
 #[derive(Default)]
 struct RecordingStore {
-    unreadable: Mutex<bool>,
-    saves: Mutex<Vec<(SigningSave, SigningTimestamps)>>,
+    saves: Mutex<Vec<(SigningSave, SigningFloors)>>,
 }
 
 impl SigningTimestampStore for RecordingStore {
-    fn load(&self, _: &LinkEndpoint) -> Result<SigningTimestamps, SigningTimestampsUnreadable> {
-        if *self.unreadable.lock().unwrap() {
-            return Err(SigningTimestampsUnreadable);
-        }
-        Ok(SigningTimestamps::new())
-    }
-
-    fn save(&self, _: &LinkEndpoint, timestamps: &SigningTimestamps, how: SigningSave) {
-        self.saves.lock().unwrap().push((how, timestamps.clone()));
+    fn save(&self, floors: &SigningFloors, how: SigningSave) {
+        self.saves.lock().unwrap().push((how, floors.clone()));
     }
 }
 
@@ -397,6 +493,8 @@ fn manager_on(net: &FakeNet, store: Arc<RecordingStore>) -> LinkManager {
         ManagerConfig {
             stream_rates: ops_link::StreamRates::DEFAULT,
             discovery: None,
+            signing: Default::default(),
+            signing_floors: Default::default(),
             signing_timestamps: store,
         },
         move |endpoint: &LinkEndpoint| connect.link(endpoint),
@@ -404,26 +502,7 @@ fn manager_on(net: &FakeNet, store: Arc<RecordingStore>) -> LinkManager {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_link_whose_signing_timestamps_do_not_load_is_not_opened() {
-    let store = Arc::new(RecordingStore::default());
-    let net = FakeNet::default();
-    let manager = manager_on(&net, store.clone());
-    *store.unreadable.lock().unwrap() = true;
-    let at = endpoint("10.0.0.1", 14550);
-    assert_eq!(
-        manager.add_link(spec(at.clone(), LinkRole::Primary)).await,
-        Err(LinkAdminError::SigningTimestampsUnreadable)
-    );
-    store_settled().await;
-    assert!(manager.link_statuses().is_empty());
-    assert_eq!(net.link(&at).connects(), 0, "the endpoint was never opened");
-
-    *store.unreadable.lock().unwrap() = false;
-    assert!(manager.add_link(spec(at, LinkRole::Primary)).await.is_ok());
-}
-
-#[tokio::test(start_paused = true)]
-async fn timestamps_are_saved_durably_at_a_key_change_a_link_close_and_on_request() {
+async fn floors_are_saved_durably_at_a_key_change_and_on_request() {
     let store = Arc::new(RecordingStore::default());
     let net = FakeNet::default();
     let manager = manager_on(&net, store.clone());
@@ -437,7 +516,10 @@ async fn timestamps_are_saved_durably_at_a_key_change_a_link_close_and_on_reques
     let link = net.link(&at);
     let durable = |store: &RecordingStore| -> Vec<u64> {
         let saves = store.saves.lock().unwrap();
-        let newest = |saved: &SigningTimestamps| saved.values().copied().max().unwrap_or(0);
+        let newest = |saved: &SigningFloors| {
+            let newest = saved.streams.values().copied().max().unwrap_or(0);
+            newest.saturating_sub(signing_base())
+        };
         let durable = saves.iter().filter(|(how, _)| *how == SigningSave::Durable);
         durable.map(|(_, saved)| newest(saved)).collect()
     };
@@ -461,5 +543,9 @@ async fn timestamps_are_saved_durably_at_a_key_change_a_link_close_and_on_reques
     settle_all().await;
     manager.remove_link(id).await.unwrap();
     store_settled().await;
-    assert_eq!(durable(&store), [1_000, 1_001, 1_002], "a closing link");
+    assert_eq!(
+        durable(&store),
+        [1_000, 1_001],
+        "a closing link keeps no floor of its own"
+    );
 }

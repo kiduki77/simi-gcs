@@ -358,3 +358,167 @@ async fn b_site_signing_rotate_resume() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["sysid"], 1);
 }
+
+/// Spec A-16: SETUP_SIGNING carries the key in the clear, so over a network link it goes only
+/// when the admin starting the run names the vehicle, and that is audited with the link.
+#[tokio::test]
+async fn a16_plaintext_key_over_a_network_link_needs_an_acknowledgement() {
+    let (gcs, site) = Gcs::with_site().await;
+    gcs.agents.unpair(3);
+    *gcs.links.network.lock().unwrap() = true;
+
+    let preview = gcs.signing_preview("stage", &site).await;
+    assert_eq!(
+        preview["targets"][2]["needs_plaintext_ack"], true,
+        "{preview}"
+    );
+    assert!(
+        preview["targets"][0].get("needs_plaintext_ack").is_none(),
+        "a companion's key goes sealed: {preview}"
+    );
+    let (status, refused) = gcs.start(&preview).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["code"], "plaintext_key_not_acknowledged");
+    assert_eq!(refused["params"]["sysids"], json!([3]));
+    assert!(gcs.links.setups.lock().unwrap().is_empty(), "nothing sent");
+
+    let (status, run) = gcs.start_acknowledging(&preview, &[3]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run = gcs.ended(&run).await;
+    assert_eq!(outcomes(&run)[2], (3, "succeeded".to_owned()), "{run}");
+    assert_eq!(*gcs.links.setups.lock().unwrap(), [(3, 1)]);
+
+    let sent = gcs.audit_params("fleet.signing.key_over_link").await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["sysid"], 3);
+    assert_eq!(sent[0]["acknowledged"], true);
+    assert_eq!(sent[0]["direct"], false);
+    assert_eq!(sent[0]["link"]["link_id"], 1);
+    assert_eq!(sent[0]["link"]["endpoint"]["host"], "10.0.0.5");
+    let started = gcs.audit_params("fleet.run.start").await;
+    assert_eq!(started[0]["acknowledge_plaintext_key"], json!([3]));
+    let staged = gcs.audit_params("fleet.signing.stage").await;
+    assert_eq!(staged[0]["link"]["endpoint"]["transport"], "udp_client");
+    gcs.assert_no_key_leaks(&[&preview, &run]).await;
+}
+
+#[tokio::test]
+async fn a16_a_cable_needs_no_acknowledgement() {
+    let (gcs, site) = Gcs::with_site().await;
+    gcs.agents.unpair(3);
+    let (preview, run) = gcs.sign("stage", &site).await;
+    assert!(preview["targets"][2].get("needs_plaintext_ack").is_none());
+    assert_eq!(outcomes(&run)[2], (3, "succeeded".to_owned()));
+    let sent = gcs.audit_params("fleet.signing.key_over_link").await;
+    assert_eq!(
+        (sent[0]["direct"].clone(), sent[0]["acknowledged"].clone()),
+        (json!(true), json!(false))
+    );
+}
+
+#[tokio::test]
+async fn a_key_delivery_that_changed_since_the_preview_is_a_stale_plan() {
+    let (gcs, site) = Gcs::with_site().await;
+    let preview = gcs.signing_preview("stage", &site).await;
+    assert_eq!(preview["targets"][2]["delivery"], "companion");
+    gcs.agents.unpair(3);
+    let (status, stale) = gcs.start(&preview).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(stale["code"], "plan_stale");
+    assert_eq!(stale["params"]["changed"], json!([3]), "{stale}");
+    assert!(gcs.links.setups.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_deferred_rotation_never_sends_a_key_in_the_clear_without_the_runs_acknowledgement() {
+    let (gcs, site) = Gcs::with_site().await;
+    gcs.agents.unpair(1);
+    gcs.sign("stage", &site).await;
+    *gcs.links.refuse.lock().unwrap() = true;
+    gcs.sign("rotate", &site).await;
+    assert_eq!(entry_versions(&gcs.links, 1), Some((1, Some(2), false)));
+
+    *gcs.links.network.lock().unwrap() = true;
+    *gcs.links.refuse.lock().unwrap() = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !gcs.signings.standing_alerts().contains(&(
+            Sysid::new(1).unwrap(),
+            fleet_config::ALERT_ROTATION_NEEDS_ACK,
+        )) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("an alert stands while the rotation waits");
+    assert_eq!(
+        *gcs.links.setups.lock().unwrap(),
+        [(1, 1)],
+        "the run cabled the key and acknowledged nothing, so a network link gets nothing"
+    );
+
+    *gcs.links.network.lock().unwrap() = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while entry_versions(&gcs.links, 1) != Some((2, None, false)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("back on a cable, the rotation resumes");
+    assert!(gcs.signings.standing_alerts().is_empty());
+}
+
+#[tokio::test]
+async fn a_compromised_rotation_drops_the_old_key_once_the_vehicle_moves() {
+    let (gcs, site) = Gcs::with_site().await;
+    gcs.sign("stage", &site).await;
+    let (_, run) = gcs.sign("rotate", &site).await;
+    assert_eq!(outcomes(&run)[0], (1, "succeeded".to_owned()));
+    assert!(
+        gcs.links.retired.lock().unwrap().is_empty(),
+        "an ordinary rotation keeps it a day"
+    );
+
+    let (_, run) = gcs.sign("rotate_compromised", &site).await;
+    assert_eq!(outcomes(&run)[0], (1, "succeeded".to_owned()), "{run}");
+    assert_eq!(
+        *gcs.links.retired.lock().unwrap(),
+        [(1, 2), (2, 2), (3, 2)],
+        "each vehicle's replaced key, retired on every link at once"
+    );
+    let rows = gcs.audit_params("fleet.signing.rotate").await;
+    assert_eq!(rows.last().unwrap()["compromised"], true);
+}
+
+/// An enforced vehicle whose key went missing stays in the table and drops everything: the
+/// view says so and an alert stands. Enforcement never fails open.
+#[tokio::test]
+async fn an_enforced_vehicle_whose_key_is_missing_stays_enforced() {
+    let (gcs, site) = Gcs::with_site().await;
+    gcs.sign("stage", &site).await;
+    gcs.sign("enforce", &site).await;
+    let path = gcs.dir.path().join("gcs-secrets.json");
+    let gcs = {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut file: Value = serde_json::from_str(&text).unwrap();
+        file.as_object_mut()
+            .unwrap()
+            .remove("secret://mavlink/vehicle-2")
+            .expect("the key was there");
+        std::fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+        gcs.restart().await
+    };
+    assert_eq!(
+        gcs.links.signing(2),
+        Some(ops_api::VehicleSigning::KeyMissing)
+    );
+    assert!(gcs.links.entry(1).is_some_and(|keys| keys.enforce_inbound));
+    let view = gcs.view(2).await;
+    assert_eq!(
+        (view["enforce"].clone(), view["key_missing"].clone()),
+        (json!(true), json!(true))
+    );
+    assert_eq!(
+        gcs.signings.standing_alerts(),
+        [(Sysid::new(2).unwrap(), fleet_config::ALERT_KEY_MISSING)]
+    );
+}

@@ -20,7 +20,7 @@ use simi_store::Store;
 use tokio::sync::watch;
 
 use crate::assembly::agents::{AgentPairing, ConfigCompanions, RegistryAgents};
-use crate::assembly::ops::{ManagerSigning, Ops};
+use crate::assembly::ops::{ManagerSigning, Ops, SigningStart};
 use crate::assembly::platform::Host;
 use crate::assembly::platform::first_run::{
     FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
@@ -140,7 +140,23 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         tracing::info!(forgotten, "sim vehicles of the last run forgotten");
     }
     let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
-    let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
+    // Read before any link opens: a link must never run before enforcement applies, nor take a
+    // timestamp the last run already accepted.
+    let floors = ops_link::LinkStore::new(store.clone())
+        .load_signing_floors()
+        .await
+        .map_err(|_| "signing timestamps in gcs.db unreadable")?;
+    let signing = SigningStart {
+        table: fleet_config::signing_table(&store, &profiles).await?,
+        floors,
+    };
+    let ops = Ops::start(
+        store.clone(),
+        config.mavlink_ports,
+        namer(&registry),
+        signing,
+    )
+    .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     let models = FleetModels::open(
         store.clone(),
@@ -168,6 +184,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
+    let _ = ops.signings.set(signings.clone());
     let runs = fleet_config::Runs::open(
         store.clone(),
         configs.clone(),
@@ -482,6 +499,7 @@ async fn print_openapi() -> Result<(), Error> {
         store.clone(),
         GcsConfig::default().mavlink_ports,
         namer(&registry),
+        SigningStart::default(),
     )
     .await?;
     let agent = FleetAgent::open(

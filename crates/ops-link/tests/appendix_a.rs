@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use ops_api::{
     BeaconRejection, IdentityState, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase,
-    LinkRole, LinkUnavailable, ParamError, ParamName, SendError, TargetComponent, VehicleResult,
-    VehicleSigning,
+    LinkRole, LinkUnavailable, ParamError, ParamName, SendError, TargetComponent, VehicleKeys,
+    VehicleResult, VehicleSigning,
 };
 use ops_link::{
     ACK_TIMEOUT, Beacon, DiscoveryInput, HEARTBEAT_TIMEOUT, LINK_TASK_COMPONENT_ID, LinkEvent,
@@ -955,6 +955,8 @@ async fn a25_beacon_port_never_sends() {
             beacons: beacon_rx,
             link_port: port(14550),
         }),
+        signing: Default::default(),
+        signing_floors: Default::default(),
         signing_timestamps: std::sync::Arc::new(ops_link::MemorySigningTimestamps::default()),
     });
 
@@ -1000,10 +1002,13 @@ async fn a25_signed_vehicle_unsigned_beacon_dropped() {
         beacons: beacon_rx,
         link_port: port(14550),
     }));
-    let keys = VehicleSigning {
-        require_signed_beacon: true,
-        ..vehicle_keys(KEY, Some([8; 32]), true)
+    let VehicleSigning::Keys(keys) = vehicle_keys(KEY, Some([8; 32]), true) else {
+        unreachable!()
     };
+    let keys = VehicleSigning::Keys(VehicleKeys {
+        require_signed_beacon: true,
+        ..keys
+    });
     sign_vehicles(&manager, &[(11, keys)]).await;
     let host = IpAddr::from([10, 0, 0, 1]);
     let beacon_with = |bytes: Vec<u8>| {

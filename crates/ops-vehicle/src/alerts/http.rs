@@ -26,6 +26,7 @@ pub enum AlertKindName {
     GpsLoss,
     SourceFallback,
     DeviceIdentity,
+    Signing,
 }
 
 impl From<AlertKind> for AlertKindName {
@@ -37,6 +38,7 @@ impl From<AlertKind> for AlertKindName {
             AlertKind::GpsLoss => Self::GpsLoss,
             AlertKind::SourceFallback => Self::SourceFallback,
             AlertKind::DeviceIdentity => Self::DeviceIdentity,
+            AlertKind::Signing => Self::Signing,
         }
     }
 }

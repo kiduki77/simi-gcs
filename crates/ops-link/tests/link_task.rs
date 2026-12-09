@@ -122,6 +122,7 @@ async fn frames_go_up_after_the_events_they_cause() {
             LinkEvent::Phase { .. } => "phase",
             LinkEvent::VehicleHeard { .. } => "heard",
             LinkEvent::VehicleExpired { .. } => "expired",
+            LinkEvent::VehicleRefused { .. } => "refused",
             LinkEvent::Signing { .. } => "signing",
             LinkEvent::Frame(frame) => match frame.message {
                 MavMessage::HEARTBEAT(_) => "heartbeat",

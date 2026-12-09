@@ -643,8 +643,6 @@ pub(crate) enum LinksError {
     InvalidBoard,
     /// No link that hears the sysid reported this board.
     UnknownBoard,
-    /// The link's stored signing timestamps could not be read, so it was not opened.
-    SigningTimestampsUnreadable,
     LinkManagerStopped,
     StoreUnavailable,
     SerialPortsUnavailable,
@@ -657,7 +655,6 @@ impl From<LinkAdminError> for LinksError {
             LinkAdminError::EndpointInUse { existing } => LinksError::DuplicateLink { existing },
             LinkAdminError::ManagerStopped => LinksError::LinkManagerStopped,
             LinkAdminError::UnknownBoard => LinksError::UnknownBoard,
-            LinkAdminError::SigningTimestampsUnreadable => LinksError::SigningTimestampsUnreadable,
         }
     }
 }
@@ -692,7 +689,6 @@ impl DomainError for LinksError {
             LinksError::InvalidSysid => "invalid_sysid",
             LinksError::InvalidBoard => "invalid_board",
             LinksError::UnknownBoard => "unknown_board",
-            LinksError::SigningTimestampsUnreadable => "signing_timestamps_unreadable",
             LinksError::LinkManagerStopped => "link_manager_stopped",
             LinksError::StoreUnavailable => "store_unavailable",
             LinksError::SerialPortsUnavailable => "serial_ports_unavailable",
@@ -713,7 +709,6 @@ impl DomainError for LinksError {
             LinksError::UnmanagedLink { .. } => StatusCode::FORBIDDEN,
             LinksError::LinkManagerStopped
             | LinksError::StoreUnavailable
-            | LinksError::SigningTimestampsUnreadable
             | LinksError::SerialPortsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }

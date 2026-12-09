@@ -11,12 +11,14 @@ pub use axum::body::Body;
 pub use axum::http::{HeaderMap, Request, StatusCode, header};
 pub use fleet_config::{
     AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, RunState, Runs,
-    SendFailure, SigningLinks, SigningTiming, Timing, Unreachable, VehicleConfigs, VehicleSignings,
+    SendFailure, SigningLinks, SigningRoute, SigningTiming, Timing, Unreachable, VehicleConfigs,
+    VehicleSignings,
 };
 pub use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
-    IdentityState, LinkId, LinkState, Priority, RouteSummary, SigningObservations, SigningTable,
-    Stamp, Sysid, SystemClock, VehicleOrigin, VehicleSnapshot, VehicleStates, VersionedKey,
+    IdentityState, LinkEndpoint, LinkId, LinkState, Priority, RouteSummary, SigningObservations,
+    SigningTable, Stamp, Sysid, SystemClock, VehicleKeys, VehicleOrigin, VehicleSnapshot,
+    VehicleStates, VersionedKey,
 };
 pub use serde_json::{Value, json};
 pub use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
@@ -294,6 +296,10 @@ pub struct Links {
     pub deaf: Mutex<BTreeSet<u8>>,
     /// The links refuse SETUP_SIGNING.
     pub refuse: Mutex<bool>,
+    /// Every route runs over a network link, not a cable.
+    pub network: Mutex<bool>,
+    /// Keys retired at once: `(sysid, through version)`.
+    pub retired: Mutex<Vec<(u8, u32)>>,
 }
 
 impl Links {
@@ -309,12 +315,31 @@ impl Links {
         });
     }
 
-    pub fn entry(&self, sysid: u8) -> Option<ops_api::VehicleSigning> {
+    /// The vehicle's keys in the table, `None` when it is not there or its key is missing.
+    pub fn entry(&self, sysid: u8) -> Option<VehicleKeys> {
+        self.signing(sysid)?.keys().cloned()
+    }
+
+    pub fn signing(&self, sysid: u8) -> Option<ops_api::VehicleSigning> {
         self.table
             .lock()
             .unwrap()
             .get(&Sysid::new(sysid).unwrap())
             .cloned()
+    }
+
+    fn endpoint(&self) -> LinkEndpoint {
+        if *self.network.lock().unwrap() {
+            LinkEndpoint::UdpClient {
+                host: ops_api::Host::new("10.0.0.5").unwrap(),
+                port: std::num::NonZeroU16::new(14550).unwrap(),
+            }
+        } else {
+            LinkEndpoint::Serial {
+                device: ops_api::SerialDevice::new("COM3").unwrap(),
+                baud: ops_api::Baud::new(57_600).unwrap(),
+            }
+        }
     }
 }
 
@@ -328,10 +353,24 @@ impl SigningLinks for Links {
         self.seen.subscribe()
     }
 
+    fn route(&self, _: Sysid) -> BoxFuture<'_, Option<SigningRoute>> {
+        let route = SigningRoute {
+            link: LinkId::new(1),
+            endpoint: self.endpoint(),
+        };
+        Box::pin(async move { Some(route) })
+    }
+
+    fn retire(&self, sysid: Sysid, version: u32) -> BoxFuture<'_, Result<(), LinkRefused>> {
+        self.retired.lock().unwrap().push((sysid.get(), version));
+        Box::pin(async { Ok(()) })
+    }
+
     fn setup_signing(
         &self,
         sysid: Sysid,
         key: VersionedKey,
+        _: LinkId,
     ) -> BoxFuture<'_, Result<(), LinkRefused>> {
         let refused = *self.refuse.lock().unwrap();
         if !refused {
@@ -507,11 +546,16 @@ impl Gcs {
     }
 
     pub async fn start(&self, plan: &Value) -> (StatusCode, Value) {
+        self.start_acknowledging(plan, &[]).await
+    }
+
+    /// Starts the plan, letting these vehicles' keys cross a network link in the clear.
+    pub async fn start_acknowledging(&self, plan: &Value, sysids: &[u8]) -> (StatusCode, Value) {
         self.call(
             ADMIN,
             "POST",
             "/runs",
-            Some(json!({ "plan_id": plan["plan_id"] })),
+            Some(json!({ "plan_id": plan["plan_id"], "acknowledge_plaintext_key": sysids })),
         )
         .await
     }

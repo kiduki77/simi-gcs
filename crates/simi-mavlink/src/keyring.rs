@@ -5,11 +5,12 @@
 //! recorded until both pass, so one forged frame cannot move a timestamp and lock out the real
 //! vehicle.
 //!
-//! The replay window follows the MAVLink signing spec. Every `(link id, system, component)`
-//! stream keeps its newest timestamp and a known stream must move forward. Only a stream never
-//! seen is accepted up to one minute behind the newest timestamp seen; the spec asks for that
-//! minute because several systems and components share a link and their clocks only meet ours
-//! after they hear our frames.
+//! The replay window is one vehicle's, whichever of our links a frame arrived on, and follows the
+//! MAVLink signing spec. Every `(link id, system, component)` stream keeps its newest timestamp
+//! and a known stream must move forward. A stream never seen is accepted up to one minute behind
+//! the local signing time: the newest timestamp the vehicle sent or our own signing clock,
+//! whichever is later. The spec asks for that minute because several components share a link and
+//! their clocks only meet ours after they hear our frames.
 //!
 //! A vehicle's key only moves forward (retired, current, pending), so whoever still holds an old
 //! key cannot move the vehicle back to it.
@@ -30,6 +31,11 @@ const TIMESTAMP_EPOCH_UNIX_S: u64 = 1_420_070_400;
 const UNITS_PER_S: u64 = 100_000;
 /// A new stream older than the newest timestamp seen by more than this is a replay.
 const NEW_STREAM_WINDOW: u64 = 60 * UNITS_PER_S;
+/// Signing timestamps are 48 bits.
+pub const MAX_TIMESTAMP: u64 = (1 << 48) - 1;
+/// Our clock never follows a vehicle timestamp further ahead of our wall clock than this, so one
+/// frame near the 48-bit end cannot run our timestamps out.
+pub const FOLLOW_AHEAD_LIMIT: Duration = Duration::from_secs(60 * 60);
 const IFLAG_SIGNED: u8 = 0x01;
 
 /// MAVLink 2 signing secret. Never printed.
@@ -199,7 +205,7 @@ impl KeyRing {
     }
 }
 
-/// The newest accepted timestamp of every stream on one link.
+/// The newest accepted timestamp of every stream one vehicle signs, on all links together.
 #[derive(Debug, Clone, Default)]
 pub struct ReplayWindow {
     streams: SigningTimestamps,
@@ -215,14 +221,17 @@ impl ReplayWindow {
         &self.streams
     }
 
-    fn newest(&self) -> u64 {
-        self.streams.values().copied().max().unwrap_or(0)
+    pub fn newest(&self) -> Option<u64> {
+        self.streams.values().copied().max()
     }
 
-    fn admits(&self, stream: SigningStream, timestamp: u64) -> bool {
+    fn admits(&self, stream: SigningStream, timestamp: u64, local: u64) -> bool {
         match self.streams.get(&stream) {
             Some(seen) => timestamp > *seen,
-            None => timestamp + NEW_STREAM_WINDOW >= self.newest(),
+            None => {
+                let local = local.max(self.newest().unwrap_or(0));
+                timestamp + NEW_STREAM_WINDOW >= local
+            }
         }
     }
 }
@@ -235,11 +244,12 @@ pub struct Verified {
 }
 
 /// Checks a frame against the vehicle's ring, then against the replay window, and records its
-/// timestamp when both pass.
+/// timestamp when both pass. `local` is our signing clock now, which bounds a new stream.
 pub fn verify(
     ring: &KeyRing,
     window: &mut ReplayWindow,
     frame: &MAVLinkMessageRaw,
+    local: u64,
 ) -> Result<Verified, Rejection> {
     let MAVLinkMessageRaw::V2(frame) = frame else {
         return Err(Rejection::Unsigned);
@@ -254,7 +264,7 @@ pub fn verify(
         system: u8::try_from(frame.system_id()).map_err(|_| Rejection::BadSignature)?,
         component: frame.component_id(),
     };
-    if !window.admits(stream, timestamp) {
+    if !window.admits(stream, timestamp, local) {
         return Err(Rejection::Replay);
     }
     window.streams.insert(stream, timestamp);
@@ -327,52 +337,80 @@ pub fn outgoing_keys(ring: &KeyRing, used: Option<&KeyUse>, now: Instant) -> Vec
     keys
 }
 
-/// The timestamps of our outgoing signed frames on one link.
+/// The timestamps of our outgoing signed frames to one vehicle, on all links together.
 #[derive(Debug, Clone, Default)]
 pub struct SigningClock {
-    /// Newest timestamp accepted from the link and when it arrived.
+    /// Newest timestamp accepted from the vehicle and when it arrived.
     observed: Option<(u64, Instant)>,
     last_sent: Option<u64>,
     following: bool,
+    saturated: bool,
 }
 
 impl SigningClock {
-    /// Notes a timestamp accepted from the link.
-    pub fn observe(&mut self, timestamp: u64, now: Instant) {
+    /// Notes a timestamp accepted from the vehicle. False, noting nothing, when it is more than
+    /// [`FOLLOW_AHEAD_LIMIT`] ahead of `wall`.
+    pub fn observe(&mut self, timestamp: u64, wall: SystemTime, now: Instant) -> bool {
+        let limit = timestamp_at(wall).saturating_add(units(FOLLOW_AHEAD_LIMIT));
+        if timestamp > limit {
+            return false;
+        }
         if self.observed.is_none_or(|(newest, _)| timestamp > newest) {
             self.observed = Some((timestamp, now));
         }
+        true
     }
 
-    /// Our wall clock, unless it runs more than the replay window ahead of the vehicles. Then the
-    /// vehicles' clock (their newest timestamp plus the time since), so a GCS clock set wrong
-    /// cannot push a vehicle's stored timestamp into the future. Strictly increasing except for
-    /// that one jump.
+    /// Our wall clock, unless it runs more than the replay window ahead of the vehicle. Then the
+    /// vehicle's clock (its newest timestamp plus the time since), so a GCS clock set wrong
+    /// cannot push the vehicle's stored timestamp into the future. Strictly increasing except for
+    /// that one jump, and never past [`MAX_TIMESTAMP`]: there it stays and [`Self::saturated`]
+    /// turns true.
     pub fn next(&mut self, wall: SystemTime, now: Instant) -> u64 {
-        let wall = timestamp_at(wall);
-        let follow = self.observed.map(|(newest, at)| {
-            let elapsed = now.saturating_duration_since(at);
-            newest + 1 + elapsed.as_micros() as u64 / 10
-        });
-        let (target, reset) = match follow {
-            None => (wall, false),
-            Some(follow) if wall > follow + NEW_STREAM_WINDOW => {
-                let reset = !self.following;
-                self.following = true;
-                (follow, reset)
-            }
-            Some(follow) => {
-                self.following = false;
-                (wall.max(follow), false)
-            }
-        };
+        let (target, follows) = self.target(wall, now);
+        let reset = follows && !self.following;
+        self.following = follows;
         let timestamp = match self.last_sent {
-            Some(last) if !reset => target.max(last + 1),
+            Some(last) if !reset => target.max(last.saturating_add(1)),
             _ => target,
         };
+        self.saturated |= timestamp >= MAX_TIMESTAMP;
+        let timestamp = timestamp.min(MAX_TIMESTAMP);
         self.last_sent = Some(timestamp);
         timestamp
     }
+
+    /// The local signing time for the replay window: what [`Self::next`] would give, without
+    /// stepping.
+    pub fn now(&self, wall: SystemTime, now: Instant) -> u64 {
+        let (target, _) = self.target(wall, now);
+        target.min(MAX_TIMESTAMP)
+    }
+
+    /// Our timestamps reached the 48-bit end. The vehicle drops every frame we sign until its
+    /// stored timestamp is reset.
+    pub fn saturated(&self) -> bool {
+        self.saturated
+    }
+
+    fn target(&self, wall: SystemTime, now: Instant) -> (u64, bool) {
+        let wall = timestamp_at(wall);
+        let follow = self.observed.map(|(newest, at)| {
+            newest
+                .saturating_add(1)
+                .saturating_add(units(now.saturating_duration_since(at)))
+        });
+        match follow {
+            None => (wall, false),
+            Some(follow) if wall > follow.saturating_add(NEW_STREAM_WINDOW) => (follow, true),
+            Some(follow) => (wall.max(follow), false),
+        }
+    }
+}
+
+/// A duration in signing timestamp units.
+pub fn units(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros() / 10).unwrap_or(u64::MAX)
 }
 
 /// The signing timestamp of a wall-clock time.
@@ -437,7 +475,7 @@ mod tests {
         key: u8,
         ts: u64,
     ) -> Result<u32, Rejection> {
-        verify(ring, window, &frame_from(1, key, ts, 1)).map(|verified| verified.key.version)
+        verify(ring, window, &frame_from(1, key, ts, 1), 0).map(|verified| verified.key.version)
     }
 
     fn key_bytes(keys: &[SigningKey]) -> Vec<u8> {
@@ -480,13 +518,13 @@ mod tests {
         let mut v2 = MAVLinkV2MessageRaw::new();
         v2.serialize_message(header, &message);
         assert_eq!(
-            verify(&ring, &mut window, &MAVLinkMessageRaw::V2(v2)),
+            verify(&ring, &mut window, &MAVLinkMessageRaw::V2(v2), 0),
             Err(Rejection::Unsigned)
         );
         let mut v1 = mavlink::MAVLinkV1MessageRaw::new();
         v1.serialize_message(header, &message);
         assert_eq!(
-            verify(&ring, &mut window, &MAVLinkMessageRaw::V1(v1)),
+            verify(&ring, &mut window, &MAVLinkMessageRaw::V1(v1), 0),
             Err(Rejection::Unsigned)
         );
     }
@@ -510,7 +548,7 @@ mod tests {
         let ring = ring(1, None);
         let mut window = ReplayWindow::new(SigningTimestamps::from([(stream, newest)]));
         let mut check = |system, ts, component| {
-            verify(&ring, &mut window, &frame_from(system, 1, ts, component))
+            verify(&ring, &mut window, &frame_from(system, 1, ts, component), 0)
         };
         assert_eq!(
             check(1, newest - 1, 1).err(),
@@ -519,7 +557,7 @@ mod tests {
         );
         assert!(
             check(1, newest - 6_000_000, 2).is_ok(),
-            "a new stream may be 60 s behind the newest timestamp on the link"
+            "a new stream may be 60 s behind the vehicle's newest timestamp"
         );
         assert_eq!(
             check(2, newest - 6_000_001, 1).err(),
@@ -653,9 +691,66 @@ mod tests {
         let first = clock.next(wall, now);
         assert_eq!(first, timestamp_at(wall));
         assert!(clock.next(wall, now) > first);
-        clock.observe(1_000, now);
+        assert!(clock.observe(1_000, wall, now));
         let followed = clock.next(wall, now + Duration::from_secs(1));
         assert_eq!(followed, 1_000 + 1 + UNITS_PER_S);
         assert!(clock.next(wall, now + Duration::from_secs(1)) > followed);
+    }
+
+    #[test]
+    fn a_new_stream_is_bounded_by_the_local_clock() {
+        let ring = ring(1, None);
+        let mut window = ReplayWindow::default();
+        let local = 1_000 * UNITS_PER_S;
+        let mut check = |ts| verify(&ring, &mut window, &frame_from(1, 1, ts, 1), local);
+        assert_eq!(
+            check(1).err(),
+            Some(Rejection::Replay),
+            "no baseline does not open the window to any old timestamp"
+        );
+        assert_eq!(
+            check(local - NEW_STREAM_WINDOW - 1).err(),
+            Some(Rejection::Replay)
+        );
+        assert!(check(local - NEW_STREAM_WINDOW).is_ok());
+    }
+
+    #[test]
+    fn a_timestamp_far_ahead_of_the_wall_clock_is_not_followed() {
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let mut clock = SigningClock::default();
+        let far = MAX_TIMESTAMP - 3;
+        assert!(!clock.observe(far, wall, now), "ignored");
+        let next = clock.next(wall, now);
+        assert_eq!(
+            next,
+            timestamp_at(wall),
+            "our clock stays on the wall clock"
+        );
+        assert!(!clock.saturated());
+        let near = timestamp_at(wall) + units(FOLLOW_AHEAD_LIMIT);
+        assert!(
+            clock.observe(near, wall, now),
+            "within the limit is followed"
+        );
+        assert!(clock.next(wall, now) > near);
+    }
+
+    #[test]
+    fn the_clock_saturates_at_48_bits_instead_of_wrapping() {
+        let now = Instant::now();
+        let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(TIMESTAMP_EPOCH_UNIX_S);
+        let wall = epoch + Duration::from_micros((MAX_TIMESTAMP - 1) * 10);
+        let mut clock = SigningClock::default();
+        assert_eq!(clock.next(wall, now), MAX_TIMESTAMP - 1);
+        assert!(!clock.saturated());
+        assert_eq!(clock.next(wall, now), MAX_TIMESTAMP);
+        assert_eq!(
+            clock.next(wall, now),
+            MAX_TIMESTAMP,
+            "stays, never wraps to 0"
+        );
+        assert!(clock.saturated());
     }
 }

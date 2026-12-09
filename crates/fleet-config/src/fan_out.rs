@@ -83,6 +83,7 @@ impl FanOut {
                     verdict: Verdict::Excluded { reason },
                     changed,
                     delivery: None,
+                    needs_plaintext_ack: false,
                 },
                 None,
             ))
@@ -129,6 +130,7 @@ impl FanOut {
                     verdict: Verdict::Included,
                     changed: candidate.changed,
                     delivery: None,
+                    needs_plaintext_ack: false,
                 },
                 Some(token),
             )),

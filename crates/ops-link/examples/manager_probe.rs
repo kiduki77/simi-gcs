@@ -35,6 +35,8 @@ async fn main() {
     let manager = LinkManager::spawn(ManagerConfig {
         stream_rates: StreamRates::DEFAULT,
         discovery: None,
+        signing: Default::default(),
+        signing_floors: Default::default(),
         signing_timestamps: std::sync::Arc::new(ops_link::MemorySigningTimestamps::default()),
     });
     let mut frames = manager.subscribe_frames();

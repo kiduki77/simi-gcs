@@ -96,6 +96,10 @@ pub struct Target {
     /// How a signing run gives the vehicle its key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<Delivery>,
+    /// The key would cross a network link in the clear: starting the run needs this sysid in
+    /// `acknowledge_plaintext_key` (spec A-16).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_plaintext_ack: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -156,6 +160,10 @@ pub struct RunPreview {
 #[serde(deny_unknown_fields)]
 pub struct StartRun {
     pub plan_id: String,
+    /// Sysids whose key an admin lets cross a network link in the clear, for this run only.
+    /// Each vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.
+    #[serde(default)]
+    pub acknowledge_plaintext_key: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -363,19 +371,51 @@ impl Runs {
                 .ok_or(RunError::PlanExpired)?;
             (plan.kind.clone(), plan.steps.clone())
         };
-        let (_, fresh) = self.survey(&kind).await?;
+        let (targets, fresh) = self.survey(&kind).await?;
         let sysids =
             |steps: &[Planned]| -> Vec<u8> { steps.iter().map(|s| s.sysid.get()).collect() };
-        if sysids(&fresh) != sysids(&seen) {
+        // A push step carries its preview token to the push, which fails that vehicle alone when
+        // its document moved. A signing step has nothing to carry it, so a moved stage or key
+        // delivery stops the whole start here.
+        let changed: Vec<u8> = match kind.work() {
+            Work::Signing(..) => seen
+                .iter()
+                .filter(|before| {
+                    fresh
+                        .iter()
+                        .any(|now| now.sysid == before.sysid && now.token != before.token)
+                })
+                .map(|planned| planned.sysid.get())
+                .collect(),
+            Work::Push(_) => Vec::new(),
+        };
+        if sysids(&fresh) != sysids(&seen) || !changed.is_empty() {
             let (want, have) = (sysids(&seen), sysids(&fresh));
             return Err(RunError::PlanStale {
                 added: have.iter().copied().filter(|s| !want.contains(s)).collect(),
                 removed: want.iter().copied().filter(|s| !have.contains(s)).collect(),
+                changed,
             });
         }
         if seen.is_empty() {
             return Err(RunError::NothingToRun);
         }
+        let unacknowledged: Vec<u8> = targets
+            .iter()
+            .filter(|target| target.needs_plaintext_ack)
+            .map(|target| target.sysid)
+            .filter(|sysid| !request.acknowledge_plaintext_key.contains(sysid))
+            .collect();
+        if !unacknowledged.is_empty() {
+            return Err(RunError::PlaintextKeyNotAcknowledged {
+                sysids: unacknowledged,
+            });
+        }
+        let acknowledged: Vec<u8> = targets
+            .iter()
+            .filter(|target| target.needs_plaintext_ack)
+            .map(|target| target.sysid)
+            .collect();
         let stop = Arc::new(AtomicBool::new(false));
         let run_id = random_hex();
         {
@@ -410,14 +450,16 @@ impl Runs {
                 })
                 .collect(),
         };
-        insert_run(&self.inner.store, actor, &run).await?;
+        insert_run(&self.inner.store, actor, &run, &acknowledged).await?;
         self.inner.latest.send_replace(Some(run.clone()));
         let runner = self.clone();
         let actor = actor.clone();
         let started = run.clone();
         tokio::spawn(async move {
             let _release = release;
-            runner.execute(started, seen, &actor, &stop).await;
+            runner
+                .execute(started, seen, &acknowledged, &actor, &stop)
+                .await;
         });
         Ok(run)
     }
@@ -499,7 +541,14 @@ impl Runs {
         ))
     }
 
-    async fn execute(&self, mut run: Run, steps: Vec<Planned>, actor: &Actor, stop: &AtomicBool) {
+    async fn execute(
+        &self,
+        mut run: Run,
+        steps: Vec<Planned>,
+        acknowledged: &[u8],
+        actor: &Actor,
+        stop: &AtomicBool,
+    ) {
         for (index, planned) in steps.iter().enumerate() {
             if stop.load(Ordering::SeqCst) {
                 run.state = RunState::Stopped;
@@ -510,7 +559,12 @@ impl Runs {
             let (outcome, job_id) = match run.kind.work() {
                 Work::Push(_) => self.inner.fan_out.step(actor, planned).await,
                 Work::Signing(action, _) => {
-                    (self.inner.signings.step(actor, action, planned).await, None)
+                    let acknowledged = acknowledged.contains(&planned.sysid.get());
+                    let step = self
+                        .inner
+                        .signings
+                        .step(actor, action, planned, acknowledged);
+                    (step.await, None)
                 }
             };
             let succeeded = outcome == StepOutcome::Succeeded;
@@ -608,9 +662,15 @@ impl Drop for ActiveRelease {
     }
 }
 
-async fn insert_run(store: &Store, actor: &Actor, run: &Run) -> Result<(), RunError> {
+async fn insert_run(
+    store: &Store,
+    actor: &Actor,
+    run: &Run,
+    acknowledged: &[u8],
+) -> Result<(), RunError> {
     let saved = run.clone();
     let actor = actor.clone();
+    let acknowledged = acknowledged.to_vec();
     store
         .write(Durability::Critical, move |tx| {
             tx.execute(
@@ -653,6 +713,7 @@ async fn insert_run(store: &Store, actor: &Actor, run: &Run) -> Result<(), RunEr
                     "run_id": saved.run_id,
                     "kind": saved.kind,
                     "sysids": saved.sysids(),
+                    "acknowledge_plaintext_key": acknowledged,
                 }),
             )?;
             Ok::<_, RunError>(())

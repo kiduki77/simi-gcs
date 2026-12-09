@@ -324,6 +324,14 @@ async fn signing_floor_survives_a_restart_and_stops_old_replays() {
     );
     link.deliver(signed(11, 1, &hb(), KEY, late + 1));
     settle_all().await;
+    assert_eq!(
+        route_link(&manager, sysid(11)),
+        None,
+        "just past the saved floor may have been accepted before a crash and not saved"
+    );
+    let margin = simi_mavlink::keyring::units(ops_link::LOAD_MARGIN);
+    link.deliver(signed(11, 1, &hb(), KEY, late + margin + 1));
+    settle_all().await;
     assert!(route_link(&manager, sysid(11)).is_some());
     let arm = send(&manager, 11, CommandLong::arm());
     settle_all().await;

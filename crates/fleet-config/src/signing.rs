@@ -5,7 +5,14 @@
 //! `gcs-secrets.json` and every link verifies the vehicle's frames with it. A vehicle with a
 //! paired companion gets its key in the config push, sealed to that device, and the companion
 //! installs it on the flight controller. A vehicle with none gets it as MAVLink SETUP_SIGNING over
-//! its route, in the clear on that link; the preview names which way each vehicle goes.
+//! its route, in the clear on that link; the preview names which way each vehicle goes. A key goes
+//! in the clear only over a cable or this machine's loopback, unless an admin acknowledges the
+//! vehicle by sysid when starting the run (spec A-16). That acknowledgement, the link and its
+//! endpoint are audited.
+//!
+//! An enforced vehicle whose key is missing or unreadable stays in the table the links use, as
+//! [`VehicleSigning::KeyMissing`]: every frame from it is dropped and an alert stands. Enforcement
+//! never fails open.
 //!
 //! Where a vehicle stands is [`next_stage`] over what the GCS recorded and what the links saw.
 //! Staging, enforcing, relaxing and rotating are run steps (`crate::run`), each behind its
@@ -18,8 +25,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ops_api::{
-    GuardDecision, GuardScope, GuardSite, SigningKey, SigningObservation, SigningObservations,
-    SigningTable, Sysid, SysidSet, VehicleSigning, VersionedKey,
+    GuardDecision, GuardScope, GuardSite, LinkEndpoint, LinkId, SigningKey, SigningObservation,
+    SigningObservations, SigningTable, Sysid, SysidSet, VehicleKeys, VehicleSigning, VersionedKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -44,6 +51,11 @@ const ENFORCE: EventKind = EventKind::setting("fleet.signing.enforce");
 const RELAX: EventKind = EventKind::setting("fleet.signing.relax");
 const ROTATE: EventKind = EventKind::setting("fleet.signing.rotate");
 const RESUME: EventKind = EventKind::setting("fleet.signing.rotate_resume");
+const KEY_OVER_LINK: EventKind = EventKind::setting("fleet.signing.key_over_link");
+
+/// Alert detail codes this area raises (spec OPS-11).
+pub const ALERT_KEY_MISSING: &str = "signing_key_missing";
+pub const ALERT_ROTATION_NEEDS_ACK: &str = "signing_rotation_needs_acknowledgement";
 
 /// Where a vehicle stands with signing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
@@ -119,8 +131,11 @@ pub enum SigningAction {
     Enforce,
     /// Stops dropping them.
     Relax,
-    /// Gives the vehicle a new key and moves it over.
+    /// Gives the vehicle a new key and moves it over. The old key stays accepted for a day after
+    /// the vehicle moves, for a second unit that still holds it.
     Rotate,
+    /// `Rotate` for a key that leaked: once the vehicle moves, the old key is dropped at once.
+    RotateCompromised,
 }
 
 impl SigningAction {
@@ -129,8 +144,16 @@ impl SigningAction {
             SigningAction::Stage => GuardSite::SigningStage,
             SigningAction::Enforce => GuardSite::SigningEnforce,
             SigningAction::Relax => GuardSite::SigningRelax,
-            SigningAction::Rotate => GuardSite::SigningRotate,
+            SigningAction::Rotate | SigningAction::RotateCompromised => GuardSite::SigningRotate,
         }
+    }
+
+    /// The step gives the vehicle a key.
+    fn sends_key(self) -> bool {
+        matches!(
+            self,
+            SigningAction::Stage | SigningAction::Rotate | SigningAction::RotateCompromised
+        )
     }
 }
 
@@ -143,17 +166,31 @@ pub(crate) enum SigningTarget<'a> {
     Vehicle(u8),
 }
 
+/// The link a vehicle's route runs on now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningRoute {
+    pub link: LinkId,
+    pub endpoint: LinkEndpoint,
+}
+
 /// The links as signing uses them. The app answers from `ops-link`.
 pub trait SigningLinks: Send + Sync + 'static {
     /// Replaces the signing table every link uses.
     fn set_signing(&self, table: SigningTable) -> BoxFuture<'_, Result<(), LinkRefused>>;
     fn observations(&self) -> watch::Receiver<SigningObservations>;
-    /// Sends SETUP_SIGNING with `key` to the vehicle's autopilot over its route.
+    /// Where a SETUP_SIGNING to the vehicle would go now. `None` without a route.
+    fn route(&self, sysid: Sysid) -> BoxFuture<'_, Option<SigningRoute>>;
+    /// Sends SETUP_SIGNING with `key` to the vehicle's autopilot over its route, refused when the
+    /// route no longer runs on `via`.
     fn setup_signing(
         &self,
         sysid: Sysid,
         key: VersionedKey,
+        via: LinkId,
     ) -> BoxFuture<'_, Result<(), LinkRefused>>;
+    /// Every link stops accepting the vehicle's keys of version `version` and older, apart from
+    /// its current and pending key.
+    fn retire(&self, sysid: Sysid, version: u32) -> BoxFuture<'_, Result<(), LinkRefused>>;
 }
 
 /// The links refused or could not carry the request.
@@ -186,6 +223,11 @@ struct Record {
     enforce: bool,
     delivery: Delivery,
     rotated_by: Option<String>,
+    /// The rotation's run acknowledged that the key may cross a network link in the clear, so a
+    /// deferred resume may send it there too.
+    link_ack: bool,
+    /// The rotation drops the old key once the vehicle moves, not a day later.
+    compromised: bool,
 }
 
 impl Record {
@@ -226,6 +268,9 @@ pub struct SigningView {
     /// A rotation waits for the vehicle to sign with `key_version`.
     pub rotating: bool,
     pub enforce: bool,
+    /// The vehicle enforces signing and its key is missing or unreadable: the links drop every
+    /// frame from it.
+    pub key_missing: bool,
     pub delivery: Option<Delivery>,
     /// The key version its autopilot last signed with.
     pub signed_with: Option<u32>,
@@ -252,6 +297,14 @@ struct Inner {
     timing: SigningTiming,
     /// Vehicles a signing step or a resume is changing. One at a time per vehicle.
     busy: Mutex<HashSet<u8>>,
+    /// The standing alerts, as last judged.
+    alerts: Mutex<Alerts>,
+}
+
+#[derive(Default)]
+struct Alerts {
+    key_missing: Vec<Sysid>,
+    needs_ack: Vec<Sysid>,
 }
 
 impl VehicleSignings {
@@ -272,6 +325,7 @@ impl VehicleSignings {
                 links,
                 timing,
                 busy: Mutex::new(HashSet::new()),
+                alerts: Mutex::new(Alerts::default()),
             }),
         };
         signings.publish().await?;
@@ -293,15 +347,38 @@ impl VehicleSignings {
         crate::routes::signing_routes(self.clone())
     }
 
+    /// The signing alerts that stand now, by sysid: [`ALERT_KEY_MISSING`] and
+    /// [`ALERT_ROTATION_NEEDS_ACK`]. Never blocks.
+    pub fn standing_alerts(&self) -> Vec<(Sysid, &'static str)> {
+        let alerts = self
+            .inner
+            .alerts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let missing = alerts.key_missing.iter().map(|s| (*s, ALERT_KEY_MISSING));
+        let ack = alerts
+            .needs_ack
+            .iter()
+            .map(|s| (*s, ALERT_ROTATION_NEEDS_ACK));
+        missing.chain(ack).collect()
+    }
+
     pub async fn view(&self, actor: &Actor, sysid: Sysid) -> Result<SigningView, RunError> {
         let record = load_record::<RunError>(&self.inner.store, sysid).await?;
         let seen = self.observation(sysid);
+        let key_missing = match &record {
+            Some(record) if record.enforce => {
+                self.key(sysid, &key_reference(sysid)).await.is_none()
+            }
+            _ => false,
+        };
         Ok(SigningView {
             sysid: sysid.get(),
             stage: stage_of(record.as_ref(), &seen),
             key_version: record.as_ref().map(|r| r.key_version),
             rotating: record.as_ref().is_some_and(Record::rotating),
             enforce: record.as_ref().is_some_and(|r| r.enforce),
+            key_missing,
             delivery: record.as_ref().map(|r| r.delivery),
             signed_with: seen.signed_with.map(|(version, _)| version),
             verified: seen.counts.verified,
@@ -350,7 +427,19 @@ impl VehicleSignings {
                 Some(reason) => Verdict::Excluded { reason },
                 None => Verdict::Included,
             };
-            let token = matches!(verdict, Verdict::Included).then(|| format!("{stage:?}"));
+            let sends_key = action.sends_key() && delivery == Delivery::Link;
+            let needs_plaintext_ack = sends_key
+                && matches!(verdict, Verdict::Included)
+                && self
+                    .inner
+                    .links
+                    .route(sysid)
+                    .await
+                    .is_some_and(|route| !route.endpoint.is_direct());
+            // What the start compares against a fresh survey: a vehicle whose stage or key
+            // delivery moved since the preview is a stale plan.
+            let token = matches!(verdict, Verdict::Included)
+                .then(|| format!("{stage:?}:{delivery:?}:{needs_plaintext_ack}"));
             surveyed.push((
                 Target {
                     sysid: sysid.get(),
@@ -358,6 +447,7 @@ impl VehicleSignings {
                     verdict,
                     changed: Vec::new(),
                     delivery: Some(delivery),
+                    needs_plaintext_ack,
                 },
                 token,
             ));
@@ -365,12 +455,14 @@ impl VehicleSignings {
         Ok(surveyed)
     }
 
-    /// One vehicle's step of a signing run.
+    /// One vehicle's step of a signing run. `acknowledged`: the run's admin let this vehicle's
+    /// key cross a network link in the clear.
     pub(crate) async fn step(
         &self,
         actor: &Actor,
         action: SigningAction,
         planned: &Planned,
+        acknowledged: bool,
     ) -> StepOutcome {
         let sysid = planned.sysid;
         let Some(_busy) = self.claim(sysid) else {
@@ -380,15 +472,21 @@ impl VehicleSignings {
             return failed(&format!("vehicle_{}", reason_code(reason)));
         }
         let outcome = match action {
-            SigningAction::Stage => self.stage(actor, sysid).await,
+            SigningAction::Stage => self.stage(actor, sysid, acknowledged).await,
             SigningAction::Enforce => self.set_enforce(actor, sysid, true).await,
             SigningAction::Relax => self.set_enforce(actor, sysid, false).await,
-            SigningAction::Rotate => self.rotate(actor, sysid).await,
+            SigningAction::Rotate => self.rotate(actor, sysid, acknowledged, false).await,
+            SigningAction::RotateCompromised => self.rotate(actor, sysid, acknowledged, true).await,
         };
         outcome.unwrap_or_else(failed)
     }
 
-    async fn stage(&self, actor: &Actor, sysid: Sysid) -> Result<StepOutcome, &'static str> {
+    async fn stage(
+        &self,
+        actor: &Actor,
+        sysid: Sysid,
+        acknowledged: bool,
+    ) -> Result<StepOutcome, &'static str> {
         let record = match self.record(sysid).await? {
             Some(record) => record,
             None => {
@@ -405,6 +503,8 @@ impl VehicleSignings {
                     enforce: false,
                     delivery,
                     rotated_by: None,
+                    link_ack: false,
+                    compromised: false,
                 };
                 self.save(actor, sysid, &record, STAGE).await?;
                 record
@@ -416,11 +516,11 @@ impl VehicleSignings {
         // A vehicle new to the table would be held by A-16 until its autopilot is verified, which
         // it cannot be before it has the key. So the link key goes first, unsigned.
         if record.delivery == Delivery::Link {
-            self.deliver(actor, sysid, &record).await?;
+            self.deliver(actor, sysid, &record, acknowledged).await?;
             self.publish().await.map_err(|_| "internal_error")?;
         } else {
             self.publish().await.map_err(|_| "internal_error")?;
-            self.deliver(actor, sysid, &record).await?;
+            self.deliver(actor, sysid, &record, acknowledged).await?;
         }
         self.wait_signing(sysid, record.key_version).await
     }
@@ -449,7 +549,13 @@ impl VehicleSignings {
         Ok(StepOutcome::Succeeded)
     }
 
-    async fn rotate(&self, actor: &Actor, sysid: Sysid) -> Result<StepOutcome, &'static str> {
+    async fn rotate(
+        &self,
+        actor: &Actor,
+        sysid: Sysid,
+        acknowledged: bool,
+        compromised: bool,
+    ) -> Result<StepOutcome, &'static str> {
         let mut record = self.record(sysid).await?.ok_or("signing_not_staged")?;
         let stage = stage_of(Some(&record), &self.observation(sysid));
         if let Some(refused) = precondition(SigningAction::Rotate, Some(&record), stage) {
@@ -459,18 +565,22 @@ impl VehicleSignings {
         record.key_version = self.new_key(sysid, true).await?;
         record.previous_version = Some(previous);
         record.rotated_by = Some(actor_name(actor));
+        record.link_ack = acknowledged;
+        record.compromised = compromised;
         self.save(actor, sysid, &record, ROTATE).await?;
         self.publish().await.map_err(|_| "internal_error")?;
-        self.deliver(actor, sysid, &record).await?;
+        self.deliver(actor, sysid, &record, acknowledged).await?;
         self.wait_signing(sysid, record.key_version).await
     }
 
-    /// Gives the vehicle its newest key and records that it was given.
+    /// Gives the vehicle its newest key and records that it was given. Over a link the key goes
+    /// in the clear, so only over a cable or loopback unless `acknowledged`.
     async fn deliver(
         &self,
         actor: &Actor,
         sysid: Sysid,
         record: &Record,
+        acknowledged: bool,
     ) -> Result<(), &'static str> {
         match record.delivery {
             Delivery::Companion => {
@@ -497,11 +607,41 @@ impl VehicleSignings {
                     .key(sysid, &key_reference(sysid))
                     .await
                     .ok_or("signing_key_unavailable")?;
+                let route = self.inner.links.route(sysid).await.ok_or("link_refused")?;
+                let direct = route.endpoint.is_direct();
+                if !direct && !acknowledged {
+                    return Err("plaintext_key_not_acknowledged");
+                }
+                let version = key.version;
                 self.inner
                     .links
-                    .setup_signing(sysid, key)
+                    .setup_signing(sysid, key, route.link)
                     .await
                     .map_err(|LinkRefused| "link_refused")?;
+                let actor = actor.clone();
+                let audited = self
+                    .inner
+                    .store
+                    .write(Durability::Critical, move |tx| {
+                        record_audit(
+                            tx,
+                            &actor,
+                            KEY_OVER_LINK,
+                            &format!("/api/fleet/v1/vehicles/{}/link-signing", sysid.get()),
+                            &json!({
+                                "sysid": sysid.get(),
+                                "key_version": version,
+                                "link": route_json(Some(&route)),
+                                "direct": direct,
+                                "acknowledged": acknowledged,
+                            }),
+                        )?;
+                        Ok::<_, RunError>(())
+                    })
+                    .await;
+                if audited.is_err() {
+                    tracing::error!(sysid = sysid.get(), "key sent over a link, audit not saved");
+                }
             }
         }
         let version = record.key_version;
@@ -540,28 +680,49 @@ impl VehicleSignings {
         Ok(StepOutcome::Succeeded)
     }
 
-    /// Ends a rotation whose new key the vehicle signs with.
+    /// Ends a rotation whose new key the vehicle signs with. A compromised rotation drops the old
+    /// key on every link now.
     async fn promote(&self, sysid: Sysid) {
         let promoted = self
             .inner
             .store
             .write(Durability::Critical, move |tx| {
-                tx.execute(
-                    "UPDATE vehicle_signing SET previous_version = NULL, rotated_by = NULL, \
-                     updated_at = ?1 WHERE sysid = ?2 AND previous_version IS NOT NULL",
+                let ending: Option<(Option<u32>, bool)> = tx
+                    .query_row(
+                        "SELECT previous_version, compromised FROM vehicle_signing                          WHERE sysid = ?1",
+                        params![sysid.get()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let ended = tx.execute(
+                    "UPDATE vehicle_signing SET previous_version = NULL, rotated_by = NULL,                      link_ack = 0, compromised = 0, updated_at = ?1                      WHERE sysid = ?2 AND previous_version IS NOT NULL",
                     params![now_ms(), sysid.get()],
                 )?;
-                Ok::<_, RunError>(())
+                let retire = match ending {
+                    Some((previous, true)) if ended == 1 => previous,
+                    _ => None,
+                };
+                Ok::<_, RunError>(retire)
             })
             .await;
-        if promoted.is_err() {
+        let Ok(retire) = promoted else {
             tracing::error!(sysid = sysid.get(), "signing promotion not saved");
             return;
-        }
+        };
         let secrets = self.inner.profiles.secrets();
         let removed = secrets.lock().await.remove(&[previous_reference(sysid)]);
         if removed.is_err() {
             tracing::error!(sysid = sysid.get(), "replaced signing key not removed");
+        }
+        // The links retire a key only once it is neither current nor pending.
+        if let Some(previous) = retire {
+            let retired = match self.publish().await {
+                Ok(()) => self.inner.links.retire(sysid, previous).await.is_ok(),
+                Err(_) => false,
+            };
+            if !retired {
+                tracing::error!(sysid = sysid.get(), "compromised signing key not retired");
+            }
         }
     }
 
@@ -572,6 +733,7 @@ impl VehicleSignings {
             return;
         };
         let mut changed = false;
+        let mut needs_ack = Vec::new();
         for (sysid, record) in records {
             let Some(sysid) = Sysid::new(sysid) else {
                 continue;
@@ -594,6 +756,22 @@ impl VehicleSignings {
                 tracing::debug!(sysid = sysid.get(), "signing rotation deferred");
                 continue;
             }
+            if record.delivery == Delivery::Link && !record.link_ack {
+                let direct = self
+                    .inner
+                    .links
+                    .route(sysid)
+                    .await
+                    .is_some_and(|route| route.endpoint.is_direct());
+                if !direct {
+                    tracing::warn!(
+                        sysid = sysid.get(),
+                        "signing rotation waits: its key would cross a network link in the clear"
+                    );
+                    needs_ack.push(sysid);
+                    continue;
+                }
+            }
             let Some(_busy) = self.claim(sysid) else {
                 continue;
             };
@@ -605,7 +783,7 @@ impl VehicleSignings {
                     .unwrap_or_else(|| "signing".to_owned()),
                 role: Role::Admin,
             };
-            match self.deliver(&actor, sysid, &record).await {
+            match self.deliver(&actor, sysid, &record, record.link_ack).await {
                 Ok(()) => {
                     tracing::info!(sysid = sysid.get(), "signing rotation resumed");
                     let audited = self.audit(&actor, sysid, &record, RESUME).await;
@@ -618,6 +796,11 @@ impl VehicleSignings {
                 }
             }
         }
+        self.inner
+            .alerts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .needs_ack = needs_ack;
         if changed && let Err(error) = self.publish().await {
             tracing::error!(%error, "signing table not given to the links");
         }
@@ -625,41 +808,14 @@ impl VehicleSignings {
 
     /// Builds the table every link uses from the records and keys, and gives it to the links.
     async fn publish(&self) -> Result<(), RunError> {
-        let records = load_records(&self.inner.store).await?;
-        let mut table = SigningTable::new();
-        for (sysid, record) in records {
-            let Some(sysid) = Sysid::new(sysid) else {
-                continue;
-            };
-            let Some(newest) = self.key(sysid, &key_reference(sysid)).await else {
-                tracing::error!(
-                    sysid = sysid.get(),
-                    "signing key missing from the secrets file"
-                );
-                continue;
-            };
-            let previous = match record.previous_version {
-                Some(_) => self.key(sysid, &previous_reference(sysid)).await,
-                None => None,
-            };
-            let (current, pending) = match previous {
-                Some(previous) => (previous, Some(newest)),
-                None => (newest, None),
-            };
-            let signed_with = self.observation(sysid).signed_with.map(|(v, _)| v);
-            let proven = signed_with.is_some_and(|version| {
-                version == current.version || pending.as_ref().is_some_and(|p| p.version == version)
-            });
-            table.insert(
-                sysid,
-                VehicleSigning {
-                    current,
-                    pending,
-                    enforce_inbound: record.enforce,
-                    require_signed_beacon: record.enforce || proven,
-                },
-            );
-        }
+        let seen = self.inner.links.observations().borrow().clone();
+        let (table, key_missing) =
+            build_table(&self.inner.store, &self.inner.profiles, &seen).await?;
+        self.inner
+            .alerts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .key_missing = key_missing;
         self.inner
             .links
             .set_signing(table)
@@ -690,24 +846,7 @@ impl VehicleSignings {
     }
 
     async fn key(&self, sysid: Sysid, reference: &str) -> Option<VersionedKey> {
-        let secrets = self.inner.profiles.secrets();
-        let file = secrets.lock().await;
-        let value = file.get(reference)?;
-        let version = if reference == key_reference(sysid) {
-            file.info(reference)?.version
-        } else {
-            load_record::<RunError>(&self.inner.store, sysid)
-                .await
-                .ok()
-                .flatten()?
-                .previous_version?
-        };
-        let mut key = [0u8; 32];
-        hex::decode_to_slice(value.expose(), &mut key).ok()?;
-        Some(VersionedKey {
-            key: SigningKey(key),
-            version,
-        })
+        read_key(&self.inner.store, &self.inner.profiles, sysid, reference).await
     }
 
     async fn record(&self, sysid: Sysid) -> Result<Option<Record>, &'static str> {
@@ -725,15 +864,17 @@ impl VehicleSignings {
     ) -> Result<(), &'static str> {
         let saved = record.clone();
         let actor = actor.clone();
+        let route = self.inner.links.route(sysid).await;
         self.inner
             .store
             .write(Durability::Critical, move |tx| {
                 tx.execute(
                     "INSERT INTO vehicle_signing (sysid, key_version, previous_version, \
-                     delivered_version, enforce, delivery, rotated_by, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (sysid) DO UPDATE SET \
-                     key_version = ?2, previous_version = ?3, delivered_version = ?4, \
-                     enforce = ?5, delivery = ?6, rotated_by = ?7, updated_at = ?8",
+                     delivered_version, enforce, delivery, rotated_by, link_ack, compromised, \
+                     updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                     ON CONFLICT (sysid) DO UPDATE SET key_version = ?2, previous_version = ?3, \
+                     delivered_version = ?4, enforce = ?5, delivery = ?6, rotated_by = ?7, \
+                     link_ack = ?8, compromised = ?9, updated_at = ?10",
                     params![
                         sysid.get(),
                         saved.key_version,
@@ -742,10 +883,12 @@ impl VehicleSignings {
                         saved.enforce,
                         saved.delivery.as_str(),
                         saved.rotated_by,
+                        saved.link_ack,
+                        saved.compromised,
                         now_ms(),
                     ],
                 )?;
-                audit_row(tx, &actor, sysid, &saved, kind)?;
+                audit_row(tx, &actor, sysid, &saved, kind, route.as_ref())?;
                 Ok::<_, RunError>(())
             })
             .await
@@ -760,10 +903,11 @@ impl VehicleSignings {
         kind: EventKind,
     ) -> Result<(), &'static str> {
         let (actor, record) = (actor.clone(), record.clone());
+        let route = self.inner.links.route(sysid).await;
         self.inner
             .store
             .write(Durability::Normal, move |tx| {
-                audit_row(tx, &actor, sysid, &record, kind)?;
+                audit_row(tx, &actor, sysid, &record, kind, route.as_ref())?;
                 Ok::<_, RunError>(())
             })
             .await
@@ -833,13 +977,17 @@ fn precondition(action: SigningAction, record: Option<&Record>, stage: Stage) ->
         SigningAction::Stage if stage >= Stage::FcSigning => Some(Exclusion::AlreadySigning),
         SigningAction::Stage => None,
         SigningAction::Enforce if stage == Stage::Enforced => Some(Exclusion::AlreadyEnforced),
-        SigningAction::Enforce | SigningAction::Rotate if rotating => {
+        SigningAction::Enforce | SigningAction::Rotate | SigningAction::RotateCompromised
+            if rotating =>
+        {
             Some(Exclusion::RotationInProgress)
         }
-        SigningAction::Enforce | SigningAction::Rotate if stage < Stage::FcSigning => {
+        SigningAction::Enforce | SigningAction::Rotate | SigningAction::RotateCompromised
+            if stage < Stage::FcSigning =>
+        {
             Some(Exclusion::StageNotReady)
         }
-        SigningAction::Enforce | SigningAction::Rotate => None,
+        SigningAction::Enforce | SigningAction::Rotate | SigningAction::RotateCompromised => None,
         SigningAction::Relax if record.is_some_and(|r| r.enforce) => None,
         SigningAction::Relax => Some(Exclusion::NotEnforced),
     }
@@ -879,6 +1027,7 @@ fn audit_row(
     sysid: Sysid,
     record: &Record,
     kind: EventKind,
+    route: Option<&SigningRoute>,
 ) -> rusqlite::Result<()> {
     record_audit(
         tx,
@@ -890,8 +1039,122 @@ fn audit_row(
             "key_version": record.key_version,
             "enforce": record.enforce,
             "delivery": record.delivery,
+            "compromised": record.compromised,
+            "link": route_json(route),
         }),
     )
+}
+
+/// The vehicle's route as audit rows record it. `null` without a route.
+fn route_json(route: Option<&SigningRoute>) -> serde_json::Value {
+    let Some(route) = route else {
+        return serde_json::Value::Null;
+    };
+    let endpoint = match &route.endpoint {
+        LinkEndpoint::Serial { device, baud } => {
+            json!({ "transport": "serial", "device": device.as_str(), "baud": baud.get() })
+        }
+        LinkEndpoint::UdpListen { bind } => {
+            json!({ "transport": "udp_listen", "bind": bind.to_string() })
+        }
+        LinkEndpoint::UdpClient { host, port } => {
+            json!({ "transport": "udp_client", "host": host.as_str(), "port": port.get() })
+        }
+        LinkEndpoint::TcpClient { host, port } => {
+            json!({ "transport": "tcp_client", "host": host.as_str(), "port": port.get() })
+        }
+    };
+    json!({ "link_id": route.link.get(), "endpoint": endpoint })
+}
+
+/// The table the links start with, from the records and keys alone: built before any link opens
+/// so none runs before enforcement applies. `store` must have `MIGRATIONS` applied.
+pub async fn signing_table(store: &Store, profiles: &Profiles) -> Result<SigningTable, RunError> {
+    let (table, _) = build_table(store, profiles, &SigningObservations::new()).await?;
+    Ok(table)
+}
+
+/// The table from the records and keys, and the enforced vehicles whose key is missing. A
+/// vehicle the links saw sign with one of its keys requires signed beacons from then on.
+async fn build_table(
+    store: &Store,
+    profiles: &Profiles,
+    seen: &SigningObservations,
+) -> Result<(SigningTable, Vec<Sysid>), RunError> {
+    let records = load_records(store).await?;
+    let mut table = SigningTable::new();
+    let mut key_missing = Vec::new();
+    for (sysid, record) in records {
+        let Some(sysid) = Sysid::new(sysid) else {
+            continue;
+        };
+        let Some(newest) = read_key(store, profiles, sysid, &key_reference(sysid)).await else {
+            tracing::error!(
+                sysid = sysid.get(),
+                "signing key missing from the secrets file"
+            );
+            if record.enforce {
+                table.insert(sysid, VehicleSigning::KeyMissing);
+                key_missing.push(sysid);
+            }
+            continue;
+        };
+        let previous = match record.previous_version {
+            Some(_) => read_key(store, profiles, sysid, &previous_reference(sysid)).await,
+            None => None,
+        };
+        let (current, pending) = match previous {
+            Some(previous) => (previous, Some(newest)),
+            None => (newest, None),
+        };
+        let signed_with = seen
+            .get(&sysid)
+            .and_then(|seen| seen.signed_with)
+            .map(|(version, _)| version);
+        let proven = signed_with.is_some_and(|version| {
+            version == current.version || pending.as_ref().is_some_and(|p| p.version == version)
+        });
+        table.insert(
+            sysid,
+            VehicleSigning::Keys(VehicleKeys {
+                current,
+                pending,
+                enforce_inbound: record.enforce,
+                require_signed_beacon: record.enforce || proven,
+            }),
+        );
+    }
+    Ok((table, key_missing))
+}
+
+/// A key from the secrets file. `None` when it is missing or is not 32 hex bytes.
+async fn read_key(
+    store: &Store,
+    profiles: &Profiles,
+    sysid: Sysid,
+    reference: &str,
+) -> Option<VersionedKey> {
+    let secrets = profiles.secrets();
+    let (value, newest_version) = {
+        let file = secrets.lock().await;
+        let value = file.get(reference)?;
+        (value, file.info(reference).map(|info| info.version))
+    };
+    let version = if reference == key_reference(sysid) {
+        newest_version?
+    } else {
+        load_record::<RunError>(store, sysid)
+            .await
+            .ok()
+            .flatten()?
+            .previous_version?
+    };
+    let mut key = [0u8; 32];
+    hex::decode_to_slice(value.expose(), &mut key).ok()?;
+    Some(VersionedKey {
+        key: SigningKey(key),
+        version,
+    })
 }
 
 async fn load_record<E>(store: &Store, sysid: Sysid) -> Result<Option<Record>, E>
@@ -904,7 +1167,7 @@ where
             Ok(conn
                 .query_row(
                     "SELECT key_version, previous_version, delivered_version, enforce, delivery, \
-                     rotated_by FROM vehicle_signing WHERE sysid = ?1",
+                     rotated_by, link_ack, compromised FROM vehicle_signing WHERE sysid = ?1",
                     [id],
                     record_row,
                 )
@@ -918,10 +1181,10 @@ async fn load_records(store: &Store) -> Result<BTreeMap<u8, Record>, RunError> {
         .read(|conn| {
             let mut statement = conn.prepare(
                 "SELECT key_version, previous_version, delivered_version, enforce, delivery, \
-                 rotated_by, sysid FROM vehicle_signing ORDER BY sysid",
+                 rotated_by, link_ack, compromised, sysid FROM vehicle_signing ORDER BY sysid",
             )?;
             let rows = statement
-                .query_map([], |row| Ok((row.get::<_, u8>(6)?, record_row(row)?)))?
+                .query_map([], |row| Ok((row.get::<_, u8>(8)?, record_row(row)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(rows)
         })
@@ -941,6 +1204,8 @@ fn record_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Record> {
             Delivery::Link
         },
         rotated_by: row.get(5)?,
+        link_ack: row.get(6)?,
+        compromised: row.get(7)?,
     })
 }
 

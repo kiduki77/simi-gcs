@@ -924,6 +924,7 @@ mod tests {
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
             Arc::new(|sysid: Sysid| sysid.get().to_string()),
+            crate::assembly::ops::SigningStart::default(),
         )
         .await
         .unwrap();

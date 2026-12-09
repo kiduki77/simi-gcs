@@ -32,8 +32,9 @@ pub use run::{
     RunState, RunStep, Runs, StartRun, StepOutcome, Target, Verdict,
 };
 pub use signing::{
-    Delivery, LinkRefused, SigningAction, SigningLinks, SigningState, SigningTiming, SigningView,
-    Stage, VehicleSignings, next_stage,
+    ALERT_KEY_MISSING, ALERT_ROTATION_NEEDS_ACK, Delivery, LinkRefused, SigningAction,
+    SigningLinks, SigningRoute, SigningState, SigningTiming, SigningView, Stage, VehicleSignings,
+    next_stage, signing_table,
 };
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
