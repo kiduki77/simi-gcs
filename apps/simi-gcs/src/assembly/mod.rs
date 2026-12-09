@@ -12,6 +12,7 @@ mod spatial;
 mod stream;
 pub mod studio_link;
 pub mod terrain;
+pub mod video;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -75,6 +76,7 @@ pub struct Domains<'a> {
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
+    pub video: &'a ops_video::Video,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -102,6 +104,7 @@ pub fn assemble(
         host,
         first_run,
         terrain,
+        video,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -134,6 +137,7 @@ pub fn assemble(
                     config_jobs: configs.subscribe_jobs(),
                     runs: runs.subscribe(),
                     spatial: spatial.subscribe(),
+                    video: video.subscribe(),
                 },
             ),
         )
@@ -204,6 +208,8 @@ pub fn assemble(
         )
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
+        .nest(OPS_API, video.routes())
+        .nest(OPS_API, video.hook_routes())
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
@@ -211,6 +217,7 @@ pub fn assemble(
         .nest(PLATFORM_API, studio_link.admin_routes())
         .nest(PLATFORM_API, platform::health::routes(health.clone()))
         .nest(PLATFORM_API, audit)
+        .nest(PLATFORM_API, video.platform_routes())
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));

@@ -226,6 +226,14 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let video = assembly::video::start(
+        root,
+        &config,
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
+    );
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -249,6 +257,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            video: &video,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -541,6 +550,14 @@ async fn print_openapi() -> Result<(), Error> {
         NetworkBinding::of(&GcsConfig::default()),
         RestartRequest::new().0,
     );
+    let video = assembly::video::start(
+        dir.path(),
+        &GcsConfig::default(),
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
+    );
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -572,6 +589,7 @@ async fn print_openapi() -> Result<(), Error> {
                     ops_mission::terrain::GLO30_BASE_URL,
                 ),
             ),
+            video: &video,
         },
         dir.path(),
         AllowedHosts::new(&[]),

@@ -2399,6 +2399,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "Every vehicle video stream, after one changed.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/VideoStreams",
+                "description": "Every vehicle video stream, after one changed."
+              },
+              "type": {
+                "enum": [
+                  "video_streams"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2837,6 +2857,25 @@
             "type": "object"
           }
         ]
+      },
+      "ServerProblem": {
+        "enum": [
+          "starting",
+          "executable_missing",
+          "executable_mismatch",
+          "start_failed",
+          "exited",
+          "api_unreachable"
+        ],
+        "type": "string"
+      },
+      "ServerState": {
+        "enum": [
+          "off",
+          "unreachable",
+          "ready"
+        ],
+        "type": "string"
       },
       "SeverityName": {
         "enum": [
@@ -3612,6 +3651,84 @@
           "motor_stop"
         ],
         "type": "string"
+      },
+      "VideoStream": {
+        "description": "One vehicle path.",
+        "properties": {
+          "codec": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "publishing": {
+            "description": "A publisher is sending to it now.",
+            "type": "boolean"
+          },
+          "sysid": {
+            "format": "int32",
+            "maximum": 250,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "whep_url": {
+            "description": "Where a browser plays it.",
+            "type": "string"
+          },
+          "width": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sysid",
+          "whep_url",
+          "publishing"
+        ],
+        "type": "object"
+      },
+      "VideoStreams": {
+        "description": "Every vehicle path MediaMTX has, and whether the server can play anything at all.",
+        "properties": {
+          "problem": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServerProblem",
+                "description": "Why the server is not [`ServerState::Ready`], for an admin. `None` when it is, or when\nvideo is off."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "server": {
+            "$ref": "#/components/schemas/ServerState"
+          },
+          "streams": {
+            "description": "By sysid. Empty unless the server is ready.",
+            "items": {
+              "$ref": "#/components/schemas/VideoStream"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "server",
+          "streams"
+        ],
+        "type": "object"
       },
       "WaitReason": {
         "description": "`peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any\nflight command releases this vehicle from the order.",

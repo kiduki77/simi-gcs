@@ -11,7 +11,8 @@
 //! snapshot (spec OPS-01). Each vehicle's latest config push job (spec FLT-21) goes out as
 //! `fleet` `config_job`, and the newest run over many vehicles (spec FLT-20) as `fleet` `run`,
 //! once on connect and again whenever it moves. The newest V-World layer fetch job (spec MIS-36)
-//! goes out as `ops` `spatial_fetch` the same way.
+//! goes out as `ops` `spatial_fetch` the same way, and the video stream list (spec OPS-21) as
+//! `ops` `video_streams`, which MediaMTX's supervisor changes only when a stream did.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -35,6 +36,7 @@ use ops_vehicle::fence::http::FenceRegistryView;
 use ops_vehicle::http::{Moment, Reader, Vehicle};
 use ops_vehicle::readiness::ReadinessBook;
 use ops_vehicle::readiness::http::ReadinessView;
+use ops_video::VideoStreams;
 use serde::Serialize;
 use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
 use tokio::sync::watch;
@@ -63,6 +65,8 @@ pub enum GcsStreamMessage {
 pub enum OpsMessage {
     /// The newest V-World layer fetch job, after it moved.
     SpatialFetch(SpatialFetch),
+    /// Every vehicle video stream, after one changed.
+    VideoStreams(VideoStreams),
 }
 
 /// Every vehicle's readiness, by sysid.
@@ -142,6 +146,7 @@ struct Frames {
     config_jobs: watch::Receiver<ConfigJobs>,
     runs: watch::Receiver<Option<Run>>,
     spatial: watch::Receiver<Option<SpatialFetch>>,
+    video: watch::Receiver<VideoStreams>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -153,6 +158,7 @@ pub struct Feeds {
     pub config_jobs: watch::Receiver<ConfigJobs>,
     pub runs: watch::Receiver<Option<Run>>,
     pub spatial: watch::Receiver<Option<SpatialFetch>>,
+    pub video: watch::Receiver<VideoStreams>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -180,6 +186,7 @@ pub fn routes(
         config_jobs: feeds.config_jobs,
         runs: feeds.runs,
         spatial: feeds.spatial,
+        video: feeds.video,
     };
     Routes::new()
         .route(
@@ -395,6 +402,21 @@ fn spatial_messages(
     })
 }
 
+/// The video stream list on connect and after each change.
+fn video_messages(
+    mut streams: watch::Receiver<VideoStreams>,
+) -> impl Stream<Item = Message> + Unpin {
+    streams.mark_changed();
+    Box::pin(stream::unfold(streams, |mut streams| async move {
+        streams.changed().await.ok()?;
+        let message = GcsStreamMessage::Ops(OpsMessage::VideoStreams(
+            streams.borrow_and_update().clone(),
+        ));
+        let text = serde_json::to_string(&message).expect("a stream message serializes");
+        Some((Message::Text(text.into()), streams))
+    }))
+}
+
 /// The value on connect and after each change, while there is one.
 fn latest_messages<T: Send + Sync + 'static>(
     mut latest: watch::Receiver<Option<T>>,
@@ -452,6 +474,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut config_jobs,
         runs,
         spatial,
+        video,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -496,7 +519,10 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                         fleet_readiness,
                         stream::select(
                             config_job_messages(config_jobs),
-                            stream::select(run_messages(runs), spatial_messages(spatial)),
+                            stream::select(
+                                run_messages(runs),
+                                stream::select(spatial_messages(spatial), video_messages(video)),
+                            ),
                         ),
                     ),
                 ),
@@ -650,6 +676,8 @@ mod tests {
         std::mem::forget(runs_tx);
         let (spatial_tx, spatial) = watch::channel(None);
         std::mem::forget(spatial_tx);
+        let (video_tx, video) = watch::channel(VideoStreams::off());
+        std::mem::forget(video_tx);
         Frames {
             snapshot,
             fences,
@@ -659,6 +687,7 @@ mod tests {
             config_jobs,
             runs,
             spatial,
+            video,
         }
     }
 
@@ -666,11 +695,11 @@ mod tests {
         watch::Sender::new(RegisteredVehicles::default()).subscribe()
     }
 
-    /// The next message past any candidate list.
+    /// The next message past any candidate list and video stream list.
     async fn next_any(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Utf8Bytes {
         loop {
             match connection.next().await {
-                Some(Message::Text(text)) if parse(&text)["type"] == "fleet" => {}
+                Some(Message::Text(text)) if is_background(&parse(&text)) => {}
                 Some(Message::Text(text)) => return text,
                 other => panic!("expected a text frame, got {other:?}"),
             }
@@ -699,6 +728,26 @@ mod tests {
 
     fn parse(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    fn is_background(message: &Value) -> bool {
+        message["type"] == "fleet"
+            || (message["type"] == "ops" && message["data"]["type"] == "video_streams")
+    }
+
+    /// The next video stream list.
+    async fn next_video(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Value {
+        loop {
+            match connection.next().await {
+                Some(Message::Text(text)) => {
+                    let message = parse(&text);
+                    if message["type"] == "ops" && message["data"]["type"] == "video_streams" {
+                        return message["data"]["data"].clone();
+                    }
+                }
+                other => panic!("expected a text frame, got {other:?}"),
+            }
+        }
     }
     fn device(device_id: &str, sysid: u8, released: bool) -> fleet_registry::Device {
         fleet_registry::Device {
@@ -928,6 +977,45 @@ mod tests {
         assert_eq!(moved["data"]["data"]["layers"][0]["boxes_done"], 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_video_stream_list_goes_out_as_ops_on_connect_and_each_change() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let (streams, streams_rx) = watch::channel(VideoStreams::off());
+        let mut connection = connection(Frames {
+            video: streams_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_video(&mut connection).await;
+        assert_eq!(first["server"], "off");
+        assert_eq!(first["streams"], serde_json::json!([]));
+
+        streams.send_replace(VideoStreams {
+            server: ops_video::ServerState::Ready,
+            problem: None,
+            streams: vec![ops_video::VideoStream {
+                sysid: 3,
+                whep_url: "http://127.0.0.1:8889/vehicle-3/whep".to_owned(),
+                publishing: true,
+                codec: Some("H264".to_owned()),
+                width: Some(1280),
+                height: Some(720),
+            }],
+        });
+        let changed = next_video(&mut connection).await;
+        assert_eq!(changed["server"], "ready");
+        assert_eq!(changed["streams"][0]["sysid"], 3);
+        assert_eq!(
+            changed["streams"][0]["whep_url"],
+            "http://127.0.0.1:8889/vehicle-3/whep"
+        );
+    }
+
     #[tokio::test]
     async fn bench_frame_10_vehicles() {
         let now = Stamp::now();
@@ -1128,6 +1216,14 @@ mod tests {
                         crate::assembly::platform::settings::Settings::new(store.clone()),
                         ops_mission::terrain::GLO30_BASE_URL,
                     ),
+                ),
+                video: &crate::assembly::video::start(
+                    dir.path(),
+                    &crate::config::GcsConfig::default(),
+                    crate::assembly::platform::settings::Settings::new(store.clone()),
+                    registry.clone(),
+                    &accounts,
+                    ops.recorder.clone(),
                 ),
             },
             dir.path(),
