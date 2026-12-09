@@ -167,6 +167,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
+    let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone()).await?;
     let link = StudioLink::new(&identity, accounts.clone());
     let (listener_state, listener_seen) = watch::channel(ListenerState::Serving);
     let scrape_token = match ScrapeToken::write(&var.join("metrics-token")) {
@@ -205,6 +206,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             models: &models,
             profiles: &profiles,
             configs: &configs,
+            runs: &runs,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -457,6 +459,7 @@ async fn print_openapi() -> Result<(), Error> {
     let discovery = Arc::new(Discovery::default());
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
+    let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone()).await?;
     let host = Host::new(
         store.clone(),
         dir.path(),
@@ -479,6 +482,7 @@ async fn print_openapi() -> Result<(), Error> {
             models: &models,
             profiles: &profiles,
             configs: &configs,
+            runs: &runs,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
