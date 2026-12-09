@@ -20,7 +20,7 @@ use ops_api::Sysid;
 use serde_json::{Value, json};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, ErrorEnvelope, Role};
 use simi_store::Store;
-use support::{Keys, Reply, closed_port, serve};
+use support::{Keys, Reply, closed_port, serve, serve_raw};
 use tempfile::TempDir;
 use tower::ServiceExt as _;
 
@@ -500,4 +500,228 @@ async fn a_key_change_is_acknowledged_and_stays_listed() {
         1,
         "a verified response clears only the signature alert"
     );
+}
+
+async fn get_raw(router: &Router, path: &str) -> axum::http::Response<Body> {
+    router
+        .clone()
+        .oneshot(
+            Request::get(path)
+                .header(header::HOST, "localhost")
+                .header("x-test-actor", "operator")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn get_json(router: &Router, path: &str) -> (StatusCode, Value) {
+    call(
+        router,
+        Request::get(path).header("x-test-actor", "operator"),
+        Body::empty(),
+    )
+    .await
+}
+
+fn error_code(body: Value) -> String {
+    serde_json::from_value::<ErrorEnvelope>(body).unwrap().code
+}
+
+#[tokio::test]
+async fn captures_list_the_newest_with_links_this_gcs_serves() {
+    let keys = Keys::new(DRONE);
+    let key = keys.signing.clone();
+    let device_id = keys.device().device_id().to_owned();
+    let agent = serve(keys.tls(), move |request| {
+        let listing = json!({
+            "capture_root": "/var/lib/dx-sky-drone/captures",
+            "captures": [
+                {"name": "사진 2.jpg", "bytes": 2048, "modified_ns": 2_000, "media_type": "image/jpeg", "url": "/api/v1/captures/x"},
+                {"name": "../escape.jpg", "bytes": 1, "modified_ns": 1_500, "media_type": "image/jpeg", "url": "/api/v1/captures/y"},
+                {"name": "IMG_0001.png", "bytes": 1024, "modified_ns": 1_000, "media_type": "image/png", "url": "/api/v1/captures/z"},
+            ],
+        });
+        Reply::json(200, &listing).signed(&key, &device_id, request)
+    })
+    .await;
+    let server = server(HashMap::from([(7, agent.paired(&keys))])).await;
+
+    let (status, body) = get_json(&server.router, "/api/ops/v1/vehicles/7/captures").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "sysid": 7,
+            "capture_root": "/var/lib/dx-sky-drone/captures",
+            "captures": [
+                {"name": "사진 2.jpg", "bytes": 2048, "modified_ns": 2_000, "media_type": "image/jpeg",
+                 "url": "/api/ops/v1/vehicles/7/captures/%EC%82%AC%EC%A7%84%202.jpg"},
+                {"name": "IMG_0001.png", "bytes": 1024, "modified_ns": 1_000, "media_type": "image/png",
+                 "url": "/api/ops/v1/vehicles/7/captures/IMG_0001.png"},
+            ],
+        }),
+        "a name that leaves the folder is not listed"
+    );
+    let (status, _) = get_json(&server.router, "/api/ops/v1/vehicles/7/captures?limit=200").await;
+    assert_eq!(status, StatusCode::OK);
+    let targets: Vec<String> = agent.received().into_iter().map(|r| r.target).collect();
+    assert_eq!(
+        targets,
+        ["/api/v1/captures?limit=50", "/api/v1/captures?limit=200"]
+    );
+
+    for limit in ["0", "201"] {
+        let path = format!("/api/ops/v1/vehicles/7/captures?limit={limit}");
+        let (status, body) = get_json(&server.router, &path).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error_code(body), "invalid_capture_limit");
+    }
+    assert_eq!(agent.received().len(), 2, "a refused limit asks nothing");
+}
+
+#[tokio::test]
+async fn captures_name_why_they_cannot_be_listed() {
+    let (keys, other) = (Keys::new(DRONE), Keys::new(OTHER));
+    let unsigned = serve(keys.tls(), |_| {
+        Reply::json(200, &json!({"capture_root": "", "captures": []}))
+    })
+    .await;
+    let impostor = serve(other.tls(), |_| Reply::json(200, &json!({}))).await;
+    let closed = PairedAgent {
+        address: closed_port().await,
+        device: keys.device(),
+    };
+    let server = server(HashMap::from([
+        (1, unsigned.paired(&keys)),
+        (2, impostor.paired(&keys)),
+        (3, closed),
+    ]))
+    .await;
+
+    for (sysid, status, code) in [
+        (1, StatusCode::BAD_GATEWAY, "companion_unverified"),
+        (2, StatusCode::BAD_GATEWAY, "companion_unverified"),
+        (3, StatusCode::SERVICE_UNAVAILABLE, "companion_unreachable"),
+        (4, StatusCode::CONFLICT, "device_not_paired"),
+    ] {
+        let path = format!("/api/ops/v1/vehicles/{sysid}/captures");
+        let (answered, body) = get_json(&server.router, &path).await;
+        assert_eq!(
+            (answered, error_code(body).as_str()),
+            (status, code),
+            "sysid {sysid}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_capture_streams_through_past_the_signed_response_limit() {
+    let keys = Keys::new(DRONE);
+    let photo: Vec<u8> = (0..5 * 1024 * 1024).map(|n: u32| (n % 251) as u8).collect();
+    let served = photo.clone();
+    let agent = serve(keys.tls(), move |request| {
+        let content_type = if request.target.ends_with(".html") {
+            "text/html"
+        } else {
+            "image/jpeg"
+        };
+        if request.target.contains("missing") {
+            return Reply::json(404, &json!({"detail": "no such capture"}));
+        }
+        Reply {
+            status: 200,
+            headers: vec![("Content-Type".to_owned(), content_type.to_owned())],
+            body: served.clone(),
+        }
+    })
+    .await;
+    let server = server(HashMap::from([(7, agent.paired(&keys))])).await;
+
+    let response = get_raw(
+        &server.router,
+        "/api/ops/v1/vehicles/7/captures/IMG%200001.jpg",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(
+        body.len() == photo.len() && body == photo,
+        "every byte arrives"
+    );
+    assert_eq!(
+        agent.received()[0].target,
+        "/api/v1/captures/IMG%200001.jpg"
+    );
+
+    let response = get_raw(&server.router, "/api/ops/v1/vehicles/7/captures/page.html").await;
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/octet-stream",
+        "a capture never renders as a page"
+    );
+
+    let response = get_raw(
+        &server.router,
+        "/api/ops/v1/vehicles/7/captures/missing.jpg",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        error_code(serde_json::from_slice(&body).unwrap()),
+        "capture_not_found"
+    );
+}
+
+#[tokio::test]
+async fn a_capture_name_that_leaves_the_folder_is_refused_before_any_request() {
+    let keys = Keys::new(DRONE);
+    let agent = serve(keys.tls(), |_| Reply::json(200, &json!({}))).await;
+    let server = server(HashMap::from([(7, agent.paired(&keys))])).await;
+
+    for name in [
+        "..",
+        "%2e%2e",
+        "..%2F..%2Fetc%2Fpasswd",
+        "a%2Fb.jpg",
+        "..%5Cx.jpg",
+        "a%00.jpg",
+    ] {
+        let path = format!("/api/ops/v1/vehicles/7/captures/{name}");
+        let (status, body) = get_json(&server.router, &path).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+        assert_eq!(error_code(body), "invalid_capture_name", "{name}");
+    }
+    assert!(agent.received().is_empty());
+}
+
+#[tokio::test]
+async fn a_capture_larger_than_the_relay_takes_is_refused_from_its_length() {
+    let keys = Keys::new(DRONE);
+    let address = serve_raw(
+        keys.tls(),
+        b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 70000000\r\n\r\n",
+    )
+    .await;
+    let agent = PairedAgent {
+        address,
+        device: keys.device(),
+    };
+    let server = server(HashMap::from([(7, agent)])).await;
+
+    let (status, body) = get_json(&server.router, "/api/ops/v1/vehicles/7/captures/big.dng").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let envelope: ErrorEnvelope = serde_json::from_value(body).unwrap();
+    assert_eq!(envelope.code, "capture_too_large");
+    assert_eq!(envelope.params["max_bytes"], 64 * 1024 * 1024);
 }

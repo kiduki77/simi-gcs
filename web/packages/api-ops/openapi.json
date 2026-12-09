@@ -206,6 +206,321 @@
         ],
         "type": "string"
       },
+      "Capture": {
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "modified_ns": {
+            "description": "When the file reached the vehicle's disk, by the vehicle's clock: not a flight time.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "description": "Where this GCS serves the file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "modified_ns",
+          "media_type",
+          "url"
+        ],
+        "type": "object"
+      },
+      "CaptureList": {
+        "properties": {
+          "capture_root": {
+            "description": "The folder the agent reads. Empty when the agent has none configured, which tells \"nothing\nshot yet\" from \"looking in the wrong place\".",
+            "type": "string"
+          },
+          "captures": {
+            "description": "Newest first by the vehicle's disk clock.",
+            "items": {
+              "$ref": "#/components/schemas/Capture"
+            },
+            "type": "array"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "capture_root",
+          "captures"
+        ],
+        "type": "object"
+      },
+      "ChannelGap": {
+        "enum": [
+          "agent_drop",
+          "collect_drop",
+          "reconnect"
+        ],
+        "type": "string"
+      },
+      "ChannelLimits": {
+        "description": "The screen limits, sent in `hello` so a screen does not copy them.",
+        "properties": {
+          "max_channels": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_hz": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "max_channels",
+          "max_hz"
+        ],
+        "type": "object"
+      },
+      "ChannelRate": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "description": "A channel name, `prefix.*`, or `*`. Where several entries match a channel the most specific\none sets its rate.",
+            "type": "string"
+          },
+          "max_hz": {
+            "description": "At most this many samples a second, in `(0, 20]`: the newest of each interval. `events` and\n`clock` are never thinned.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "channel",
+          "max_hz"
+        ],
+        "type": "object"
+      },
+      "ChannelStreamMessage": {
+        "description": "Every message the channel stream sends, one JSON text frame each.",
+        "oneOf": [
+          {
+            "description": "First, once.",
+            "properties": {
+              "limits": {
+                "$ref": "#/components/schemas/ChannelLimits"
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "hello"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "sysid",
+              "limits",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The GCS's stream from the vehicle's companion agent. Sent after `hello` and on each change.",
+            "properties": {
+              "type": {
+                "enum": [
+                  "upstream"
+                ],
+                "type": "string"
+              },
+              "upstream": {
+                "$ref": "#/components/schemas/UpstreamState"
+              }
+            },
+            "required": [
+              "upstream",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The subscription now in force.",
+            "properties": {
+              "channels": {
+                "items": {
+                  "$ref": "#/components/schemas/ChannelRate"
+                },
+                "type": "array"
+              },
+              "type": {
+                "enum": [
+                  "subscribed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "channels",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/SubscribeRefusal"
+              },
+              "type": {
+                "enum": [
+                  "subscribe_refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A channel the agent offers, whether subscribed or not. It comes before that channel's\nsamples.",
+            "properties": {
+              "descriptor": {
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "descriptor"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "descriptor",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "One channel's sample lines as the drone wrote them, `seq` increasing.",
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "samples": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "type": {
+                "enum": [
+                  "samples"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "channel",
+              "samples",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Samples the agent or the drone lost. Gaps are not filled.",
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "from_seq": {
+                "format": "int64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ChannelGap"
+              },
+              "to_seq": {
+                "format": "int64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "enum": [
+                  "gap"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "channel",
+              "reason",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "This screen read too slowly and lost its oldest messages: `total` since it connected.",
+            "properties": {
+              "total": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "dropped"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "total",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ChannelSubscription": {
+        "additionalProperties": false,
+        "description": "What a screen sends, as one text message. The latest replaces the one before; an empty list asks\nfor nothing.",
+        "properties": {
+          "channels": {
+            "description": "At most [`MAX_CHANNELS`] entries, one per channel pattern.",
+            "items": {
+              "$ref": "#/components/schemas/ChannelRate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "channels"
+        ],
+        "type": "object"
+      },
       "CheckView": {
         "allOf": [
           {
@@ -3610,6 +3925,17 @@
         ],
         "type": "object"
       },
+      "SubscribeRefusal": {
+        "description": "Why a subscription was refused. The one before it stays.",
+        "enum": [
+          "malformed",
+          "too_many_channels",
+          "rate_out_of_range",
+          "unknown_channel",
+          "repeated_channel"
+        ],
+        "type": "string"
+      },
       "SubsystemHealth": {
         "properties": {
           "age_s": {
@@ -3705,6 +4031,76 @@
           "action"
         ],
         "type": "object"
+      },
+      "UpstreamError": {
+        "description": "Why the stream from the agent is not open.",
+        "enum": [
+          "device_not_paired",
+          "unreachable",
+          "identity_mismatch",
+          "protocol",
+          "wrong_vehicle",
+          "closed",
+          "stalled"
+        ],
+        "type": "string"
+      },
+      "UpstreamState": {
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "connecting"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "connected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The last attempt failed; the next starts in `retry_in_ms`.",
+            "properties": {
+              "error": {
+                "$ref": "#/components/schemas/UpstreamError"
+              },
+              "retry_in_ms": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "retrying"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "error",
+              "retry_in_ms",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "Vehicle": {
         "description": "One vehicle as the server read it at one moment.",
@@ -5249,6 +5645,200 @@
           }
         ],
         "summary": "One vehicle."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/captures": {
+      "get": {
+        "operationId": "list_captures",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "How many, newest first. 1 to 200, 50 when absent.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The newest files in the vehicle camera's capture folder (spec FLT-27)."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/captures/{name}": {
+      "get": {
+        "operationId": "capture_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {}
+            },
+            "description": "The capture file"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One capture's bytes, streamed from the vehicle as they arrive. Its type is an image type the\ncamera writes, or `application/octet-stream`."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/channels/stream": {
+      "get": {
+        "operationId": "channel_stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelSubscription"
+              }
+            }
+          },
+          "description": "Each text message the client sends",
+          "required": true
+        },
+        "responses": {
+          "101": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelStreamMessage"
+                }
+              }
+            },
+            "description": "WebSocket of ChannelStreamMessage text frames"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Watches the vehicle's companion data channels (spec OPS-05). The client sends a\n`ChannelSubscription` text message whenever it wants other channels, and gets\n`ChannelStreamMessage` text frames. Every client of one vehicle shares one stream from its agent.\nCloses with 4401 when the session ends."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/clamp-preview": {
