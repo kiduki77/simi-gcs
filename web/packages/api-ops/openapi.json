@@ -198,6 +198,15 @@
         ],
         "type": "string"
       },
+      "ArchiveState": {
+        "description": "What the last archive check found on disk for the sortie.",
+        "enum": [
+          "ok",
+          "files_missing",
+          "hash_mismatch"
+        ],
+        "type": "string"
+      },
       "AreaSurvey": {
         "additionalProperties": false,
         "description": "An area survey request: `POST /missions/survey/area`.",
@@ -283,6 +292,28 @@
           "command_ack"
         ],
         "type": "string"
+      },
+      "AssumedHome": {
+        "description": "The home the preview assumed.",
+        "properties": {
+          "above_ground_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "ground_amsl_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "position": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "position",
+          "ground_amsl_m",
+          "above_ground_m"
+        ],
+        "type": "object"
       },
       "Bbox": {
         "additionalProperties": false,
@@ -1456,6 +1487,16 @@
         ],
         "type": "object"
       },
+      "DownloadState": {
+        "description": "Where a sortie stands between the vehicle and this GCS.",
+        "enum": [
+          "vehicle_only",
+          "downloaded",
+          "partial",
+          "newer_generation_available"
+        ],
+        "type": "string"
+      },
       "Elevation": {
         "description": "A ground height, or why there is none.",
         "oneOf": [
@@ -1541,6 +1582,15 @@
           "points"
         ],
         "type": "object"
+      },
+      "EndReason": {
+        "description": "How the vehicle closed the sortie. `Unknown` is a reason this GCS does not know, or none given.",
+        "enum": [
+          "disarm",
+          "disarm_unseen",
+          "unknown"
+        ],
+        "type": "string"
       },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
@@ -1936,6 +1986,100 @@
           }
         ]
       },
+      "FollowPreview": {
+        "oneOf": [
+          {
+            "properties": {
+              "home": {
+                "$ref": "#/components/schemas/AssumedHome"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/PreviewItem"
+                },
+                "type": "array"
+              },
+              "legs": {
+                "items": {
+                  "$ref": "#/components/schemas/LegClearance"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "followed"
+                ],
+                "type": "string"
+              },
+              "warnings": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "home",
+              "items",
+              "legs",
+              "warnings",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FollowPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "home": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PreviewHome",
+                "description": "Where the vehicle takes off. Left out, the plan's first position, on the ground."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lane_id": {
+            "description": "The lane to fly. `null` for a plan without lanes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan": {
+            "$ref": "#/components/schemas/MissionPlan"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
       "Footprint": {
         "description": "What the camera sees from the survey altitude.",
         "properties": {
@@ -1962,7 +2106,8 @@
       "Freshness": {
         "enum": [
           "fresh",
-          "stale"
+          "stale",
+          "clock_untrusted"
         ],
         "type": "string"
       },
@@ -2318,6 +2463,49 @@
         ],
         "type": "object"
       },
+      "ImportedShape": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ShapeKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "properties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The feature's attributes as text: KML extended data, shapefile fields, GeoJSON properties.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "points",
+          "properties"
+        ],
+        "type": "object"
+      },
+      "IssueSeverity": {
+        "description": "Whether an issue stops the plan. Each code has one severity.",
+        "enum": [
+          "error",
+          "warning"
+        ],
+        "type": "string"
+      },
       "LandHereWait": {
         "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
         "properties": {
@@ -2463,6 +2651,51 @@
           "vertical_m",
           "at",
           "conflict"
+        ],
+        "type": "object"
+      },
+      "LegClearance": {
+        "description": "How close one stretch comes to the highest ground under it.",
+        "properties": {
+          "ceiling_amsl_m": {
+            "description": "The highest ground under the stretch, above sea level. `null` when unknown.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "clearance_m": {
+            "description": "The lower end's height above the ceiling. `null` when the ceiling is unknown.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "follows_terrain": {
+            "description": "Both ends are above the ground, so the stretch keeps the clearance ratio.",
+            "type": "boolean"
+          },
+          "from": {
+            "description": "Indexes in the followed items.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "to": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "length_m",
+          "follows_terrain"
         ],
         "type": "object"
       },
@@ -2923,6 +3156,107 @@
           "vehicles"
         ],
         "type": "object"
+      },
+      "ListingError": {
+        "description": "Why the companion's listing could not be read this time.",
+        "oneOf": [
+          {
+            "description": "No connection, or no answer in time.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "unreachable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The answer did not prove the paired device: the TLS pin or the response signature failed.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "response_forged"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The companion answered, signed, with another status.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "companion_failed"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Over 16 MiB, refused before reading further.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "listing_too_large"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A listing schema version this GCS does not read.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "schema_unsupported"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Signed, but not a listing.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "listing_invalid"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "MediaAuthRequest": {
         "description": "What MediaMTX sends (`authMethod: http`).",
@@ -4591,6 +4925,24 @@
           }
         ]
       },
+      "OfferRejection": {
+        "enum": [
+          "invalid",
+          "duplicate_sortie_id",
+          "duplicate_file",
+          "file_under_file"
+        ],
+        "type": "string"
+      },
+      "OfferState": {
+        "description": "The vehicle's own state for a listed sortie. An open sortie is never listed.",
+        "enum": [
+          "closed",
+          "complete",
+          "incomplete"
+        ],
+        "type": "string"
+      },
       "OnboardFenceUploaded": {
         "properties": {
           "record": {
@@ -5061,6 +5413,9 @@
           "params": {
             "type": "object"
           },
+          "severity": {
+            "$ref": "#/components/schemas/IssueSeverity"
+          },
           "slot": {
             "oneOf": [
               {
@@ -5081,6 +5436,7 @@
         },
         "required": [
           "code",
+          "severity",
           "params"
         ],
         "type": "object"
@@ -5106,7 +5462,10 @@
           "jump_after_end",
           "survey_not_planned",
           "survey_photo_distance",
-          "altitude_frame_unsupported",
+          "terrain_unknown",
+          "home_unknown",
+          "terrain_clearance",
+          "home_amsl_disagrees",
           "firmware_unsupported",
           "fence_unknown",
           "fences_unknown",
@@ -5268,6 +5627,71 @@
           "position",
           "at",
           "source"
+        ],
+        "type": "object"
+      },
+      "PreviewHome": {
+        "additionalProperties": false,
+        "properties": {
+          "above_ground_m": {
+            "description": "How high above the ground the vehicle stands, a rooftop for one.",
+            "format": "double",
+            "type": "number"
+          },
+          "position": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "position",
+          "above_ground_m"
+        ],
+        "type": "object"
+      },
+      "PreviewItem": {
+        "description": "One item as the vehicle would receive it.",
+        "properties": {
+          "above_home_m": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "added": {
+            "description": "Added by terrain following.",
+            "type": "boolean"
+          },
+          "at": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint",
+                "description": "`null` for an item without a position."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command": {
+            "description": "MAV_CMD.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/SlotRef"
+          },
+          "step_index": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command",
+          "slot",
+          "step_index",
+          "added"
         ],
         "type": "object"
       },
@@ -5843,6 +6267,29 @@
         ],
         "type": "object"
       },
+      "RejectedOffer": {
+        "description": "A sortie the listing named but the wire contract refused. The GCS shows it and never fetches it.",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "index": {
+            "description": "Position in the agent's `sorties` array.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/OfferRejection"
+          }
+        },
+        "required": [
+          "index",
+          "reason",
+          "detail"
+        ],
+        "type": "object"
+      },
       "RevertMission": {
         "additionalProperties": false,
         "properties": {
@@ -6103,6 +6550,61 @@
         ],
         "type": "string"
       },
+      "ShapeImport": {
+        "properties": {
+          "crs": {
+            "description": "The EPSG code of the CRS the file was read in.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dropped_z": {
+            "description": "Some coordinate carried a height other than 0, which the shapes leave out.",
+            "type": "boolean"
+          },
+          "shapes": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedShape"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "shapes",
+          "dropped_z",
+          "crs"
+        ],
+        "type": "object"
+      },
+      "ShapeImportForm": {
+        "description": "The multipart form of an import. Only `file` is required.",
+        "properties": {
+          "crs": {
+            "description": "`5186` or `EPSG:5186`: the CRS of a DXF or of a shapefile without `.prj`. One of 4326, 5179\nand 5185 to 5188. A file that names its own CRS is read in that one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "description": "`.kml`, `.kmz`, `.zip` (shapefiles), `.geojson`, `.json` or `.dxf`, at most 20 MiB.",
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "ShapeKind": {
+        "enum": [
+          "polygon",
+          "polyline",
+          "point"
+        ],
+        "type": "string"
+      },
       "SlotRef": {
         "description": "Where a step sits in the plan.",
         "oneOf": [
@@ -6153,6 +6655,32 @@
             "type": "object"
           }
         ]
+      },
+      "SortieFile": {
+        "description": "A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256\nin lowercase hex, and its size.",
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "role",
+          "sha256",
+          "bytes"
+        ],
+        "type": "object"
       },
       "SourceKind": {
         "enum": [
@@ -7566,6 +8094,162 @@
           }
         ]
       },
+      "VehicleSortie": {
+        "properties": {
+          "archive": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveState",
+                "description": "What the last archive check found, for a held sortie."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "armed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "changed_files": {
+            "description": "Listed files the GCS does not hold with the same sha256.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "disarmed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "download_state": {
+            "$ref": "#/components/schemas/DownloadState"
+          },
+          "end": {
+            "$ref": "#/components/schemas/EndReason"
+          },
+          "files": {
+            "description": "As the vehicle lists them, or as held when the vehicle does not list the sortie.",
+            "items": {
+              "$ref": "#/components/schemas/SortieFile"
+            },
+            "type": "array"
+          },
+          "held_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "held_generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "on_vehicle": {
+            "description": "Whether the listing at `checked_at_ms` names it. `null` when no listing was ever read.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "vehicle_generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "vehicle_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OfferState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sortie_id",
+          "download_state",
+          "end",
+          "files",
+          "held_files",
+          "changed_files"
+        ],
+        "type": "object"
+      },
+      "VehicleSorties": {
+        "properties": {
+          "checked_at_ms": {
+            "description": "When the listing the rows reflect was read, in UTC milliseconds. `null` when none ever read.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ListingError",
+                "description": "Why it did not, when it did not."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reachable": {
+            "description": "Whether the companion's listing read on this request.",
+            "type": "boolean"
+          },
+          "rejected": {
+            "items": {
+              "$ref": "#/components/schemas/RejectedOffer"
+            },
+            "type": "array"
+          },
+          "sorties": {
+            "description": "The vehicle's sorties in its order, then those only the GCS still holds, by id.",
+            "items": {
+              "$ref": "#/components/schemas/VehicleSortie"
+            },
+            "type": "array"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "device_id",
+          "reachable",
+          "sorties",
+          "rejected"
+        ],
+        "type": "object"
+      },
       "VehicleStatus": {
         "enum": [
           "unknown",
@@ -8787,6 +9471,58 @@
         "summary": "Splits an area survey into pieces of equal area and plans each. All pieces or none."
       }
     },
+    "/api/ops/v1/missions/terrain-follow/preview": {
+      "post": {
+        "operationId": "terrain_follow_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FollowPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every altitude of one lane made relative to home, the points terrain following adds, and how\nclose each stretch comes to the ground. A plan that cannot be followed is `rejected` with its\nissues."
+      }
+    },
     "/api/ops/v1/missions/validate": {
       "post": {
         "operationId": "validate_plan",
@@ -9439,6 +10175,58 @@
           }
         ],
         "summary": "Ends a pad order. A vehicle it holds stays held until the operator commands it."
+      }
+    },
+    "/api/ops/v1/shapes/import": {
+      "post": {
+        "operationId": "import_shapes",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ShapeImportForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShapeImport"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Reads a boundary or line file into WGS84 shapes. A refusal is one of the `ImportRefusal`\ncodes, with `index` or `crs` in its params."
       }
     },
     "/api/ops/v1/spatial/features": {
@@ -10953,6 +11741,63 @@
           }
         ],
         "summary": "The vehicle's pre-flight checks, judged now. Each is `pass`, `fail` or `unknown` with a\nreason code; an unreachable vehicle is `unknown` as a whole."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/sorties": {
+      "get": {
+        "operationId": "vehicle_sorties",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleSorties"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown_vehicle or device_not_paired"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The vehicle's sorties: its companion's listing joined with the index. A companion that cannot\nbe read answers `200` with `reachable: false`, the reason, and the last listing read."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/video": {

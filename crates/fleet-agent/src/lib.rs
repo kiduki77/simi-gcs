@@ -1,6 +1,6 @@
 //! The GCS's side of the drone companion agent: the signed, pinned client, the probe before pairing,
 //! pairing itself, enrollment candidates, device identity alerts, the agent's own diagnostics, the
-//! shared collect stream, and the camera's recent captures.
+//! shared collect stream, the camera's recent captures, and the sorties a vehicle holds.
 //!
 //! The GCS talks to a device only over TLS pinned to the key it paired with ([`AgentClient`]). The
 //! exceptions are the probe and the first step of pairing, which go through
@@ -15,6 +15,7 @@ pub mod identity_alert;
 pub mod pairing;
 pub mod probe;
 mod routes;
+pub mod sorties;
 
 use std::path::Path;
 use std::sync::Arc;

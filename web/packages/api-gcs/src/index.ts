@@ -207,6 +207,9 @@ export interface components {
         } | {
             /** @enum {string} */
             reason: "too_many_features";
+        } | {
+            /** @enum {string} */
+            reason: "unconfirmed_not_found";
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";

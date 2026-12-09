@@ -26,7 +26,9 @@ const MOUNT_MODE_TARGETING: f32 = 2.0;
 const TRIGGER_TOLERANCE_M: f64 = 0.02;
 const PITCH_TOLERANCE_DEG: f64 = 0.5;
 
-/// What one vehicle receives for one lane.
+/// What one vehicle receives for one lane. Items above sea level or the ground keep their frame
+/// here; upload must send [`crate::terrain_follow::follow`]'s output instead, never these items,
+/// because the vehicle's own terrain frame is not used (MIS-35). QGC export keeps the frames.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderedMission {
     pub firmware: Firmware,
@@ -245,8 +247,14 @@ fn step_items(
                 lat_deg: 0.0,
                 lon_deg: 0.0,
             });
-            // MAV_ROI_LOCATION, in the mission frame as the old GCS sent it (SITL-verified).
+            // MAV_ROI_LOCATION. A relative altitude goes in the mission frame as the old GCS sent
+            // it (SITL-verified); any other names its frame so terrain following can convert it.
+            let frame = match alt.frame {
+                AltitudeFrame::Relative => MavFrame::MAV_FRAME_MISSION,
+                other => frame_of(other),
+            };
             vec![WireItem {
+                frame,
                 x: degrees_e7(point.lat_deg),
                 y: degrees_e7(point.lon_deg),
                 z: alt.m as f32,
@@ -384,8 +392,9 @@ fn command(command: MavCmd, params: [f32; 4]) -> WireItem {
     }
 }
 
-/// The frame an altitude goes out in. Only [`AltitudeFrame::Relative`] passes the plan check
-/// today; the others are mapped so turning them on is a change to the check alone.
+/// The frame an altitude is expanded in. Terrain following
+/// ([`crate::terrain_follow::follow`]) turns the other two into [`AltitudeFrame::Relative`] before
+/// anything is sent.
 pub(crate) fn frame_of(frame: AltitudeFrame) -> MavFrame {
     match frame {
         AltitudeFrame::Relative => MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT,

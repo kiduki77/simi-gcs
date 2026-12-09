@@ -45,14 +45,14 @@ pub enum RecordOrigin {
 }
 
 impl RecordOrigin {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             RecordOrigin::Real => "real",
             RecordOrigin::Sim => "sim",
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         [RecordOrigin::Real, RecordOrigin::Sim]
             .into_iter()
             .find(|origin| origin.as_str() == text)

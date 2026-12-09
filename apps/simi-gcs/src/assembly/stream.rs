@@ -1112,6 +1112,7 @@ mod tests {
             .migrate(&[
                 simi_http::MIGRATIONS,
                 accounts::MIGRATIONS,
+                ::assistant::MIGRATIONS,
                 catalog::MIGRATIONS,
                 fleet_config::MIGRATIONS,
                 fleet_models::MIGRATIONS,
@@ -1174,6 +1175,7 @@ mod tests {
         let (identity, _) =
             simi_identity::GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))
                 .unwrap();
+        let assistant = super::super::assistant::assistant(store.clone(), secrets.clone());
         let host =
             super::super::platform::Host::new(store.clone(), dir.path(), Vec::new(), secrets);
         let first_run = super::super::platform::first_run::FirstRun::new(
@@ -1235,6 +1237,7 @@ mod tests {
             store.clone(),
             &Domains {
                 accounts: &accounts,
+                assistant: &assistant,
                 catalog: &Catalog::new(store.clone()),
                 models: &models,
                 profiles: &profiles,
