@@ -83,6 +83,13 @@ impl WsUpgrade {
         &self.actor
     }
 
+    /// A message from the client longer than `max` bytes ends the connection.
+    #[must_use]
+    pub fn max_message_size(mut self, max: usize) -> Self {
+        self.upgrade = self.upgrade.max_message_size(max);
+        self
+    }
+
     /// Finishes the handshake and hands the socket to `serve`.
     pub fn on_upgrade<F, Fut>(self, serve: F) -> Response
     where
@@ -105,9 +112,19 @@ impl Socket {
     /// Sends each frame in turn until `frames` ends, the client leaves, a
     /// send misses [`SEND_DEADLINE`], or the session ends (close 4401).
     /// Frames the client sends are read and dropped.
-    pub async fn run<St>(mut self, mut frames: St)
+    pub async fn run<St>(self, frames: St)
     where
         St: Stream<Item = Message> + Unpin,
+    {
+        self.run_with_inbox(frames, |_| {}).await;
+    }
+
+    /// As [`Socket::run`], and hands each text message the client sends to
+    /// `inbox`. Other client frames are dropped.
+    pub async fn run_with_inbox<St, F>(mut self, mut frames: St, mut inbox: F)
+    where
+        St: Stream<Item = Message> + Unpin,
+        F: FnMut(Utf8Bytes),
     {
         loop {
             tokio::select! {
@@ -126,6 +143,7 @@ impl Socket {
                 }
                 incoming = self.socket.recv() => match incoming {
                     Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    Some(Ok(Message::Text(text))) => inbox(text),
                     Some(Ok(_)) => {}
                 },
             }

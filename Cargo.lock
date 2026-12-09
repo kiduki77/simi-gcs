@@ -1422,6 +1422,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ops-mission"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "ops-api",
+ "serde",
+ "serde_json",
+ "simi-geo",
+ "simi-http",
+ "simi-mavlink",
+ "tokio",
+ "utoipa",
+]
+
+[[package]]
 name = "ops-records"
 version = "0.0.0"
 dependencies = [
@@ -2041,6 +2056,7 @@ dependencies = [
  "mdns-sd",
  "ops-api",
  "ops-link",
+ "ops-mission",
  "ops-records",
  "ops-vehicle",
  "rustls",
@@ -2066,6 +2082,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "utoipa",
+ "zeroize",
 ]
 
 [[package]]

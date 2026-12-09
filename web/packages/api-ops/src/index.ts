@@ -173,6 +173,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/firmware-support": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Which mission commands each firmware accepts. Fixed for this GCS build. */
+        get: operations["firmware_support"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks a plan, each lane as its vehicle flies it, against the registered fences that apply to
+         *     it: those the plan names and those for every vehicle. Issues come back as data; a plan with
+         *     issues is still a 200.
+         */
+        post: operations["validate_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/pad-orders": {
         parameters: {
             query?: never;
@@ -256,6 +294,65 @@ export interface paths {
         };
         /** One vehicle. */
         get: operations["get_vehicle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/captures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest files in the vehicle camera's capture folder (spec FLT-27). */
+        get: operations["list_captures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/captures/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One capture's bytes, streamed from the vehicle as they arrive. Its type is an image type the
+         *     camera writes, or `application/octet-stream`.
+         */
+        get: operations["capture_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/channels/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Watches the vehicle's companion data channels (spec OPS-05). The client sends a
+         *     `ChannelSubscription` text message whenever it wants other channels, and gets
+         *     `ChannelStreamMessage` text frames. Every client of one vehicle shares one stream from its agent.
+         *     Closes with 4401 when the session ends.
+         */
+        get: operations["channel_stream"];
         put?: never;
         post?: never;
         delete?: never;
@@ -528,6 +625,8 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @enum {string} */
+        AltitudeFrame: "relative" | "amsl" | "terrain";
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
          * @enum {string}
@@ -535,6 +634,102 @@ export interface components {
         ArmedBasis: "telemetry" | "command_ack";
         /** @enum {string} */
         BreachActionName: "report" | "rtl" | "land" | "brake";
+        Capture: {
+            /** Format: int64 */
+            bytes: number;
+            media_type: string;
+            /**
+             * Format: int64
+             * @description When the file reached the vehicle's disk, by the vehicle's clock: not a flight time.
+             */
+            modified_ns: number;
+            name: string;
+            /** @description Where this GCS serves the file. */
+            url: string;
+        };
+        CaptureList: {
+            /**
+             * @description The folder the agent reads. Empty when the agent has none configured, which tells "nothing
+             *     shot yet" from "looking in the wrong place".
+             */
+            capture_root: string;
+            /** @description Newest first by the vehicle's disk clock. */
+            captures: components["schemas"]["Capture"][];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        ChannelGap: "agent_drop" | "collect_drop" | "reconnect";
+        /** @description The screen limits, sent in `hello` so a screen does not copy them. */
+        ChannelLimits: {
+            max_channels: number;
+            /** Format: double */
+            max_hz: number;
+        };
+        ChannelRate: {
+            /**
+             * @description A channel name, `prefix.*`, or `*`. Where several entries match a channel the most specific
+             *     one sets its rate.
+             */
+            channel: string;
+            /**
+             * Format: double
+             * @description At most this many samples a second, in `(0, 20]`: the newest of each interval. `events` and
+             *     `clock` are never thinned.
+             */
+            max_hz: number;
+        };
+        /** @description Every message the channel stream sends, one JSON text frame each. */
+        ChannelStreamMessage: {
+            limits: components["schemas"]["ChannelLimits"];
+            /** Format: int32 */
+            sysid: number;
+            /** @enum {string} */
+            type: "hello";
+        } | {
+            /** @enum {string} */
+            type: "upstream";
+            upstream: components["schemas"]["UpstreamState"];
+        } | {
+            channels: components["schemas"]["ChannelRate"][];
+            /** @enum {string} */
+            type: "subscribed";
+        } | {
+            reason: components["schemas"]["SubscribeRefusal"];
+            /** @enum {string} */
+            type: "subscribe_refused";
+        } | {
+            descriptor: Record<string, unknown>;
+            /** @enum {string} */
+            type: "descriptor";
+        } | {
+            channel: string;
+            samples: Record<string, unknown>[];
+            /** @enum {string} */
+            type: "samples";
+        } | {
+            channel: string;
+            /** Format: int64 */
+            from_seq?: number | null;
+            reason: components["schemas"]["ChannelGap"];
+            /** Format: int64 */
+            to_seq?: number | null;
+            /** @enum {string} */
+            type: "gap";
+        } | {
+            /** Format: int64 */
+            total: number;
+            /** @enum {string} */
+            type: "dropped";
+        };
+        /**
+         * @description What a screen sends, as one text message. The latest replaces the one before; an empty list asks
+         *     for nothing.
+         */
+        ChannelSubscription: {
+            /** @description At most [`MAX_CHANNELS`] entries, one per channel pattern. */
+            channels: components["schemas"]["ChannelRate"][];
+        };
         CheckView: components["schemas"]["OutcomeView"] & {
             /** @description What the operator can do next. `null` when there is no one thing to do. */
             hint_code?: string | null;
@@ -828,11 +1023,21 @@ export interface components {
         };
         /** @enum {string} */
         Firmware: "px4" | "ardupilot";
+        /** @description The MAV_CMD numbers one firmware accepts in a mission. */
+        FirmwareSupport: {
+            commands: number[];
+            firmware: components["schemas"]["MissionFirmware"];
+        };
+        FirmwareSupportTable: {
+            firmwares: components["schemas"]["FirmwareSupport"][];
+        };
         /** @description MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list. */
         FixType: "no_gps" | "no_fix" | "fix2d" | "fix3d" | "dgps" | "rtk_float" | "rtk_fixed" | "static" | "ppp" | {
             /** Format: int32 */
             other: number;
         };
+        /** @enum {string} */
+        Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
             /** @enum {string} */
             state: "unknown";
@@ -1040,6 +1245,138 @@ export interface components {
              * @description Pass as `before` for the next older page. `None` when this page is the last.
              */
             next_before?: number | null;
+        };
+        /** @enum {string} */
+        MissionFirmware: "ardupilot" | "px4";
+        /**
+         * @description What the operator asked for when a step is a pattern rather than one command. Each kind
+         *     expands to items of its own.
+         */
+        MissionIntent: components["schemas"]["SurveyIntent"] & {
+            /** @enum {string} */
+            kind: "survey";
+        };
+        /** @description One command of a plan. `at` is `null` while the editor has no position for it. */
+        MissionItem: {
+            alt: components["schemas"]["PlanAltitude"];
+            /** @enum {string} */
+            kind: "takeoff";
+        } | {
+            /**
+             * Format: double
+             * @description 0 is the vehicle's default.
+             */
+            accept_radius_m: number;
+            alt: components["schemas"]["PlanAltitude"];
+            at?: components["schemas"]["PlanPoint"] | null;
+            /** Format: double */
+            hold_s: number;
+            /** @enum {string} */
+            kind: "waypoint";
+        } | {
+            alt: components["schemas"]["PlanAltitude"];
+            at?: components["schemas"]["PlanPoint"] | null;
+            /** @enum {string} */
+            kind: "loiter_time";
+            /** Format: double */
+            time_s: number;
+        } | {
+            alt: components["schemas"]["PlanAltitude"];
+            at?: components["schemas"]["PlanPoint"] | null;
+            /** @enum {string} */
+            kind: "loiter_turns";
+            /** Format: double */
+            radius_m: number;
+            /** Format: double */
+            turns: number;
+        } | {
+            alt: components["schemas"]["PlanAltitude"];
+            at?: components["schemas"]["PlanPoint"] | null;
+            /** @enum {string} */
+            kind: "loiter_unlimited";
+        } | {
+            alt: components["schemas"]["PlanAltitude"];
+            at?: components["schemas"]["PlanPoint"] | null;
+            heading_required: boolean;
+            /** @enum {string} */
+            kind: "loiter_to_alt";
+        } | {
+            /** @enum {string} */
+            kind: "land";
+        } | {
+            /** @enum {string} */
+            kind: "rtl";
+        } | {
+            /** Format: double */
+            delay_s: number;
+            /** @enum {string} */
+            kind: "delay";
+        } | {
+            /** @enum {string} */
+            kind: "change_speed";
+            /** Format: double */
+            speed_mps: number;
+            speed_type: components["schemas"]["SpeedType"];
+        } | {
+            /** Format: double */
+            angle_deg: number;
+            direction: components["schemas"]["YawDirection"];
+            /** @enum {string} */
+            kind: "condition_yaw";
+            /**
+             * Format: double
+             * @description 0 is the vehicle's default.
+             */
+            rate_deg_s: number;
+            relative: boolean;
+        } | {
+            alt: components["schemas"]["PlanAltitude"];
+            at?: components["schemas"]["PlanPoint"] | null;
+            /** @enum {string} */
+            kind: "set_roi";
+        } | {
+            /** @enum {string} */
+            kind: "clear_roi";
+        } | {
+            /** @enum {string} */
+            kind: "jump";
+            /** Format: int32 */
+            repeat: number;
+            target: string;
+        } | {
+            /** @enum {string} */
+            kind: "gimbal";
+            /**
+             * Format: double
+             * @description −90 looks down, 0 ahead.
+             */
+            pitch_deg: number;
+            /**
+             * Format: double
+             * @description From the nose, positive to the right.
+             */
+            yaw_deg: number;
+        } | {
+            intent: components["schemas"]["MissionIntent"];
+            /** @enum {string} */
+            kind: "intent";
+        };
+        MissionPlan: {
+            /**
+             * @description Registered fences (`/fences`) this plan is flown under, by name. Fences for every vehicle
+             *     apply without being named.
+             */
+            fences: string[];
+            /** @description Flown first by every lane. */
+            head: components["schemas"]["PlanStep"][];
+            /** @description One per vehicle. Empty when the plan is the head and tail alone. */
+            lanes: components["schemas"]["PlanLane"][];
+            name: string;
+            safety: components["schemas"]["SafetyProfile"];
+            /** @description Flown last by every lane. */
+            tail: components["schemas"]["PlanStep"][];
+            /** Format: int32 */
+            version: number;
         };
         /** @enum {string} */
         ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
@@ -1389,6 +1726,62 @@ export interface components {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;
         };
+        PhotoTrigger: {
+            /** @enum {string} */
+            kind: "off";
+        } | {
+            /** @enum {string} */
+            kind: "distance";
+            /** Format: double */
+            m: number;
+        };
+        /** @description An altitude and what it is measured from. Every altitude names its frame. */
+        PlanAltitude: {
+            frame: components["schemas"]["AltitudeFrame"];
+            /** Format: double */
+            m: number;
+        };
+        /**
+         * @description A check that ran. One that did not run cannot be reported as passed.
+         * @enum {string}
+         */
+        PlanCheck: "plan" | "firmware_support" | "fences";
+        /**
+         * @description One issue. `slot` and `step_index` place it; an issue of a whole lane has a slot and no index,
+         *     one of the whole plan neither.
+         */
+        PlanIssue: {
+            code: components["schemas"]["PlanIssueCode"];
+            params: Record<string, unknown>;
+            slot?: components["schemas"]["SlotRef"] | null;
+            step_index?: number | null;
+        };
+        /**
+         * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
+         * @enum {string}
+         */
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "altitude_frame_unsupported" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out";
+        PlanLane: {
+            id: string;
+            name: string;
+            steps: components["schemas"]["PlanStep"][];
+        };
+        /** @description A WGS84 position. */
+        PlanPoint: {
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
+        };
+        /** @description One entry of a slot. `id` is unique in the plan and is what a jump names. */
+        PlanStep: {
+            id: string;
+            item: components["schemas"]["MissionItem"];
+        };
+        PlanValidation: {
+            checked: components["schemas"]["PlanCheck"][];
+            issues: components["schemas"]["PlanIssue"][];
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -1483,6 +1876,11 @@ export interface components {
              */
             vertical_minimum_m?: number | null;
         };
+        /**
+         * @description Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it
+         *     as fields, so a version 1 document reads as "nothing set".
+         */
+        SafetyProfile: Record<string, unknown>;
         SerialPortView: {
             description?: string | null;
             device: string;
@@ -1503,12 +1901,26 @@ export interface components {
         Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
         /** @enum {string} */
         SeverityName: "critical" | "warning";
+        /** @description Where a step sits in the plan. */
+        SlotRef: {
+            /** @enum {string} */
+            kind: "head";
+        } | {
+            /** @enum {string} */
+            kind: "lane";
+            lane: string;
+        } | {
+            /** @enum {string} */
+            kind: "tail";
+        };
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
             at: components["schemas"]["Moment"];
             reason: components["schemas"]["SwitchReason"];
         };
+        /** @enum {string} */
+        SpeedType: "airspeed" | "groundspeed";
         /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
         StreamRatesBody: {
             /**
@@ -1522,6 +1934,11 @@ export interface components {
              */
             radio_hz: number;
         };
+        /**
+         * @description Why a subscription was refused. The one before it stays.
+         * @enum {string}
+         */
+        SubscribeRefusal: "malformed" | "too_many_channels" | "rate_out_of_range" | "unknown_channel" | "repeated_channel";
         SubsystemHealth: {
             /**
              * Format: double
@@ -1536,6 +1953,71 @@ export interface components {
             reason: string;
             status: components["schemas"]["HealthStatus"];
         };
+        SurveyBasis: {
+            camera?: components["schemas"]["SurveyCamera"] | null;
+            /** Format: double */
+            front_overlap: number;
+            georeferencing: components["schemas"]["Georeferencing"];
+            /** Format: double */
+            gimbal_pitch_deg: number;
+            /**
+             * Format: int32
+             * @description The lines this plan flies, from 1, inclusive.
+             */
+            line_first: number;
+            /** Format: int32 */
+            line_last: number;
+            /** Format: int32 */
+            line_total: number;
+            /** Format: double */
+            side_overlap: number;
+            survey_id: string;
+            /** Format: double */
+            target_gsd_m_per_px: number;
+            /** Format: double */
+            trigger_distance_m: number;
+        };
+        SurveyCamera: {
+            /** Format: double */
+            focal_length_mm: number;
+            /** Format: int32 */
+            image_height_px: number;
+            /** Format: int32 */
+            image_width_px: number;
+            label: string;
+            /** Format: double */
+            sensor_height_mm: number;
+            /** Format: double */
+            sensor_width_mm: number;
+        };
+        SurveyCapture: {
+            photo: components["schemas"]["PhotoTrigger"];
+            video: boolean;
+        };
+        SurveyGeometry: {
+            alt: components["schemas"]["PlanAltitude"];
+            /**
+             * Format: double
+             * @description Line heading, degrees clockwise from true north.
+             */
+            angle_deg: number;
+            /** @description The polygon ring as drawn, not closed. */
+            area: components["schemas"]["PlanPoint"][];
+            /** Format: double */
+            line_spacing_m: number;
+        };
+        /** @description An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says. */
+        SurveyIntent: {
+            basis?: components["schemas"]["SurveyBasis"] | null;
+            capture: components["schemas"]["SurveyCapture"];
+            geometry: components["schemas"]["SurveyGeometry"];
+            path?: components["schemas"]["SurveyPath"] | null;
+        };
+        SurveyPath: {
+            /** @description The geometry the planner was given. */
+            planned_for: components["schemas"]["SurveyGeometry"];
+            waypoints: components["schemas"]["PlanPoint"][];
+        };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
         TelemetrySource: {
@@ -1549,6 +2031,29 @@ export interface components {
             action: components["schemas"]["BreachActionName"];
             /** @description Registered fence names, each applying to this vehicle. Order does not matter. */
             fences: string[];
+        };
+        /**
+         * @description Why the stream from the agent is not open.
+         * @enum {string}
+         */
+        UpstreamError: "device_not_paired" | "unreachable" | "identity_mismatch" | "protocol" | "wrong_vehicle" | "closed" | "stalled";
+        UpstreamState: {
+            /** @enum {string} */
+            state: "connecting";
+        } | {
+            /** @enum {string} */
+            state: "connected";
+        } | {
+            error: components["schemas"]["UpstreamError"];
+            /** Format: int64 */
+            retry_in_ms: number;
+            /** @enum {string} */
+            state: "retrying";
+        };
+        ValidatePlan: {
+            firmware?: components["schemas"]["MissionFirmware"] | null;
+            launch?: components["schemas"]["PlanPoint"] | null;
+            plan: components["schemas"]["MissionPlan"];
         };
         /** @description One vehicle as the server read it at one moment. */
         Vehicle: {
@@ -1726,6 +2231,8 @@ export interface components {
          * @enum {string}
          */
         WaitReason: "peer_in_the_way" | "peer_unknown";
+        /** @enum {string} */
+        YawDirection: "counter_clockwise" | "shortest" | "clockwise";
     };
     responses: never;
     parameters: never;
@@ -2172,6 +2679,84 @@ export interface operations {
             };
         };
     };
+    firmware_support: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirmwareSupportTable"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    validate_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidatePlan"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanValidation"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     register_pad_order: {
         parameters: {
             query?: never;
@@ -2382,6 +2967,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VehicleReading"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_captures: {
+        parameters: {
+            query?: {
+                /** @description How many, newest first. 1 to 200, 50 when absent. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    capture_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The capture file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    channel_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        /** @description Each text message the client sends */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelSubscription"];
+            };
+        };
+        responses: {
+            /** @description WebSocket of ChannelStreamMessage text frames */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelStreamMessage"];
                 };
             };
             /** @description ErrorEnvelope */

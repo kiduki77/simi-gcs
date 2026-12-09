@@ -858,6 +858,32 @@ impl Profiles {
         })
     }
 
+    /// The site vehicle `sysid` works at and the site's RTK profile, if it names one.
+    pub(crate) async fn site_of(
+        &self,
+        sysid: Sysid,
+    ) -> Result<Option<(SiteProfile, Option<RtkProfile>)>, ProfileError> {
+        let Some(site) = self
+            .site_profiles()
+            .await?
+            .into_iter()
+            .find(|site| site.vehicles.contains(&sysid.get()))
+        else {
+            return Ok(None);
+        };
+        let rtk = match &site.rtk_profile {
+            Some(id) => Some(self.rtk_profile(id).await?),
+            None => None,
+        };
+        Ok(Some((site, rtk)))
+    }
+
+    /// A stored secret by its `secret://` reference, and its version.
+    pub(crate) async fn secret(&self, reference: &str) -> Option<(Secret, SecretInfo)> {
+        let file = self.inner.secrets.lock().await;
+        Some((file.get(reference)?, file.info(reference)?))
+    }
+
     /// The profile and its stored password, for the caster test.
     pub async fn caster(
         &self,

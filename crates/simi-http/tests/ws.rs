@@ -44,6 +44,22 @@ async fn flood_route(State(flood): State<Flood>, ws: WsUpgrade) -> axum::respons
     })
 }
 
+/// Sends back each text message the client sends.
+#[utoipa::path(get, path = "/echo")]
+async fn echo_route(ws: WsUpgrade) -> axum::response::Response {
+    ws.on_upgrade(move |socket: Socket| async move {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let frames = stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|text| (Message::Text(text), rx))
+        });
+        socket
+            .run_with_inbox(Box::pin(frames), move |text| {
+                let _ = tx.send(text);
+            })
+            .await;
+    })
+}
+
 struct Served {
     /// `ws://host:port/api/test/v1`
     base: String,
@@ -68,6 +84,7 @@ async fn serve() -> Served {
         Routes::new()
             .route(simi_http::handler!(stream_route), spec)
             .route(simi_http::handler!(flood_route), spec)
+            .route(simi_http::handler!(echo_route), spec)
             .with_state(flood)
     })
     .await;
@@ -174,4 +191,23 @@ async fn ws_serves_the_actor_and_closes_4401_when_the_session_ends() {
 
     api.auth.end_sessions();
     assert_eq!(close_code(&mut client).await, 4401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ws_inbox_gets_each_text_message_the_client_sends() {
+    use futures_util::SinkExt as _;
+
+    let served = serve().await;
+    let url = format!("{}/echo", served.base);
+    let mut client = connect(&url, &[("x-test-actor", "admin")]).await;
+    for text in ["first", "second"] {
+        client.send(Frame::text(text)).await.unwrap();
+        let echoed = tokio::time::timeout(Duration::from_secs(5), client.next())
+            .await
+            .unwrap();
+        assert!(
+            matches!(&echoed, Some(Ok(Frame::Text(echoed))) if echoed.as_str() == text),
+            "{echoed:?}"
+        );
+    }
 }
