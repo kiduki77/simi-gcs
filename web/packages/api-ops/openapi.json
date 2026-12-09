@@ -197,6 +197,84 @@
         ],
         "type": "string"
       },
+      "AreaSurvey": {
+        "additionalProperties": false,
+        "description": "An area survey request: `POST /missions/survey/area`.",
+        "properties": {
+          "angle_deg": {
+            "description": "Line heading, degrees clockwise from true north.",
+            "format": "double",
+            "type": "number"
+          },
+          "area": {
+            "description": "The polygon ring as drawn, not closed.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "$ref": "#/components/schemas/SurveyPattern"
+          },
+          "survey_id": {
+            "description": "Names the survey in the plan's basis.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "survey_id",
+          "area",
+          "angle_deg",
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "AreaSurveyResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlannedSurvey"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "planned"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ArmedBasis": {
         "description": "An arm or disarm ACK shows at once; the next telemetry wins.",
         "enum": [
@@ -1633,6 +1711,29 @@
           }
         ]
       },
+      "Footprint": {
+        "description": "What the camera sees from the survey altitude.",
+        "properties": {
+          "across_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "along_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "gsd_m_per_px": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "gsd_m_per_px",
+          "across_m",
+          "along_m"
+        ],
+        "type": "object"
+      },
       "Georeferencing": {
         "enum": [
           "gcp",
@@ -1884,6 +1985,88 @@
         "required": [
           "target",
           "deadline"
+        ],
+        "type": "object"
+      },
+      "LegApproach": {
+        "description": "Where two legs come closest. When some segments of the pair break the minimum, the closest of\nthose is reported instead: the closest pair overall may be split by altitude, and showing it\nwould hide the conflict.",
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/LegRef"
+          },
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint",
+            "description": "Halfway between the two closest points."
+          },
+          "b": {
+            "$ref": "#/components/schemas/LegRef"
+          },
+          "conflict": {
+            "type": "boolean"
+          },
+          "horizontal_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "horizontal_m",
+          "vertical_m",
+          "at",
+          "conflict"
+        ],
+        "type": "object"
+      },
+      "LegRef": {
+        "description": "Which leg: plan `plan` (its index in the request), lane `lane`, or the plan's head and tail when\nit has no lanes.",
+        "properties": {
+          "lane": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The lane's name, or the plan's when it has no lanes.",
+            "type": "string"
+          },
+          "plan": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan",
+          "name"
+        ],
+        "type": "object"
+      },
+      "LineSegment": {
+        "description": "One stretch of a sweep line, flown from `from` to `to`.",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "line": {
+            "description": "The sweep line, from 1. A concave area cuts one line into several segments.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "line",
+          "from",
+          "to"
         ],
         "type": "object"
       },
@@ -3910,6 +4093,25 @@
           }
         ]
       },
+      "Overlap": {
+        "additionalProperties": false,
+        "description": "Forward and side overlap of neighbouring photos, each in `0..1`.",
+        "properties": {
+          "front": {
+            "format": "double",
+            "type": "number"
+          },
+          "side": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "front",
+          "side"
+        ],
+        "type": "object"
+      },
       "PadBlocker": {
         "properties": {
           "reason": {
@@ -4173,7 +4375,15 @@
           "outside_keep_in",
           "inside_keep_out",
           "path_leaves_keep_in",
-          "path_crosses_keep_out"
+          "path_crosses_keep_out",
+          "survey_area_invalid",
+          "survey_too_large",
+          "survey_zero_coverage",
+          "survey_too_many_photos",
+          "survey_altitude_out_of_range",
+          "share_grid_invalid",
+          "share_too_thin",
+          "share_disjoint"
         ],
         "type": "string"
       },
@@ -4254,6 +4464,23 @@
         "required": [
           "issues",
           "checked"
+        ],
+        "type": "object"
+      },
+      "PlannedSurvey": {
+        "description": "A planned area survey and the plan step that flies it.",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/SurveyIntent",
+            "description": "Ready to put in a plan as `MissionIntent::Survey`."
+          },
+          "lines": {
+            "$ref": "#/components/schemas/SurveyLines"
+          }
+        },
+        "required": [
+          "lines",
+          "intent"
         ],
         "type": "object"
       },
@@ -4583,6 +4810,117 @@
         "description": "Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it\nas fields, so a version 1 document reads as \"nothing set\".",
         "type": "object"
       },
+      "SeparationMinimum": {
+        "additionalProperties": false,
+        "description": "Below both of these, two legs are in conflict.",
+        "properties": {
+          "horizontal_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "horizontal_m",
+          "vertical_m"
+        ],
+        "type": "object"
+      },
+      "SeparationReport": {
+        "properties": {
+          "approaches": {
+            "description": "Every pair of legs with points, in leg order.",
+            "items": {
+              "$ref": "#/components/schemas/LegApproach"
+            },
+            "type": "array"
+          },
+          "minimum": {
+            "$ref": "#/components/schemas/SeparationMinimum"
+          }
+        },
+        "required": [
+          "minimum",
+          "approaches"
+        ],
+        "type": "object"
+      },
+      "SeparationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "minimum": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SeparationMinimum",
+                "description": "Left out, 30 m horizontal and 15 m vertical."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plans": {
+            "description": "Every lane of every plan is a leg; a plan without lanes is one.",
+            "items": {
+              "$ref": "#/components/schemas/MissionPlan"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "type": "object"
+      },
+      "SeparationResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SeparationReport"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "measured"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SerialPortView": {
         "properties": {
           "description": {
@@ -4737,6 +5075,84 @@
           "groundspeed"
         ],
         "type": "string"
+      },
+      "SplitShape": {
+        "description": "How the area is cut. `columns` cuts across the sweep heading's x axis, `rows` along it, and\n`grid` into rows times columns, both at least 2.",
+        "enum": [
+          "columns",
+          "rows",
+          "grid"
+        ],
+        "type": "string"
+      },
+      "SplitSurvey": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "Vehicles to split between, 1 to 16.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shape": {
+            "$ref": "#/components/schemas/SplitShape"
+          },
+          "survey": {
+            "$ref": "#/components/schemas/AreaSurvey"
+          }
+        },
+        "required": [
+          "survey",
+          "count",
+          "shape"
+        ],
+        "type": "object"
+      },
+      "SplitSurveyResult": {
+        "oneOf": [
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "planned"
+                ],
+                "type": "string"
+              },
+              "shares": {
+                "items": {
+                  "$ref": "#/components/schemas/SurveyShare"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "shares",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "StreamRatesBody": {
         "additionalProperties": false,
@@ -4966,6 +5382,59 @@
         ],
         "type": "object"
       },
+      "SurveyHeight": {
+        "description": "How high the survey flies: an altitude above home, or the altitude where the camera sees the\nground at `m_per_px`, which must fall inside `min_alt_m..=max_alt_m`.",
+        "oneOf": [
+          {
+            "properties": {
+              "alt_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "altitude"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "gsd"
+                ],
+                "type": "string"
+              },
+              "m_per_px": {
+                "format": "double",
+                "type": "number"
+              },
+              "max_alt_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "min_alt_m": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "m_per_px",
+              "min_alt_m",
+              "max_alt_m",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SurveyIntent": {
         "additionalProperties": false,
         "description": "An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says.",
@@ -5005,6 +5474,64 @@
         ],
         "type": "object"
       },
+      "SurveyLines": {
+        "description": "A planned survey: its segments in flight order and where the photos fall.",
+        "properties": {
+          "alt": {
+            "$ref": "#/components/schemas/PlanAltitude"
+          },
+          "footprint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Footprint",
+                "description": "`null` when the spacing was given by hand."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "line_total": {
+            "description": "Sweep lines that cross the area.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "photo_distance_m": {
+            "description": "`null` when the survey takes no photos.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "photos": {
+            "description": "Where the vehicle triggers, one photo distance apart along the whole path from the first\nwaypoint, turns included.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/LineSegment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "alt",
+          "line_spacing_m",
+          "line_total",
+          "segments",
+          "photos"
+        ],
+        "type": "object"
+      },
       "SurveyPath": {
         "additionalProperties": false,
         "properties": {
@@ -5022,6 +5549,105 @@
         "required": [
           "planned_for",
           "waypoints"
+        ],
+        "type": "object"
+      },
+      "SurveyPattern": {
+        "description": "What decides the line spacing and the photo distance.",
+        "oneOf": [
+          {
+            "description": "Spacing given by hand. No photos when `photo_distance_m` is `null`.",
+            "properties": {
+              "alt_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "spacing"
+                ],
+                "type": "string"
+              },
+              "line_spacing_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "photo_distance_m": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "alt_m",
+              "line_spacing_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Spacing and photo distance from the camera footprint and the overlap, nadir.",
+            "properties": {
+              "camera": {
+                "$ref": "#/components/schemas/SurveyCamera"
+              },
+              "height": {
+                "$ref": "#/components/schemas/SurveyHeight"
+              },
+              "kind": {
+                "enum": [
+                  "camera"
+                ],
+                "type": "string"
+              },
+              "overlap": {
+                "$ref": "#/components/schemas/Overlap"
+              }
+            },
+            "required": [
+              "camera",
+              "overlap",
+              "height",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SurveyShare": {
+        "description": "One vehicle's piece and its survey.",
+        "properties": {
+          "area": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "area_m2": {
+            "format": "double",
+            "type": "number"
+          },
+          "index": {
+            "description": "From 0, in cutting order.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/SurveyIntent",
+            "description": "Without a basis: each piece is planned alone, so its line numbers are not the survey's."
+          },
+          "lines": {
+            "$ref": "#/components/schemas/SurveyLines"
+          }
+        },
+        "required": [
+          "index",
+          "area",
+          "area_m2",
+          "lines",
+          "intent"
         ],
         "type": "object"
       },
@@ -6494,6 +7120,162 @@
           }
         ],
         "summary": "Which mission commands each firmware accepts. Fixed for this GCS build."
+      }
+    },
+    "/api/ops/v1/missions/separation": {
+      "post": {
+        "operationId": "leg_separation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeparationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeparationResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "How close every pair of legs of the plans comes, and which pairs are in conflict."
+      }
+    },
+    "/api/ops/v1/missions/survey/area": {
+      "post": {
+        "operationId": "survey_area",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AreaSurvey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AreaSurveyResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Plans an area survey: its lines, photo points, and the plan step that flies them."
+      }
+    },
+    "/api/ops/v1/missions/survey/split": {
+      "post": {
+        "operationId": "survey_split",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitSurvey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitSurveyResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Splits an area survey into pieces of equal area and plans each. All pieces or none."
       }
     },
     "/api/ops/v1/missions/validate": {
