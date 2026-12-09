@@ -23,11 +23,10 @@ pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// How long an automatic fetch the route was not ready for waits before it tries again.
 pub const AUTO_RETRY_AFTER: Duration = Duration::from_secs(2);
 
-/// Every vehicle the fleet holds, and the firmware version each autopilot last reported.
+/// Every vehicle the fleet holds.
 #[derive(Debug, Clone, Default)]
 pub struct Book {
     pub vehicles: BTreeMap<Sysid, VehicleParams>,
-    versions: BTreeMap<Sysid, FirmwareVersion>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +37,8 @@ pub struct VehicleParams {
     pub list: Option<Arc<ParamList>>,
     /// An automatic fetch the route was not ready for starts again no sooner than this.
     auto_retry_at: Option<Instant>,
+    /// The firmware version the autopilot last reported in this epoch.
+    version: Option<FirmwareVersion>,
 }
 
 impl VehicleParams {
@@ -47,7 +48,22 @@ impl VehicleParams {
             fetch: FetchState::NotFetched,
             list: None,
             auto_retry_at: None,
+            version: None,
         }
+    }
+}
+
+impl Book {
+    /// The vehicle's entry for `epoch`, a fresh one when the entry belongs to another epoch.
+    fn entry(&mut self, sysid: Sysid, epoch: LinkEpoch) -> &mut VehicleParams {
+        let entry = self
+            .vehicles
+            .entry(sysid)
+            .or_insert_with(|| VehicleParams::new(epoch));
+        if entry.epoch != epoch {
+            *entry = VehicleParams::new(epoch);
+        }
+        entry
     }
 }
 
@@ -201,12 +217,6 @@ impl Params {
     }
 }
 
-impl Book {
-    pub fn version(&self, sysid: Sysid) -> Option<FirmwareVersion> {
-        self.versions.get(&sysid).copied()
-    }
-}
-
 /// The vehicle's firmware, when a fetch can start now.
 fn fetchable(vehicle: &VehicleSnapshot) -> Result<Firmware, FetchRefusal> {
     let firmware = match vehicle.profile {
@@ -234,13 +244,7 @@ fn start(inner: &Arc<Inner>, sysid: Sysid, trigger: Trigger) -> Result<(), Fetch
     let epoch = vehicle.link_epoch;
     let mut refusal = None;
     inner.book.send_if_modified(|book| {
-        let entry = book
-            .vehicles
-            .entry(sysid)
-            .or_insert_with(|| VehicleParams::new(epoch));
-        if entry.epoch != epoch {
-            *entry = VehicleParams::new(epoch);
-        }
+        let entry = book.entry(sysid, epoch);
         if matches!(entry.fetch, FetchState::Fetching { .. }) {
             refusal = Some(FetchRefusal::Busy);
             return false;
@@ -312,7 +316,6 @@ async fn run(
     };
     let now = SystemTime::now();
     inner.book.send_if_modified(|book| {
-        let version = book.version(sysid);
         let Some(entry) = book.vehicles.get_mut(&sysid) else {
             return false;
         };
@@ -321,7 +324,7 @@ async fn run(
         }
         match result {
             Ok(readings) => {
-                let list = list(firmware, version, now, readings);
+                let list = list(firmware, entry.version, now, readings);
                 entry.fetch = FetchState::Fetched {
                     at: now,
                     count: u16::try_from(list.params.len()).unwrap_or(u16::MAX),
@@ -393,6 +396,7 @@ fn list(
 }
 
 /// Keeps the book in step with the fleet and the autopilots' versions until the book is dropped.
+/// A version goes to the epoch the fleet shows when it arrives, so it never outlives that epoch.
 async fn follow_fleet(
     inner: Weak<Inner>,
     mut fleet: watch::Receiver<FleetSnapshot>,
@@ -420,8 +424,12 @@ async fn follow_fleet(
                     let Some(inner) = inner.upgrade() else {
                         return;
                     };
+                    let Some(vehicle) = inner.states.snapshot(sysid) else {
+                        continue;
+                    };
                     inner.book.send_if_modified(|book| {
-                        book.versions.insert(sysid, version) != Some(version)
+                        let entry = book.entry(sysid, vehicle.link_epoch);
+                        entry.version.replace(version) != Some(version)
                     });
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
