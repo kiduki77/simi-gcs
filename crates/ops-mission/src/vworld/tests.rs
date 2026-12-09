@@ -933,7 +933,7 @@ async fn key_never_logged() {
         logged.contains("spatial fetch ended"),
         "logs were captured: {logged}"
     );
-    assert!(logged.contains("a V-World page did not arrive"));
+    assert!(logged.contains("a V-World answer did not arrive"));
     let mut everything = logged;
     for job in &seen {
         everything.push_str(&serde_json::to_string(job).unwrap());
