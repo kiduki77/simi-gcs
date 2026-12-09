@@ -4,6 +4,11 @@ Each case goes through the old `MissionService.plan` with the `corridor_survey` 
 it. Photo points are where the old `photo_coverage` places a photo along the planned route. Each case carries the
 request as a Simi `/missions/survey/corridor` body.
 
+The `hostile` cases come from a fuzz of lines drawn to break the offset: saw teeth, dense micro-steps, spirals,
+near-closed squares, hairpins and wild multi-scale walks. Each draw is one pass offset; the corridor is as wide as needed
+to fly it as its outermost pass. Of the HOSTILE_DRAWS draws the fixture keeps every HOSTILE_STRIDE-th one and every one
+where Simi and the old planner disagreed when this generator was written (HOSTILE_DIFFERED).
+
 Usage: python parity/fixtures/dump/corridor.py [--out DIR]
 """
 
@@ -15,11 +20,29 @@ import random
 from pathlib import Path
 from typing import Any
 
+from pyproj import Transformer
+from shapely.geometry import LineString
+
 from common import FIXTURES_DIR, package_versions, use_old_backend, write_fixture
 from survey import CAMERAS, DEGREE_TOLERANCE, METRIC_TOLERANCE_M, M_PER_DEG_LAT, Gen, Old, _deg, old_request, point
 
 SEED = 9025
 CASES = 320
+HOSTILE_SEED = 7
+HOSTILE_DRAWS = 20000
+HOSTILE_STRIDE = 50
+HOSTILE_DIFFERED = (
+    165, 177, 379, 736, 752, 870, 1001, 1138, 1247, 1284, 1363, 1375, 1392, 1712, 1779, 2200, 2291, 2313, 2374,
+    2468, 2472, 2502, 2558, 2593, 3119, 3509, 3510, 3530, 3534, 3766, 3777, 3937, 3961, 4079, 4213, 4447, 4514,
+    4763, 4790, 4865, 4944, 5107, 5151, 5226, 5367, 5411, 5496, 5520, 5630, 6337, 6444, 6952, 6987, 7220, 7221,
+    7486, 7562, 7708, 7751, 7757, 8100, 8186, 8209, 8246, 8324, 8408, 8507, 8584, 8591, 8987, 9241, 9275, 9378,
+    9535, 9678, 9808, 9924, 10067, 10224, 10253, 10416, 10461, 10474, 10637, 10658, 10827, 10835, 10852, 11022,
+    11029, 11085, 11223, 11264, 11295, 11359, 11525, 11759, 11908, 12165, 12262, 12273, 12613, 12638, 12826, 12908,
+    12984, 13046, 13069, 13113, 13302, 13326, 13579, 13682, 13756, 13828, 13838, 13924, 14214, 14373, 14491, 14496,
+    14542, 14546, 14582, 14599, 14799, 14858, 15040, 15169, 15224, 15294, 15295, 15368, 15504, 15587, 15702, 15870,
+    15876, 15955, 16201, 16280, 16382, 16897, 16955, 17048, 17081, 17272, 17337, 17435, 17536, 17630, 17933, 18258,
+    18318, 18341, 18714, 18715, 18745, 18967, 19069, 19268, 19937, 19982,
+)
 
 
 class LineGen:
@@ -70,6 +93,66 @@ class LineGen:
             return self.walk([rng.uniform(150, 400), rng.uniform(2, 15), rng.uniform(150, 400)],
                              [turn, turn * rng.uniform(0.5, 1.2)])
         raise ValueError(kind)
+
+
+class HostileGen:
+    """Lines on UTM-K (EPSG:5179) around Seoul, with a pass offset and spacing each."""
+
+    X0, Y0 = 960_000.0, 1_950_000.0
+
+    def __init__(self) -> None:
+        self.rng = random.Random(HOSTILE_SEED)
+
+    def walk(self, lengths: list[float], turns: list[float]) -> list[tuple[float, float]]:
+        rng = self.rng
+        heading = rng.uniform(0, 2 * math.pi)
+        x, y = self.X0 + rng.uniform(-1e4, 1e4), self.Y0 + rng.uniform(-1e4, 1e4)
+        out = [(x, y)]
+        for i, length in enumerate(lengths):
+            if i:
+                heading += math.radians(turns[i - 1])
+            x += length * math.cos(heading)
+            y += length * math.sin(heading)
+            out.append((x, y))
+        return out
+
+    def line(self, kind: str) -> list[tuple[float, float]]:
+        rng = self.rng
+        n = rng.randint(2, 40)
+        if kind == "wild":
+            return self.walk([10 ** rng.uniform(-1, 2.7) for _ in range(n)], [rng.uniform(-179, 179) for _ in range(n)])
+        if kind == "sharp":
+            return self.walk([rng.uniform(5, 300) for _ in range(n)],
+                             [rng.choice((-1, 1)) * rng.uniform(120, 179.5) for _ in range(n)])
+        if kind == "saw":
+            return self.walk([rng.uniform(0.2, 3) for _ in range(n)], [(-1) ** i * rng.uniform(60, 170) for i in range(n)])
+        if kind == "spiral":
+            return self.walk([rng.uniform(5, 60) * (1 + i * 0.1) for i in range(n)], [rng.uniform(20, 60)] * n)
+        if kind == "hairpin":
+            gap = 10 ** rng.uniform(-0.5, 2)
+            turn = rng.choice((-1, 1)) * rng.uniform(85, 95)
+            return self.walk([rng.uniform(50, 300), gap, rng.uniform(50, 300)], [turn, turn * rng.uniform(0.9, 1.1)])
+        if kind == "dense":
+            return self.walk([rng.uniform(0.05, 2) for _ in range(n)], [rng.uniform(-25, 25) for _ in range(n)])
+        if kind == "nearclosed":
+            return self.walk([100, 100, 100, rng.uniform(95, 99.9)], [90, 90, 90])
+        raise ValueError(kind)
+
+    def draws(self) -> list[tuple[str, list[tuple[float, float]], float, float]]:
+        """(kind, metric line, offset, spacing) per draw. Lines that cross themselves or are under 1 m are drawn again."""
+        rng = self.rng
+        kinds = ["wild", "sharp", "saw", "spiral", "hairpin", "dense", "nearclosed"]
+        out = []
+        while len(out) < HOSTILE_DRAWS:
+            kind = rng.choice(kinds)
+            line = self.line(kind)
+            center = LineString(line)
+            if not center.is_simple or center.length < 1:
+                continue
+            spacing = 10 ** rng.uniform(-0.5, 2)
+            offset = rng.choice((-1, 1)) * rng.choice((0.5, 1, 1.5, 2, 3, 4)) * spacing
+            out.append((kind, line, offset, spacing))
+        return out
 
 
 def body(centerline: list[tuple[float, float]], width: float, pattern: dict[str, Any]) -> dict[str, Any]:
@@ -150,6 +233,15 @@ def cases(gen: Gen, old: Old) -> list[dict[str, Any]]:
     add("collapse", lines.walk([300.0, 30.0, 300.0], [80.0, 80.0]), 160.0, spacing)
     while len(out) < CASES:
         add("gentle", lines.line("gentle"), round(rng.uniform(10, 200), 2), gen.pattern())
+
+    to_wgs84 = Transformer.from_crs(5179, 4326, always_xy=True)
+    keep = set(HOSTILE_DIFFERED)
+    for draw, (kind, line, offset, step) in enumerate(HostileGen().draws()):
+        if draw % HOSTILE_STRIDE and draw not in keep:
+            continue
+        centerline = [(_deg(lon), _deg(lat)) for lon, lat in (to_wgs84.transform(x, y) for x, y in line)]
+        add("hostile", centerline, 2 * abs(offset) + step, spacing | {"alt_m": 50.0, "line_spacing_m": step})
+        out[-1]["hostile"] = {"draw": draw, "kind": kind}
     return out
 
 

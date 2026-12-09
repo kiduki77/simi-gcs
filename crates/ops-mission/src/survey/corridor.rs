@@ -3,7 +3,7 @@
 //!
 //! A pass is the centreline offset sideways with bevelled outer corners, as GEOS `OffsetCurve`
 //! makes it for the old planner (see [`super::offset`]). A pass that falls apart, crosses itself,
-//! or does not reach both ends of the centreline refuses the corridor with
+//! leaves the corridor, or does not reach both ends of the centreline refuses the corridor with
 //! [`PlanIssueCode::CorridorOffsetCollapsed`]: a narrower corridor or a gentler line is needed.
 //! Nothing is dropped silently.
 
@@ -13,7 +13,7 @@ use simi_geo::tm::to_utmk_in_area;
 use simi_geo::{LonLat, Utmk};
 use utoipa::ToSchema;
 
-use super::offset::{is_simple, length, offset_curve, project};
+use super::offset::{is_simple, length, offset_curve, stations, within};
 use super::{
     LineSegment, MAX_PHOTOS, SurveyLines, SurveyPattern, issue, photo_points, plan_point, positive,
     resolve, route_length,
@@ -22,7 +22,7 @@ use crate::plan::{
     AltitudeFrame, CorridorGeometry, CorridorIntent, CorridorPath, PhotoTrigger, PlanAltitude,
     PlanPoint, SurveyCapture,
 };
-use crate::validate::{MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode};
+use crate::validate::{MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode, check_corridor_alt};
 
 /// The old planner refused a shorter centreline as a point drawn twice.
 const MIN_CENTERLINE_M: f64 = 1.0;
@@ -107,15 +107,23 @@ pub fn plan_corridor(
     frame: CorridorFrame,
 ) -> Result<SurveyLines, PlanIssue> {
     let resolved = resolve(pattern)?;
+    let alt = PlanAltitude {
+        m: resolved.alt_m,
+        frame: frame.into(),
+    };
+    check_corridor_alt(&alt)?;
     let width_m = positive("width_m", width_m)?;
-    let center = centerline_plane(centerline)?;
     let spacing = resolved.line_spacing_m;
     let count = ((width_m / spacing).ceil() as usize).max(1);
-    // Bevelled corners add up to two points per vertex; bounded before any geometry.
-    let estimate = count.saturating_mul(center.len()).saturating_mul(2);
+    // Bevelled corners add up to two points per vertex. Bounded before any geometry, whose
+    // self-intersection check is quadratic in the vertices.
+    let estimate = count.saturating_mul(centerline.len()).saturating_mul(2);
     if estimate > MAX_MISSION_ITEMS {
         return Err(too_many_items(estimate));
     }
+    let center = centerline_plane(centerline)?;
+    // The old planner's backstop: no pass leaves the corridor's buffer.
+    let reach_m = width_m / 2.0 + f64::min(1.0, spacing * 0.1);
     let half = (count - 1) as f64 / 2.0;
     let mut passes = Vec::with_capacity(count);
     for k in 0..count {
@@ -123,7 +131,7 @@ pub fn plan_corridor(
         let mut pass = if offset == 0.0 {
             center.clone()
         } else {
-            offset_pass(&center, offset, spacing)?
+            offset_pass(&center, offset, spacing, reach_m)?
         };
         if k % 2 == 1 {
             pass.reverse();
@@ -154,10 +162,7 @@ pub fn plan_corridor(
         }
     };
     Ok(SurveyLines {
-        alt: PlanAltitude {
-            m: resolved.alt_m,
-            frame: frame.into(),
-        },
+        alt,
         line_spacing_m: spacing,
         photo_distance_m: resolved.photo_distance_m,
         line_total: count as u32,
@@ -220,8 +225,14 @@ fn centerline_plane(centerline: &[PlanPoint]) -> Result<Vec<Utmk>, PlanIssue> {
     Ok(plane)
 }
 
-/// One pass `offset_m` to the left of `center` (right when negative), along the centreline.
-fn offset_pass(center: &[Utmk], offset_m: f64, spacing: f64) -> Result<Vec<Utmk>, PlanIssue> {
+/// One pass `offset_m` to the left of `center` (right when negative), along the centreline, within
+/// `reach_m` of it.
+fn offset_pass(
+    center: &[Utmk],
+    offset_m: f64,
+    spacing: f64,
+    reach_m: f64,
+) -> Result<Vec<Utmk>, PlanIssue> {
     // Every offset of a closed line ends where it starts, so it never reaches the far end.
     if center.first() == center.last() {
         return Err(collapsed("partial", offset_m));
@@ -230,15 +241,20 @@ fn offset_pass(center: &[Utmk], offset_m: f64, spacing: f64) -> Result<Vec<Utmk>
     if pass.len() < 2 || !is_simple(&pass) {
         return Err(collapsed("self_intersecting", offset_m));
     }
-    let mut first = project(center, pass[0]);
-    let mut last = project(center, pass[pass.len() - 1]);
-    if first > last {
+    if !within(center, &pass, reach_m) {
+        return Err(collapsed("escape", offset_m));
+    }
+    // An end level with two parts of the line is read on the part that refuses the pass.
+    let eps = 1e-6 * offset_m.abs();
+    let mut first = stations(center, pass[0], eps);
+    let mut last = stations(center, pass[pass.len() - 1], eps);
+    if first.0 > last.0 {
         pass.reverse();
         std::mem::swap(&mut first, &mut last);
     }
     // A line that comes back close to itself can leave a valid pass covering part of it only.
     let reach = spacing.max(2.0);
-    if first > reach || last < length(center) - reach {
+    if first.1 > reach || last.0 < length(center) - reach {
         return Err(collapsed("partial", offset_m));
     }
     Ok(pass)
@@ -351,6 +367,40 @@ mod tests {
     }
 
     #[test]
+    fn corridor_refuses_a_pass_that_ends_level_with_two_parts_of_the_line() {
+        // The line folds back near itself. One pass ends exactly as far from the line's start as
+        // from a later leg; the old planner read that end on the later leg and refused.
+        let folded = [
+            point(37.510856040982254, 127.15627473517743),
+            point(37.51082934319165, 127.15622598086952),
+            point(37.51102777938098, 127.1573300018704),
+            point(37.51137831626838, 127.15666805458626),
+            point(37.511024811271355, 127.15676627711319),
+            point(37.51097318941347, 127.15678445132927),
+        ];
+        assert_eq!(
+            refusal(&folded, 115.1033934941409, 57.55169674707045),
+            (PlanIssueCode::CorridorOffsetCollapsed, "partial".into())
+        );
+    }
+
+    #[test]
+    fn corridor_refuses_a_huge_line_before_any_geometry() {
+        let line: Vec<PlanPoint> = (0..40_000)
+            .map(|i| point(37.5 + f64::from(i) * 1e-5, 127.0 + f64::from(i % 2) * 1e-5))
+            .collect();
+        let started = std::time::Instant::now();
+        let issue = plan_corridor(&line, 10.0, &spacing(20.0), CorridorFrame::Relative)
+            .expect_err("refused");
+        assert_eq!(issue.code, PlanIssueCode::TooManyItems);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn corridor_has_no_altitude_cap() {
         let line = [point(37.5, 127.0), point(37.5, 127.01)];
         let pattern = SurveyPattern::Spacing {
@@ -366,6 +416,16 @@ mod tests {
                 frame: AltitudeFrame::Terrain
             }
         );
+
+        // The 1 m floor validation holds is the planner's too: no plan it would then refuse.
+        let low = SurveyPattern::Spacing {
+            alt_m: 0.5,
+            line_spacing_m: 20.0,
+            photo_distance_m: None,
+        };
+        let issue = plan_corridor(&line, 40.0, &low, CorridorFrame::Relative).expect_err("floor");
+        assert_eq!(issue.code, PlanIssueCode::ValueOutOfRange);
+        assert_eq!(issue.params["field"], "alt");
     }
 
     /// 100 m ground with a 400 m north-south ridge along 127.5E, about 2 km wide, and no data

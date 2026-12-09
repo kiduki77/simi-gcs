@@ -103,8 +103,9 @@ pub enum PlanIssueCode {
     /// rule (`too_few_points`, `out_of_range`, `too_short`, `self_intersecting`).
     CorridorCenterlineInvalid,
     /// The pass `params.offset_m` from the centreline cannot be built: it falls apart in pieces
-    /// (`split`), crosses itself (`self_intersecting`), or does not reach both ends of the line
-    /// (`partial`). A narrower corridor or a gentler line is needed.
+    /// (`split`), crosses itself (`self_intersecting`), leaves the corridor (`escape`), or does
+    /// not reach both ends of the line (`partial`). A narrower corridor or a gentler line is
+    /// needed.
     CorridorOffsetCollapsed,
     /// The survey would take about `params.count` photos, over `params.max`.
     SurveyTooManyPhotos,
@@ -364,6 +365,20 @@ fn corridor_alt_range(alt: &PlanAltitude) -> (Range, f64) {
         AltitudeFrame::Relative | AltitudeFrame::Terrain => (ALT_CORRIDOR, alt.m),
         AltitudeFrame::Amsl => (ALT_AMSL, alt.m),
     }
+}
+
+/// The corridor altitude bounds [`validate`] applies, for the planner to refuse the same values.
+pub(crate) fn check_corridor_alt(alt: &PlanAltitude) -> Result<(), PlanIssue> {
+    let (bounds, value) = corridor_alt_range(alt);
+    if (bounds.min..=bounds.max).contains(&value) {
+        return Ok(());
+    }
+    Err(PlanIssue::new(
+        PlanIssueCode::ValueOutOfRange,
+        None,
+        None,
+        json!({ "field": bounds.field, "min": bounds.min, "max": bounds.max, "value": value }),
+    ))
 }
 
 fn alt_range(alt: &PlanAltitude) -> (Range, f64) {

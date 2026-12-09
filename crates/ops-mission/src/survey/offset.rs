@@ -509,27 +509,125 @@ pub(super) fn is_simple(line: &[Utmk]) -> bool {
     true
 }
 
-/// How far along `line` the point closest to `p` is, as Shapely `project`: the first closest
-/// segment wins.
-pub(super) fn project(line: &[Utmk], p: Utmk) -> f64 {
-    let mut best = f64::INFINITY;
-    let mut at = 0.0;
+/// How far along `line` the points closest to `p` are: the least and the greatest station among
+/// the segments within `eps` of the closest distance. Shapely `project` takes the first closest
+/// segment, so a point level with two parts of the line goes to whichever rounding favours.
+pub(super) fn stations(line: &[Utmk], p: Utmk, eps: f64) -> (f64, f64) {
     let mut start = 0.0;
+    let mut near: Vec<(f64, f64)> = Vec::with_capacity(line.len());
     for w in line.windows(2) {
         let (a, b) = (w[0], w[1]);
         let len = distance(a, b);
-        let d = point_segment_distance(p, a, b);
-        if d < best {
-            best = d;
-            at = if len == 0.0 {
-                start
-            } else {
-                let (dx, dy) = sub(b, a);
-                let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (len * len);
-                start + t.clamp(0.0, 1.0) * len
-            };
-        }
+        near.push((
+            point_segment_distance(p, a, b),
+            start + fraction(p, a, b) * len,
+        ));
         start += len;
     }
-    at
+    let best = near.iter().map(|(d, _)| *d).fold(f64::INFINITY, f64::min);
+    near.iter().filter(|(d, _)| *d <= best + eps).fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(low, high), (_, at)| (low.min(*at), high.max(*at)),
+    )
+}
+
+/// Whether every point of `path` lies within `r` of `line`: each path segment is covered by the
+/// union of the capsules around the line's segments.
+pub(super) fn within(line: &[Utmk], path: &[Utmk], r: f64) -> bool {
+    path.windows(2).all(|w| {
+        let mut spans: Vec<(f64, f64)> = line
+            .windows(2)
+            .filter_map(|l| capsule_span((w[0], w[1]), (l[0], l[1]), r))
+            .collect();
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut reach = 0.0;
+        for (low, high) in spans {
+            if low > reach {
+                return false;
+            }
+            reach = f64::max(reach, high);
+        }
+        reach >= 1.0
+    })
+}
+
+/// The share of `path` (from 0 at its start to 1 at its end) within `r` of the segment `(c, e)`.
+/// The capsule is convex, so this is one span: the hull of the spans in its two end discs and in
+/// the rectangle between them.
+fn capsule_span((a, b): Segment, (c, e): Segment, r: f64) -> Option<(f64, f64)> {
+    let (vx, vy) = sub(b, a);
+    let mut spans = vec![disc_span(a, (vx, vy), c, r), disc_span(a, (vx, vy), e, r)];
+    let len = distance(c, e);
+    if len > 0.0 {
+        let (ux, uy) = ((e.x - c.x) / len, (e.y - c.y) / len);
+        let (ax, ay) = sub(a, c);
+        let along = (ax * ux + ay * uy, vx * ux + vy * uy);
+        let across = (ay * ux - ax * uy, vy * ux - vx * uy);
+        spans.push(linear_span(along, 0.0, len).and_then(|(l0, h0)| {
+            linear_span(across, -r, r).and_then(|(l1, h1)| {
+                let (low, high) = (l0.max(l1), h0.min(h1));
+                (low <= high).then_some((low, high))
+            })
+        }));
+    }
+    let (low, high) = spans
+        .into_iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), (low, high)| {
+            (l.min(low), h.max(high))
+        });
+    (low <= high).then_some((low, high))
+}
+
+/// Where `value + t * slope` stays within `min..=max` for `t` in `0..=1`.
+fn linear_span((value, slope): (f64, f64), min: f64, max: f64) -> Option<(f64, f64)> {
+    let (low, high) = if slope == 0.0 {
+        if !(min..=max).contains(&value) {
+            return None;
+        }
+        (0.0, 1.0)
+    } else {
+        let (t0, t1) = ((min - value) / slope, (max - value) / slope);
+        (t0.min(t1).max(0.0), t0.max(t1).min(1.0))
+    };
+    (low <= high).then_some((low, high))
+}
+
+/// Where `a + t * v` stays within `r` of `c` for `t` in `0..=1`.
+fn disc_span(a: Utmk, (vx, vy): (f64, f64), c: Utmk, r: f64) -> Option<(f64, f64)> {
+    let (wx, wy) = sub(a, c);
+    let qa = vx * vx + vy * vy;
+    let qb = vx * wx + vy * wy;
+    let qc = wx * wx + wy * wy - r * r;
+    if qa == 0.0 {
+        return (qc <= 0.0).then_some((0.0, 1.0));
+    }
+    let disc = qb * qb - qa * qc;
+    if disc < 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let (low, high) = (((-qb - root) / qa).max(0.0), ((-qb + root) / qa).min(1.0));
+    (low <= high).then_some((low, high))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Utmk {
+        Utmk { x, y }
+    }
+
+    #[test]
+    fn within_sees_a_gap_between_two_parts_of_the_line() {
+        // Two legs 100 m apart, joined far away: a path across the middle leaves the 10 m reach.
+        let line = [p(0.0, 0.0), p(1000.0, 0.0), p(1000.0, 100.0), p(0.0, 100.0)];
+        assert!(within(&line, &[p(0.0, 5.0), p(500.0, 9.0)], 10.0));
+        assert!(within(&line, &[p(995.0, 50.0), p(1005.0, 50.0)], 10.0));
+        assert!(!within(&line, &[p(500.0, 5.0), p(500.0, 95.0)], 10.0));
+        // Past the end of the line, only its round end counts.
+        assert!(within(&line, &[p(-7.0, -7.0), p(-7.0, 0.0)], 10.0));
+        assert!(!within(&line, &[p(-8.0, -8.0), p(0.0, -8.0)], 10.0));
+    }
 }
