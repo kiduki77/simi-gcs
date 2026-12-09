@@ -22,7 +22,7 @@ use ops_vehicle::fence::{
 use simi_geo::{LonLat, ValidPolygon};
 use simi_http::{Actor, DomainError, Role};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    GLOBAL_POSITION_INT_DATA, MISSION_ITEM_INT_DATA, MavMessage,
+    GLOBAL_POSITION_INT_DATA, MISSION_ITEM_INT_DATA, MavMessage, MavType,
 };
 use simi_mavlink::{
     FencePolygon, IntType, MavCommand, MissionKind, ParamType, ParamValue, fence_codec,
@@ -580,6 +580,28 @@ async fn uploads_are_refused_before_anything_is_sent() {
         gcs.audits().await.is_empty(),
         "nothing touched, nothing audited"
     );
+}
+
+#[tokio::test]
+async fn an_unsupported_vehicle_gets_no_fence() {
+    let gcs = gcs().await;
+    let MavMessage::HEARTBEAT(mut plane) = heartbeat(GUIDED, false) else {
+        unreachable!("heartbeat() builds a HEARTBEAT")
+    };
+    plane.mavtype = MavType::MAV_TYPE_FIXED_WING;
+    gcs.rig.identity(1, IdentityState::Ok);
+    gcs.rig.send(L1, 1, MavMessage::HEARTBEAT(plane));
+    settle().await;
+    assert!(gcs.rig.snapshot(1).is_some(), "the plane is still shown");
+    let refused = gcs
+        .upload(&["field"], BreachAction::Rtl, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused, OnboardError::VehicleUnsupported { mav_type: 1 });
+    assert_eq!(refused.code(), "vehicle_unsupported");
+    assert_eq!(param(&refused, "mav_type"), 1);
+    assert!(gcs.vehicle.items().is_empty());
+    assert!(gcs.vehicle.untouched());
 }
 
 #[tokio::test]

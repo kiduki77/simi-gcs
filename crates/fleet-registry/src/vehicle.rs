@@ -123,8 +123,6 @@ pub enum AirframeKind {
     Quad,
     Hexa,
     Octo,
-    FixedWing,
-    Vtol,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -15,7 +15,7 @@ use ops_vehicle::{
 use proptest::prelude::*;
 use simi_mavlink::Mode;
 use snapshot_builder::{
-    ARDUCOPTER, ARDUPLANE, Age, PX4, Snap, TestFences, conflict, fence, restricted,
+    ARDUCOPTER, Age, FIXED_WING, PX4, Snap, TestFences, conflict, fence, restricted,
 };
 
 fn age() -> impl Strategy<Value = Option<Age>> {
@@ -26,7 +26,7 @@ fn profile() -> impl Strategy<Value = Profile> {
     prop_oneof![
         Just(Profile::Unresolved),
         Just(ARDUCOPTER),
-        Just(ARDUPLANE),
+        Just(FIXED_WING),
         Just(PX4)
     ]
 }

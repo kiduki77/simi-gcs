@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, DomainError, Params, Role, RouteSpec, Routes,
 };
+use simi_mavlink::CodecError;
 use utoipa::ToSchema;
 
 use super::http::fence_name;
@@ -269,6 +270,7 @@ fn param_error_name(error: &ParamError) -> &'static str {
         ParamError::LinkUnavailable(reason) => link_code(*reason),
         ParamError::RequestInFlight => "request_in_flight",
         ParamError::ProfileUnresolved => "profile_unresolved",
+        ParamError::VehicleUnsupported { .. } => "vehicle_unsupported",
         ParamError::NoResponse => "no_response",
         ParamError::Encode(_) => "encode",
         ParamError::Rejected { .. } => "rejected",
@@ -288,7 +290,7 @@ impl DomainError for OnboardError {
         match self.cause() {
             Self::UnknownVehicle => "unknown_vehicle",
             Self::ProfileUnresolved => "profile_unresolved",
-            Self::UnsupportedVehicle => "fence_unsupported_vehicle",
+            Self::VehicleUnsupported { .. } => "vehicle_unsupported",
             Self::NoFences => "no_fences_registered",
             Self::UnknownFence(_) | Self::UnknownFenceName(_) => "unknown_fence",
             Self::NotForVehicle(_) => "fence_not_for_vehicle",
@@ -316,7 +318,7 @@ impl DomainError for OnboardError {
         match self.cause() {
             Self::UnknownVehicle => StatusCode::NOT_FOUND,
             Self::ProfileUnresolved
-            | Self::UnsupportedVehicle
+            | Self::VehicleUnsupported { .. }
             | Self::NoFences
             | Self::UnknownFence(_)
             | Self::UnknownFenceName(_)
@@ -354,6 +356,10 @@ impl DomainError for OnboardError {
                 put("fence", name.as_str().into());
             }
             Self::UnknownFenceName(name) => put("fence", name.as_str().into()),
+            Self::VehicleUnsupported { mav_type }
+            | Self::Transfer(MissionError::Codec(CodecError::VehicleUnsupported { mav_type })) => {
+                put("mav_type", (*mav_type).into());
+            }
             Self::Transfer(MissionError::Rejected { result, .. }) => {
                 put("result", format!("{result:?}").into());
             }
@@ -398,6 +404,7 @@ impl DomainError for OnboardError {
             "vehicle_fences_upload_vehicle_fences_fence_enable_failed",
             "vehicle_fences_upload_vehicle_fences_fence_verification_failed",
             "vehicle_fences_upload_vehicle_fences_no_fences_registered",
+            "vehicle_mission_profile_resolve_profile_profile_unsupported_vehicle",
         ]
     }
 }

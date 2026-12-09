@@ -383,6 +383,9 @@ pub enum ParamError {
     LinkUnavailable(LinkUnavailable),
     RequestInFlight,
     ProfileUnresolved,
+    VehicleUnsupported {
+        mav_type: u8,
+    },
     NoResponse,
     Encode(simi_mavlink::ParamEncodeError),
     /// The vehicle echoed a different value than the one written.

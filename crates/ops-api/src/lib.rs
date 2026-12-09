@@ -42,4 +42,4 @@ pub use vehicle::{
     TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
 };
 
-pub use simi_mavlink::{Firmware, Mode, Profile, VehicleClass};
+pub use simi_mavlink::{Firmware, Mode, Profile};

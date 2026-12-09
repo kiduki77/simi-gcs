@@ -22,8 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ops_api::{
     ArmedGuard, BlockReason, Clock, Confirmation, FenceKind, FenceName, Firmware, Freshness,
     GuardDecision, GuardScope, GuardSite, LinkControl, LinkEpoch, MissionError, MissionTransfer,
-    Onboard, ParamError, ParamName, ParamReading, Profile, Sysid, SysidSet, VehicleClass,
-    VehicleStates,
+    Onboard, ParamError, ParamName, ParamReading, Profile, Sysid, SysidSet, VehicleStates,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -211,8 +210,10 @@ pub enum ParamStep {
 pub enum OnboardError {
     UnknownVehicle,
     ProfileUnresolved,
-    /// Only multicopters on ArduPilot or PX4 take an onboard fence here.
-    UnsupportedVehicle,
+    /// Not a multirotor, so no fence goes up (appendix B).
+    VehicleUnsupported {
+        mav_type: u8,
+    },
     NoFences,
     UnknownFence(FenceName),
     /// Not something a fence could be named.
@@ -671,11 +672,8 @@ impl Inner {
             .ok_or(OnboardError::UnknownVehicle)?;
         match snapshot.profile {
             Profile::Unresolved => Err(OnboardError::ProfileUnresolved),
-            Profile::Resolved {
-                firmware,
-                class: VehicleClass::Multicopter,
-            } => Ok(firmware),
-            Profile::Resolved { .. } => Err(OnboardError::UnsupportedVehicle),
+            Profile::Unsupported { mav_type } => Err(OnboardError::VehicleUnsupported { mav_type }),
+            Profile::Resolved { firmware } => Ok(firmware),
         }
     }
 

@@ -23,7 +23,7 @@ use ops_link::{
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavAutopilot, MavCmd, MavMessage, MavResult, MavType,
 };
-use simi_mavlink::{CommandLong, Firmware, ParamType, VehicleClass, mode_table};
+use simi_mavlink::{CommandLong, Firmware, ParamType, mode_table};
 use support::fleet::*;
 use support::*;
 use tokio::sync::mpsc;
@@ -205,7 +205,7 @@ async fn an_identical_retry_supersedes_the_quarantine_and_resolves_normally() {
 #[tokio::test(start_paused = true)]
 async fn hold_goes_out_through_a_quarantined_mode_change_and_is_never_clean() {
     let (manager, fake) = one_link().await;
-    let table = mode_table(Firmware::ArduPilot, VehicleClass::Multicopter);
+    let table = mode_table(Firmware::ArduPilot);
     let guided = table.settable("GUIDED").unwrap();
     let brake = table.hold().unwrap();
     let t0 = now();
@@ -234,7 +234,7 @@ async fn hold_goes_out_through_a_quarantined_mode_change_and_is_never_clean() {
 #[tokio::test(start_paused = true)]
 async fn an_emergency_command_supersedes_a_waiting_one() {
     let (manager, fake) = one_link().await;
-    let table = mode_table(Firmware::ArduPilot, VehicleClass::Multicopter);
+    let table = mode_table(Firmware::ArduPilot);
     let to_guided = send(
         &manager,
         11,

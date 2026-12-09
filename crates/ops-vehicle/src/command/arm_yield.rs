@@ -27,8 +27,7 @@ pub(crate) fn applies(vehicle: &VehicleSnapshot, command: &Command) -> bool {
         && matches!(
             vehicle.profile,
             Profile::Resolved {
-                firmware: Firmware::ArduPilot,
-                ..
+                firmware: Firmware::ArduPilot
             }
         )
 }

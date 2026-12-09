@@ -821,8 +821,6 @@ export interface components {
             updated: components["schemas"]["Moment"];
             velocity: components["schemas"]["Observed_Velocity"];
         };
-        /** @enum {string} */
-        VehicleClass: "multicopter" | "fixed_wing" | "vtol";
         /**
          * @description A vehicle's identity color on every screen. The server picks the first one no other vehicle
          *     has, in this order.
@@ -879,7 +877,11 @@ export interface components {
             /** @enum {string} */
             state: "unresolved";
         } | {
-            class: components["schemas"]["VehicleClass"];
+            /** Format: int32 */
+            mav_type: number;
+            /** @enum {string} */
+            state: "unsupported";
+        } | {
             firmware: components["schemas"]["Firmware"];
             /** @enum {string} */
             state: "resolved";

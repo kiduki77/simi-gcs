@@ -7,8 +7,8 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, Firmware, GlobalPoint, HomeUnknown, IntType, Mode,
-    ModeCategory, MotorTest, ParamConvention, ParamType, ParamValue, Profile, Unsupported,
-    VehicleClass, Yaw, mode_table,
+    ModeCategory, MotorTest, ParamConvention, ParamType, ParamValue, Profile, Unsupported, Yaw,
+    mode_table,
 };
 
 const MODES: &str = include_str!("../../../parity/fixtures/mavlink/modes.json");
@@ -202,9 +202,14 @@ fn mode_table_matches_python() {
                 category,
             } => {
                 let heartbeat = heartbeat(*autopilot, *r#type, *base_mode, *custom_mode);
-                let table = Profile::from_heartbeat(&heartbeat)
-                    .mode_table()
-                    .expect("fixture types resolve");
+                let table = match Profile::from_heartbeat(&heartbeat) {
+                    Profile::Resolved { firmware } => mode_table(firmware),
+                    Profile::Unsupported { mav_type } => {
+                        assert_eq!(mav_type, *r#type, "{case:?}");
+                        continue;
+                    }
+                    Profile::Unresolved => panic!("fixture types resolve: {case:?}"),
+                };
                 let ours = table.decode(heartbeat.base_mode, heartbeat.custom_mode);
                 let old_known = mode != "UNKNOWN" && !mode.starts_with("Mode(");
                 if old_known {
@@ -225,7 +230,7 @@ fn mode_table_matches_python() {
                 requested,
                 result,
             } => {
-                let table = mode_table(firmware(*autopilot), VehicleClass::Multicopter);
+                let table = mode_table(firmware(*autopilot));
                 let ours = table
                     .settable(requested)
                     .map_or(Wire::Refused("unknown_mode"), |mode| {
@@ -255,7 +260,7 @@ fn encode(
     verb: &str,
     params: &Value,
 ) -> Wire {
-    let table = mode_table(firmware, VehicleClass::Multicopter);
+    let table = mode_table(firmware);
     let point =
         |lat: f64, lon: f64| GlobalPoint::from_degrees(lat, lon).expect("fixture point in range");
     let altitude = |key: &str| CommandAltitude::above_home(firmware, number(params, key), home);

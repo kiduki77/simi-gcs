@@ -6761,14 +6761,6 @@
         ],
         "type": "object"
       },
-      "VehicleClass": {
-        "enum": [
-          "multicopter",
-          "fixed_wing",
-          "vtol"
-        ],
-        "type": "string"
-      },
       "VehicleIdentity": {
         "description": "Spec A-15.",
         "oneOf": [
@@ -7080,7 +7072,7 @@
       "VehicleProfile": {
         "oneOf": [
           {
-            "description": "Simi cannot fly what the HEARTBEAT reports, or no HEARTBEAT arrived yet.",
+            "description": "No HEARTBEAT arrived yet, or its autopilot or vehicle type is not one Simi knows.",
             "properties": {
               "state": {
                 "enum": [
@@ -7095,10 +7087,29 @@
             "type": "object"
           },
           {
+            "description": "A fixed-wing, VTOL or helicopter. Shown with its telemetry; every mode verb and upload\nis refused with `vehicle_unsupported`.",
             "properties": {
-              "class": {
-                "$ref": "#/components/schemas/VehicleClass"
+              "mav_type": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
               },
+              "state": {
+                "enum": [
+                  "unsupported"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "mav_type",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A multirotor.",
+            "properties": {
               "firmware": {
                 "$ref": "#/components/schemas/Firmware"
               },
@@ -7111,7 +7122,6 @@
             },
             "required": [
               "firmware",
-              "class",
               "state"
             ],
             "type": "object"
