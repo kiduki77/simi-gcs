@@ -142,6 +142,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/param-metadata/{set}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One firmware series' parameter descriptions. The set never changes within a release. */
+        get: operations["param_metadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/payload-units": {
         parameters: {
             query?: never;
@@ -662,6 +679,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/params": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The vehicle's list as of its last fetch in this connection, and the fetch's state. */
+        get: operations["list_params"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/params/fetch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a full fetch. Answers at once. Progress and the end go out on the app stream as `ops`
+         *     `param_fetch`, and the list is then at `GET /vehicles/{sysid}/params`.
+         */
+        post: operations["fetch_params"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/provisioning/preview": {
         parameters: {
             query?: never;
@@ -1126,6 +1180,11 @@ export interface components {
             kind: "unavailable";
             reason: string;
         };
+        /**
+         * @description How well the chosen set fits the vehicle.
+         * @enum {string}
+         */
+        MetadataSupport: "supported" | "unverified" | "unknown_version";
         Model: {
             /** @description The drone's runtime can run this format today. */
             drone_runtime_supported: boolean;
@@ -1284,6 +1343,158 @@ export interface components {
             opset?: number | null;
             outputs: components["schemas"]["TensorInfo"][];
             producer?: string | null;
+        };
+        /** @description Why a fetch ended without a list. */
+        ParamFetchFailure: {
+            /** @enum {string} */
+            code: "link_down";
+        } | {
+            /** @enum {string} */
+            code: "vehicle_identity_conflict";
+        } | {
+            /** @enum {string} */
+            code: "vehicle_identity_restricted";
+        } | {
+            /** @enum {string} */
+            code: "link_signing_pending";
+        } | {
+            /** @enum {string} */
+            code: "link_congested";
+        } | {
+            /** @enum {string} */
+            code: "param_list_busy";
+        } | {
+            /** @enum {string} */
+            code: "profile_unresolved";
+        } | {
+            /** @enum {string} */
+            code: "vehicle_unsupported";
+            /** Format: int32 */
+            mav_type: number;
+        } | {
+            /** @enum {string} */
+            code: "param_list_timeout";
+        } | {
+            /** @enum {string} */
+            code: "param_list_incomplete";
+            /** Format: int32 */
+            count: number;
+            /** Format: int32 */
+            received: number;
+        };
+        ParamFetchState: {
+            /** @enum {string} */
+            state: "not_fetched";
+        } | {
+            /**
+             * Format: int32
+             * @description Unknown until the vehicle sends its first parameter.
+             */
+            count?: number | null;
+            /** Format: int32 */
+            received: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            /** @enum {string} */
+            state: "fetching";
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** Format: int32 */
+            count: number;
+            /** @enum {string} */
+            state: "fetched";
+        } | {
+            /** Format: int64 */
+            at: number;
+            reason: components["schemas"]["ParamFetchFailure"];
+            /** @enum {string} */
+            state: "failed";
+        };
+        /** @description One vehicle's fetch, after it moved. */
+        ParamFetchView: {
+            fetch: components["schemas"]["ParamFetchState"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        ParamFirmware: "ardupilot" | "px4";
+        ParamListView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            fetched_at: number;
+            firmware: components["schemas"]["ParamFirmware"];
+            /** @description From AUTOPILOT_VERSION, such as `4.5.7`. `None` when the vehicle has not said. */
+            firmware_version?: string | null;
+            /** @description The descriptions to show with this list, from `GET /param-metadata/{set}`. */
+            metadata: components["schemas"]["ParamMetadataChoice"];
+            /** @description By name. */
+            params: components["schemas"]["ParamRow"][];
+            /** @description The setup tabs' groups, filled with the parameters this vehicle has. */
+            sections: components["schemas"]["SetupSection"][];
+        };
+        ParamMeta: {
+            description?: string | null;
+            /** Format: double */
+            increment?: number | null;
+            /** Format: double */
+            max?: number | null;
+            /**
+             * Format: double
+             * @description The recommended range. The vehicle may accept values outside it.
+             */
+            min?: number | null;
+            /** @description A new value takes effect only after the autopilot restarts. */
+            reboot?: boolean;
+            summary?: string | null;
+            units?: string | null;
+            /** @description Named values, by value. */
+            values?: components["schemas"]["ParamValueName"][];
+        };
+        ParamMetadataChoice: {
+            /** @description Such as `ardupilot-4.5`. */
+            set: string;
+            support: components["schemas"]["MetadataSupport"];
+        };
+        /** @description One firmware series' descriptions, as served. */
+        ParamMetadataSet: {
+            captured_at: string;
+            /**
+             * @description By parameter name. A set describes every parameter of its release, more than one vehicle
+             *     has; screens show the ones in the vehicle's list.
+             */
+            parameters: {
+                [key: string]: components["schemas"]["ParamMeta"];
+            };
+            /** @description `ardupilot-4.5`, `px4-1.15` and so on. */
+            set: string;
+            source: string;
+            /** @description The release the descriptions were taken from, such as `stable-4.5.7`. */
+            version: string;
+        };
+        ParamRow: {
+            /** Format: int32 */
+            index: number;
+            name: string;
+            type: components["schemas"]["ParamTypeName"];
+            /**
+             * Format: double
+             * @description A JSON integer for integer types, so screens can tell `1` from `1.0`. `None` when the
+             *     vehicle holds NaN or infinity, which JSON cannot carry.
+             */
+            value?: number | null;
+        };
+        /** @enum {string} */
+        ParamTypeName: "uint8" | "int8" | "uint16" | "int16" | "uint32" | "int32" | "real32";
+        ParamValueName: {
+            name: string;
+            /** Format: double */
+            value: number;
         };
         /**
          * @description 1 to 100 characters of `a-z`, `0-9`, `-`, and `_`, starting with a
@@ -1623,6 +1834,19 @@ export interface components {
             installed_version?: number | null;
             reference: string;
         };
+        SetupGroup: {
+            items: components["schemas"]["SetupItem"][];
+            key: string;
+        };
+        SetupItem: {
+            key: string;
+            /** @description The vehicle's parameter for this item. */
+            param: string;
+        };
+        SetupSection: {
+            groups: components["schemas"]["SetupGroup"][];
+            key: string;
+        };
         /**
          * @description What a signing run does to each vehicle.
          * @enum {string}
@@ -1908,6 +2132,12 @@ export interface components {
          *     the drone config's `vehicle.name` limit.
          */
         VehicleName: string;
+        VehicleParamsView: {
+            fetch: components["schemas"]["ParamFetchState"];
+            list?: components["schemas"]["ParamListView"] | null;
+            /** Format: int32 */
+            sysid: number;
+        };
         /** @description One registered vehicle's row. */
         VehicleReadiness: {
             color: components["schemas"]["VehicleColor"];
@@ -2389,6 +2619,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Mount"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    param_metadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                set: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParamMetadataSet"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -4092,6 +4361,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MountChange"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_params: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleParamsView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fetch_params: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParamFetchView"];
                 };
             };
             /** @description ErrorEnvelope */
