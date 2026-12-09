@@ -247,6 +247,10 @@ fn two_plans_are_measured_leg_against_leg() {
         200.0,
         AltitudeFrame::Amsl,
     )]);
-    let issues = separation(&[a, amsl], SeparationMinimum::default()).unwrap_err();
-    assert_eq!(issues[0].code, PlanIssueCode::AltitudeFrameUnsupported);
+    let report = separation(&[a, amsl], SeparationMinimum::default()).unwrap();
+    assert!(
+        report.approaches[0].conflict,
+        "an altitude not above home is never vertical separation"
+    );
+    assert_eq!(report.approaches[0].vertical_m, 0.0);
 }

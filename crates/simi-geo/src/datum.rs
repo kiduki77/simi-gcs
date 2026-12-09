@@ -5,25 +5,7 @@
 
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HorizontalCrs {
-    /// EPSG:4326.
-    Wgs84,
-    /// EPSG:5186, Korea 2000 / Central Belt 2010.
-    KoreaCentral,
-    /// EPSG:5179, Korea 2000 / Unified CS.
-    KoreaUtmk,
-}
-
-impl HorizontalCrs {
-    pub const fn epsg(self) -> u32 {
-        match self {
-            Self::Wgs84 => 4326,
-            Self::KoreaCentral => 5186,
-            Self::KoreaUtmk => 5179,
-        }
-    }
-}
+pub use crate::crs::HorizontalCrs;
 
 /// A GPS height is above the ellipsoid; a map elevation is above the geoid. They differ by the
 /// geoid height, about 25 m over Korea.

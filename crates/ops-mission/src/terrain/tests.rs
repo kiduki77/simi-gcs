@@ -19,7 +19,7 @@ const PPD: u32 = 10;
 
 /// A GLO-30-laid-out tile at `PPD` posts a degree: post `(row, col)` at
 /// `(lon + col / PPD, lat + 1 - row / PPD)`.
-fn tile_bytes(lat: i16, lon: i16, ppd: u32, height: impl Fn(LonLat) -> f32) -> Vec<u8> {
+pub(crate) fn tile_bytes(lat: i16, lon: i16, ppd: u32, height: impl Fn(LonLat) -> f32) -> Vec<u8> {
     let step = 1.0 / f64::from(ppd);
     let mut values = Vec::new();
     for row in 0..ppd {
@@ -62,7 +62,7 @@ fn plane(p: LonLat) -> f32 {
     (100.0 + 50.0 * (p.lon - 127.0) + 20.0 * (p.lat - 37.0)) as f32
 }
 
-enum Behaviour {
+pub(crate) enum Behaviour {
     Fail,
     NotFound,
     /// Serves after `release` is notified.
@@ -70,14 +70,14 @@ enum Behaviour {
     Garbage,
 }
 
-struct Fake {
+pub(crate) struct Fake {
     enabled: AtomicBool,
     calls: AtomicUsize,
     behaviour: Mutex<Behaviour>,
 }
 
 impl Fake {
-    fn new(enabled: bool, behaviour: Behaviour) -> Arc<Fake> {
+    pub(crate) fn new(enabled: bool, behaviour: Behaviour) -> Arc<Fake> {
         Arc::new(Fake {
             enabled: AtomicBool::new(enabled),
             calls: AtomicUsize::new(0),
@@ -513,4 +513,41 @@ async fn a_request_over_too_many_tiles_is_refused_before_fetching() {
         Err(TerrainRefusal::PathTooLong { .. })
     ));
     assert_eq!(remote.calls(), 0);
+}
+
+/// Positions come from requests. Any f64, however far off the map, is unknown ground and never a
+/// panic or an overflow.
+#[tokio::test]
+async fn any_position_reads_as_no_coverage_without_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    put_tile(dir.path(), 37, 127, plane);
+    let terrain = service(dir.path(), Fake::new(false, Behaviour::Fail));
+    let wild = [
+        ll(37.5, f64::MAX),
+        ll(37.5, f64::MIN),
+        ll(f64::MAX, 127.5),
+        ll(f64::MIN, f64::MIN),
+        ll(37.5, f64::INFINITY),
+        ll(f64::NAN, 127.5),
+        ll(37.5, f64::NAN),
+        ll(37.5, 180.5),
+        ll(90.5, 127.5),
+    ];
+    let got = terrain.elevations(&wild).await.unwrap();
+    for (p, elevation) in wild.iter().zip(got) {
+        assert_eq!(elevation, unknown(UnknownElevation::NoCoverage), "{p:?}");
+    }
+    for &p in &wild {
+        let refused_or_unknown = match terrain.path(&[ll(37.5, 127.5), p], 30.0).await {
+            Err(_) => true,
+            Ok(profile) => matches!(profile.legs[0].ceiling, Elevation::Unknown { .. }),
+        };
+        assert!(refused_or_unknown, "{p:?}");
+    }
+    assert!(
+        terrain
+            .path(&[ll(37.5, 127.5), ll(37.6, 127.6)], 0.0)
+            .await
+            .is_err()
+    );
 }

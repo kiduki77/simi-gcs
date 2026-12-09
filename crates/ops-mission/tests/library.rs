@@ -314,20 +314,18 @@ async fn invalid_plans_are_refused_with_their_issues_and_not_stored() {
     assert_eq!(body["code"], "invalid_mission");
     assert_eq!(body["params"]["issues"][0]["code"], "end_missing");
 
-    let mut amsl = plan("draft", 30.0);
-    amsl["head"][1]["item"]["alt"]["frame"] = json!("amsl");
+    let mut low = plan("draft", 30.0);
+    low["head"][1]["item"]["alt"]["m"] = json!(0.5);
     let (status, body) = server
         .call(
             "POST",
             "/missions",
-            Some(json!({ "folder": null, "plan": amsl })),
+            Some(json!({ "folder": null, "plan": low })),
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        body["params"]["issues"][0]["code"],
-        "altitude_frame_unsupported"
-    );
+    assert_eq!(body["params"]["issues"][0]["code"], "value_out_of_range");
+    assert_eq!(body["params"]["issues"][0]["severity"], "error");
 
     let (status, body) = server
         .call(

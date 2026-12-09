@@ -1,0 +1,1 @@
+{"response": {"service": {"name": "data", "version": "2.0", "operation": "GetFeature"}, "status": "ERROR", "error": {"level": "1", "code": "INVALID_RANGE", "text": "data 파라미터의 값이 유효한 범위를 넘었습니다."}}}
