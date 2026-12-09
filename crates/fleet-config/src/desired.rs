@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use ops_api::Sysid;
+use ops_api::{GcsHost, GcsHostRefusal, Sysid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use simi_wire::config_digest::{
@@ -242,28 +242,19 @@ fn apply_link(document: &mut DesiredConfig, link: &LinkSettings) -> Result<(), N
         document.gcs.mode = mode;
     }
     if let Some(host) = &link.gcs_host {
-        if names_the_vehicle(host) {
+        if let Err(refusal) = GcsHost::parse(host) {
+            let problem = match refusal {
+                GcsHostRefusal::NotCanonical => "not a canonical address",
+                GcsHostRefusal::TheVehicle => "the address is the vehicle itself",
+            };
             return Err(NoDesired::DesiredInvalid {
                 field: "gcs.host".to_owned(),
-                problem: "the address is the vehicle itself".to_owned(),
+                problem: problem.to_owned(),
             });
         }
         document.gcs.host = Some(host.clone());
     }
     Ok(())
-}
-
-/// A loopback or unspecified address, which Linux connects to the local host. A vehicle told to
-/// dial it never reaches the GCS again.
-fn names_the_vehicle(host: &str) -> bool {
-    let bare = host.trim().trim_start_matches('[').trim_end_matches(']');
-    match bare.parse::<std::net::IpAddr>() {
-        Ok(ip) => {
-            let ip = ip.to_canonical();
-            ip.is_loopback() || ip.is_unspecified()
-        }
-        Err(_) => bare.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
-    }
 }
 
 /// The changed paths that decide how the vehicle reaches the GCS.

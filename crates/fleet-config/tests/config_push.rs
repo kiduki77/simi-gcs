@@ -1427,7 +1427,28 @@ async fn link_change_requires_reconfirm() {
 #[tokio::test]
 async fn loopback_gcs_host_refused() {
     let gcs = gcs().await;
-    for host in ["127.0.0.1", "localhost", "::1", "0.0.0.0"] {
+    for host in [
+        "127.0.0.1",
+        "127.0.0.1.",
+        "localhost",
+        "LOCALHOST.",
+        "drone.localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "::1",
+        "[::1]",
+        "::ffff:127.0.0.1",
+        "0.0.0.0",
+        "::",
+        // The resolver on the vehicle reads these as 127.0.0.1 or 0.0.0.0.
+        "2130706433",
+        "0x7f000001",
+        "127.1",
+        "017700000001",
+        "127.0.0.01",
+        "0",
+    ] {
         let (status, preview) = gcs
             .call(
                 ADMIN,

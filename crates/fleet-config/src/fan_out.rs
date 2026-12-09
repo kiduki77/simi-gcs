@@ -84,6 +84,7 @@ impl FanOut {
                     changed,
                     delivery: None,
                     needs_plaintext_ack: false,
+                    link_change_may_disconnect: false,
                 },
                 None,
             ))
@@ -131,6 +132,7 @@ impl FanOut {
                     changed: candidate.changed,
                     delivery: None,
                     needs_plaintext_ack: false,
+                    link_change_may_disconnect: false,
                 },
                 Some(token),
             )),

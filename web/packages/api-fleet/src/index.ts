@@ -1950,6 +1950,8 @@ export interface components {
              *     Each vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.
              */
             acknowledge_plaintext_key?: number[];
+            /** @description Required `true` when the preview marks a vehicle `link_change_may_disconnect`. */
+            confirm_link_change?: boolean;
             plan_id: string;
         };
         Station: {
@@ -1992,6 +1994,11 @@ export interface components {
             /** @description The config paths a push would change. */
             changed: string[];
             delivery?: components["schemas"]["Delivery"] | null;
+            /**
+             * @description The step may cut the link the GCS reaches the vehicle over, and only an on-site fix
+             *     would bring it back: starting the run needs `confirm_link_change`.
+             */
+            link_change_may_disconnect?: boolean;
             /** @description The registered name, `None` when no device is paired as the sysid. */
             name?: string | null;
             /**
@@ -2253,7 +2260,7 @@ export interface components {
         /** @enum {string} */
         WizardStepKind: "automatic" | "companion" | "fc" | "rtk" | "verify";
         /** @enum {string} */
-        WizardWarning: "recovery_link_missing" | "lte_cgnat" | "lte_needs_overlay" | "autopilot_required_for_dds" | "companion_required" | "dds_discovery_over_wan" | "rtk_companion_missing" | "gcs_host_required" | "gcs_host_loopback" | "gcs_host_link_local";
+        WizardWarning: "recovery_link_missing" | "lte_cgnat" | "lte_needs_overlay" | "autopilot_required_for_dds" | "companion_required" | "dds_discovery_over_wan" | "rtk_companion_missing" | "gcs_host_required" | "gcs_host_loopback" | "gcs_host_not_canonical" | "gcs_host_link_local";
     };
     responses: never;
     parameters: never;

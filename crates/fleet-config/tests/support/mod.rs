@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-pub use std::collections::{BTreeMap, BTreeSet};
+pub use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub use std::sync::{Arc, Mutex};
 pub use std::time::Duration;
 
@@ -421,7 +421,7 @@ pub const FAST: Timing = Timing {
 };
 
 /// Companion provisioning as the agents do it: each offers `link` and `ntrip` and the
-/// `wifi_profile` `field-wifi`, runs one job per `request_id`, and runs each job to `succeeded`
+/// `wifi_profile` `field-wifi` and the `vpn` `field-vpn`, runs one job per `request_id`, and runs each job to `succeeded`
 /// unless told to fail it.
 pub struct FakeProvisioning {
     agents: Arc<Agents>,
@@ -430,10 +430,10 @@ pub struct FakeProvisioning {
     pub fail_with: Mutex<Option<String>>,
     /// The `request_id` of every start asked for, the repeated ones too.
     pub asked: Mutex<Vec<String>>,
-    /// How many start answers to replace with a forgery after the job has started.
-    pub forged_starts: Mutex<u32>,
-    /// Every job status answer is a forgery.
-    pub forged_jobs: Mutex<bool>,
+    /// Failures that replace the next start answers, in order, after the job has started.
+    pub start_faults: Mutex<VecDeque<ProvisioningFailure>>,
+    /// Failures that replace the next job status answers, in order.
+    pub job_faults: Mutex<VecDeque<ProvisioningFailure>>,
     pub job_asks: Mutex<u32>,
 }
 
@@ -451,7 +451,8 @@ impl FakeProvisioning {
             .profile_refs
             .iter()
             .find(|(kind, reference)| {
-                (kind.as_str(), reference.as_str()) != ("wifi_profile", "field-wifi")
+                ![("wifi_profile", "field-wifi"), ("vpn", "field-vpn")]
+                    .contains(&(kind.as_str(), reference.as_str()))
             })
             .map(|(kind, _)| kind.clone())
             .or_else(|| {
@@ -509,13 +510,9 @@ impl Provisioners for FakeProvisioning {
                 };
                 format!("job{}", index + 1)
             })
-            .and_then(|job| {
-                let mut forged = self.forged_starts.lock().unwrap();
-                if *forged > 0 {
-                    *forged -= 1;
-                    return Err(ProvisioningFailure::Unverified);
-                }
-                Ok(job)
+            .and_then(|job| match self.start_faults.lock().unwrap().pop_front() {
+                Some(fault) => Err(fault),
+                None => Ok(job),
             });
         Box::pin(async move { answer })
     }
@@ -526,8 +523,8 @@ impl Provisioners for FakeProvisioning {
         _: String,
     ) -> BoxFuture<'_, Result<ProvisioningJobState, ProvisioningFailure>> {
         *self.job_asks.lock().unwrap() += 1;
-        if *self.forged_jobs.lock().unwrap() {
-            return Box::pin(async { Err(ProvisioningFailure::Unverified) });
+        if let Some(fault) = self.job_faults.lock().unwrap().pop_front() {
+            return Box::pin(async { Err(fault) });
         }
         let answer = self
             .paired(sysid)
@@ -580,8 +577,8 @@ impl Gcs {
             started: Mutex::new(Vec::new()),
             fail_with: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
-            forged_starts: Mutex::new(0),
-            forged_jobs: Mutex::new(false),
+            start_faults: Mutex::new(VecDeque::new()),
+            job_faults: Mutex::new(VecDeque::new()),
             job_asks: Mutex::new(0),
         });
         let runs = Runs::open(
@@ -720,6 +717,17 @@ impl Gcs {
             "POST",
             "/runs",
             Some(json!({ "plan_id": plan["plan_id"], "acknowledge_plaintext_key": sysids })),
+        )
+        .await
+    }
+
+    /// Starts the plan, confirming that it may cut the link the GCS reaches a vehicle over.
+    pub async fn start_confirming_link_change(&self, plan: &Value) -> (StatusCode, Value) {
+        self.call(
+            ADMIN,
+            "POST",
+            "/runs",
+            Some(json!({ "plan_id": plan["plan_id"], "confirm_link_change": true })),
         )
         .await
     }

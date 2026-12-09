@@ -105,6 +105,10 @@ pub struct Target {
     /// `acknowledge_plaintext_key` (spec A-16).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_plaintext_ack: bool,
+    /// The step may cut the link the GCS reaches the vehicle over, and only an on-site fix
+    /// would bring it back: starting the run needs `confirm_link_change`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link_change_may_disconnect: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -175,6 +179,9 @@ pub struct StartRun {
     /// Each vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.
     #[serde(default)]
     pub acknowledge_plaintext_key: Vec<u8>,
+    /// Required `true` when the preview marks a vehicle `link_change_may_disconnect`.
+    #[serde(default)]
+    pub confirm_link_change: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -420,6 +427,12 @@ impl Runs {
         }
         if seen.is_empty() {
             return Err(RunError::NothingToRun);
+        }
+        let cuts_link = targets
+            .iter()
+            .any(|target| target.link_change_may_disconnect);
+        if cuts_link && !request.confirm_link_change {
+            return Err(RunError::LinkChangeUnconfirmed);
         }
         let unacknowledged: Vec<u8> = targets
             .iter()

@@ -386,3 +386,27 @@ async fn a_forged_job_answer_comes_after_the_request_reached_the_agent() {
     let polled = provisioning::job(&client, "abc123").await;
     assert_eq!(polled, Err(ProvisioningError::CompanionUnverified));
 }
+
+/// An answer over the size limit is never read, so it never proves the paired key. It has its own
+/// code, which the GCS treats like a forgery.
+#[tokio::test]
+async fn an_oversized_job_answer_is_its_own_failure() {
+    let keys = Keys::new(1);
+    let key = keys.signing.clone();
+    let device_id = keys.device().device_id().to_owned();
+    let agent = serve(keys.tls(), move |request| {
+        let job = json!({ "job_id": "abc123", "status": "running", "pad": "x".repeat(5 << 20) });
+        Reply::json(200, &job).signed(&key, &device_id, request)
+    })
+    .await;
+    let dir = TempDir::new().unwrap();
+    let fleet = FleetAgent::open(
+        &dir.path().join("gcs-identity.key"),
+        Arc::new(Registry(HashMap::new())),
+    )
+    .unwrap();
+    let client = fleet.client(agent.paired(&keys));
+
+    let polled = provisioning::job(&client, "abc123").await;
+    assert_eq!(polled, Err(ProvisioningError::CompanionAnswerTooLarge));
+}

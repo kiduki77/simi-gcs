@@ -64,7 +64,7 @@ async fn a_provisioning_run_starts_the_job_and_follows_it() {
         preview["targets"][0]["changed"],
         json!(["wifi_profile:field-wifi", "link:"])
     );
-    let (status, run) = gcs.start(&preview).await;
+    let (status, run) = gcs.start_confirming_link_change(&preview).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{run}");
     let run = gcs.ended(&run).await;
     assert_eq!(run["state"], "succeeded", "{run}");
@@ -128,8 +128,12 @@ async fn what_the_agent_does_not_offer_is_left_out() {
 #[tokio::test]
 async fn a_forged_start_answer_is_followed_up_under_the_same_request() {
     let gcs = one_vehicle().await;
-    *gcs.provisioning.forged_starts.lock().unwrap() = 1;
-    let preview = run_preview(&gcs, order(&["link"])).await;
+    gcs.provisioning
+        .start_faults
+        .lock()
+        .unwrap()
+        .push_back(ProvisioningFailure::Unverified);
+    let preview = run_preview(&gcs, order(&["ntrip"])).await;
     let (_, run) = gcs.start(&preview).await;
     let run = gcs.ended(&run).await;
     assert_eq!(outcomes(&run), [(1, "succeeded".to_owned())], "{run}");
@@ -145,8 +149,11 @@ async fn a_forged_start_answer_is_followed_up_under_the_same_request() {
 #[tokio::test]
 async fn forged_start_answers_leave_the_step_unknown() {
     let gcs = one_vehicle().await;
-    *gcs.provisioning.forged_starts.lock().unwrap() = u32::MAX;
-    let preview = run_preview(&gcs, order(&["link"])).await;
+    gcs.provisioning.start_faults.lock().unwrap().extend([
+        ProvisioningFailure::Unverified,
+        ProvisioningFailure::Unverified,
+    ]);
+    let preview = run_preview(&gcs, order(&["ntrip"])).await;
     let (_, run) = gcs.start(&preview).await;
     let run = gcs.ended(&run).await;
     assert_eq!(
@@ -161,8 +168,12 @@ async fn forged_start_answers_leave_the_step_unknown() {
 #[tokio::test]
 async fn a_forged_job_status_stops_the_step_at_once() {
     let gcs = one_vehicle().await;
-    *gcs.provisioning.forged_jobs.lock().unwrap() = true;
-    let preview = run_preview(&gcs, order(&["link"])).await;
+    gcs.provisioning
+        .job_faults
+        .lock()
+        .unwrap()
+        .push_back(ProvisioningFailure::Unverified);
+    let preview = run_preview(&gcs, order(&["ntrip"])).await;
     let (_, run) = gcs.start(&preview).await;
     let run = gcs.ended(&run).await;
     assert_eq!(
@@ -172,4 +183,86 @@ async fn a_forged_job_status_stops_the_step_at_once() {
     );
     assert_eq!(run["steps"][0]["job_id"], "job1");
     assert_eq!(*gcs.provisioning.job_asks.lock().unwrap(), 1);
+}
+
+/// A forged start answer means someone answers in the agent's place. Asks that then only time
+/// out do not make it an unreachable agent.
+#[tokio::test]
+async fn a_forged_start_answer_stays_the_recorded_reason() {
+    let gcs = one_vehicle().await;
+    let faults = std::iter::once(ProvisioningFailure::Unverified)
+        .chain(std::iter::repeat_n(ProvisioningFailure::Unreachable, 1_000));
+    gcs.provisioning.start_faults.lock().unwrap().extend(faults);
+    let preview = run_preview(&gcs, order(&["ntrip"])).await;
+    let (_, run) = gcs.start(&preview).await;
+    let run = gcs.ended(&run).await;
+    assert_eq!(
+        outcomes(&run),
+        [(1, "unknown:companion_unverified".to_owned())],
+        "{run}"
+    );
+}
+
+/// An answer too large to read cannot be checked against the paired key, so the step treats it
+/// as a forgery and stops at once instead of polling until the deadline.
+#[tokio::test]
+async fn an_oversized_job_status_stops_the_step_at_once() {
+    let gcs = one_vehicle().await;
+    gcs.provisioning
+        .job_faults
+        .lock()
+        .unwrap()
+        .push_back(ProvisioningFailure::AnswerTooLarge);
+    let preview = run_preview(&gcs, order(&["ntrip"])).await;
+    let (_, run) = gcs.start(&preview).await;
+    let run = gcs.ended(&run).await;
+    assert_eq!(
+        outcomes(&run),
+        [(1, "unknown:companion_answer_too_large".to_owned())],
+        "{run}"
+    );
+    assert_eq!(*gcs.provisioning.job_asks.lock().unwrap(), 1);
+}
+
+/// A vpn profile or a link restart can cut the link the GCS reaches the vehicle over, and then
+/// only an on-site fix brings it back. The preview warns, and the start must confirm it.
+#[tokio::test]
+async fn a_link_cutting_order_requires_reconfirm() {
+    let gcs = one_vehicle().await;
+    let quiet = run_preview(&gcs, order(&["ntrip"])).await;
+    assert!(
+        quiet["targets"][0]
+            .get("link_change_may_disconnect")
+            .is_none(),
+        "{quiet}"
+    );
+    let (status, run) = gcs.start(&quiet).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    gcs.ended(&run).await;
+
+    let vpn = json!({
+        "kind": "companion_provisioning",
+        "sysid": 1,
+        "order": { "profile_refs": { "vpn": "field-vpn" }, "services": [] },
+    });
+    for kind in [order(&["link"]), vpn] {
+        let preview = run_preview(&gcs, kind).await;
+        assert_eq!(
+            preview["targets"][0]["link_change_may_disconnect"], true,
+            "{preview}"
+        );
+        let jobs = gcs.provisioning.started.lock().unwrap().len();
+        let (status, refused) = gcs.start(&preview).await;
+        assert_eq!(
+            (status, refused["code"].as_str()),
+            (StatusCode::CONFLICT, Some("link_change_unconfirmed")),
+            "{refused}"
+        );
+        assert_eq!(gcs.provisioning.started.lock().unwrap().len(), jobs);
+
+        let (status, run) = gcs.start_confirming_link_change(&preview).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+        let run = gcs.ended(&run).await;
+        assert_eq!(outcomes(&run), [(1, "succeeded".to_owned())], "{run}");
+    }
 }

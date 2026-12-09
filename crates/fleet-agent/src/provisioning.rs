@@ -115,6 +115,8 @@ pub enum ProvisioningError {
     },
     /// The agent's answer does not read as one.
     CompanionUnreadable,
+    /// The answer was over the size limit, so it was never read or checked against the key.
+    CompanionAnswerTooLarge,
     /// The job id is not one the agent hands out.
     InvalidCompanionJob,
 }
@@ -126,10 +128,10 @@ impl From<AgentError> for ProvisioningError {
             AgentError::TlsPinMismatch(_) | AgentError::ResponseSignatureInvalid(_) => {
                 Self::CompanionUnverified
             }
-            AgentError::Tls(_)
-            | AgentError::Protocol(_)
-            | AgentError::Unsignable(_)
-            | AgentError::ResponseTooLarge { .. } => Self::CompanionUnreadable,
+            AgentError::ResponseTooLarge { .. } => Self::CompanionAnswerTooLarge,
+            AgentError::Tls(_) | AgentError::Protocol(_) | AgentError::Unsignable(_) => {
+                Self::CompanionUnreadable
+            }
         }
     }
 }
@@ -257,6 +259,7 @@ impl DomainError for ProvisioningError {
             Self::CompanionRefused { .. } => "companion_refused",
             Self::CapabilityMissing { .. } => "capability_missing",
             Self::CompanionUnreadable => "companion_unreadable",
+            Self::CompanionAnswerTooLarge => "companion_answer_too_large",
             Self::InvalidCompanionJob => "invalid_companion_job",
         }
     }
@@ -268,7 +271,9 @@ impl DomainError for ProvisioningError {
             | Self::CapabilityMissing { .. }
             | Self::CompanionRefused { .. } => StatusCode::CONFLICT,
             Self::CompanionUnreachable => StatusCode::SERVICE_UNAVAILABLE,
-            Self::CompanionUnverified | Self::CompanionUnreadable => StatusCode::BAD_GATEWAY,
+            Self::CompanionUnverified
+            | Self::CompanionUnreadable
+            | Self::CompanionAnswerTooLarge => StatusCode::BAD_GATEWAY,
             Self::InvalidCompanionJob => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
@@ -284,6 +289,7 @@ impl DomainError for ProvisioningError {
             Self::CompanionUnreachable
             | Self::CompanionUnverified
             | Self::CompanionUnreadable
+            | Self::CompanionAnswerTooLarge
             | Self::InvalidCompanionJob => return Params::new(),
         };
         match params {

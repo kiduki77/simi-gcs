@@ -72,6 +72,64 @@ impl Host {
     }
 }
 
+/// An address a vehicle is told to dial to reach the GCS (`gcs.host`), as the vehicle's resolver
+/// reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcsHost {
+    /// An IP literal, with an IPv4-mapped IPv6 address read as the IPv4 one.
+    Ip(IpAddr),
+    Name,
+}
+
+/// Why a vehicle told to dial a host would never reach the GCS again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcsHostRefusal {
+    /// Digits and dots, or `0x` hex, that are not a dotted quad. The vehicle's resolver reads
+    /// `2130706433`, `0x7f000001`, `127.1` and `017700000001` as 127.0.0.1 and `0` as 0.0.0.0.
+    NotCanonical,
+    /// Loopback, unspecified, or a localhost name. Linux connects all of them to the vehicle.
+    TheVehicle,
+}
+
+impl GcsHost {
+    pub fn parse(host: &str) -> Result<Self, GcsHostRefusal> {
+        let host = host.trim();
+        let host = host.strip_suffix('.').unwrap_or(host);
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip) = bare.parse::<IpAddr>() {
+            let ip = ip.to_canonical();
+            if ip.is_loopback() || ip.is_unspecified() {
+                return Err(GcsHostRefusal::TheVehicle);
+            }
+            return Ok(Self::Ip(ip));
+        }
+        if !bare.is_empty() && bare.split('.').all(numeric_label) {
+            return Err(GcsHostRefusal::NotCanonical);
+        }
+        let name = bare.to_ascii_lowercase();
+        let local = matches!(
+            name.as_str(),
+            "localhost" | "localhost.localdomain" | "ip6-localhost" | "ip6-loopback"
+        ) || name.ends_with(".localhost");
+        if local {
+            return Err(GcsHostRefusal::TheVehicle);
+        }
+        Ok(Self::Name)
+    }
+}
+
+/// A label `inet_aton` reads as a number: decimal, octal, or `0x` hex.
+fn numeric_label(label: &str) -> bool {
+    let hex = label
+        .get(..2)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("0x"))
+        .map(|_| &label[2..]);
+    match hex {
+        Some(digits) => digits.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => label.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
 /// A serial device path such as `COM3` or `/dev/ttyUSB0`. Never empty, no NUL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SerialDevice(String);
@@ -529,6 +587,61 @@ pub trait LinkControl: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gcs_host_refuses_what_the_vehicle_reads_as_itself() {
+        for host in [
+            "127.0.0.1",
+            "127.8.9.10",
+            "127.0.0.1.",
+            " localhost ",
+            "LocalHost.",
+            "drone.localhost",
+            "localhost.localdomain",
+            "ip6-localhost",
+            "IP6-Loopback",
+            "::1",
+            "[::1]",
+            "::ffff:127.0.0.1",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert_eq!(
+                GcsHost::parse(host),
+                Err(GcsHostRefusal::TheVehicle),
+                "{host}"
+            );
+        }
+        for host in [
+            "2130706433",
+            "0x7f000001",
+            "0X7F.1",
+            "127.1",
+            "017700000001",
+            "127.0.0.01",
+            "0",
+            "0.",
+            "0x",
+            "1.2.3.4.5",
+        ] {
+            assert_eq!(
+                GcsHost::parse(host),
+                Err(GcsHostRefusal::NotCanonical),
+                "{host}"
+            );
+        }
+        for (host, parsed) in [
+            ("10.8.0.1", GcsHost::Ip("10.8.0.1".parse().unwrap())),
+            ("::ffff:10.8.0.1", GcsHost::Ip("10.8.0.1".parse().unwrap())),
+            ("[fe80::1]", GcsHost::Ip("fe80::1".parse().unwrap())),
+            ("gcs-1.vpn.", GcsHost::Name),
+            ("cafe", GcsHost::Name),
+            ("1e100.net", GcsHost::Name),
+            ("localhost.example", GcsHost::Name),
+        ] {
+            assert_eq!(GcsHost::parse(host), Ok(parsed), "{host}");
+        }
+    }
 
     #[test]
     fn endpoint_parts_reject_malformed_values() {

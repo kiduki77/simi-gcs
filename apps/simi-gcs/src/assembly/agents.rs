@@ -219,6 +219,7 @@ fn failure(error: ProvisioningError) -> ProvisioningFailure {
         ProvisioningError::DeviceNotPaired { .. } => ProvisioningFailure::DeviceNotPaired,
         ProvisioningError::CompanionUnreachable => ProvisioningFailure::Unreachable,
         ProvisioningError::CompanionUnverified => ProvisioningFailure::Unverified,
+        ProvisioningError::CompanionAnswerTooLarge => ProvisioningFailure::AnswerTooLarge,
         ProvisioningError::CompanionRefused { code, .. } => ProvisioningFailure::Refused { code },
         ProvisioningError::CapabilityMissing { capability } => {
             ProvisioningFailure::CapabilityMissing { capability }

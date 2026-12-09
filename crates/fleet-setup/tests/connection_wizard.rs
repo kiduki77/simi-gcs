@@ -124,6 +124,12 @@ fn loopback_gcs_host_refused() {
         "::ffff:127.0.0.1",
         "0.0.0.0",
         "::",
+        "[::1]",
+        "127.0.0.1.",
+        "ip6-localhost",
+        "IP6-Loopback",
+        "drone.localhost",
+        "localhost.localdomain",
     ] {
         let plan = ask(&answers, Some(host));
         assert_eq!(
@@ -133,6 +139,29 @@ fn loopback_gcs_host_refused() {
         );
         assert!(
             keys(&plan, "warnings").contains(&"gcs_host_loopback".to_owned()),
+            "{host}: {plan}"
+        );
+    }
+
+    // The resolver on the vehicle reads these as 127.0.0.1 or 0.0.0.0.
+    for host in [
+        "2130706433",
+        "0x7f000001",
+        "0X7F.1",
+        "127.1",
+        "017700000001",
+        "127.0.0.01",
+        "0",
+        "0.",
+    ] {
+        let plan = ask(&answers, Some(host));
+        assert_eq!(
+            plan["link"],
+            json!({"network_kind": "vpn", "gcs_mode": null, "gcs_host": null}),
+            "{host} is not proposed"
+        );
+        assert!(
+            keys(&plan, "warnings").contains(&"gcs_host_not_canonical".to_owned()),
             "{host}: {plan}"
         );
     }
@@ -149,10 +178,17 @@ fn loopback_gcs_host_refused() {
         );
     }
 
-    let plan = ask(&answers, Some("10.8.0.1"));
-    let warnings = keys(&plan, "warnings");
-    assert!(!warnings.contains(&"gcs_host_loopback".to_owned()));
-    assert!(!warnings.contains(&"gcs_host_link_local".to_owned()));
+    for host in ["10.8.0.1", "gcs-1.vpn", "cafe", "1e100.net"] {
+        let plan = ask(&answers, Some(host));
+        assert_eq!(plan["link"]["gcs_host"], host);
+        let warnings = keys(&plan, "warnings");
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.starts_with("gcs_host")),
+            "{host}: {plan}"
+        );
+    }
 }
 
 #[test]

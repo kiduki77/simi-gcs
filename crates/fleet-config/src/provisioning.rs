@@ -29,6 +29,14 @@ pub struct ProvisioningOrder {
     pub services: Vec<String>,
 }
 
+impl ProvisioningOrder {
+    /// A vpn profile reroutes the vehicle's traffic and a `link` restart drops the MAVLink link.
+    /// Either can leave the vehicle unable to reach the GCS.
+    fn may_disconnect(&self) -> bool {
+        self.profile_refs.contains_key("vpn") || self.services.iter().any(|s| s == "link")
+    }
+}
+
 /// Why the agent did not do what was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProvisioningFailure {
@@ -37,6 +45,8 @@ pub enum ProvisioningFailure {
     Unreachable,
     /// The answer did not prove the paired key: a forged or unsigned response.
     Unverified,
+    /// The answer was over the size limit, so it was never read or checked against the key.
+    AnswerTooLarge,
     /// The agent refused the order with this code.
     Refused {
         code: String,
@@ -55,6 +65,7 @@ impl ProvisioningFailure {
             Self::DeviceNotPaired => "device_not_paired",
             Self::Unreachable => "companion_unreachable",
             Self::Unverified => "companion_unverified",
+            Self::AnswerTooLarge => "companion_answer_too_large",
             Self::Refused { code } => code,
             Self::CapabilityMissing { .. } => "capability_missing",
             Self::Unreadable => "companion_unreadable",
@@ -65,15 +76,20 @@ impl ProvisioningFailure {
     fn may_have_started(&self) -> bool {
         matches!(
             self,
-            Self::Unreachable | Self::Unreadable | Self::Unverified
+            Self::Unreachable | Self::Unreadable | Self::Unverified | Self::AnswerTooLarge
         )
+    }
+
+    /// An answer the GCS could not check against the paired key.
+    fn unproven(&self) -> bool {
+        matches!(self, Self::Unverified | Self::AnswerTooLarge)
     }
 
     fn exclusion(&self) -> Exclusion {
         match self {
             Self::DeviceNotPaired => Exclusion::DeviceNotPaired,
             Self::Unreachable | Self::Unreadable => Exclusion::AgentUnreachable,
-            Self::Unverified => Exclusion::AgentUnverified,
+            Self::Unverified | Self::AnswerTooLarge => Exclusion::AgentUnverified,
             Self::Refused { .. } => Exclusion::AgentRefused,
             Self::CapabilityMissing { .. } => Exclusion::CapabilityMissing,
         }
@@ -149,6 +165,7 @@ impl Provisioning {
             changed,
             delivery: None,
             needs_plaintext_ack: false,
+            link_change_may_disconnect: false,
         };
         if let Some(reason) = self.blocked(id) {
             let excluded = Verdict::Excluded {
@@ -158,8 +175,17 @@ impl Provisioning {
         }
         match self.agents.preview(id, order.clone()).await {
             Ok(changes) => {
-                let token = changes.join("\n");
-                vec![(target(Verdict::Included, changes), Some(token))]
+                let cuts_link = order.may_disconnect();
+                // The plan carries the warning, so a start can only confirm what was shown.
+                let token = format!(
+                    "{}\nlink_change_may_disconnect={cuts_link}",
+                    changes.join("\n")
+                );
+                let included = Target {
+                    link_change_may_disconnect: cuts_link,
+                    ..target(Verdict::Included, changes)
+                };
+                vec![(included, Some(token))]
             }
             Err(failure) => {
                 let excluded = Verdict::Excluded {
@@ -171,9 +197,10 @@ impl Provisioning {
     }
 
     /// Runs the order on the vehicle and follows the job to its end. A start whose answer is
-    /// lost or forged may still have started the job, so the step asks again under the same
-    /// `request_id`, which the agent answers with the job it already runs. A forged answer to
-    /// any later ask stops the step: the agent is not who it should be.
+    /// lost or unproven may still have started the job, so the step asks again under the same
+    /// `request_id`, which the agent answers with the job it already runs. An unproven answer to
+    /// any later ask stops the step: the agent is not who it should be. Once one is seen, it is
+    /// the reason the step records, whatever the later asks answer.
     pub(crate) async fn step(
         &self,
         planned: &Planned,
@@ -184,13 +211,10 @@ impl Provisioning {
             let code = format!("vehicle_{}", crate::fan_out::reason_code(reason));
             return (StepOutcome::Failed { code }, None);
         }
-        let unknown = |failure: &ProvisioningFailure, job_id: Option<String>| {
-            let code = failure.code().to_owned();
-            (StepOutcome::Unknown { code }, job_id)
-        };
         let request_id = format!("simi-{}", random_hex());
         let deadline = tokio::time::Instant::now() + self.timing.follow_for;
         let mut asked_again = false;
+        let mut unproven: Option<ProvisioningFailure> = None;
         let job_id = loop {
             let failure = match self
                 .agents
@@ -204,18 +228,22 @@ impl Provisioning {
                 let code = failure.code().to_owned();
                 return (StepOutcome::Failed { code }, None);
             }
-            let forged_again = asked_again && failure == ProvisioningFailure::Unverified;
+            let unproven_again = asked_again && failure.unproven();
+            if failure.unproven() && unproven.is_none() {
+                unproven = Some(failure.clone());
+            }
+            let recorded = unproven.as_ref().unwrap_or(&failure);
             if !failure.may_have_started()
-                || forged_again
+                || unproven_again
                 || tokio::time::Instant::now() >= deadline
             {
-                return unknown(&failure, None);
+                return (unknown(recorded), None);
             }
             asked_again = true;
             tokio::time::sleep(self.timing.poll_every).await;
             // Asking again starts the job if the first ask never arrived.
             if self.blocked(sysid).is_some() {
-                return unknown(&failure, None);
+                return (unknown(recorded), None);
             }
         };
         loop {
@@ -227,14 +255,16 @@ impl Provisioning {
                     return (StepOutcome::Failed { code }, Some(job_id));
                 }
                 Ok(ProvisioningJobState::Running) => None,
-                Err(ProvisioningFailure::Unverified) => {
-                    return unknown(&ProvisioningFailure::Unverified, Some(job_id));
+                Err(failure) if failure.unproven() => {
+                    let recorded = unproven.as_ref().unwrap_or(&failure);
+                    return (unknown(recorded), Some(job_id));
                 }
                 Err(failure) => Some(failure),
             };
             if tokio::time::Instant::now() >= deadline {
-                let code = failure
+                let code = unproven
                     .as_ref()
+                    .or(failure.as_ref())
                     .map_or("job_timeout", ProvisioningFailure::code);
                 let outcome = StepOutcome::Unknown {
                     code: code.to_owned(),
@@ -252,5 +282,11 @@ impl Provisioning {
             GuardDecision::Clear => None,
             GuardDecision::Blocked(blockers) => blockers.first().map(|b| b.reason.into()),
         }
+    }
+}
+
+fn unknown(failure: &ProvisioningFailure) -> StepOutcome {
+    StepOutcome::Unknown {
+        code: failure.code().to_owned(),
     }
 }

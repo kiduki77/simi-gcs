@@ -3989,6 +3989,10 @@
             },
             "type": "array"
           },
+          "confirm_link_change": {
+            "description": "Required `true` when the preview marks a vehicle `link_change_may_disconnect`.",
+            "type": "boolean"
+          },
           "plan_id": {
             "type": "string"
           }
@@ -4166,6 +4170,10 @@
                     "type": "null"
                   }
                 ]
+              },
+              "link_change_may_disconnect": {
+                "description": "The step may cut the link the GCS reaches the vehicle over, and only an on-site fix\nwould bring it back: starting the run needs `confirm_link_change`.",
+                "type": "boolean"
               },
               "name": {
                 "description": "The registered name, `None` when no device is paired as the sysid.",
@@ -5063,6 +5071,7 @@
           "rtk_companion_missing",
           "gcs_host_required",
           "gcs_host_loopback",
+          "gcs_host_not_canonical",
           "gcs_host_link_local"
         ],
         "type": "string"

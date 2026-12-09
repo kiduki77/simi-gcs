@@ -273,6 +273,9 @@ pub enum RunError {
     PlaintextKeyNotAcknowledged {
         sysids: Vec<u8>,
     },
+    /// The preview marks a vehicle `link_change_may_disconnect` and the start did not say
+    /// `confirm_link_change`.
+    LinkChangeUnconfirmed,
     /// The preview includes no vehicle.
     NothingToRun,
     /// Another run is under way. One runs at a time.
@@ -293,6 +296,7 @@ impl DomainError for RunError {
             RunError::PlanExpired => "plan_expired",
             RunError::PlanStale { .. } => "plan_stale",
             RunError::PlaintextKeyNotAcknowledged { .. } => "plaintext_key_not_acknowledged",
+            RunError::LinkChangeUnconfirmed => "link_change_unconfirmed",
             RunError::NothingToRun => "nothing_to_run",
             RunError::RunInProgress => "run_in_progress",
             RunError::RunNotFound => "unknown_run",
@@ -311,6 +315,7 @@ impl DomainError for RunError {
             | RunError::RtkProfileNotFound => StatusCode::NOT_FOUND,
             RunError::PlanExpired
             | RunError::PlanStale { .. }
+            | RunError::LinkChangeUnconfirmed
             | RunError::NothingToRun
             | RunError::RunInProgress
             | RunError::RunFinished => StatusCode::CONFLICT,
