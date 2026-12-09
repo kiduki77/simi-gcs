@@ -383,6 +383,12 @@
   - (2026-12-08, 넷째 검토 반영) 비상 명령을 후보 링크 모두로 보낼 때(A-15) 신원 규칙이 믿지 않는 링크에서 온 ACK는 모호하다. 결과는 `SendError::AckAmbiguous`다.
   - 시험은 `crates/ops-link/tests/rereview.rs`의 `an_identical_retry_supersedes_the_quarantine_and_resolves_normally`, `hold_goes_out_through_a_quarantined_mode_change_and_is_never_clean`, `an_emergency_command_supersedes_a_waiting_one`, `in_progress_frees_the_key_and_a_later_final_ack_is_ambiguous`, `each_in_progress_keeps_the_running_command_on_its_key`다.
   - 결정 전 규칙: 뒤에 오는 최종 ACK는 대기가 없어 버린다.
+- **결정(2026-12-10, pad_order_swarm 간헐 실패)**: 다시 보내도 뜻이 같은 명령은 첫 ACK를 기다리는 동안 1.0 s마다 같은 명령을 다시 보낸다. MAVLink 명령 규약이 그렇게 하라고 한다.
+  - 대상은 A-26 비상 명령(set_mode, rtl, land, change_speed)과 arm, disarm이다. 두 번째 사본이 닿아도 기체는 이미 그 상태라서 같은 답을 한다. mission_start, takeoff, 사진, 모터 시험처럼 사본마다 다시 움직이는 명령은 한 번만 보낸다.
+  - 사본은 0, 1, 2 s에 나간다. COMMAND_LONG은 `confirmation`을 1씩 올린다. 기한 3.0 s와 격리는 그대로다.
+  - 어느 ACK든 IN_PROGRESS가 아니면 다시 보내지 않는다. 사본마다 ACK가 따로 올 수 있으므로 모든 사본이 답을 받거나 창이 끝날 때까지 그 명령은 키에 남는다. 그래서 늦게 온 사본의 ACK는 다음 명령을 깨끗한 수락으로 끝내지 않고 위 모호성 규칙을 따른다.
+  - 이유: CI의 swarm SITL에서 mavp2p가 채널의 쓰기 대기열(64 프레임)이 차면 프레임을 말없이 버렸다. 기체는 GUIDED로 바뀌었거나 arm했는데 ACK가 GCS 소켓에 닿지 않아 `ack_timeout`이 났다. 무선 링크도 프레임을 잃는다. 한 번만 보내면 프레임 하나를 잃을 때마다 운용자 명령이 실패한다.
+  - 시험은 `crates/ops-link/tests/resend.rs`다.
 
 ### A-20 링크 죽음은 침묵으로만
 

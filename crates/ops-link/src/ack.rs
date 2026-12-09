@@ -20,13 +20,20 @@
 //!   command goes out then.
 //! - A byte-identical command replaces a quarantined or running one: an ACK for either says the
 //!   same thing.
+//! - Frames get lost on real links, so a command whose repeat means the same thing (the A-26
+//!   emergency commands, arm and disarm) goes out again every [`RESEND_AFTER`] while it waits for
+//!   its first ACK, as the MAVLink command protocol asks. The deadline does not move. Each copy
+//!   may draw its own ACK, so the command stays on its key until every copy is answered or its
+//!   window ends, and a late copy's ACK cannot confirm the next command.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ops_api::{LinkId, ParamName, SendError, Sysid, VehicleResult};
-use simi_mavlink::mavlink::dialects::ardupilotmega::{COMMAND_ACK_DATA, MavCmd, MavResult};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{
+    COMMAND_ACK_DATA, MavCmd, MavMessage, MavResult,
+};
 use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
 use simi_mavlink::{MavCommand, Wire};
 use tokio::sync::oneshot;
@@ -37,6 +44,9 @@ use crate::link_task::LINK_TASK_COMMANDS;
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a command answered without its own ACK still holds its key.
 pub const ACK_QUARANTINE: Duration = ACK_TIMEOUT;
+/// How long a resendable command waits for its first ACK before the same command goes out again.
+/// Copies go at 0, 1 and 2 s inside the [`ACK_TIMEOUT`].
+pub const RESEND_AFTER: Duration = Duration::from_secs(1);
 
 /// Spec A-26: return, land, every mode change (hold and continue are mode changes) and speed
 /// change. The operator can always send these to a flying vehicle.
@@ -45,6 +55,16 @@ const EMERGENCY_COMMANDS: [MavCmd; 4] = [
     MavCmd::MAV_CMD_NAV_LAND,
     MavCmd::MAV_CMD_DO_SET_MODE,
     MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+];
+
+/// Commands a vehicle answers the same way however many copies arrive: a second copy of a mode
+/// change, return, land, speed change, arm or disarm finds the vehicle already there.
+const RESENDABLE_COMMANDS: [MavCmd; 5] = [
+    MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+    MavCmd::MAV_CMD_NAV_LAND,
+    MavCmd::MAV_CMD_DO_SET_MODE,
+    MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+    MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
 ];
 
 /// What one request waits on, other than commands. One of each may be in flight.
@@ -87,6 +107,39 @@ impl Sent {
             .iter()
             .any(|command| *command as u32 == self.0.command())
     }
+
+    fn resendable(self) -> bool {
+        RESENDABLE_COMMANDS
+            .iter()
+            .any(|command| *command as u32 == self.0.command())
+    }
+}
+
+/// A command's messages as they went out, one per link, and whether they went past an identity
+/// conflict mute.
+#[derive(Debug, Clone)]
+pub(crate) struct Copies {
+    pub messages: Vec<(LinkId, MavMessage)>,
+    pub past_mute: bool,
+}
+
+impl Copies {
+    /// The next copy. COMMAND_LONG counts its copies in `confirmation`; COMMAND_INT has no such
+    /// field.
+    fn next(&mut self) -> Copies {
+        for (_, message) in &mut self.messages {
+            if let MavMessage::COMMAND_LONG(long) = message {
+                long.confirmation = long.confirmation.saturating_add(1);
+            }
+        }
+        self.clone()
+    }
+}
+
+/// When a resendable command goes out again, and what goes.
+struct Resend {
+    at: Instant,
+    copies: Copies,
 }
 
 /// The keys in flight, shared with guards that callers hold (a mission transaction).
@@ -192,6 +245,9 @@ struct Outstanding {
     /// When it stops counting.
     until: Instant,
     stage: Stage,
+    /// Copies sent and not yet answered by a final ACK.
+    unanswered: u8,
+    resend: Option<Resend>,
 }
 
 impl Outstanding {
@@ -214,9 +270,14 @@ impl Outstanding {
     }
 }
 
-/// Applies an ACK that only `command` could have caused. True when the command is done.
+/// Applies an ACK that only `command` could have caused. True when the command is done: a final
+/// ACK came for every copy.
 fn answer_one(command: &mut Outstanding, link: LinkId, result: MavResult, now: Instant) -> bool {
     let running = result == MavResult::MAV_RESULT_IN_PROGRESS;
+    if !running {
+        command.unanswered = command.unanswered.saturating_sub(1);
+    }
+    let running = running || command.unanswered > 0;
     match &command.stage {
         Stage::Awaiting { clean, .. } if !clean.contains(&link) => {
             command.end(SendError::AckAmbiguous, now);
@@ -261,18 +322,24 @@ impl CommandWaits {
         Ok(())
     }
 
-    /// Records a command [`Self::admit`] let out on `links`, answered cleanly only from `clean`.
-    /// It replaces earlier identical commands and supersedes the one waiting. A running command
-    /// stays answerable at least as long as the new one waits, so its final ACK cannot confirm it.
+    /// Records a command [`Self::admit`] let out as `copies`, answered cleanly only from links in
+    /// `clean`. It replaces earlier identical commands and supersedes the one waiting. A running
+    /// command stays answerable at least as long as the new one waits, so its final ACK cannot
+    /// confirm it.
     pub fn insert(
         &mut self,
         key: CommandKey,
         sent: Sent,
-        links: Vec<LinkId>,
+        copies: Copies,
         clean: Vec<LinkId>,
         now: Instant,
         reply: Reply,
     ) {
+        let links = copies.messages.iter().map(|(link, _)| *link).collect();
+        let resend = sent.resendable().then(|| Resend {
+            at: now + RESEND_AFTER,
+            copies,
+        });
         let outstanding = self.keys.entry(key).or_default();
         outstanding.retain(|earlier| earlier.sent != sent);
         let until = now + ACK_TIMEOUT;
@@ -287,7 +354,28 @@ impl CommandWaits {
             links,
             until,
             stage: Stage::Awaiting { reply, clean },
+            unanswered: 1,
+            resend,
         });
+    }
+
+    /// The copies due now of every resendable command still waiting for its first ACK.
+    pub fn resends(&mut self, now: Instant) -> Vec<Copies> {
+        let mut due = Vec::new();
+        for earlier in self.keys.values_mut().flatten() {
+            if !earlier.awaiting() {
+                continue;
+            }
+            let until = earlier.until;
+            if let Some(resend) = earlier.resend.as_mut().filter(|resend| resend.at <= now) {
+                if resend.at < until {
+                    due.push(resend.copies.next());
+                    earlier.unanswered = earlier.unanswered.saturating_add(1);
+                }
+                resend.at += RESEND_AFTER;
+            }
+        }
+        due
     }
 
     /// Answers the command this ACK is for, if any. The key includes the component the ACK came
@@ -388,7 +476,15 @@ impl CommandWaits {
         self.keys
             .values()
             .flatten()
-            .map(|earlier| earlier.until)
+            .flat_map(|earlier| {
+                let resend = earlier
+                    .resend
+                    .as_ref()
+                    .filter(|resend| earlier.awaiting() && resend.at < earlier.until)
+                    .map(|resend| resend.at);
+                [Some(earlier.until), resend]
+            })
+            .flatten()
             .min()
     }
 }

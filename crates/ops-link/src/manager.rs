@@ -37,7 +37,7 @@ use simi_mavlink::{FirmwareVersion, MavCommand, ParamConvention, ParamType, Prof
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::sleep_until;
 
-use crate::ack::{Ack, CommandKey, CommandWaits, Flight, FlightKey, InFlight, Sent};
+use crate::ack::{Ack, CommandKey, CommandWaits, Copies, Flight, FlightKey, InFlight, Sent};
 use crate::beacon::{
     Beacon, Discoveries, Discovery, MAX_DISCOVERED_LINKS, MAX_SYSIDS_PER_DISCOVERED_LINK,
 };
@@ -653,7 +653,7 @@ enum Wake {
 struct SentCommand {
     key: CommandKey,
     sent: Sent,
-    links: Vec<LinkId>,
+    copies: Copies,
     clean: Vec<LinkId>,
 }
 
@@ -721,6 +721,11 @@ where
 
     fn on_timers(&mut self, now: Instant) {
         self.commands.expire(now);
+        for copies in self.commands.resends(now) {
+            for (link, message) in copies.messages {
+                let _ = self.queue(link, message, copies.past_mute);
+            }
+        }
         // Every identity change publishes, and publishing fails the exchanges the gate refuses,
         // so a resend only ever goes on a link the gate allows.
         for (_, link, messages) in self.params.tick(now, AUTOPILOT_COMPONENT) {
@@ -971,7 +976,7 @@ where
             } => match self.command(sysid, component, command, now) {
                 Ok(sent) => {
                     self.commands
-                        .insert(sent.key, sent.sent, sent.links, sent.clean, now, reply);
+                        .insert(sent.key, sent.sent, sent.copies, sent.clean, now, reply);
                 }
                 Err(error) => {
                     let _ = reply.send(Err(error));
@@ -1237,30 +1242,34 @@ where
         };
         let key = CommandKey::new(sysid, command.command(), component(&routes[0]));
         self.commands.admit(key, sent)?;
-        let mut links = Vec::new();
+        let mut messages = Vec::new();
         let mut refused = SendError::LinkUnavailable(LinkUnavailable::NoRoute);
         for route in &routes {
             let target = Target {
                 system: sysid.get(),
                 component: component(route),
             };
-            match self.queue(route.link, command.to_message(target), past_mute) {
-                Ok(()) => links.push(route.link),
+            let message = command.to_message(target);
+            match self.queue(route.link, message.clone(), past_mute) {
+                Ok(()) => messages.push((route.link, message)),
                 Err(error) => refused = error,
             }
         }
-        if links.is_empty() {
+        if messages.is_empty() {
             return Err(refused);
         }
-        let clean = links
+        let clean = messages
             .iter()
-            .copied()
+            .map(|(link, _)| *link)
             .filter(|link| gate.allows(*link))
             .collect();
         Ok(SentCommand {
             key,
             sent,
-            links,
+            copies: Copies {
+                messages,
+                past_mute,
+            },
             clean,
         })
     }
