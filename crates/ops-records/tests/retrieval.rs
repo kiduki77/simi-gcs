@@ -326,7 +326,20 @@ impl Gcs {
         (status, value)
     }
 
+    /// A start, asked again while the sortie's last task is still finishing, as a client that just
+    /// read its final state over `GET /retrievals` may find it.
     async fn start(&self, files: Option<&[&str]>) -> (StatusCode, Value) {
+        for _ in 0..200 {
+            let (status, body) = self.start_once(files).await;
+            if body["code"] != "retrieval_in_progress" {
+                return (status, body);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the sortie's last task never finished");
+    }
+
+    async fn start_once(&self, files: Option<&[&str]>) -> (StatusCode, Value) {
         let body = match files {
             Some(files) => json!({"sortie_id": SORTIE, "files": files}),
             None => json!({"sortie_id": SORTIE}),
@@ -584,7 +597,7 @@ async fn b_site_flight_log_retrieval() {
         job["received_bytes"] == CHUNK
     })
     .await;
-    let (status, busy) = gcs.start(None).await;
+    let (status, busy) = gcs.start_once(None).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(busy["code"], "retrieval_in_progress");
 

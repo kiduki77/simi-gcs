@@ -45,13 +45,9 @@ pub(super) fn plan_job(
             wanted.insert(file.path.clone(), file.clone());
         }
     }
+    // The caller holds the sortie's slot, so a `running` row here has no task: its last state
+    // write failed. It resumes like any open job.
     let open = open_job(tx, key)?;
-    if open
-        .as_ref()
-        .is_some_and(|job| job.state == RetrievalState::Running)
-    {
-        return Err(RecordsError::RetrievalInProgress);
-    }
     let resumable = open.as_ref().filter(|job| {
         job.generation == offer.generation && job.files.iter().all(|file| still_offered(&file))
     });
@@ -86,10 +82,15 @@ pub(super) fn plan_job(
         }
         (None, open) => {
             if let Some(old) = open {
+                let reason = if old.generation == offer.generation {
+                    RetrievalReason::SortieChanged
+                } else {
+                    RetrievalReason::NewerGeneration
+                };
                 tx.execute(
-                    "UPDATE retrieval_jobs SET state = 'superseded', reason = 'newer_generation',
+                    "UPDATE retrieval_jobs SET state = 'superseded', reason = ?3,
                          updated_at_ms = ?2 WHERE id = ?1",
-                    params![old.id, now],
+                    params![old.id, now, reason.as_str()],
                 )
                 .map_err(StoreError::from)?;
             }
@@ -126,7 +127,7 @@ pub(super) fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
         &format!(
             "DELETE FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES} AND (updated_at_ms < ?1
                  OR id NOT IN (SELECT id FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES}
-                     ORDER BY id DESC LIMIT ?2))"
+                     ORDER BY updated_at_ms DESC, id DESC LIMIT ?2))"
         ),
         params![now - KEEP_FINISHED_MS, KEEP_FINISHED],
     )?;

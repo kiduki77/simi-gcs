@@ -1,5 +1,5 @@
-//! Running one job: fetching each file in ranged chunks into the partial area, verifying it,
-//! moving the verified files into the archive, and committing the job with the index row.
+//! Running one job: fetching each file in ranged chunks into the partial area, verifying it, and
+//! committing the job with the index row while the verified files move into the archive.
 
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Write as _};
@@ -12,16 +12,23 @@ use sha2::{Digest, Sha256};
 use simi_store::rusqlite::params;
 use simi_store::{Durability, StoreError};
 
-use super::jobs::{prune, to_i64};
-use super::{ChunkRequest, Inner, Job, RetrievalReason, RetrievalState, Stop, blocked};
+use super::jobs::{load, prune, to_i64};
+use super::{
+    ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, Stop, blocked,
+};
 use crate::RecordsError;
 use crate::index::{self, PutError, SortieFile};
 use crate::unix_ms;
 
-/// Fetches and verifies every file, publishes them into the archive, and commits the job's
-/// `verified` transition with the index row. Whatever stops it short is written as the job's state,
-/// unless a person cancelled it.
-pub(super) async fn run(inner: &Arc<Inner>, mut job: Job, cancel: &AtomicBool) {
+/// Fetches and verifies every file, and commits the job's `verified` transition with the index row
+/// and the files. Whatever stops it short is written as the job's state, unless a person cancelled
+/// it. Returns the job as the store now holds it, for the caller to publish once the sortie's slot
+/// is free.
+pub(super) async fn run(
+    inner: &Arc<Inner>,
+    mut job: Job,
+    cancel: &AtomicBool,
+) -> Option<RetrievalJob> {
     let fetched = fetch_all(inner, &job, cancel).await;
     let now = unix_ms(SystemTime::now());
     let (state, reason, received) = match fetched {
@@ -33,7 +40,7 @@ pub(super) async fn run(inner: &Arc<Inner>, mut job: Job, cancel: &AtomicBool) {
                 (RetrievalState::Verified, None, received)
             }
             // Cancelled between the last chunk and the commit: the cancel stands.
-            Ok(false) => return,
+            Ok(false) => return reread(inner, job.id).await,
             Err(error) => {
                 tracing::error!(%error, job = job.id, "verified sortie not indexed");
                 (
@@ -43,7 +50,7 @@ pub(super) async fn run(inner: &Arc<Inner>, mut job: Job, cancel: &AtomicBool) {
                 )
             }
         },
-        Err((Stop::Cancelled, _)) => return,
+        Err((Stop::Cancelled, _)) => return reread(inner, job.id).await,
         Err((Stop::At(state, reason), received)) => (state, Some(reason), received),
     };
     if state != RetrievalState::Verified {
@@ -68,10 +75,10 @@ pub(super) async fn run(inner: &Arc<Inner>, mut job: Job, cancel: &AtomicBool) {
             .await;
         match stored {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return reread(inner, job.id).await,
             Err(error) => {
                 tracing::error!(%error, job = job.id, "retrieval state not saved");
-                return;
+                return None;
             }
         }
     }
@@ -79,14 +86,33 @@ pub(super) async fn run(inner: &Arc<Inner>, mut job: Job, cancel: &AtomicBool) {
     job.reason = reason;
     job.received_bytes = received;
     job.updated_at_ms = now;
-    inner.publish(job.view());
+    Some(job.view())
 }
 
-/// The job's `verified` transition and its index row, in one transaction. `false` when the job is
-/// no longer running, as when it was cancelled: then neither is written.
+/// What the store says of a job someone else moved, as a cancel did.
+async fn reread(inner: &Inner, id: i64) -> Option<RetrievalJob> {
+    match inner.parts.store.read(move |conn| load(conn, id)).await {
+        Ok(job) => job.map(|job| job.view()),
+        Err(error) => {
+            tracing::error!(%error, job = id, "retrieval job not read back");
+            None
+        }
+    }
+}
+
+/// The job's `verified` transition and its index row, in one transaction, with the verified files
+/// moved into the archive as its last step. `false` when the job is no longer running, as when it
+/// was cancelled: then nothing is written or moved. A failed move rolls the transaction back. Only
+/// a crash between the moves and the commit leaves archive files ahead of the index, and the job
+/// then resumes as `interrupted` and commits without fetching them again.
 pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<bool, StoreError> {
     let entry = job.index_entry();
     let (id, total) = (job.id, job.total_bytes);
+    let (files, staging, sortie_dir) = (
+        job.files.clone(),
+        inner.staging(&job.key),
+        inner.parts.archive.sortie_dir(&job.key),
+    );
     inner
         .parts
         .store
@@ -107,12 +133,13 @@ pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<bool, S
                 )),
             })?;
             prune(tx, now)?;
+            publish_files(&files, &staging, &sortie_dir)?;
             Ok(true)
         })
         .await
 }
 
-/// Every file verified and moved into the archive. The bytes held so far go with a stop.
+/// Every file verified, in the archive already or staged. The bytes held so far go with a stop.
 pub(super) async fn fetch_all(
     inner: &Inner,
     job: &Job,
@@ -129,11 +156,6 @@ pub(super) async fn fetch_all(
         }
         inner.progress(job.id, received);
     }
-    let files = job.files.clone();
-    let placed = tokio::task::spawn_blocking(move || publish_files(&files, &staging, &sortie_dir))
-        .await
-        .unwrap_or_else(|panic| Err(io::Error::other(panic.to_string())));
-    placed.map_err(|error| (Stop::from(error), received))?;
     Ok(received)
 }
 

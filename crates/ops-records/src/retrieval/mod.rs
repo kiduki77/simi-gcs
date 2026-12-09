@@ -5,9 +5,9 @@
 //! when the job started. Each file comes in ranged chunks into a partial file named after its path
 //! and sha256, so a job that stopped resumes from the first byte it lacks, and a file the vehicle
 //! changed never resumes from the old bytes. A file whose sha256 matches waits in the partial area
-//! until every file of the job matches. Only then do the files move into the archive, and the job's
-//! `verified` transition and the sortie's index row commit in one transaction. Until that commit
-//! the index, and so every listing, says the sortie is not held.
+//! until every file of the job matches. Only then does one transaction write the job's `verified`
+//! transition and the sortie's index row, moving the files into the archive as its last step. Until
+//! that commit the index, and so every listing, says the sortie is not held.
 //!
 //! The guard is asked before the job starts, which refuses, and before each chunk, which pauses the
 //! job as `paused_armed`. Only a person resumes it, by starting the sortie again.
@@ -280,10 +280,12 @@ struct Inner {
     running: Mutex<HashMap<SortieKey, Running>>,
 }
 
+/// A sortie's slot, taken before its job is written so a cancel or a second start finds it.
 struct Running {
-    job: i64,
+    /// `None` until the job is written.
+    job: Option<i64>,
     cancel: Arc<AtomicBool>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 
 /// A job as stored.
@@ -421,9 +423,9 @@ impl Retrievals {
             .drain()
             .map(|(_, running)| running)
             .collect();
-        for running in running {
-            running.task.abort();
-            let _ = running.task.await;
+        for task in running.into_iter().filter_map(|running| running.task) {
+            task.abort();
+            let _ = task.await;
         }
     }
 
@@ -450,9 +452,28 @@ impl Retrievals {
             .ok_or(RecordsError::SortieNotOnVehicle)?;
         let chosen = chosen_files(&offer, request.files.as_deref())?;
         let key = SortieKey { device, sortie };
-        if self.inner.lock_running().contains_key(&key) {
-            return Err(RecordsError::RetrievalInProgress);
+        let cancel = self.inner.reserve(&key)?;
+        let started = self
+            .write_start(actor, sysid, key.clone(), offer, chosen)
+            .await;
+        match started {
+            Ok(job) => Ok(self.spawn(job, cancel)),
+            Err(error) => {
+                self.inner.lock_running().remove(&key);
+                Err(error)
+            }
         }
+    }
+
+    async fn write_start(
+        &self,
+        actor: &Actor,
+        sysid: Sysid,
+        key: SortieKey,
+        offer: OfferedSortie,
+        chosen: Vec<SortieFile>,
+    ) -> Result<Job, RecordsError> {
+        let parts = &self.inner.parts;
         self.check_space(&key, &chosen).await?;
         let origin = match parts
             .vehicles
@@ -488,8 +509,7 @@ impl Retrievals {
                 Ok::<_, RecordsError>(job)
             })
             .await?;
-        self.spawn(job.clone());
-        Ok(job.view())
+        Ok(job)
     }
 
     /// Refuses a start that would not fit in the archive's free space. Free space that cannot be
@@ -563,9 +583,8 @@ impl Retrievals {
                 Ok::<_, RecordsError>(job)
             })
             .await?;
-        if let Some(running) = self.inner.lock_running().get(&job.key)
-            && running.job == id
-        {
+        // The sortie's slot belongs to its one open job, written or about to be.
+        if let Some(running) = self.inner.lock_running().get(&job.key) {
             running.cancel.store(true, Ordering::SeqCst);
         }
         let mut view = job.view();
@@ -620,36 +639,60 @@ impl Retrievals {
         })
     }
 
-    fn spawn(&self, job: Job) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (key, id) = (job.key.clone(), job.id);
-        self.inner.publish(job.view());
+    /// Starts the job's task in the sortie's slot, unless a cancel already took the job.
+    fn spawn(&self, job: Job, cancel: Arc<AtomicBool>) -> RetrievalJob {
+        let (key, id, view) = (job.key.clone(), job.id, job.view());
+        self.inner.publish(view.clone());
         let inner = Arc::clone(&self.inner);
         let (flag, task_key) = (Arc::clone(&cancel), key.clone());
-        // Held across the spawn, so the task cannot remove its entry before it is inserted.
+        // Held across the spawn, so the task cannot free its slot before the slot names it.
         let mut running = self.inner.lock_running();
         let task = tokio::spawn(async move {
-            run(&inner, job, &flag).await;
-            let mut running = inner.lock_running();
-            if running
-                .get(&task_key)
-                .is_some_and(|running| running.job == id)
+            let ended = run(&inner, job, &flag).await;
             {
-                running.remove(&task_key);
+                let mut running = inner.lock_running();
+                if running
+                    .get(&task_key)
+                    .is_some_and(|running| running.job == Some(id))
+                {
+                    running.remove(&task_key);
+                }
+            }
+            if let Some(view) = ended {
+                inner.publish(view);
             }
         });
         running.insert(
             key,
             Running {
-                job: id,
+                job: Some(id),
                 cancel,
-                task,
+                task: Some(task),
             },
         );
+        view
     }
 }
 
 impl Inner {
+    /// Takes the sortie's slot, or refuses while another start or task holds it.
+    fn reserve(&self, key: &SortieKey) -> Result<Arc<AtomicBool>, RecordsError> {
+        let mut running = self.lock_running();
+        if running.contains_key(key) {
+            return Err(RecordsError::RetrievalInProgress);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        running.insert(
+            key.clone(),
+            Running {
+                job: None,
+                cancel: Arc::clone(&cancel),
+                task: None,
+            },
+        );
+        Ok(cancel)
+    }
+
     fn lock_running(&self) -> std::sync::MutexGuard<'_, HashMap<SortieKey, Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
