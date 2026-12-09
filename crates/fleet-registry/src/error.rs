@@ -141,6 +141,15 @@ pub enum RegistryError {
     /// The vehicle has no live link or was never seen, so the GCS cannot tell whether it flies.
     /// Send again with the vehicle's name. Nothing changed.
     ConfirmRequired(Confirmation),
+    TeamNotFound,
+    /// Empty after trimming, over 100 characters, or with control characters.
+    InvalidTeamName,
+    /// Another team has this name, ignoring case.
+    TeamNameTaken,
+    /// These sysids are not registered vehicles.
+    TeamMemberNotRegistered(Vec<u8>),
+    /// The request lists this sysid more than once.
+    DuplicateTeamMember(u8),
     Storage,
 }
 
@@ -219,6 +228,11 @@ impl DomainError for RegistryError {
             RegistryError::SimVehicle { .. } => "sim_vehicle",
             RegistryError::SimVehicleUseDetach { .. } => "sim_vehicle_use_detach",
             RegistryError::ConfirmRequired(_) => "confirm_required",
+            RegistryError::TeamNotFound => "team_not_found",
+            RegistryError::InvalidTeamName => "invalid_team_name",
+            RegistryError::TeamNameTaken => "team_name_taken",
+            RegistryError::TeamMemberNotRegistered(_) => "team_member_not_registered",
+            RegistryError::DuplicateTeamMember(_) => "duplicate_team_member",
             RegistryError::Storage => "internal_error",
         }
     }
@@ -246,13 +260,17 @@ impl DomainError for RegistryError {
             | RegistryError::InvalidSerial
             | RegistryError::PayloadNotesTooLong
             | RegistryError::StationNotOffered
-            | RegistryError::InvalidComponent => StatusCode::UNPROCESSABLE_ENTITY,
+            | RegistryError::InvalidComponent
+            | RegistryError::InvalidTeamName
+            | RegistryError::TeamMemberNotRegistered(_)
+            | RegistryError::DuplicateTeamMember(_) => StatusCode::UNPROCESSABLE_ENTITY,
             RegistryError::InvalidTime => StatusCode::BAD_REQUEST,
             RegistryError::VehicleNotRegistered
             | RegistryError::DesignNotFound
             | RegistryError::PayloadUnitNotFound
             | RegistryError::MountNotFound
-            | RegistryError::DeviceNotFound => StatusCode::NOT_FOUND,
+            | RegistryError::DeviceNotFound
+            | RegistryError::TeamNotFound => StatusCode::NOT_FOUND,
             RegistryError::CatalogUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             RegistryError::DesignTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             RegistryError::NameTaken
@@ -267,6 +285,7 @@ impl DomainError for RegistryError {
             | RegistryError::EnrollmentConflict { .. }
             | RegistryError::SerialTaken
             | RegistryError::PayloadUnitMounted { .. }
+            | RegistryError::TeamNameTaken
             | RegistryError::MaintenanceBlocked(_)
             | RegistryError::SimSysidRegistered { .. }
             | RegistryError::SimDeviceKnown { .. }
@@ -356,6 +375,10 @@ impl DomainError for RegistryError {
                     })
                     .collect(),
             ),
+            RegistryError::TeamMemberNotRegistered(sysids) => {
+                put("sysids", sysids.iter().copied().collect());
+            }
+            RegistryError::DuplicateTeamMember(sysid) => put("sysid", (*sysid).into()),
             RegistryError::ConfirmRequired(asked) => {
                 put("vehicle_name", asked.vehicle_name.as_str().into());
                 put("reason", asked.reason.as_str().into());
@@ -365,8 +388,8 @@ impl DomainError for RegistryError {
         params
     }
 
-    /// Linking a vehicle to a design the GCS does not have, and the payload registry's
-    /// refusals. The old server's other spec situations belong to Studio, which edits designs.
+    /// Linking a vehicle to a design the GCS does not have, the payload registry's refusals,
+    /// and the team refusals. The old server's other spec situations belong to Studio, which edits designs.
     fn situations() -> &'static [&'static str] {
         &[
             "postgres_vehicle_spec_store_assign_version_vehicle_spec_version_not_found",
@@ -375,6 +398,12 @@ impl DomainError for RegistryError {
             "payload_registry_unmount_payload_station_empty",
             "payload_registry_invalid_payload",
             "payload_registry_unknown_vehicle",
+            "vehicle_teams_invalid_team",
+            "vehicle_teams_team_name_taken",
+            "vehicle_teams_unknown_team",
+            "vehicle_teams_team_json_unknown_team",
+            "vehicle_teams_unknown_vehicle",
+            "vehicle_teams_set_members_unknown_vehicle",
         ]
     }
 }

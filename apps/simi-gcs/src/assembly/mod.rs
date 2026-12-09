@@ -105,6 +105,7 @@ pub fn assemble(
     let audit = platform::audit::routes(store.clone());
     let history = platform::audit::vehicle_history_routes(store.clone());
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
+    let fleet_readiness = fleet_registry::readiness::spawn(ops.readiness.subscribe(), registry);
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
@@ -120,12 +121,17 @@ pub fn assemble(
                     fences: ops.fences.subscribe(),
                     alerts: ops.alerts.subscribe(),
                     readiness: ops.readiness.subscribe(),
+                    fleet_readiness: fleet_readiness.clone(),
                     config_jobs: configs.subscribe_jobs(),
                 },
             ),
         )
         .nest(FLEET_API, models.routes())
         .nest(FLEET_API, registry.routes())
+        .nest(
+            FLEET_API,
+            fleet_registry::Registry::readiness_routes(fleet_readiness),
+        )
         .nest(FLEET_API, payloads.routes())
         .nest(FLEET_API, history)
         .nest(

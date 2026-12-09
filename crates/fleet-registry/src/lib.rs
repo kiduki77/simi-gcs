@@ -5,6 +5,8 @@
 //! each committed write, so the app stream and the link confirmations read names without a
 //! query.
 //!
+//! Teams are in `teams.rs`, and the fleet's readiness by team (FLT-10) in `readiness.rs`.
+//!
 //! Unpairing and deleting, and what a delete does with each thing kept about a vehicle, are in
 //! `remove.rs`.
 //!
@@ -18,9 +20,11 @@ mod error;
 mod mount;
 mod payload;
 mod payload_routes;
+pub mod readiness;
 mod remove;
 mod routes;
 mod sim;
+mod teams;
 mod vehicle;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +54,7 @@ pub use payload::{
 pub use remove::{
     AgentNotice, DeviceUnpairing, ReleaseSite, Removal, Unpaired, VEHICLE_DELETE, VehicleDeleted,
 };
+pub use teams::{MAX_TEAM_NAME_CHARS, Team, TeamId, TeamInput, Teams};
 pub use vehicle::{
     AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS,
     RegistryOrigin, RegistryPatch, RegistryVehicle, Tristate, VehicleColor, VehicleName,
@@ -62,7 +67,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0002_vehicle_designs",
         "0003_devices",
         "0004_payloads",
-        "0005_vehicle_origin"
+        "0005_vehicle_origin",
+        "0006_teams"
     ]
 );
 
@@ -87,6 +93,7 @@ struct Inner {
     vehicles: watch::Sender<RegisteredVehicles>,
     devices: watch::Sender<Devices>,
     hidden: watch::Sender<HiddenCandidates>,
+    teams: watch::Sender<Teams>,
     /// One write at a time, so the copies in memory take the writes in commit order.
     writes: Mutex<()>,
     /// Claims the drone accepted whose enrollment did not commit, by device id. The claim cannot be
@@ -246,7 +253,7 @@ fn patched(
 impl Registry {
     /// `store` must have `MIGRATIONS` and `simi_http::MIGRATIONS` applied.
     pub async fn open(store: Store) -> Result<Registry, RegistryError> {
-        let (vehicles, devices, hidden) = store
+        let (vehicles, devices, hidden, teams) = store
             .read(|conn| {
                 let mut statement = conn.prepare(VEHICLE_SELECT)?;
                 let vehicles = statement
@@ -257,7 +264,8 @@ impl Registry {
                 let hidden = statement
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<BTreeSet<_>>>()?;
-                Ok::<_, StoreError>((vehicles, devices, hidden))
+                let teams = teams::load_teams(conn)?;
+                Ok::<_, StoreError>((vehicles, devices, hidden, teams))
             })
             .await?;
         let vehicles = vehicles
@@ -274,6 +282,7 @@ impl Registry {
                 vehicles: watch::Sender::new(Arc::new(vehicles)),
                 devices: watch::Sender::new(Arc::new(devices)),
                 hidden: watch::Sender::new(Arc::new(hidden)),
+                teams: watch::Sender::new(Arc::new(teams)),
                 writes: Mutex::new(()),
                 pending: SyncMutex::new(BTreeMap::new()),
             }),
@@ -283,6 +292,13 @@ impl Registry {
     /// The vehicle and candidate routes, for `/api/fleet/v1`.
     pub fn routes(&self) -> simi_http::Routes {
         routes::routes(self.clone())
+    }
+
+    /// `GET /readiness`, for `/api/fleet/v1`. `readiness` comes from [`readiness::spawn`].
+    pub fn readiness_routes(
+        readiness: watch::Receiver<Arc<readiness::FleetReadiness>>,
+    ) -> simi_http::Routes {
+        routes::readiness_routes(readiness)
     }
 
     /// `POST /enrollments`, for `/api/fleet/v1`. `pairing` reaches the drones.

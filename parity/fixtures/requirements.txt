@@ -1,15 +1,20 @@
 # Versions copied from the old repo's uv.lock so the dump runs the same numerics as the old backend.
-# Only what importing backend.spatial and the old rfc8785 canonicalizer needs, rasterio for terrain.py, plus pytest.
+# Only what importing backend.spatial, the old rfc8785 canonicalizer, and the backend.fleet package needs, rasterio for terrain.py, plus pytest.
 affine==2.4.0
 annotated-types==0.7.0
+anyio==4.14.2
 attrs==26.1.0
 certifi==2026.10.19
+# cffi, cryptography, and pycparser come from dx-sky_drone's uv.lock: drone_release.py signs with the drone's tools.
 cffi==2.1.1
 click==8.4.2
 colorama==0.4.6
-# cffi, cryptography, and pycparser come from dx-sky_drone's uv.lock: drone_release.py signs with the drone's tools.
 cryptography==50.0.2
 fastcrc==0.3.6
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.18
 iniconfig==2.3.0
 lxml==6.1.1
 numpy==2.5.4
@@ -27,5 +32,6 @@ pytest==9.1.1
 rasterio==1.5.2
 rfc8785==0.1.4
 shapely==2.2.0
+sqlalchemy==2.1.4
 typing-extensions==4.16.0
 typing-inspection==0.4.4

@@ -714,12 +714,40 @@ async fn a_sim_companion_enrolls_hidden_and_is_forgotten_without_trace() {
     let sysid = Sysid::new(250).unwrap();
     assert!(!server.registry.show_sim(sysid, &design).await.unwrap());
     assert!(server.registry.vehicles()[&sysid].visible);
+    in_team(&server.registry, 250).await;
 
     assert!(server.registry.forget_sim(ALPHA).await.unwrap());
+    assert!(
+        team_members(&server.registry).is_empty(),
+        "it left its team"
+    );
     assert!(!server.registry.forget_sim(ALPHA).await.unwrap());
     let server = server.reopened().await;
     assert!(server.registry.vehicles().is_empty());
     assert!(server.registry.devices().is_empty());
+    assert!(team_members(&server.registry).is_empty());
+}
+
+/// Puts `sysid` in a new team.
+async fn in_team(registry: &fleet_registry::Registry, sysid: u8) {
+    let input = fleet_registry::TeamInput {
+        name: "sims".to_owned(),
+        color: fleet_registry::VehicleColor::Cyan,
+        members: vec![sysid],
+    };
+    let admin = simi_http::Actor::User {
+        id: 1,
+        username: "admin".to_owned(),
+        role: simi_http::Role::Admin,
+    };
+    registry.create_team(input, admin).await.unwrap();
+}
+
+/// The members of the only team.
+fn team_members(registry: &fleet_registry::Registry) -> Vec<u8> {
+    let teams = registry.teams();
+    let team = teams.values().next().expect("a team");
+    team.members.iter().map(|sysid| sysid.get()).collect()
 }
 
 #[tokio::test]
@@ -764,9 +792,14 @@ async fn a_starting_gcs_forgets_every_sim_vehicle() {
     enroll_sim(&server, ALPHA, 250).await.unwrap();
     let (status, _) = server.enroll(request(BRAVO, Some(8), Some("브라보"))).await;
     assert_eq!(status, StatusCode::OK);
+    in_team(&server.registry, 250).await;
 
     let server = server.reopened().await;
     assert_eq!(server.registry.forget_sim_vehicles().await.unwrap(), 1);
+    assert!(
+        team_members(&server.registry).is_empty(),
+        "the sim left its team"
+    );
     let left: Vec<u8> = server.registry.vehicles().keys().map(|s| s.get()).collect();
     assert_eq!(left, [8]);
     assert_eq!(server.sysid_of(ALPHA), None);

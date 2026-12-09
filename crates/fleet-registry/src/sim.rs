@@ -2,7 +2,8 @@
 //! sysid and device new to this GCS, and its vehicle is registered hidden until the attachment
 //! shows it. Both are marked sim. A sim row lives only while the attachment does: detaching
 //! forgets the row and its device, and so does a GCS that starts, since no Studio is attached
-//! then. Only rows and devices marked sim are ever forgotten this way.
+//! then. Only rows and devices marked sim are ever forgotten this way. A forgotten sim vehicle
+//! leaves its team.
 
 use std::sync::Arc;
 
@@ -86,6 +87,10 @@ impl Registry {
                     params![id],
                 )?;
                 tx.execute(
+                    "DELETE FROM team_members WHERE sysid IN                      (SELECT sysid FROM registry_vehicles WHERE sysid = ?1 AND sim_studio IS NOT NULL)",
+                    params![sysid.get()],
+                )?;
+                tx.execute(
                     "DELETE FROM registry_vehicles WHERE sysid = ?1 AND sim_studio IS NOT NULL",
                     params![sysid.get()],
                 )?;
@@ -95,6 +100,13 @@ impl Registry {
         self.inner.devices.send_modify(|devices| {
             Arc::make_mut(devices).remove(&device.device_id);
         });
+        let sim = self
+            .vehicles()
+            .get(&sysid)
+            .is_some_and(|vehicle| vehicle.origin != RegistryOrigin::Real);
+        if sim {
+            self.commit_left_team(sysid);
+        }
         self.inner.vehicles.send_modify(|vehicles| {
             Arc::make_mut(vehicles)
                 .retain(|at, vehicle| *at != sysid || vehicle.origin == RegistryOrigin::Real);
@@ -111,6 +123,10 @@ impl Registry {
             .store
             .write(Durability::Normal, |tx| {
                 tx.execute("DELETE FROM devices WHERE sim = 1", [])?;
+                tx.execute(
+                    "DELETE FROM team_members WHERE sysid IN                      (SELECT sysid FROM registry_vehicles WHERE sim_studio IS NOT NULL)",
+                    [],
+                )?;
                 let rows = tx.execute(
                     "DELETE FROM registry_vehicles WHERE sim_studio IS NOT NULL",
                     [],
@@ -121,6 +137,15 @@ impl Registry {
         self.inner.devices.send_modify(|devices| {
             Arc::make_mut(devices).retain(|_, device| !device.sim);
         });
+        let sims: Vec<Sysid> = self
+            .vehicles()
+            .values()
+            .filter(|vehicle| vehicle.origin != RegistryOrigin::Real)
+            .map(|vehicle| vehicle.sysid)
+            .collect();
+        for sysid in sims {
+            self.commit_left_team(sysid);
+        }
         self.inner.vehicles.send_modify(|vehicles| {
             Arc::make_mut(vehicles).retain(|_, vehicle| vehicle.origin == RegistryOrigin::Real);
         });
