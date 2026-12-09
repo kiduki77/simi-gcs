@@ -16,11 +16,18 @@ use crate::desired::NoDesired;
 use crate::error::{ConfigPushError, RunError};
 use crate::job::{JobState, NotApplied, UnknownReason};
 use crate::push::{ConfigState, GuardReason, PushRequest};
-use crate::run::{Exclusion, Planned, RunKind, StepOutcome, Target, Verdict};
-use crate::{ProfileError, Profiles, VehicleConfigs};
+use crate::run::{Exclusion, Planned, StepOutcome, Target, Verdict};
+use crate::{ProfileError, Profiles, RtkProfileId, SiteProfileId, VehicleConfigs};
 
 /// How long a step waits for its config job past the push's own limit.
 const JOB_WAIT_MARGIN: Duration = Duration::from_secs(60);
+
+/// The vehicles a profile push covers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PushTarget<'a> {
+    Site(&'a SiteProfileId),
+    Rtk(&'a RtkProfileId),
+}
 
 pub(crate) struct FanOut {
     configs: VehicleConfigs,
@@ -35,9 +42,9 @@ impl FanOut {
     /// Every vehicle using the profile, by sysid, with the config token of each included one.
     pub(crate) async fn survey(
         &self,
-        kind: &RunKind,
+        target: PushTarget<'_>,
     ) -> Result<Vec<(Target, Option<String>)>, RunError> {
-        let mut sysids = self.vehicles(kind).await?;
+        let mut sysids = self.vehicles(target).await?;
         sysids.sort_unstable();
         sysids.dedup();
         let mut surveyed = Vec::with_capacity(sysids.len());
@@ -47,12 +54,12 @@ impl FanOut {
         Ok(surveyed)
     }
 
-    async fn vehicles(&self, kind: &RunKind) -> Result<Vec<u8>, RunError> {
-        match kind {
-            RunKind::SiteProfilePush { site_profile } => {
+    async fn vehicles(&self, target: PushTarget<'_>) -> Result<Vec<u8>, RunError> {
+        match target {
+            PushTarget::Site(site_profile) => {
                 Ok(self.profiles.site_profile(site_profile).await?.vehicles)
             }
-            RunKind::RtkProfilePush { rtk_profile } => {
+            PushTarget::Rtk(rtk_profile) => {
                 self.profiles.rtk_profile(rtk_profile).await?;
                 Ok(self
                     .profiles
@@ -75,6 +82,7 @@ impl FanOut {
                     name: name.clone(),
                     verdict: Verdict::Excluded { reason },
                     changed,
+                    delivery: None,
                 },
                 None,
             ))
@@ -120,6 +128,7 @@ impl FanOut {
                     name,
                     verdict: Verdict::Included,
                     changed: candidate.changed,
+                    delivery: None,
                 },
                 Some(token),
             )),
@@ -139,38 +148,7 @@ impl FanOut {
         if let Some(reason) = self.blocked(planned.sysid) {
             return (failed(&format!("vehicle_{}", reason_code(reason))), None);
         }
-        let mut jobs = self.configs.subscribe_jobs();
-        let request = PushRequest {
-            token: planned.token.clone(),
-            dry_run: false,
-        };
-        let job = match self.configs.push(actor, planned.sysid, request).await {
-            Ok(job) => job,
-            Err(error) => return (failed(simi_http::DomainError::code(&error)), None),
-        };
-        let limit = self.configs.job_limit() + JOB_WAIT_MARGIN;
-        let ended = tokio::time::timeout(
-            limit,
-            jobs.wait_for(|jobs| {
-                jobs.get(&job.sysid)
-                    .is_some_and(|latest| latest.job_id == job.job_id && latest.state.finished())
-            }),
-        )
-        .await;
-        let state = match ended {
-            Ok(Ok(jobs)) => jobs
-                .get(&job.sysid)
-                .map_or(JobState::Sending, |job| job.state.clone()),
-            _ => {
-                return (
-                    StepOutcome::Unknown {
-                        code: "job_timeout".to_owned(),
-                    },
-                    Some(job.job_id),
-                );
-            }
-        };
-        (job_outcome(&state), Some(job.job_id))
+        push_and_wait(&self.configs, actor, planned.sysid, planned.token.clone()).await
     }
 
     /// Appendix B `ProfileFanOut` for one vehicle.
@@ -181,6 +159,47 @@ impl FanOut {
             GuardDecision::Blocked(blockers) => blockers.first().map(|b| b.reason.into()),
         }
     }
+}
+
+/// Pushes the document `token` names to the vehicle and waits for the job to end.
+pub(crate) async fn push_and_wait(
+    configs: &VehicleConfigs,
+    actor: &Actor,
+    sysid: Sysid,
+    token: String,
+) -> (StepOutcome, Option<String>) {
+    let mut jobs = configs.subscribe_jobs();
+    let request = PushRequest {
+        token,
+        dry_run: false,
+    };
+    let job = match configs.push(actor, sysid, request).await {
+        Ok(job) => job,
+        Err(error) => return (failed(simi_http::DomainError::code(&error)), None),
+    };
+    let limit = configs.job_limit() + JOB_WAIT_MARGIN;
+    let ended = tokio::time::timeout(
+        limit,
+        jobs.wait_for(|jobs| {
+            jobs.get(&job.sysid)
+                .is_some_and(|latest| latest.job_id == job.job_id && latest.state.finished())
+        }),
+    )
+    .await;
+    let state = match ended {
+        Ok(Ok(jobs)) => jobs
+            .get(&job.sysid)
+            .map_or(JobState::Sending, |job| job.state.clone()),
+        _ => {
+            return (
+                StepOutcome::Unknown {
+                    code: "job_timeout".to_owned(),
+                },
+                Some(job.job_id),
+            );
+        }
+    };
+    (job_outcome(&state), Some(job.job_id))
 }
 
 fn guard_exclusion(reason: GuardReason) -> Exclusion {

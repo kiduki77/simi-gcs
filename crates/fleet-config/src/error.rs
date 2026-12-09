@@ -271,6 +271,8 @@ pub enum RunError {
     RunFinished,
     SiteProfileNotFound,
     RtkProfileNotFound,
+    /// A sysid outside 1..=250.
+    InvalidSysid,
     Internal,
 }
 
@@ -285,6 +287,7 @@ impl DomainError for RunError {
             RunError::RunFinished => "run_finished",
             RunError::SiteProfileNotFound => "site_profile_not_found",
             RunError::RtkProfileNotFound => "rtk_profile_not_found",
+            RunError::InvalidSysid => "invalid_sysid",
             RunError::Internal => "internal_error",
         }
     }
@@ -299,6 +302,7 @@ impl DomainError for RunError {
             | RunError::NothingToRun
             | RunError::RunInProgress
             | RunError::RunFinished => StatusCode::CONFLICT,
+            RunError::InvalidSysid => StatusCode::UNPROCESSABLE_ENTITY,
             RunError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

@@ -1,0 +1,588 @@
+//! The fleet-config GCS over HTTP with fake companions, vehicles and links.
+
+#![allow(dead_code)]
+
+pub use std::collections::{BTreeMap, BTreeSet};
+pub use std::sync::{Arc, Mutex};
+pub use std::time::Duration;
+
+pub use axum::Router;
+pub use axum::body::Body;
+pub use axum::http::{HeaderMap, Request, StatusCode, header};
+pub use fleet_config::{
+    AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, RunState, Runs,
+    SendFailure, SigningLinks, SigningTiming, Timing, Unreachable, VehicleConfigs, VehicleSignings,
+};
+pub use ops_api::{
+    Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
+    IdentityState, LinkId, LinkState, Priority, RouteSummary, SigningObservations, SigningTable,
+    Stamp, Sysid, SystemClock, VehicleOrigin, VehicleSnapshot, VehicleStates, VersionedKey,
+};
+pub use serde_json::{Value, json};
+pub use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
+pub use simi_secrets::{Secret, Secrets};
+pub use simi_store::Store;
+pub use simi_wire::config_digest::{ConfigDigest, DesiredConfig};
+pub use tempfile::TempDir;
+pub use tokio::sync::watch;
+pub use tower::ServiceExt;
+
+pub const PREFIX: &str = "/api/fleet/v1";
+pub const ADMIN: &str = "admin";
+pub const OPERATOR: &str = "operator";
+
+pub fn document(sysid: u8) -> Value {
+    json!({
+        "schema_version": 1,
+        "revision": 1,
+        "digest": "edb839e32bbea3691237e00aad8eed36c0061ea48207836a19664bdb6fea6692",
+        "vehicle": { "sysid": sysid, "name": format!("SIM-{sysid}"), "autopilot": "px4" },
+        "fc": { "device": null, "baud": 921600 },
+        "network": { "kind": "lan", "interface": null },
+        "gcs": { "mode": "manual", "host": "127.0.0.1", "link_port": 14550, "discovery_port": 14549 },
+        "video": { "enabled": false, "camera": "none", "camera_host": null, "rtsp_ingest_base": null },
+        "rtk": { "enabled": false, "ntrip": null, "profile_name": null },
+        "agent": { "port": 8765, "bind": "127.0.0.1" },
+        "setup": { "mode": "simple", "completed_steps": [], "completed_at": null }
+    })
+}
+
+pub fn digest_of(document: &Value) -> String {
+    ConfigDigest::of(&DesiredConfig::from_json(document).unwrap())
+        .unwrap()
+        .to_string()
+}
+
+pub fn answer(status: u16, body: &Value) -> AgentAnswer {
+    AgentAnswer {
+        status,
+        body: body.to_string().into_bytes(),
+    }
+}
+
+pub fn job_status(status: &str) -> Value {
+    json!({ "job_id": "agent-job", "status": status, "result": null, "error": null })
+}
+
+/// One companion: its document, the jobs it took, and whether it refuses pushes.
+pub struct Agent {
+    document: Value,
+    jobs: BTreeMap<String, Value>,
+    received: usize,
+    refuse: bool,
+    /// Installed secrets by reference: their versions, and every reference it was ever sent.
+    installed: BTreeMap<String, (u64, String)>,
+    pub sent_secrets: Vec<String>,
+}
+
+/// Paired companions by sysid, each applying pushes as the drone does. A MAVLink key a push
+/// delivers goes to the vehicle's flight controller, which signs with it on the links.
+#[derive(Default)]
+pub struct Agents(pub Mutex<BTreeMap<u8, Agent>>, pub Arc<Links>);
+
+impl Agents {
+    pub fn pair(&self, sysid: u8) {
+        self.0.lock().unwrap().insert(
+            sysid,
+            Agent {
+                document: document(sysid),
+                jobs: BTreeMap::new(),
+                received: 0,
+                refuse: false,
+                installed: BTreeMap::new(),
+                sent_secrets: Vec::new(),
+            },
+        );
+    }
+
+    pub fn refuse(&self, sysid: u8) {
+        self.0.lock().unwrap().get_mut(&sysid).unwrap().refuse = true;
+    }
+
+    pub fn received(&self, sysid: u8) -> usize {
+        self.0.lock().unwrap()[&sysid].received
+    }
+
+    pub fn unpair(&self, sysid: u8) {
+        self.0.lock().unwrap().remove(&sysid);
+    }
+
+    pub fn sent_secrets(&self, sysid: u8) -> Vec<String> {
+        self.0.lock().unwrap()[&sysid].sent_secrets.clone()
+    }
+
+    pub fn document_of(&self, sysid: u8) -> Value {
+        self.0.lock().unwrap()[&sysid].document.clone()
+    }
+
+    pub fn name(&self, sysid: u8) -> String {
+        self.0.lock().unwrap()[&sysid].document["vehicle"]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+impl Companions for Agents {
+    fn companion(&self, sysid: Sysid) -> BoxFuture<'_, Option<Companion>> {
+        let found = self
+            .0
+            .lock()
+            .unwrap()
+            .contains_key(&sysid.get())
+            .then(|| Companion {
+                device_id: format!("dev-{}", sysid.get()),
+                keys: "pk/ek/1".to_owned(),
+                name: format!("drone-{}", sysid.get()),
+            });
+        Box::pin(async move { found })
+    }
+
+    fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
+        let agents = self.0.lock().unwrap();
+        let agent = &agents[&sysid.get()];
+        let answered = if path == "/api/v1/config" {
+            Ok(answer(
+                200,
+                &json!({
+                    "digest": digest_of(&agent.document),
+                    "document": agent.document,
+                    "document_error": null,
+                    "secrets_meta": agent.installed.iter().map(|(reference, (version, digest))| {
+                        (reference.clone(), json!({
+                            "version": version,
+                            "installed_digest": digest,
+                        }))
+                    }).collect::<serde_json::Map<_, _>>(),
+                    "push_enabled": true,
+                    "runtime": null,
+                }),
+            ))
+        } else {
+            let request = path.strip_prefix("/api/v1/config/requests/").unwrap();
+            Ok(match agent.jobs.get(request) {
+                Some(status) => answer(200, status),
+                None => answer(404, &json!({ "detail": { "code": "job_not_found" } })),
+            })
+        };
+        Box::pin(async move { answered })
+    }
+
+    fn create_job(
+        &self,
+        sysid: Sysid,
+        job: OutgoingJob,
+    ) -> BoxFuture<'_, Result<AgentAnswer, SendFailure>> {
+        let mut agents = self.0.lock().unwrap();
+        let agent = agents.get_mut(&sysid.get()).unwrap();
+        agent.received += 1;
+        let answered = if agent.refuse {
+            Ok(answer(409, &json!({ "detail": { "code": "not_allowed" } })))
+        } else {
+            agent.document = job.document.clone();
+            for (reference, value, version) in &job.secrets {
+                agent.sent_secrets.push(reference.clone());
+                let digest = self.secret_digest(reference, value);
+                agent
+                    .installed
+                    .insert(reference.clone(), (*version, digest));
+                if reference.starts_with("secret://mavlink/") {
+                    self.1.fc_signs(sysid.get(), *version as u32);
+                }
+            }
+            let succeeded = job_status("succeeded");
+            agent.jobs.insert(job.request_id.clone(), succeeded.clone());
+            Ok(answer(202, &succeeded))
+        };
+        Box::pin(async move { answered })
+    }
+
+    fn secret_digest(&self, reference: &str, value: &Secret) -> String {
+        let value = value.expose();
+        format!("sha:{reference}:{}", &value[..value.len().min(6)])
+    }
+}
+
+/// The fleet as appendix B reads it.
+pub struct Vehicles(pub watch::Sender<FleetSnapshot>);
+
+impl Vehicles {
+    pub fn set(&self, id: u8, armed: Armed) {
+        let now = Stamp::now();
+        let sysid = Sysid::new(id).unwrap();
+        let vehicle = VehicleSnapshot {
+            armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
+            ..VehicleSnapshot::unobserved(
+                sysid,
+                VehicleOrigin::Real,
+                LinkState::Alive {
+                    route: RouteSummary {
+                        link: LinkId::new(1),
+                        autopilot_component: 1,
+                        priority: Priority(10),
+                        signed: false,
+                    },
+                    last_heartbeat: now,
+                },
+                IdentityState::Ok,
+                Availabilities::from_fn(|_| Availability::Allowed),
+                now,
+            )
+        };
+        self.0.send_modify(|fleet| {
+            let mut next: BTreeMap<_, _> = (**fleet).clone();
+            next.insert(sysid, Arc::new(vehicle));
+            *fleet = Arc::new(next);
+        });
+    }
+
+    pub fn forget(&self, id: u8) {
+        self.0.send_modify(|fleet| {
+            let mut next: BTreeMap<_, _> = (**fleet).clone();
+            next.remove(&Sysid::new(id).unwrap());
+            *fleet = Arc::new(next);
+        });
+    }
+}
+
+impl VehicleStates for Vehicles {
+    fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+        self.0.borrow().get(&sysid).cloned()
+    }
+
+    fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+        self.0.subscribe()
+    }
+}
+
+pub struct FakeAuth;
+
+impl Authenticator for FakeAuth {
+    fn identify<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let actor = headers
+            .get("x-test-actor")
+            .and_then(|value| value.to_str().ok())
+            .map(|name| Actor::User {
+                id: 1,
+                username: name.to_owned(),
+                role: if name == ADMIN {
+                    Role::Admin
+                } else {
+                    Role::Operator
+                },
+            });
+        Box::pin(async move { Ok(actor) })
+    }
+
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// The links as signing sees them: the table they verify with and what they saw each vehicle's
+/// flight controller sign with.
+#[derive(Default)]
+pub struct Links {
+    pub table: Mutex<SigningTable>,
+    seen: watch::Sender<SigningObservations>,
+    /// SETUP_SIGNING sent: `(sysid, key version)`.
+    pub setups: Mutex<Vec<(u8, u32)>>,
+    /// Flight controllers that never sign with a key they get.
+    pub deaf: Mutex<BTreeSet<u8>>,
+    /// The links refuse SETUP_SIGNING.
+    pub refuse: Mutex<bool>,
+}
+
+impl Links {
+    pub fn fc_signs(&self, sysid: u8, version: u32) {
+        if self.deaf.lock().unwrap().contains(&sysid) {
+            return;
+        }
+        let sysid = Sysid::new(sysid).unwrap();
+        self.seen.send_modify(|seen| {
+            let entry = seen.entry(sysid).or_default();
+            entry.signed_with = Some((version, Stamp::now()));
+            entry.counts.verified += 1;
+        });
+    }
+
+    pub fn entry(&self, sysid: u8) -> Option<ops_api::VehicleSigning> {
+        self.table
+            .lock()
+            .unwrap()
+            .get(&Sysid::new(sysid).unwrap())
+            .cloned()
+    }
+}
+
+impl SigningLinks for Links {
+    fn set_signing(
+        &self,
+        table: SigningTable,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), LinkRefused>> + Send + '_>> {
+        *self.table.lock().unwrap() = table;
+        Box::pin(async { Ok(()) })
+    }
+
+    fn observations(&self) -> watch::Receiver<SigningObservations> {
+        self.seen.subscribe()
+    }
+
+    fn setup_signing(
+        &self,
+        sysid: Sysid,
+        key: VersionedKey,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), LinkRefused>> + Send + '_>> {
+        let refused = *self.refuse.lock().unwrap();
+        if !refused {
+            self.setups.lock().unwrap().push((sysid.get(), key.version));
+            self.fc_signs(sysid.get(), key.version);
+        }
+        Box::pin(async move { if refused { Err(LinkRefused) } else { Ok(()) } })
+    }
+}
+
+pub const SIGNING_FAST: SigningTiming = SigningTiming {
+    fc_within: Duration::from_millis(500),
+    resume_every: Duration::from_millis(50),
+};
+
+pub const FAST: Timing = Timing {
+    follow_for: Duration::from_millis(600),
+    poll_every: Duration::from_millis(20),
+    received_within: Duration::from_millis(100),
+};
+
+pub struct Gcs {
+    pub router: Router,
+    pub store: Store,
+    pub runs: Runs,
+    pub signings: VehicleSignings,
+    pub links: Arc<Links>,
+    pub agents: Arc<Agents>,
+    pub vehicles: Arc<Vehicles>,
+    pub dir: TempDir,
+}
+
+impl Gcs {
+    pub async fn open(dir: TempDir, agents: Arc<Agents>, vehicles: Arc<Vehicles>) -> Gcs {
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, fleet_config::MIGRATIONS])
+            .await
+            .unwrap();
+        let secrets = Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+        let profiles = Profiles::open(store.clone(), secrets).await.unwrap();
+        let guard = ArmedGuard::new(vehicles.clone(), Arc::new(SystemClock));
+        let configs =
+            VehicleConfigs::open(store.clone(), profiles.clone(), agents.clone(), guard, FAST)
+                .await
+                .unwrap();
+        let links = agents.1.clone();
+        let signings = VehicleSignings::open(
+            store.clone(),
+            profiles.clone(),
+            configs.clone(),
+            links.clone(),
+            SIGNING_FAST,
+        )
+        .await
+        .unwrap();
+        let runs = Runs::open(
+            store.clone(),
+            configs.clone(),
+            profiles.clone(),
+            signings.clone(),
+        )
+        .await
+        .unwrap();
+        let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
+            .nest(PREFIX, profiles.routes())
+            .nest(PREFIX, configs.routes())
+            .nest(PREFIX, runs.routes())
+            .nest(PREFIX, signings.routes())
+            .into_parts();
+        Gcs {
+            router,
+            store,
+            runs,
+            signings,
+            links,
+            agents,
+            vehicles,
+            dir,
+        }
+    }
+
+    /// The same GCS after a restart.
+    pub async fn restart(self) -> Gcs {
+        self.store.clone().close().await.unwrap();
+        let Gcs {
+            router,
+            store,
+            runs,
+            signings,
+            links,
+            agents,
+            vehicles,
+            dir,
+        } = self;
+        drop((router, store, runs, signings, links));
+        Gcs::open(dir, agents, vehicles).await
+    }
+
+    /// Vehicles 1, 2 and 3 paired at one site, disarmed and fresh. Returns the site id.
+    pub async fn with_site() -> (Gcs, Value) {
+        let agents = Arc::new(Agents::default());
+        let vehicles = Arc::new(Vehicles(watch::channel(FleetSnapshot::default()).0));
+        for sysid in [1, 2, 3] {
+            agents.pair(sysid);
+            vehicles.set(sysid, Armed::Disarmed);
+        }
+        let gcs = Gcs::open(TempDir::new().unwrap(), agents, vehicles).await;
+        let (status, site) = gcs
+            .call(
+                ADMIN,
+                "POST",
+                "/site-profiles",
+                Some(json!({ "name": "Field", "video_enabled": false })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{site}");
+        for sysid in [1, 2, 3] {
+            let (status, body) = gcs
+                .call(
+                    ADMIN,
+                    "PUT",
+                    &format!("/vehicles/{sysid}/site-profile"),
+                    Some(json!({ "site_profile": site["id"] })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        (gcs, site["id"].clone())
+    }
+
+    pub async fn call(
+        &self,
+        actor: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("{PREFIX}{path}"))
+            .header(header::HOST, "localhost")
+            .header("x-test-actor", actor);
+        let request = match body {
+            Some(body) => request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    pub async fn preview(&self, site: &Value) -> Value {
+        let (status, preview) = self
+            .call(
+                OPERATOR,
+                "POST",
+                "/runs/preview",
+                Some(json!({ "kind": "site_profile_push", "site_profile": site })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        preview
+    }
+
+    pub async fn start(&self, plan: &Value) -> (StatusCode, Value) {
+        self.call(
+            ADMIN,
+            "POST",
+            "/runs",
+            Some(json!({ "plan_id": plan["plan_id"] })),
+        )
+        .await
+    }
+
+    /// The run once it ends, as `GET /runs/{id}` shows it.
+    pub async fn ended(&self, run: &Value) -> Value {
+        let mut latest = self.runs.subscribe();
+        let id = run["run_id"].as_str().unwrap().to_owned();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            latest.wait_for(|run| {
+                run.as_ref()
+                    .is_some_and(|run| run.run_id == id && run.state != RunState::Running)
+            }),
+        )
+        .await
+        .expect("the run ends")
+        .unwrap();
+        let (status, run) = self
+            .call(OPERATOR, "GET", &format!("/runs/{id}"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        run
+    }
+
+    pub async fn audit_params(&self, kind: &'static str) -> Vec<Value> {
+        self.store
+            .read(move |conn| {
+                let mut statement =
+                    conn.prepare("SELECT params_json FROM audit_events WHERE kind = ?1")?;
+                let rows = statement
+                    .query_map([kind], |row| row.get::<_, String>(0))?
+                    .map(|text| serde_json::from_str(&text.unwrap()).unwrap())
+                    .collect();
+                Ok::<_, simi_store::StoreError>(rows)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+pub fn verdicts(preview: &Value) -> Vec<(u64, String)> {
+    preview["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| {
+            let verdict = match target["verdict"].as_str().unwrap() {
+                "included" => "included".to_owned(),
+                _ => target["reason"].as_str().unwrap().to_owned(),
+            };
+            (target["sysid"].as_u64().unwrap(), verdict)
+        })
+        .collect()
+}
+
+pub fn outcomes(run: &Value) -> Vec<(u64, String)> {
+    run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            let outcome = step["outcome"].as_str().unwrap();
+            let shown = match step["code"].as_str() {
+                Some(code) => format!("{outcome}:{code}"),
+                None => outcome.to_owned(),
+            };
+            (step["sysid"].as_u64().unwrap(), shown)
+        })
+        .collect()
+}

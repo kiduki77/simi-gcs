@@ -25,9 +25,10 @@ use utoipa::ToSchema;
 
 use crate::approval::actor_name;
 use crate::error::RunError;
-use crate::fan_out::FanOut;
+use crate::fan_out::{FanOut, PushTarget};
 use crate::push::{now_ms, random_hex};
-use crate::{Profiles, RtkProfileId, SiteProfileId, VehicleConfigs};
+use crate::signing::{Delivery, SigningAction, SigningTarget};
+use crate::{Profiles, RtkProfileId, SiteProfileId, VehicleConfigs, VehicleSignings};
 
 /// How long a preview's `plan_id` can be started.
 pub const PLAN_TTL: Duration = Duration::from_secs(10 * 60);
@@ -51,6 +52,35 @@ pub enum RunKind {
     SiteProfilePush { site_profile: SiteProfileId },
     /// Pushes each vehicle at a site using the RTK profile.
     RtkProfilePush { rtk_profile: RtkProfileId },
+    /// Changes the MAVLink signing of every vehicle at the site (FLT-24).
+    SiteSigning {
+        action: SigningAction,
+        site_profile: SiteProfileId,
+    },
+    /// Changes one vehicle's MAVLink signing (FLT-23).
+    VehicleSigning { action: SigningAction, sysid: u8 },
+}
+
+/// What a run does to each vehicle.
+enum Work<'a> {
+    Push(PushTarget<'a>),
+    Signing(SigningAction, SigningTarget<'a>),
+}
+
+impl RunKind {
+    fn work(&self) -> Work<'_> {
+        match self {
+            RunKind::SiteProfilePush { site_profile } => Work::Push(PushTarget::Site(site_profile)),
+            RunKind::RtkProfilePush { rtk_profile } => Work::Push(PushTarget::Rtk(rtk_profile)),
+            RunKind::SiteSigning {
+                action,
+                site_profile,
+            } => Work::Signing(*action, SigningTarget::Site(site_profile)),
+            RunKind::VehicleSigning { action, sysid } => {
+                Work::Signing(*action, SigningTarget::Vehicle(*sysid))
+            }
+        }
+    }
 }
 
 /// One vehicle a preview considered.
@@ -63,6 +93,9 @@ pub struct Target {
     pub verdict: Verdict,
     /// The config paths a push would change.
     pub changed: Vec<String>,
+    /// How a signing run gives the vehicle its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -96,6 +129,14 @@ pub enum Exclusion {
     DesiredInvalid,
     ContainerUnsupported,
     SecretMissing,
+    /// Its autopilot already signs with its newest key.
+    AlreadySigning,
+    AlreadyEnforced,
+    /// Its autopilot does not sign with its newest key yet.
+    StageNotReady,
+    /// Its autopilot has not moved to the key a rotation gave it yet.
+    RotationInProgress,
+    NotEnforced,
 }
 
 /// What a preview found.
@@ -242,6 +283,7 @@ pub struct Runs {
 struct Inner {
     store: Store,
     fan_out: FanOut,
+    signings: VehicleSignings,
     plans: Mutex<BTreeMap<String, Plan>>,
     active: Mutex<Option<Active>>,
     latest: watch::Sender<Option<Run>>,
@@ -254,6 +296,7 @@ impl Runs {
         store: Store,
         configs: VehicleConfigs,
         profiles: Profiles,
+        signings: VehicleSignings,
     ) -> Result<Runs, RunError> {
         interrupt_unfinished(&store).await?;
         let latest = load_runs(&store, 1).await?.into_iter().next();
@@ -261,6 +304,7 @@ impl Runs {
             inner: Arc::new(Inner {
                 store,
                 fan_out: FanOut::new(configs, profiles),
+                signings,
                 plans: Mutex::new(BTreeMap::new()),
                 active: Mutex::new(None),
                 latest: watch::Sender::new(latest),
@@ -433,10 +477,9 @@ impl Runs {
 
     /// Every vehicle the kind names, and the included ones as a plan.
     async fn survey(&self, kind: &RunKind) -> Result<(Vec<Target>, Vec<Planned>), RunError> {
-        let surveyed = match kind {
-            RunKind::SiteProfilePush { .. } | RunKind::RtkProfilePush { .. } => {
-                self.inner.fan_out.survey(kind).await?
-            }
+        let surveyed = match kind.work() {
+            Work::Push(target) => self.inner.fan_out.survey(target).await?,
+            Work::Signing(action, target) => self.inner.signings.survey(action, target).await?,
         };
         if surveyed.len() > MAX_STEPS {
             return Err(RunError::Internal);
@@ -464,9 +507,10 @@ impl Runs {
             }
             self.settle_step(&mut run, index, StepOutcome::Running, None)
                 .await;
-            let (outcome, job_id) = match &run.kind {
-                RunKind::SiteProfilePush { .. } | RunKind::RtkProfilePush { .. } => {
-                    self.inner.fan_out.step(actor, planned).await
+            let (outcome, job_id) = match run.kind.work() {
+                Work::Push(_) => self.inner.fan_out.step(actor, planned).await,
+                Work::Signing(action, _) => {
+                    (self.inner.signings.step(actor, action, planned).await, None)
                 }
             };
             let succeeded = outcome == StepOutcome::Succeeded;

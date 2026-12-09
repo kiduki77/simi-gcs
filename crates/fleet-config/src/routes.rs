@@ -14,6 +14,7 @@ use crate::error::{ConfigPushError, RunError};
 use crate::job::ConfigJob;
 use crate::push::{ApproveRequest, ConfigPreview, ConfigStatus, PushRequest, VehicleConfigs};
 use crate::run::{Run, RunKind, RunList, RunPreview, Runs, StartRun};
+use crate::signing::{SigningView, VehicleSignings};
 use crate::{
     ProfileError, Profiles, RtkDeleted, RtkProfile, RtkProfileDraft, RtkProfileId, SiteDeleted,
     SiteProfile, SiteProfileDraft, SiteProfileId, VehicleSite, VehiclesGo,
@@ -437,4 +438,24 @@ async fn run_get(State(runs): State<Runs>, Path(id): Path<String>) -> Result<Jso
 #[utoipa::path(get, path = "/runs", responses((status = 200, body = RunList)))]
 async fn run_list(State(runs): State<Runs>) -> Result<Json<RunList>, RunError> {
     Ok(Json(runs.list().await?))
+}
+
+pub(crate) fn signing_routes(signings: VehicleSignings) -> Routes {
+    Routes::new()
+        .route(simi_http::handler!(link_signing), READ)
+        .with_state(signings)
+}
+
+/// The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of
+/// its frames. Never a key. Staging, enforcing, relaxing and rotating are runs
+/// (`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind).
+#[utoipa::path(get, path = "/vehicles/{sysid}/link-signing", params(("sysid" = u8, Path)),
+    responses((status = 200, body = SigningView)))]
+async fn link_signing(
+    State(signings): State<VehicleSignings>,
+    actor: Actor,
+    Path(sysid): Path<u8>,
+) -> Result<Json<SigningView>, RunError> {
+    let sysid = Sysid::new(sysid).ok_or(RunError::InvalidSysid)?;
+    Ok(Json(signings.view(&actor, sysid).await?))
 }

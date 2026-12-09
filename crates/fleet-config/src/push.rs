@@ -910,6 +910,7 @@ impl VehicleConfigs {
             sysid,
             name: inspection.companion.name.clone(),
             site: self.inner.profiles.site_of(sysid).await?,
+            signing: crate::signing::owned_signing(&self.inner.store, sysid).await?,
         };
         let composed = match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {
             Ok(composed) => composed,
