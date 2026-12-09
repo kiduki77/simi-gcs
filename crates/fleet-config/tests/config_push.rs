@@ -1285,3 +1285,83 @@ async fn an_unpaired_or_silent_vehicle_has_no_preview() {
         (StatusCode::NOT_FOUND, Some("device_not_paired"))
     );
 }
+
+/// The connection wizard's link fields are the vehicle's own: a preview that names them shows
+/// them as changes, the push that confirms it must name them too, and once applied the vehicle
+/// keeps them without the GCS sending them again. This is the plan's end condition for G5-14:
+/// the wizard preview, pushed, changes the link.
+#[tokio::test]
+async fn wizard_link_fields_reach_the_vehicle_through_the_push() {
+    let gcs = gcs().await;
+    let link = json!({ "network_kind": "vpn", "gcs_mode": "manual", "gcs_host": "10.8.0.1" });
+    let (status, preview) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": link })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["state"], "never_pushed", "{preview}");
+    assert_eq!(
+        preview["changes"],
+        json!([
+            { "path": "gcs.host", "actual": "127.0.0.1", "desired": "10.8.0.1" },
+            { "path": "network.kind", "actual": "lan", "desired": "vpn" }
+        ])
+    );
+
+    let (status, refused) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a push without the link is another document: {refused}"
+    );
+    assert!(gcs.agent.with(|state| state.received.is_empty()));
+    let (status, job) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/push",
+            Some(json!({ "token": preview["token"], "link": link })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+    let received = gcs.agent.with(|state| state.received.clone());
+    assert_eq!(received[0].document["gcs"]["host"], "10.8.0.1");
+    assert_eq!(received[0].document["network"]["kind"], "vpn");
+
+    let after = gcs.preview(ADMIN).await;
+    assert_eq!(
+        after["state"], "in_sync",
+        "the vehicle keeps its link: {after}"
+    );
+}
+
+#[tokio::test]
+async fn a_link_the_vehicle_config_rejects_has_no_desired_document() {
+    let gcs = gcs().await;
+    let (status, preview) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": { "gcs_host": "bad host!" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["state"], "no_desired", "{preview}");
+    assert!(preview["token"].is_null());
+
+    let (status, _) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": { "gcs_port": 1 } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

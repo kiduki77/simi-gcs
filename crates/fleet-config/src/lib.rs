@@ -1,6 +1,7 @@
 //! Fleet configuration the GCS owns: site and RTK profiles (spec FLT-17, FLT-18), the site each
 //! vehicle works at, and each vehicle's companion config with its approval and push (FLT-21,
-//! FLT-22), and runs that change many vehicles one at a time (FLT-20).
+//! FLT-22), and runs that change many vehicles one at a time (FLT-20), companion provisioning
+//! among them (FLT-26).
 
 mod approval;
 pub mod desired;
@@ -8,6 +9,7 @@ mod error;
 mod fan_out;
 mod job;
 mod profiles;
+mod provisioning;
 mod push;
 mod routes;
 mod run;
@@ -22,11 +24,15 @@ pub use profiles::{
     VehicleSite, VehiclesGo, release_vehicle,
 };
 pub use push::{
-    AgentAnswer, ApproveRequest, Companion, Companions, ConfigPreview, ConfigState, ConfigStatus,
-    DocumentView, GuardReason, GuardView, OutgoingJob, PushRequest, SecretSync, SendFailure,
-    Timing, Unreachable, VehicleConfigs, config_push_guard,
+    AgentAnswer, ApproveRequest, Companion, Companions, ConfigPreview, ConfigPreviewRequest,
+    ConfigState, ConfigStatus, DocumentView, GuardReason, GuardView, OutgoingJob, PushRequest,
+    SecretSync, SendFailure, Timing, Unreachable, VehicleConfigs, config_push_guard,
 };
 
+pub use desired::LinkSettings;
+pub use provisioning::{
+    Provisioners, ProvisioningFailure, ProvisioningJobState, ProvisioningOrder, ProvisioningTiming,
+};
 pub use run::{
     Exclusion, KEPT_RUNS, MAX_PLANS, MAX_STEPS, PLAN_TTL, Run, RunKind, RunList, RunPreview,
     RunState, RunStep, Runs, StartRun, StepOutcome, Target, Verdict,

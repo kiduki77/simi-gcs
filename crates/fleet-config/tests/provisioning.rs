@@ -1,0 +1,123 @@
+//! Companion provisioning as a run of one vehicle (spec FLT-26, appendix B
+//! `CompanionProvisioning`).
+
+mod support;
+
+use support::*;
+
+async fn one_vehicle() -> Gcs {
+    let agents = Arc::new(Agents::default());
+    let vehicles = Vehicles::new();
+    agents.pair(1);
+    vehicles.set(1, Armed::Disarmed);
+    Gcs::open(TempDir::new().unwrap(), agents, vehicles).await
+}
+
+fn order(services: &[&str]) -> Value {
+    json!({
+        "kind": "companion_provisioning",
+        "sysid": 1,
+        "order": { "profile_refs": { "wifi_profile": "field-wifi" }, "services": services },
+    })
+}
+
+async fn run_preview(gcs: &Gcs, kind: Value) -> Value {
+    let (status, preview) = gcs
+        .call(OPERATOR, "POST", "/runs/preview", Some(kind))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    preview
+}
+
+/// Appendix B `CompanionProvisioning`: armed or armed unknown leaves the vehicle out of the
+/// preview, and a vehicle armed after the preview stops the start before any job does.
+#[tokio::test]
+async fn b_site_companion_provisioning() {
+    let gcs = one_vehicle().await;
+    for (armed, reason) in [(Some(Armed::Armed), "armed"), (None, "armed_unknown")] {
+        match armed {
+            Some(armed) => gcs.vehicles.set(1, armed),
+            None => gcs.vehicles.forget(1),
+        }
+        let preview = run_preview(&gcs, order(&["link"])).await;
+        assert_eq!(verdicts(&preview), [(1, reason.to_owned())], "{preview}");
+    }
+
+    gcs.vehicles.set(1, Armed::Disarmed);
+    let preview = run_preview(&gcs, order(&["link"])).await;
+    assert_eq!(verdicts(&preview), [(1, "included".to_owned())]);
+    gcs.vehicles.set(1, Armed::Armed);
+    let (status, refused) = gcs.start(&preview).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::CONFLICT, Some("plan_stale")),
+        "{refused}"
+    );
+    assert!(gcs.provisioning.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_provisioning_run_starts_the_job_and_follows_it() {
+    let gcs = one_vehicle().await;
+    let preview = run_preview(&gcs, order(&["link"])).await;
+    assert_eq!(
+        preview["targets"][0]["changed"],
+        json!(["wifi_profile:field-wifi", "link:"])
+    );
+    let (status, run) = gcs.start(&preview).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run = gcs.ended(&run).await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(run["kind"], "companion_provisioning");
+    assert_eq!(outcomes(&run), [(1, "succeeded".to_owned())]);
+    assert_eq!(run["steps"][0]["job_id"], "job1");
+    let started = gcs.provisioning.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    assert!(started[0].1.starts_with("simi-"), "{started:?}");
+    assert_eq!(started[0].2.services, ["link"]);
+
+    let audits = gcs.audit_params("fleet.run.start").await;
+    assert_eq!(
+        audits[0]["sysids"],
+        json!([1]),
+        "the audit row names the vehicle"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_job_fails_the_run_with_the_agents_code() {
+    let gcs = one_vehicle().await;
+    *gcs.provisioning.fail_with.lock().unwrap() = Some("nmcli_failed".to_owned());
+    let preview = run_preview(&gcs, order(&[])).await;
+    let (_, run) = gcs.start(&preview).await;
+    let run = gcs.ended(&run).await;
+    assert_eq!(run["state"], "failed");
+    assert_eq!(outcomes(&run), [(1, "failed:nmcli_failed".to_owned())]);
+}
+
+#[tokio::test]
+async fn what_the_agent_does_not_offer_is_left_out() {
+    let gcs = one_vehicle().await;
+    let preview = run_preview(&gcs, order(&["mavros"])).await;
+    assert_eq!(verdicts(&preview), [(1, "capability_missing".to_owned())]);
+    let (status, refused) = gcs.start(&preview).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::CONFLICT, Some("nothing_to_run"))
+    );
+
+    gcs.agents.unpair(1);
+    let preview = run_preview(&gcs, order(&["link"])).await;
+    assert_eq!(verdicts(&preview), [(1, "device_not_paired".to_owned())]);
+
+    let (status, refused) = gcs
+        .call(
+            OPERATOR,
+            "POST",
+            "/runs/preview",
+            Some(json!({ "kind": "companion_provisioning", "sysid": 0, "order": {} })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["code"], "invalid_sysid");
+}

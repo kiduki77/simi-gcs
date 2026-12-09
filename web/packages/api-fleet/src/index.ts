@@ -524,6 +524,7 @@ export interface paths {
          * Reads the vehicle's config from its agent and shows what a push would change: the diff, the
          *     secrets it would deliver, the services it restarts, whether appendix B allows it now, and
          *     whether the caller needs an admin's approval. The `token` confirms this preview in the push.
+         *     The body is optional. Its `link`, from the connection wizard, goes back with the push.
          */
         post: operations["config_preview"];
         delete?: never;
@@ -549,6 +550,27 @@ export interface paths {
          *     `applied`, `not_applied`, or `unknown`.
          */
         post: operations["config_push"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/connection-wizard/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The connection setup plan the answers imply, without secrets and without asking the vehicle.
+         *     Its `link` goes into `POST /vehicles/{sysid}/config/preview` and the push that confirms it;
+         *     its `provisioning` names what to ask of the companion's provisioning.
+         */
+        post: operations["connection_wizard_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -640,6 +662,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/provisioning/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What the vehicle's companion offers to bring up, and its dry run of the request: the changes
+         *     it plans and whether it needs a reboot. Refused like the run itself while the vehicle is armed
+         *     or its armed state is not known: 409 `vehicle_armed`, or `telemetry_stale` with the reason.
+         *     409 `capability_missing` names a profile or service the agent does not offer.
+         */
+        post: operations["provisioning_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/site-profile": {
         parameters: {
             query?: never;
@@ -699,6 +743,7 @@ export interface components {
             required: boolean;
         };
         ApproveRequest: {
+            link?: components["schemas"]["LinkSettings"] | null;
             token: string;
         };
         AuditEvent: {
@@ -743,6 +788,15 @@ export interface components {
             actual: Record<string, unknown>;
             desired: Record<string, unknown>;
             path: string;
+        };
+        /** @description What the agent offers, from its capabilities. */
+        CompanionOffer: {
+            agent_version?: string | null;
+            /** @description Each profile capability and the references of the profiles the vehicle holds for it. */
+            profile_refs?: {
+                [key: string]: string[];
+            };
+            services?: string[];
         };
         /** @description One push to one vehicle. */
         ConfigJob: components["schemas"]["JobState"] & {
@@ -789,6 +843,10 @@ export interface components {
              */
             token?: string | null;
             warnings: components["schemas"]["ConfigWarning"][];
+        };
+        /** @description What a preview composes beyond what the GCS owns. Absent is the same as empty. */
+        ConfigPreviewRequest: {
+            link?: components["schemas"]["LinkSettings"] | null;
         };
         /** @description Where a vehicle's config stands against what the GCS wants. */
         ConfigState: {
@@ -953,7 +1011,7 @@ export interface components {
          * @description Why a preview leaves a vehicle out.
          * @enum {string}
          */
-        Exclusion: "armed" | "armed_unknown" | "stale" | "link_lost" | "device_not_paired" | "agent_unreachable" | "in_sync" | "push_in_flight" | "push_disabled" | "local_setup_required" | "digest_mismatch" | "desired_invalid" | "container_unsupported" | "secret_missing" | "already_signing" | "already_enforced" | "stage_not_ready" | "rotation_in_progress" | "not_enforced";
+        Exclusion: "armed" | "armed_unknown" | "stale" | "link_lost" | "device_not_paired" | "agent_unreachable" | "in_sync" | "push_in_flight" | "push_disabled" | "local_setup_required" | "digest_mismatch" | "desired_invalid" | "container_unsupported" | "secret_missing" | "already_signing" | "already_enforced" | "stage_not_ready" | "rotation_in_progress" | "not_enforced" | "agent_unverified" | "agent_refused" | "capability_missing";
         /** @description Every registered vehicle once: in its team, or in `unassigned`. */
         FleetReadiness: {
             /** @description By name, ignoring case. */
@@ -1028,6 +1086,18 @@ export interface components {
             at: number;
             /** Format: int64 */
             epoch: number;
+        };
+        /**
+         * @description Link fields of the vehicle's own config to change in one push (spec FLT-25). The fields stay
+         *     the vehicle's: the GCS does not keep them, so the next preview without them leaves the values
+         *     the push set. `None` leaves a field as the vehicle has it.
+         */
+        LinkSettings: {
+            gcs_host?: string | null;
+            /** @description `discovered`, or `manual` with `gcs_host`. */
+            gcs_mode?: string | null;
+            /** @description `lan`, `lte`, `ethernet` or `vpn`. */
+            network_kind?: string | null;
         };
         /**
          * @description How the vehicle's MAVLink reaches the ground.
@@ -1302,8 +1372,50 @@ export interface components {
             /** @enum {string} */
             status: "failed";
         };
+        /** @description One change the agent plans. */
+        ProvisioningChange: {
+            capability: string;
+            /** @description `service` or `network`. */
+            kind: string;
+            reference: string;
+            summary: string;
+        };
+        /** @description What a provisioning run asks one companion for. */
+        ProvisioningOrder: {
+            /**
+             * @description A profile capability the agent offers (`wifi_profile`, `lte_apn`, `vpn`) to the
+             *     reference of one of its profiles. References name profiles; secrets stay on the vehicle.
+             */
+            profile_refs?: {
+                [key: string]: string;
+            };
+            /** @description Services the agent offers to restart (`link`, `ntrip`). */
+            services?: string[];
+        };
+        /** @description The agent's dry run of a request, beside what it offers. */
+        ProvisioningPreview: {
+            changes: components["schemas"]["ProvisioningChange"][];
+            /** @description The agent's reasons it is not ready. */
+            errors: string[];
+            offered: components["schemas"]["CompanionOffer"];
+            /** @description The agent can run the request as it stands. */
+            ready: boolean;
+            reboot_required: boolean;
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @description What to bring up on one companion, in the agent's words. */
+        ProvisioningRequest: {
+            /** @description A profile capability the agent offers to one of the profile references it lists for it. */
+            profile_refs?: {
+                [key: string]: string;
+            };
+            /** @description Services the agent offers to restart. */
+            services?: string[];
+        };
         PushRequest: {
             dry_run?: boolean;
+            link?: components["schemas"]["LinkSettings"] | null;
             /** @description The token of the preview being confirmed. */
             token: string;
         };
@@ -1447,6 +1559,12 @@ export interface components {
             kind: "vehicle_signing";
             /** Format: int32 */
             sysid: number;
+        } | {
+            /** @enum {string} */
+            kind: "companion_provisioning";
+            order: components["schemas"]["ProvisioningOrder"];
+            /** Format: int32 */
+            sysid: number;
         };
         RunList: {
             /** @description Newest first, at most [`LISTED_RUNS`]. */
@@ -1467,7 +1585,10 @@ export interface components {
         /** @enum {string} */
         RunState: "running" | "succeeded" | "failed" | "stopped" | "interrupted";
         RunStep: components["schemas"]["StepOutcome"] & {
-            /** @description The config job the step started, streamed as `Fleet(ConfigJob)`. */
+            /**
+             * @description The config job the step started, streamed as `Fleet(ConfigJob)`, or the agent's
+             *     provisioning job.
+             */
             job_id?: string | null;
             /** Format: int32 */
             sysid: number;
@@ -1817,6 +1938,86 @@ export interface components {
             /** @enum {string} */
             verdict: "excluded";
         };
+        WizardAnswers: {
+            /** @description Question key to the chosen option. */
+            answers?: {
+                [key: string]: string;
+            };
+            /** @description The address the vehicle dials when it cannot find the GCS by its beacon (VPN or relay). */
+            gcs_host?: string | null;
+        };
+        /**
+         * @description The GCS link endpoint kind the vehicle is reached through.
+         * @enum {string}
+         */
+        WizardEndpoint: "serial" | "udp_listener" | "tcp_client";
+        /**
+         * @description `gcs.mode` as the vehicle config names it.
+         * @enum {string}
+         */
+        WizardGcsMode: "discovered" | "manual";
+        /** @description The link fields of the vehicle's config. `None` leaves the vehicle's value. */
+        WizardLink: {
+            /** @description Set with `gcs_mode` `manual` only. */
+            gcs_host?: string | null;
+            gcs_mode?: components["schemas"]["WizardGcsMode"] | null;
+            network_kind?: components["schemas"]["WizardNetworkKind"] | null;
+        };
+        /**
+         * @description `network.kind` as the vehicle config names it.
+         * @enum {string}
+         */
+        WizardNetworkKind: "lan" | "lte" | "ethernet" | "vpn";
+        WizardPreview: {
+            bank_count: number;
+            /** @description Every shown question has a valid answer. */
+            complete: boolean;
+            fc_parameter_candidates: string[];
+            /** @description Answered keys that are not shown or whose option is not one of theirs, sorted. */
+            invalid_answers: string[];
+            /** @description The vehicle config link fields the answers imply. Send them with the config preview. */
+            link: components["schemas"]["WizardLink"];
+            /** @description What to ask the companion for. Its offered profiles and services decide which exist. */
+            provisioning: components["schemas"]["WizardProvisioning"];
+            questions: components["schemas"]["WizardQuestion"][];
+            recommended_endpoint?: components["schemas"]["WizardEndpoint"] | null;
+            sections: components["schemas"]["WizardSectionProgress"][];
+            steps: components["schemas"]["WizardStep"][];
+            /** Format: int32 */
+            sysid: number;
+            /** @description Shown questions without an answer, in bank order. */
+            unanswered: string[];
+            visible_count: number;
+            warnings: components["schemas"]["WizardWarning"][];
+        };
+        WizardProvisioning: {
+            /** @description Profile capabilities to bring up, in the agent's words. */
+            profiles: string[];
+            /** @description Services to restart, in the agent's words. */
+            services: string[];
+        };
+        WizardQuestion: {
+            key: string;
+            options: string[];
+            section: components["schemas"]["WizardSection"];
+        };
+        /** @enum {string} */
+        WizardSection: "start" | "aircraft" | "network" | "companion" | "ros2" | "rtk";
+        WizardSectionProgress: {
+            answered: number;
+            key: components["schemas"]["WizardSection"];
+            total: number;
+        };
+        WizardStep: {
+            key: components["schemas"]["WizardStepKey"];
+            kind: components["schemas"]["WizardStepKind"];
+        };
+        /** @enum {string} */
+        WizardStepKey: "usb_bootstrap" | "endpoint_serial" | "endpoint_udp_listener" | "endpoint_tcp_client" | "install_mavros" | "configure_px4_uxrce" | "configure_ardupilot_dds" | "start_xrce_agent" | "verify_ros_topics" | "connect_rtk_base" | "configure_ntrip" | "forward_gps_rtcm_data" | "verify_rtk_fix" | "verify_heartbeat";
+        /** @enum {string} */
+        WizardStepKind: "automatic" | "companion" | "fc" | "rtk" | "verify";
+        /** @enum {string} */
+        WizardWarning: "recovery_link_missing" | "lte_cgnat" | "lte_needs_overlay" | "autopilot_required_for_dds" | "companion_required" | "dds_discovery_over_wan" | "rtk_companion_missing" | "gcs_host_required";
     };
     responses: never;
     parameters: never;
@@ -3532,7 +3733,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigPreviewRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -3583,6 +3788,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigJob"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    connection_wizard_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WizardAnswers"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardPreview"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -3844,6 +4092,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MountChange"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    provisioning_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProvisioningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProvisioningPreview"];
                 };
             };
             /** @description ErrorEnvelope */

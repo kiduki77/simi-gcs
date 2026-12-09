@@ -15,8 +15,8 @@ use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use simi_wire::config_digest::{
-    CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, LIVE_APPLY_PREFIXES, MavlinkSection,
-    MavlinkSigningSection, NtripSection, RTK_SECRET_PREFIX,
+    CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, GcsMode, LIVE_APPLY_PREFIXES,
+    MavlinkSection, MavlinkSigningSection, NetworkKind, NtripSection, RTK_SECRET_PREFIX,
 };
 use utoipa::ToSchema;
 
@@ -80,6 +80,26 @@ pub struct Owned {
     pub site: Option<(SiteProfile, Option<RtkProfile>)>,
     /// The vehicle's own MAVLink signing key, when its companion is how it gets the key.
     pub signing: Option<OwnedSigning>,
+    /// Link fields one preview and its push change, as the connection wizard proposed them.
+    pub link: Option<LinkSettings>,
+}
+
+/// Link fields of the vehicle's own config to change in one push (spec FLT-25). The fields stay
+/// the vehicle's: the GCS does not keep them, so the next preview without them leaves the values
+/// the push set. `None` leaves a field as the vehicle has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkSettings {
+    /// `lan`, `lte`, `ethernet` or `vpn`.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub network_kind: Option<NetworkKind>,
+    /// `discovered`, or `manual` with `gcs_host`.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub gcs_mode: Option<GcsMode>,
+    #[serde(default)]
+    pub gcs_host: Option<String>,
 }
 
 /// One vehicle's signing key as its config names it. Never another vehicle's.
@@ -142,6 +162,9 @@ pub fn compose(
     let mut secrets = Vec::new();
     document.vehicle.sysid = owned.sysid.get();
     document.vehicle.name.clone_from(&owned.name);
+    if let Some(link) = &owned.link {
+        apply_link(&mut document, link);
+    }
     if let Some((site, rtk)) = &owned.site {
         warnings.extend(apply_video(&mut document, site));
         match apply_rtk(&mut document, site, rtk.as_ref()) {
@@ -203,6 +226,18 @@ fn invalid(error: &simi_wire::config_digest::ConfigError) -> NoDesired {
             field: String::new(),
             problem: other.to_string(),
         },
+    }
+}
+
+fn apply_link(document: &mut DesiredConfig, link: &LinkSettings) {
+    if let Some(kind) = link.network_kind {
+        document.network.kind = kind;
+    }
+    if let Some(mode) = link.gcs_mode {
+        document.gcs.mode = mode;
+    }
+    if let Some(host) = &link.gcs_host {
+        document.gcs.host = Some(host.clone());
     }
 }
 

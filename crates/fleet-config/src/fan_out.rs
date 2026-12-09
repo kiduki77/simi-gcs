@@ -141,6 +141,10 @@ impl FanOut {
         }
     }
 
+    pub(crate) async fn vehicle_name(&self, sysid: Sysid) -> Option<String> {
+        self.configs.vehicle_name(sysid).await
+    }
+
     /// Pushes the previewed document to one vehicle and waits for the job to end.
     pub(crate) async fn step(
         &self,
@@ -174,6 +178,7 @@ pub(crate) async fn push_and_wait(
     let request = PushRequest {
         token,
         dry_run: false,
+        link: None,
     };
     let job = match configs.push(actor, sysid, request).await {
         Ok(job) => job,
@@ -204,7 +209,7 @@ pub(crate) async fn push_and_wait(
     (job_outcome(&state), Some(job.job_id))
 }
 
-fn guard_exclusion(reason: GuardReason) -> Exclusion {
+pub(crate) fn guard_exclusion(reason: GuardReason) -> Exclusion {
     match reason {
         GuardReason::Armed => Exclusion::Armed,
         GuardReason::ArmedUnknown => Exclusion::ArmedUnknown,
@@ -213,7 +218,7 @@ fn guard_exclusion(reason: GuardReason) -> Exclusion {
     }
 }
 
-fn reason_code(reason: GuardReason) -> &'static str {
+pub(crate) fn reason_code(reason: GuardReason) -> &'static str {
     match reason {
         GuardReason::Armed => "armed",
         GuardReason::ArmedUnknown => "armed_unknown",

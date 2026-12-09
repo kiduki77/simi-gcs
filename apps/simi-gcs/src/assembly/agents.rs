@@ -1,15 +1,19 @@
 //! The registry and the drone agent joined: which device flies as which sysid for the agent's
 //! routes, the agent's pairing for enrollment and unpairing, and the paired companion a config
-//! push reaches.
+//! push or a provisioning run reaches.
 
 use std::net::SocketAddr;
 
 use fleet_agent::identity_alert::Acknowledgement;
 use fleet_agent::pairing::{ClaimRefusal, PairError};
+use fleet_agent::provisioning::{self, ProvisioningError, ProvisioningRequest};
 use fleet_agent::{
     AgentError, FleetAgent, KeyChange, PairedAgent, PairedAgents, PairedDevice, RegistryUnavailable,
 };
-use fleet_config::{AgentAnswer, Companion, Companions, OutgoingJob, SendFailure, Unreachable};
+use fleet_config::{
+    AgentAnswer, Companion, Companions, OutgoingJob, Provisioners, ProvisioningFailure,
+    ProvisioningJobState, ProvisioningOrder, SendFailure, Unreachable,
+};
 use fleet_registry::{
     AgentNotice, ClaimedDevice, Device, DevicePairing, DeviceUnpairing, Registry, RegistryError,
 };
@@ -182,6 +186,108 @@ fn companion(device: &Device, name: String) -> Companion {
             device.public_key, device.encryption_key, device.encryption_key_epoch
         ),
         name,
+    }
+}
+
+/// Each paired companion's provisioning, as a provisioning run reaches it.
+pub struct AgentProvisioners {
+    pub registry: Registry,
+    pub agent: FleetAgent,
+}
+
+impl AgentProvisioners {
+    fn client(&self, sysid: Sysid) -> Result<fleet_agent::AgentClient, ProvisioningFailure> {
+        let device = self
+            .registry
+            .paired_device(sysid)
+            .ok_or(ProvisioningFailure::DeviceNotPaired)?;
+        let agent = PairedAgent::parse(&device.address, &device.public_key)
+            .ok_or(ProvisioningFailure::DeviceNotPaired)?;
+        Ok(self.agent.client(agent))
+    }
+}
+
+fn request(order: ProvisioningOrder) -> ProvisioningRequest {
+    ProvisioningRequest {
+        profile_refs: order.profile_refs,
+        services: order.services,
+    }
+}
+
+fn failure(error: ProvisioningError) -> ProvisioningFailure {
+    match error {
+        ProvisioningError::DeviceNotPaired { .. } => ProvisioningFailure::DeviceNotPaired,
+        ProvisioningError::CompanionUnreachable => ProvisioningFailure::Unreachable,
+        ProvisioningError::CompanionUnverified => ProvisioningFailure::Unverified,
+        ProvisioningError::CompanionRefused { code, .. } => ProvisioningFailure::Refused { code },
+        ProvisioningError::CapabilityMissing { capability } => {
+            ProvisioningFailure::CapabilityMissing { capability }
+        }
+        ProvisioningError::NotDisarmed { reason } => ProvisioningFailure::Refused {
+            code: format!("vehicle_{}", reason.as_str()),
+        },
+        ProvisioningError::CompanionUnreadable | ProvisioningError::InvalidCompanionJob => {
+            ProvisioningFailure::Unreadable
+        }
+    }
+}
+
+impl Provisioners for AgentProvisioners {
+    fn preview(
+        &self,
+        sysid: Sysid,
+        order: ProvisioningOrder,
+    ) -> BoxFuture<'_, Result<Vec<String>, ProvisioningFailure>> {
+        Box::pin(async move {
+            let client = self.client(sysid)?;
+            let preview = provisioning::preview(&client, sysid.get(), &request(order))
+                .await
+                .map_err(failure)?;
+            if !preview.ready {
+                let code = preview.errors.first().cloned();
+                return Err(ProvisioningFailure::Refused {
+                    code: code.unwrap_or_else(|| "companion_not_ready".to_owned()),
+                });
+            }
+            Ok(preview
+                .changes
+                .into_iter()
+                .map(|change| format!("{}:{}", change.capability, change.reference))
+                .collect())
+        })
+    }
+
+    fn start(
+        &self,
+        sysid: Sysid,
+        request_id: String,
+        order: ProvisioningOrder,
+    ) -> BoxFuture<'_, Result<String, ProvisioningFailure>> {
+        Box::pin(async move {
+            let client = self.client(sysid)?;
+            let job = provisioning::start(&client, sysid.get(), &request_id, &request(order))
+                .await
+                .map_err(failure)?;
+            Ok(job.job_id)
+        })
+    }
+
+    fn job(
+        &self,
+        sysid: Sysid,
+        job_id: String,
+    ) -> BoxFuture<'_, Result<ProvisioningJobState, ProvisioningFailure>> {
+        Box::pin(async move {
+            let client = self.client(sysid)?;
+            let job = provisioning::job(&client, &job_id).await.map_err(failure)?;
+            Ok(match job.status.as_str() {
+                "succeeded" => ProvisioningJobState::Succeeded,
+                "failed" => ProvisioningJobState::Failed {
+                    code: job.error.unwrap_or_else(|| "agent_failed".to_owned()),
+                },
+                _ => ProvisioningJobState::Running,
+            })
+        })
     }
 }
 

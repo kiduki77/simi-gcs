@@ -10,9 +10,10 @@ pub use axum::Router;
 pub use axum::body::Body;
 pub use axum::http::{HeaderMap, Request, StatusCode, header};
 pub use fleet_config::{
-    AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, RunState, Runs,
-    SendFailure, SigningLinks, SigningRoute, SigningTiming, Timing, Unreachable, VehicleConfigs,
-    VehicleSignings,
+    AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, Provisioners,
+    ProvisioningFailure, ProvisioningJobState, ProvisioningOrder, ProvisioningTiming, RunState,
+    Runs, SendFailure, SigningLinks, SigningRoute, SigningTiming, Timing, Unreachable,
+    VehicleConfigs, VehicleSignings,
 };
 pub use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
@@ -419,6 +420,98 @@ pub const FAST: Timing = Timing {
     received_within: Duration::from_millis(100),
 };
 
+/// Companion provisioning as the agents do it: each offers `link` and `ntrip` and the
+/// `wifi_profile` `field-wifi`, and runs each job to `succeeded` unless told to fail it.
+pub struct FakeProvisioning {
+    agents: Arc<Agents>,
+    /// `(sysid, request_id, order)` of every job started.
+    pub started: Mutex<Vec<(u8, String, ProvisioningOrder)>>,
+    pub fail_with: Mutex<Option<String>>,
+}
+
+impl FakeProvisioning {
+    fn paired(&self, sysid: Sysid) -> Result<(), ProvisioningFailure> {
+        if self.agents.0.lock().unwrap().contains_key(&sysid.get()) {
+            Ok(())
+        } else {
+            Err(ProvisioningFailure::DeviceNotPaired)
+        }
+    }
+
+    fn offers(order: &ProvisioningOrder) -> Result<(), ProvisioningFailure> {
+        let missing = order
+            .profile_refs
+            .iter()
+            .find(|(kind, reference)| {
+                (kind.as_str(), reference.as_str()) != ("wifi_profile", "field-wifi")
+            })
+            .map(|(kind, _)| kind.clone())
+            .or_else(|| {
+                order
+                    .services
+                    .iter()
+                    .find(|service| !["link", "ntrip"].contains(&service.as_str()))
+                    .cloned()
+            });
+        match missing {
+            Some(capability) => Err(ProvisioningFailure::CapabilityMissing { capability }),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Provisioners for FakeProvisioning {
+    fn preview(
+        &self,
+        sysid: Sysid,
+        order: ProvisioningOrder,
+    ) -> BoxFuture<'_, Result<Vec<String>, ProvisioningFailure>> {
+        let answer = self
+            .paired(sysid)
+            .and_then(|()| Self::offers(&order))
+            .map(|()| {
+                order
+                    .profile_refs
+                    .iter()
+                    .map(|(kind, reference)| format!("{kind}:{reference}"))
+                    .chain(order.services.iter().map(|service| format!("{service}:")))
+                    .collect()
+            });
+        Box::pin(async move { answer })
+    }
+
+    fn start(
+        &self,
+        sysid: Sysid,
+        request_id: String,
+        order: ProvisioningOrder,
+    ) -> BoxFuture<'_, Result<String, ProvisioningFailure>> {
+        let answer = self
+            .paired(sysid)
+            .and_then(|()| Self::offers(&order))
+            .map(|()| {
+                let mut started = self.started.lock().unwrap();
+                started.push((sysid.get(), request_id, order));
+                format!("job{}", started.len())
+            });
+        Box::pin(async move { answer })
+    }
+
+    fn job(
+        &self,
+        sysid: Sysid,
+        _: String,
+    ) -> BoxFuture<'_, Result<ProvisioningJobState, ProvisioningFailure>> {
+        let answer = self
+            .paired(sysid)
+            .map(|()| match self.fail_with.lock().unwrap().clone() {
+                Some(code) => ProvisioningJobState::Failed { code },
+                None => ProvisioningJobState::Succeeded,
+            });
+        Box::pin(async move { answer })
+    }
+}
+
 pub struct Gcs {
     pub router: Router,
     pub store: Store,
@@ -426,6 +519,7 @@ pub struct Gcs {
     pub signings: VehicleSignings,
     pub links: Arc<Links>,
     pub agents: Arc<Agents>,
+    pub provisioning: Arc<FakeProvisioning>,
     pub vehicles: Arc<Vehicles>,
     pub dir: TempDir,
 }
@@ -454,11 +548,21 @@ impl Gcs {
         )
         .await
         .unwrap();
+        let provisioning = Arc::new(FakeProvisioning {
+            agents: agents.clone(),
+            started: Mutex::new(Vec::new()),
+            fail_with: Mutex::new(None),
+        });
         let runs = Runs::open(
             store.clone(),
             configs.clone(),
             profiles.clone(),
             signings.clone(),
+            provisioning.clone(),
+            ProvisioningTiming {
+                follow_for: Duration::from_millis(500),
+                poll_every: Duration::from_millis(20),
+            },
         )
         .await
         .unwrap();
@@ -475,6 +579,7 @@ impl Gcs {
             signings,
             links,
             agents,
+            provisioning,
             vehicles,
             dir,
         }
@@ -490,10 +595,11 @@ impl Gcs {
             signings,
             links,
             agents,
+            provisioning,
             vehicles,
             dir,
         } = self;
-        drop((router, store, runs, signings, links));
+        drop((router, store, runs, signings, links, provisioning));
         Gcs::open(dir, agents, vehicles).await
     }
 
