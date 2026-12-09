@@ -17,6 +17,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/mission_codec.json` | `backend.comms.mission_protocol.mavlink_mission_codec.ArduPilotMissionCodec`, `PX4MissionCodec`, `backend.missions.mission_serialization.fence_mission_item_serializer.fence_polygons_to_items` | 임무 코덱 170건, 펜스 항목 32건 | G2-10 |
 | `mission/plan_expand.json` | 옛 화면 `plan_upload.ts`의 `buildOrderedMission`, `uploadBlockReason`, 옛 백엔드 `validate_ordered_mission`, `steps_to_mission_items` | 레인별 계획 펼침 244건 | G4-01 |
 | `mission/plan_validate.json` | 옛 화면 `mission_command_validation.ts`의 `planCommandIssues`, `plan_segments.ts`의 `commandIndexOfNumber`, 옛 백엔드 `check_fence_safety` | 계획 검사 201건 | G4-01 |
+| `mission/qgc_plan.json` | 옛 화면 `qgc_plan_export.ts`의 `exportQgcPlan` | 레인별 QGC `.plan` 내보내기 124건 | G4-02 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 | `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |
@@ -176,6 +177,14 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - Rust는 옛 키에 맞는 코드를 같은 단계에 내야 한다. 펜스는 모든 레인이 펼쳐진 사례에서만 비교한다.
 - 새 검사가 더 보는 것이 있다. 측량 경로가 계획되지 않았거나 지금 영역과 맞지 않으면 `survey_not_planned`, 사진 간격이 0이면 `survey_photo_distance`다. 옛 화면은 이를 업로드 때만 막았다. 시험은 이 코드가 옛 계획에서도 그 상태인 측량에만 붙는지 본다.
 - 덤프는 측량 고도를 범위 밖으로 바꾸지 않는다. 옛 화면은 측량 고도를 검사하지 않았고 새 검사는 1~500 m로 본다.
+
+### `qgc_plan.json`
+
+- 옛 화면이 QGroundControl `.plan`을 직접 만들었다. 덤프는 `qgc_plan_export.ts`를 `old_frontend.mjs`로 그 자리에서 돌린다. 계획은 `mission_plan.py`의 생성기로 만들고 seed는 7101이다.
+- 사례 하나는 계획 하나와 레인 하나다. `plan`, `old_plan`, `fences`가 있고 옛 화면이 쓴 파일(`file`) 아니면 거절 키(`rejected`)가 있다. `file`은 옛 화면이 쓴 글을 QGC처럼 다시 읽은 JSON이다. NaN은 `null`이다.
+- Rust는 기체가 받는 값을 쓴다. 위치는 기체의 1e-7도 격자 안에서, 파라미터와 고도는 32비트 실수로 같아야 한다. 나머지 칸은 그대로 같아야 한다.
+- 옛 화면은 내보낼 때 계획 검사를 돌리지 않았다. 그래서 끝나지 않는 점프(자기 자신, 끝 뒤로)도 파일로 썼다. Simi는 검사를 통과한 계획만 내보낸다. 시험은 이런 사례를 따로 센다.
+- 시험은 내보낸 파일을 다시 들여와 또 내보낸 항목이 처음과 같은지 본다. 측량 촬영 명령(206, 2500, 2501)이 든 파일은 계획 항목이 될 수 없어 `qgc_command_unsupported`로 거절되어야 한다.
 
 ## accounts 묶음
 

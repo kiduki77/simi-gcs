@@ -1,10 +1,11 @@
-//! The mission routes, which judge plans against the fence registry.
+//! The mission routes, which judge plans against the fence registry, and the mission library,
+//! whose `.plan` exports carry the registered fences.
 
 use std::sync::Arc;
 
-use ops_mission::PlanFence;
 use ops_mission::http::FenceSource;
 use ops_mission::validate::PlanFences;
+use ops_mission::{Library, PlanFence};
 use ops_vehicle::FenceRegistry;
 use ops_vehicle::fence::{AppliesTo, Fences};
 use simi_http::Routes;
@@ -31,4 +32,8 @@ impl FenceSource for RegistryFences {
 
 pub fn routes(fences: FenceRegistry) -> Routes {
     ops_mission::http::routes(Arc::new(RegistryFences(fences)))
+}
+
+pub fn library_routes(fences: FenceRegistry, library: Library) -> Routes {
+    ops_mission::library_http::routes(library, Arc::new(RegistryFences(fences)))
 }
