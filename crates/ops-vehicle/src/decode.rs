@@ -2,10 +2,12 @@
 //! is one field group, so the merge can pick a source per group.
 
 use ops_api::{
-    Altitude, Armed, Battery, FixType, GpsFix, Heading, Home, LinkId, MavlinkFrame, MissionCurrent,
-    Position, Stamp, Velocity,
+    Altitude, Armed, Battery, FixType, GpsFix, Hdop, Heading, Home, LinkId, MavlinkFrame,
+    MissionCurrent, Position, SensorHealth, SensorState, Stamp, Velocity,
 };
-use simi_mavlink::mavlink::dialects::ardupilotmega::{MavAutopilot, MavMessage, MavModeFlag};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{
+    MavAutopilot, MavMessage, MavModeFlag, MavSysStatusSensor, SYS_STATUS_DATA,
+};
 use simi_mavlink::{Firmware, Mode, Profile};
 
 /// Vehicle state comes only from the autopilot component, as in the old GCS.
@@ -37,6 +39,8 @@ pub enum DecodedTelemetry {
     Velocity(Velocity),
     Battery(Battery),
     Gps(GpsFix),
+    /// From SYS_STATUS only. The companion computer does not report it.
+    Sensors(SensorHealth),
     Home(Home),
     Mission(MissionCurrent),
 }
@@ -106,18 +110,22 @@ pub fn decode(frame: &MavlinkFrame) -> Option<Tagged> {
             }
             telemetry
         }
-        MavMessage::SYS_STATUS(status) => vec![DecodedTelemetry::Battery(Battery {
-            voltage_v: (status.voltage_battery != VOLTAGE_UNKNOWN)
-                .then(|| f64::from(status.voltage_battery) / 1000.0),
-            remaining_pct: (status.battery_remaining != REMAINING_UNKNOWN)
-                .then(|| f64::from(status.battery_remaining)),
-            current_a: (status.current_battery != CURRENT_UNKNOWN)
-                .then(|| f64::from(status.current_battery) / 100.0),
-        })],
+        MavMessage::SYS_STATUS(status) => vec![
+            DecodedTelemetry::Battery(Battery {
+                voltage_v: (status.voltage_battery != VOLTAGE_UNKNOWN)
+                    .then(|| f64::from(status.voltage_battery) / 1000.0),
+                remaining_pct: (status.battery_remaining != REMAINING_UNKNOWN)
+                    .then(|| f64::from(status.battery_remaining)),
+                current_a: (status.current_battery != CURRENT_UNKNOWN)
+                    .then(|| f64::from(status.current_battery) / 100.0),
+            }),
+            DecodedTelemetry::Sensors(sensor_health(status)),
+        ],
         MavMessage::GPS_RAW_INT(gps) => vec![DecodedTelemetry::Gps(GpsFix {
             fix: FixType::from_mavlink(gps.fix_type as u8),
             satellites: (gps.satellites_visible != SATELLITES_UNKNOWN)
                 .then_some(gps.satellites_visible),
+            hdop: Hdop::from_eph(gps.eph),
         })],
         MavMessage::HOME_POSITION(home) => vec![DecodedTelemetry::Home(Home {
             position: Position {
@@ -138,6 +146,33 @@ pub fn decode(frame: &MavlinkFrame) -> Option<Tagged> {
         at: frame.received,
         telemetry,
     })
+}
+
+/// The old decoder's reading of one SYS_STATUS bit: present and enabled sensors are healthy or
+/// failed, present and disabled ones are disabled. A vehicle that reports a sensor enabled or
+/// healthy without present contradicts itself, and the health bit wins.
+fn sensor_health(status: &SYS_STATUS_DATA) -> SensorHealth {
+    let state = |bit: MavSysStatusSensor| {
+        let present = status.onboard_control_sensors_present.contains(bit);
+        let enabled = status.onboard_control_sensors_enabled.contains(bit);
+        let healthy = status.onboard_control_sensors_health.contains(bit);
+        match (present, enabled, healthy) {
+            (true, false, _) => SensorState::Disabled,
+            (false, false, false) => SensorState::Absent,
+            (_, _, true) => SensorState::Ok,
+            (_, _, false) => SensorState::Fail,
+        }
+    };
+    SensorHealth {
+        gyro: state(MavSysStatusSensor::MAV_SYS_STATUS_SENSOR_3D_GYRO),
+        accel: state(MavSysStatusSensor::MAV_SYS_STATUS_SENSOR_3D_ACCEL),
+        mag: state(MavSysStatusSensor::MAV_SYS_STATUS_SENSOR_3D_MAG),
+        baro: state(MavSysStatusSensor::MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE),
+        gps: state(MavSysStatusSensor::MAV_SYS_STATUS_SENSOR_GPS),
+        ekf: state(MavSysStatusSensor::MAV_SYS_STATUS_AHRS),
+        rc: state(MavSysStatusSensor::MAV_SYS_STATUS_SENSOR_RC_RECEIVER),
+        prearm_check: state(MavSysStatusSensor::MAV_SYS_STATUS_PREARM_CHECK),
+    }
 }
 
 /// The firmware mode a companion computer means by its normalized name. Unknown until the

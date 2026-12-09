@@ -1,5 +1,6 @@
 //! Starts the realtime core: the link manager over the saved links, the vehicle fleet that turns
-//! their frames into vehicle state, and the recorder that keeps the fleet's events.
+//! their frames into vehicle state, the recorder that keeps the fleet's events, and the alerts and
+//! readiness judged from the fleet.
 
 use std::sync::Arc;
 
@@ -7,8 +8,10 @@ use ops_api::{ArmedGuard, SystemClock, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, Recorder};
 use ops_vehicle::fence::OnboardFences;
+use ops_vehicle::readiness::Sources;
 use ops_vehicle::{
-    Commander, Delivery, FenceRegistry, Fleet, LinkView, LinkViews, VehicleEvent, VehicleEventKind,
+    Alerts, Commander, Delivery, FenceRegistry, Fleet, LinkView, LinkViews, ReadinessJudge,
+    Thresholds, VehicleEvent, VehicleEventKind,
 };
 use simi_store::Store;
 
@@ -31,6 +34,10 @@ pub struct Ops {
     pub fences: FenceRegistry,
     /// Uploads, verifies and clears each vehicle's onboard fence.
     pub onboard: OnboardFences,
+    /// Every standing vehicle alert.
+    pub alerts: Alerts,
+    /// Each vehicle's pre-flight checks.
+    pub readiness: ReadinessJudge,
     /// UDP ports a listening link may bind: the ones the installer opens in the firewall.
     pub udp_ports: PortRange,
 }
@@ -79,6 +86,17 @@ impl Ops {
             store,
             Arc::clone(&names),
         );
+        // Other areas' alert and readiness ports join here; none is wired yet.
+        let alerts = Alerts::spawn(vehicles.as_ref(), Vec::new(), Arc::new(SystemClock));
+        let readiness = ReadinessJudge::spawn(Sources {
+            states: Arc::clone(&vehicles),
+            link: Arc::new(manager.clone()),
+            onboard: onboard.clone(),
+            fences: fences.subscribe(),
+            ports: Vec::new(),
+            clock: Arc::new(SystemClock),
+            thresholds: Thresholds::default(),
+        });
         let book = LinkBook::open(manager.clone(), links, guard.clone(), names).await?;
         Ok(Ops {
             manager,
@@ -89,6 +107,8 @@ impl Ops {
             guard,
             fences,
             onboard,
+            alerts,
+            readiness,
             udp_ports,
         })
     }

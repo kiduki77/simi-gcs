@@ -19,6 +19,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mission/plan_validate.json` | 옛 화면 `mission_command_validation.ts`의 `planCommandIssues`, `plan_segments.ts`의 `commandIndexOfNumber`, 옛 백엔드 `check_fence_safety` | 계획 검사 201건 | G4-01 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
+| `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |
 
 ## 돌리기
 
@@ -198,6 +199,14 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
   - 옛 코드는 동반 스트림이 맡은 기체의 MAVLink 값을 처음부터 끝까지 버린다. 새 기체 actor는 동반 표본을 받은 뒤부터 동반 컴퓨터를 앞세우고, 3 s 조용하면 MAVLink로 돌아간다. 그래서 `served` 사례는 동반 표본으로 시작한다.
   - 옛 `derive_status`는 신선도를 보지 않는다. 새 판정은 3 s 넘은 시동·모드·고도를 모름으로 보고, 10 s 동안 아무것도 듣지 못하면 `Offline`이다.
 - 옛 `tests/telemetry/test_telemetry.py` 125건 가운데 이 묶음은 디코드, 부분 병합, 다기체, 상태 판정을 덮는다. 나머지는 그 값을 쓰는 PR이 덮는다. 짐벌은 G2-15, STATUSTEXT 조각과 메시지 로그는 G2-12, 센서 상태·프리암 사유와 신원 충돌 경보는 G2-19, 링크 품질(RADIO_STATUS)은 G2-09, 임무 진행은 G4-16이다. 시각 기준점(SYSTEM_TIME)은 아직 맡은 PR이 없다.
+
+### `readiness.json`
+
+- `kind: "alert"`는 기체 상태 하나를 옛 `AlertEvaluator`에 기본 임계로 넣은 결과다. 경보가 하나도 없는 상태에서 시작한다. `raised`는 그 결과 선 경보(`low_battery`, `gps_loss`)다. Rust 시험은 같은 값을 신선하게 관측한 기체로 `AlertBook`을 한 번 판정한다.
+- 옛 경보에는 해제 여유가 없었다. 그래서 이 묶음은 경보가 서는 쪽만 고정한다. 저전압은 20% 미만에 서고 25% 이상에서 풀린다. GPS 상실은 3D 미만에 서고 3D가 5 s 이어지면 풀린다. 이 해제 쪽은 `crates/ops-vehicle/tests/alerts.rs`가 고정한다.
+- `kind: "sensors"`는 SYS_STATUS의 present, enabled, health 비트마스크를 옛 `_sensor_health_of`에 넣은 결과다. 센서 8개마다 `ok`, `fail`, `absent`, `disabled` 중 하나다. 사례는 센서마다 세 비트의 8가지 조합과 seed 1912의 난수 마스크 100개다.
+- `kind: "failsafe_rule"`은 옛 설정 마법사 표의 통신 두절·저전압 페일세이프 줄이다. Rust 시험은 파라미터 이름이 같은지, 끔(`disabled`, `no_action`, `warning_only`) 값만 실패로 판정하는지 본다.
+- 준비 상태의 통과 기준(배터리 90%, 위성 12개, HDOP 1.2)은 옛 코드에 없고 옛 `docs/references/preflight_safety_checklist.md`의 값이다.
 
 ## 새 묶음 더하기
 

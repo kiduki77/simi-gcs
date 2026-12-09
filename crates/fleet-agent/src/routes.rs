@@ -1,16 +1,20 @@
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::ws::Message;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use futures_util::stream;
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, DomainError, EventKind, Params, Role, RouteSpec,
-    Routes,
+    Routes, Socket, WsUpgrade,
 };
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
+use crate::captures::{self, CaptureError, CaptureList, CaptureName, DEFAULT_CAPTURES};
 use crate::client::unix_now_ms;
+use crate::collect_hub::{ChannelStreamMessage, ChannelSubscription, MAX_SUBSCRIBE_BYTES};
 use crate::diagnostics::{Diagnostics, read_diagnostics};
 use crate::identity_alert::{AcknowledgeAlert, AlertCode, IdentityAlert, IdentityAlerts};
 use crate::probe::{AgentIdentity, ProbeError, parse_address, probe_each, resolve};
@@ -60,7 +64,115 @@ pub(crate) fn ops_routes(agent: FleetAgent) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(channel_stream),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(list_captures),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .route(
+            simi_http::handler!(capture_file),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                // Image bytes, not something to reason over.
+                assistant: AssistantClass::Forbidden,
+            },
+        )
         .with_state(agent)
+}
+
+/// Watches the vehicle's companion data channels (spec OPS-05). The client sends a
+/// `ChannelSubscription` text message whenever it wants other channels, and gets
+/// `ChannelStreamMessage` text frames. Every client of one vehicle shares one stream from its agent.
+/// Closes with 4401 when the session ends.
+#[utoipa::path(get, path = "/vehicles/{sysid}/channels/stream",
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250)),
+    request_body(content = ChannelSubscription, description = "Each text message the client sends"),
+    responses((status = 101, description = "WebSocket of ChannelStreamMessage text frames", body = ChannelStreamMessage)))]
+async fn channel_stream(
+    State(agent): State<FleetAgent>,
+    Path(sysid): Path<u8>,
+    ws: WsUpgrade,
+) -> Result<Response, FleetAgentError> {
+    let sysid = Sysid::new(sysid).ok_or(FleetAgentError::DeviceNotPaired { sysid })?;
+    let hub = agent.hub.clone();
+    Ok(ws
+        .max_message_size(MAX_SUBSCRIBE_BYTES)
+        .on_upgrade(move |socket: Socket| async move {
+            let subscriber = hub.join(sysid);
+            let inbox = subscriber.clone();
+            let frames = stream::unfold(subscriber, |subscriber| async move {
+                let message = subscriber.next().await;
+                Some((frame(&message), subscriber))
+            });
+            socket
+                .run_with_inbox(Box::pin(frames), move |text| inbox.subscribe_text(&text))
+                .await;
+        }))
+}
+
+fn frame(message: &ChannelStreamMessage) -> Message {
+    Message::Text(
+        serde_json::to_string(message)
+            .expect("a channel stream message serializes")
+            .into(),
+    )
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct CaptureQuery {
+    /// How many, newest first. 1 to 200, 50 when absent.
+    #[param(minimum = 1, maximum = 200)]
+    limit: Option<u32>,
+}
+
+/// The newest files in the vehicle camera's capture folder (spec FLT-27).
+#[utoipa::path(get, path = "/vehicles/{sysid}/captures",
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250), CaptureQuery),
+    responses((status = 200, body = CaptureList)))]
+async fn list_captures(
+    State(agent): State<FleetAgent>,
+    Path(sysid): Path<u8>,
+    Query(query): Query<CaptureQuery>,
+) -> Result<Json<CaptureList>, CaptureError> {
+    let paired = paired_for_captures(&agent, sysid).await?;
+    let limit = query.limit.unwrap_or(DEFAULT_CAPTURES);
+    Ok(Json(
+        captures::list(&agent.client(paired.agent), sysid, limit).await?,
+    ))
+}
+
+/// One capture's bytes, streamed from the vehicle as they arrive. Its type is an image type the
+/// camera writes, or `application/octet-stream`.
+#[utoipa::path(get, path = "/vehicles/{sysid}/captures/{name}",
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250), ("name" = String, Path)),
+    responses((status = 200, description = "The capture file", content_type = "image/*")))]
+async fn capture_file(
+    State(agent): State<FleetAgent>,
+    Path((sysid, name)): Path<(u8, String)>,
+) -> Result<Response, CaptureError> {
+    let name = CaptureName::parse(&name).ok_or(CaptureError::InvalidCaptureName)?;
+    let paired = paired_for_captures(&agent, sysid).await?;
+    captures::fetch(&agent.client(paired.agent), &name).await
+}
+
+async fn paired_for_captures(agent: &FleetAgent, sysid: u8) -> Result<PairedDevice, CaptureError> {
+    paired_device(agent, sysid)
+        .await
+        .map(|(_, paired)| paired)
+        .map_err(|_| CaptureError::DeviceNotPaired { sysid })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

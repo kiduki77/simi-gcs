@@ -4,6 +4,43 @@
  */
 
 export interface paths {
+    "/api/ops/v1/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every standing alert. */
+        get: operations["list_alerts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/alerts/{id}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Records that the caller saw the alert. The alert stays until its condition clears; a second
+         *     acknowledgement keeps the first. 404 `unknown_alert` once the condition cleared.
+         */
+        post: operations["acknowledge_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/events": {
         parameters: {
             query?: never;
@@ -265,6 +302,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/captures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest files in the vehicle camera's capture folder (spec FLT-27). */
+        get: operations["list_captures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/captures/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One capture's bytes, streamed from the vehicle as they arrive. Its type is an image type the
+         *     camera writes, or `application/octet-stream`.
+         */
+        get: operations["capture_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/channels/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Watches the vehicle's companion data channels (spec OPS-05). The client sends a
+         *     `ChannelSubscription` text message whenever it wants other channels, and gets
+         *     `ChannelStreamMessage` text frames. Every client of one vehicle shares one stream from its agent.
+         *     Closes with 4401 when the session ends.
+         */
+        get: operations["channel_stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/clamp-preview": {
         parameters: {
             query?: never;
@@ -451,6 +547,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The vehicle's pre-flight checks, judged now. Each is `pass`, `fail` or `unknown` with a
+         *     reason code; an unreachable vehicle is `unknown` as a whole.
+         */
+        get: operations["get_readiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -465,6 +581,10 @@ export interface components {
              */
             at: number;
             /** @description The account that acknowledged. */
+            by: string;
+        };
+        AcknowledgementView: {
+            at: components["schemas"]["Moment"];
             by: string;
         };
         Adjustment: {
@@ -484,6 +604,28 @@ export interface components {
         /** @enum {string} */
         AlertCode: "response_authentication_failed" | "encryption_key_changed";
         /** @enum {string} */
+        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity";
+        AlertListView: {
+            /** @description Critical first, then by vehicle and kind. */
+            alerts: components["schemas"]["AlertView"][];
+            server_time: components["schemas"]["Moment"];
+        };
+        /** @description One standing alert. It stays listed until its condition clears, acknowledged or not. */
+        AlertView: {
+            acknowledged?: components["schemas"]["AcknowledgementView"] | null;
+            /** @description Which case of `kind`, for the screen's message. */
+            detail_code: string;
+            /** Format: int64 */
+            id: number;
+            kind: components["schemas"]["AlertKindName"];
+            /** @description The message's arguments as they were when the alert rose. */
+            params: Record<string, unknown>;
+            raised: components["schemas"]["Moment"];
+            severity: components["schemas"]["SeverityName"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
@@ -492,6 +634,107 @@ export interface components {
         ArmedBasis: "telemetry" | "command_ack";
         /** @enum {string} */
         BreachActionName: "report" | "rtl" | "land" | "brake";
+        Capture: {
+            /** Format: int64 */
+            bytes: number;
+            media_type: string;
+            /**
+             * Format: int64
+             * @description When the file reached the vehicle's disk, by the vehicle's clock: not a flight time.
+             */
+            modified_ns: number;
+            name: string;
+            /** @description Where this GCS serves the file. */
+            url: string;
+        };
+        CaptureList: {
+            /**
+             * @description The folder the agent reads. Empty when the agent has none configured, which tells "nothing
+             *     shot yet" from "looking in the wrong place".
+             */
+            capture_root: string;
+            /** @description Newest first by the vehicle's disk clock. */
+            captures: components["schemas"]["Capture"][];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        ChannelGap: "agent_drop" | "collect_drop" | "reconnect";
+        /** @description The screen limits, sent in `hello` so a screen does not copy them. */
+        ChannelLimits: {
+            max_channels: number;
+            /** Format: double */
+            max_hz: number;
+        };
+        ChannelRate: {
+            /**
+             * @description A channel name, `prefix.*`, or `*`. Where several entries match a channel the most specific
+             *     one sets its rate.
+             */
+            channel: string;
+            /**
+             * Format: double
+             * @description At most this many samples a second, in `(0, 20]`: the newest of each interval. `events` and
+             *     `clock` are never thinned.
+             */
+            max_hz: number;
+        };
+        /** @description Every message the channel stream sends, one JSON text frame each. */
+        ChannelStreamMessage: {
+            limits: components["schemas"]["ChannelLimits"];
+            /** Format: int32 */
+            sysid: number;
+            /** @enum {string} */
+            type: "hello";
+        } | {
+            /** @enum {string} */
+            type: "upstream";
+            upstream: components["schemas"]["UpstreamState"];
+        } | {
+            channels: components["schemas"]["ChannelRate"][];
+            /** @enum {string} */
+            type: "subscribed";
+        } | {
+            reason: components["schemas"]["SubscribeRefusal"];
+            /** @enum {string} */
+            type: "subscribe_refused";
+        } | {
+            descriptor: Record<string, unknown>;
+            /** @enum {string} */
+            type: "descriptor";
+        } | {
+            channel: string;
+            samples: Record<string, unknown>[];
+            /** @enum {string} */
+            type: "samples";
+        } | {
+            channel: string;
+            /** Format: int64 */
+            from_seq?: number | null;
+            reason: components["schemas"]["ChannelGap"];
+            /** Format: int64 */
+            to_seq?: number | null;
+            /** @enum {string} */
+            type: "gap";
+        } | {
+            /** Format: int64 */
+            total: number;
+            /** @enum {string} */
+            type: "dropped";
+        };
+        /**
+         * @description What a screen sends, as one text message. The latest replaces the one before; an empty list asks
+         *     for nothing.
+         */
+        ChannelSubscription: {
+            /** @description At most [`MAX_CHANNELS`] entries, one per channel pattern. */
+            channels: components["schemas"]["ChannelRate"][];
+        };
+        CheckView: components["schemas"]["OutcomeView"] & {
+            /** @description What the operator can do next. `null` when there is no one thing to do. */
+            hint_code?: string | null;
+            id: string;
+        };
         /** @description What a goto to the point would do now. */
         ClampPreview: {
             /** @enum {string} */
@@ -812,6 +1055,11 @@ export interface components {
         };
         GpsFix: {
             fix: components["schemas"]["FixType"];
+            /**
+             * Format: double
+             * @description Horizontal dilution of precision. `null` when the receiver did not report it.
+             */
+            hdop?: number | null;
             /** Format: int32 */
             satellites?: number | null;
         };
@@ -1266,6 +1514,11 @@ export interface components {
             state: "fresh";
             value: {
                 fix: components["schemas"]["FixType"];
+                /**
+                 * Format: double
+                 * @description Horizontal dilution of precision. `null` when the receiver did not report it.
+                 */
+                hdop?: number | null;
                 /** Format: int32 */
                 satellites?: number | null;
             };
@@ -1275,6 +1528,11 @@ export interface components {
             state: "stale";
             value: {
                 fix: components["schemas"]["FixType"];
+                /**
+                 * Format: double
+                 * @description Horizontal dilution of precision. `null` when the receiver did not report it.
+                 */
+                hdop?: number | null;
                 /** Format: int32 */
                 satellites?: number | null;
             };
@@ -1418,6 +1676,20 @@ export interface components {
             verified_at_ms: number;
             verified_by: string;
         };
+        /** @description `unknown` is never a pass. */
+        OutcomeView: {
+            /** @enum {string} */
+            outcome: "pass";
+        } | {
+            /** @enum {string} */
+            outcome: "fail";
+            reason_code: string;
+        } | {
+            cause: components["schemas"]["UnknownCauseName"];
+            /** @enum {string} */
+            outcome: "unknown";
+            reason_code: string;
+        };
         PadBlocker: {
             reason: components["schemas"]["WaitReason"];
             /** Format: int32 */
@@ -1556,6 +1828,19 @@ export interface components {
             set_hash: string;
             vertex_count: number;
         };
+        ReadinessReading: {
+            readiness: components["schemas"]["ReadinessView"];
+            server_time: components["schemas"]["Moment"];
+        };
+        /** @enum {string} */
+        ReadinessStatusName: "ready" | "not_ready" | "unknown";
+        ReadinessView: {
+            checks: components["schemas"]["CheckView"][];
+            /** @description Guidance, not a gate: the vehicle and its flight controller decide arming. */
+            status: components["schemas"]["ReadinessStatusName"];
+            /** Format: int32 */
+            sysid: number;
+        };
         RecordedEvent: {
             /**
              * Format: int64
@@ -1608,6 +1893,8 @@ export interface components {
          * @enum {string}
          */
         Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
+        /** @enum {string} */
+        SeverityName: "critical" | "warning";
         /** @description Where a step sits in the plan. */
         SlotRef: {
             /** @enum {string} */
@@ -1641,6 +1928,11 @@ export interface components {
              */
             radio_hz: number;
         };
+        /**
+         * @description Why a subscription was refused. The one before it stays.
+         * @enum {string}
+         */
+        SubscribeRefusal: "malformed" | "too_many_channels" | "rate_out_of_range" | "unknown_channel" | "repeated_channel";
         SubsystemHealth: {
             /**
              * Format: double
@@ -1726,11 +2018,31 @@ export interface components {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
+        /** @enum {string} */
+        UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         UploadBody: {
             /** @description What the flight controller does on a breach. There is no default. */
             action: components["schemas"]["BreachActionName"];
             /** @description Registered fence names, each applying to this vehicle. Order does not matter. */
             fences: string[];
+        };
+        /**
+         * @description Why the stream from the agent is not open.
+         * @enum {string}
+         */
+        UpstreamError: "device_not_paired" | "unreachable" | "identity_mismatch" | "protocol" | "wrong_vehicle" | "closed" | "stalled";
+        UpstreamState: {
+            /** @enum {string} */
+            state: "connecting";
+        } | {
+            /** @enum {string} */
+            state: "connected";
+        } | {
+            error: components["schemas"]["UpstreamError"];
+            /** Format: int64 */
+            retry_in_ms: number;
+            /** @enum {string} */
+            state: "retrying";
         };
         ValidatePlan: {
             firmware?: components["schemas"]["MissionFirmware"] | null;
@@ -1924,6 +2236,82 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_alerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertListView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    acknowledge_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_events: {
         parameters: {
             query?: {
@@ -2595,6 +2983,134 @@ export interface operations {
             };
         };
     };
+    list_captures: {
+        parameters: {
+            query?: {
+                /** @description How many, newest first. 1 to 200, 50 when absent. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    capture_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The capture file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    channel_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        /** @description Each text message the client sends */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelSubscription"];
+            };
+        };
+        responses: {
+            /** @description WebSocket of ChannelStreamMessage text frames */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelStreamMessage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     clamp_preview: {
         parameters: {
             query?: never;
@@ -2993,6 +3509,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OnboardFenceVerification"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_readiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessReading"];
                 };
             };
             /** @description ErrorEnvelope */
