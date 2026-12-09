@@ -969,6 +969,7 @@ mod tests {
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
             Arc::new(|sysid: Sysid| sysid.get().to_string()),
+            crate::assembly::ops::SigningStart::default(),
         )
         .await
         .unwrap();
@@ -1050,9 +1051,23 @@ mod tests {
         )
         .await
         .unwrap();
-        let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone())
-            .await
-            .unwrap();
+        let signings = fleet_config::VehicleSignings::open(
+            store.clone(),
+            profiles.clone(),
+            configs.clone(),
+            Arc::new(crate::assembly::ops::ManagerSigning(ops.manager.clone())),
+            fleet_config::SigningTiming::default(),
+        )
+        .await
+        .unwrap();
+        let runs = fleet_config::Runs::open(
+            store.clone(),
+            configs.clone(),
+            profiles.clone(),
+            signings.clone(),
+        )
+        .await
+        .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -1062,6 +1077,7 @@ mod tests {
                 profiles: &profiles,
                 configs: &configs,
                 runs: &runs,
+                signings: &signings,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),

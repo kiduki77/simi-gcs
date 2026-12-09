@@ -7,10 +7,10 @@ mod support;
 use std::time::Duration;
 
 use ops_api::{
-    BoardId, IdentityState, LinkAdmin, LinkControl, LinkId, LinkRole, LinkSigning, LinkUnavailable,
-    SendError, SigningKey, TargetComponent, VersionedKey,
+    BoardId, IdentityState, LinkAdmin, LinkControl, LinkId, LinkRole, LinkUnavailable, SendError,
+    TargetComponent,
 };
-use ops_link::{HEARTBEAT_TIMEOUT, LinkManager, PROMOTE_AFTER_SILENCE, PROMOTE_DEADLINE};
+use ops_link::{HEARTBEAT_TIMEOUT, KEY_IN_USE, LinkManager};
 use simi_mavlink::CommandLong;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavAutopilot, MavCmd, MavMessage, MavResult, MavType,
@@ -60,11 +60,11 @@ async fn two_boards() -> (LinkManager, FakeLink, FakeLink, LinkId) {
     let manager = net.manager();
     let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550));
     manager
-        .add_link(spec(a.clone(), LinkRole::Primary, None))
+        .add_link(spec(a.clone(), LinkRole::Primary))
         .await
         .unwrap();
     let secondary = manager
-        .add_link(spec(b.clone(), LinkRole::Secondary, None))
+        .add_link(spec(b.clone(), LinkRole::Secondary))
         .await
         .unwrap();
     settle_all().await;
@@ -182,7 +182,7 @@ async fn a_late_conflict_gives_both_boards_a_full_window() {
         let manager = net.manager();
         let at = endpoint("10.0.0.1", 14550);
         manager
-            .add_link(spec(at.clone(), LinkRole::Primary, None))
+            .add_link(spec(at.clone(), LinkRole::Primary))
             .await
             .unwrap();
         settle_all().await;
@@ -220,7 +220,7 @@ async fn a_stale_in_progress_never_accepts_a_later_command() {
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -256,13 +256,6 @@ async fn a_stale_in_progress_never_accepts_a_later_command() {
         Err(SendError::AckAmbiguous),
         "the arm still running may have sent it"
     );
-}
-
-fn versioned(key: [u8; 32], version: u32) -> VersionedKey {
-    VersionedKey {
-        key: SigningKey(key),
-        version,
-    }
 }
 
 fn hb() -> MavMessage {
@@ -305,22 +298,19 @@ fn tick(link: &FakeLink, ts: &mut u64) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_old_key_holder_neither_pulls_a_vehicle_back_nor_stalls_the_rollout() {
+async fn an_old_key_holder_neither_pulls_a_vehicle_back_nor_moves_with_it() {
     let net = FakeNet::default();
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
-    let signing = LinkSigning {
-        current: versioned(OLD, 1),
-        pending: Some(versioned(NEW, 2)),
-        enforce_inbound: true,
-    };
+    let rolling = vehicle_keys(OLD, Some(NEW), true);
+    sign_vehicles(&manager, &[(11, rolling.clone()), (13, rolling)]).await;
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, Some(signing)))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
     let link = net.link(&at);
-    let keys = || manager.link_statuses()[0].signing.clone().unwrap();
+    let signs_with = |vehicle| observed(&manager, vehicle).signed_with.map(|(key, _)| key);
 
     let mut ts = 1_000u64;
     tick(&link, &mut ts);
@@ -330,51 +320,40 @@ async fn an_old_key_holder_neither_pulls_a_vehicle_back_nor_stalls_the_rollout()
     settle_all().await;
     let mark = sent_frames(&link);
     let _arm = send(&manager, 11, CommandLong::arm());
+    let _arm = send(&manager, 13, CommandLong::arm());
     settle_all().await;
     let sent = keys_to(&link, 11, mark);
     assert!(
         sent.contains(&(false, true)) && sent.iter().all(|keys| *keys != (false, false)),
         "a frame on the old key does not move 11 back: {sent:?}"
     );
-    assert_eq!(keys().pending, Some(2));
     assert_eq!(
-        keys().behind,
-        [sysid(11), sysid(13)],
-        "11 signed with the old key lately and 13 holds the rollout"
+        keys_to(&link, 13, mark),
+        [(true, false)],
+        "13 has not moved, whatever 11 did"
     );
 
-    assert_eq!(PROMOTE_DEADLINE, Duration::from_secs(10 * 60));
     let start = now();
     let step = Duration::from_secs(2);
-    assert!(step < PROMOTE_AFTER_SILENCE && step < HEARTBEAT_TIMEOUT);
-    let mut at = start;
-    while at + step < start + PROMOTE_DEADLINE {
-        at += step;
-        run_until(at).await;
+    assert!(step < KEY_IN_USE && step < HEARTBEAT_TIMEOUT);
+    for round in 1..=5 {
+        run_until(start + step * round).await;
         tick(&link, &mut ts);
         settle_all().await;
     }
-    assert_eq!(
-        keys().pending,
-        Some(2),
-        "promotion waits up to the deadline"
-    );
-    run_until(start + PROMOTE_DEADLINE).await;
-    tick(&link, &mut ts);
+    assert_eq!((signs_with(11), signs_with(13)), (Some(2), Some(1)));
+    let mark = sent_frames(&link);
+    let _arm = send(&manager, 11, CommandLong::rtl());
+    let _arm = send(&manager, 13, CommandLong::rtl());
     settle_all().await;
-    let after = keys();
     assert_eq!(
-        (after.current, after.pending, after.retired),
-        (2, None, Some(1)),
-        "promoted at the deadline anyway"
+        keys_to(&link, 11, mark),
+        [(false, true)],
+        "11 left the old key"
     );
-    assert_eq!(
-        after.behind,
-        [sysid(13)],
-        "13 still lags, on the retired key"
-    );
+    assert_eq!(keys_to(&link, 13, mark), [(true, false)]);
     assert!(
         route_link(&manager, sysid(13)).is_some(),
-        "the retired key stays valid inbound"
+        "the old key stays valid for the vehicle that holds it"
     );
 }

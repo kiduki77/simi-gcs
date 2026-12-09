@@ -1,5 +1,5 @@
 //! What the link area keeps in the database: the links an operator added, the stream rate of each
-//! group, and the signing replay timestamps of every link. Rows become typed values here and
+//! group, and every vehicle's signing replay floors. Rows become typed values here and
 //! nowhere else.
 
 use std::net::SocketAddr;
@@ -7,8 +7,8 @@ use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ops_api::{
-    Baud, Host, LinkEndpoint, LinkOrigin, LinkRole, SerialDevice, SigningStream,
-    SigningTimestampStore, SigningTimestamps,
+    Baud, Host, LinkEndpoint, LinkOrigin, LinkRole, SerialDevice, SigningFloors, SigningSave,
+    SigningStream, SigningTimestampStore, SigningTimestampsUnreadable, Sysid,
 };
 use serde::{Deserialize, Serialize};
 use simi_store::rusqlite::types::Type;
@@ -17,10 +17,15 @@ use simi_store::{Durability, MigrationSet, Store, StoreError};
 
 use crate::stream::{StreamGroup, StreamRate, StreamRates};
 
-/// The `links`, `stream_rates` and `signing_timestamps` tables.
+/// The `links`, `stream_rates`, `signing_floors` and `beacon_floors` tables.
 pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
     "ops_link",
-    ["0001_links", "0002_stream_rates", "0003_signing_timestamps"]
+    [
+        "0001_links",
+        "0002_stream_rates",
+        "0003_signing_timestamps",
+        "0004_signing_floors"
+    ]
 );
 
 /// A `links` row id. Stable across restarts, unlike the [`ops_api::LinkId`] a run gives.
@@ -170,49 +175,77 @@ impl LinkStore {
             .await
     }
 
-    async fn load_timestamps(&self, endpoint: String) -> Result<SigningTimestamps, StoreError> {
-        self.store
-            .read(move |conn| {
-                let mut statement = conn.prepare(
-                    "SELECT link_id, system, component, timestamp
-                     FROM signing_timestamps WHERE endpoint_json = ?1",
-                )?;
-                let rows = statement.query_map([endpoint], |row| {
-                    let stream = SigningStream {
-                        link_id: row.get(0)?,
-                        system: row.get(1)?,
-                        component: row.get(2)?,
-                    };
-                    let timestamp: i64 = row.get(3)?;
-                    Ok((stream, timestamp.cast_unsigned()))
-                })?;
-                Ok(rows.collect::<rusqlite::Result<SigningTimestamps>>()?)
+    /// Every vehicle's signing floors. The link manager must not start when this fails: it
+    /// would accept frames recorded before the restart.
+    pub async fn load_signing_floors(&self) -> Result<SigningFloors, SigningTimestampsUnreadable> {
+        let loaded = self
+            .store
+            .read(|conn| {
+                let mut statement = conn
+                    .prepare("SELECT link_id, system, component, timestamp FROM signing_floors")?;
+                let streams = statement
+                    .query_map([], |row| {
+                        let stream = SigningStream {
+                            link_id: row.get(0)?,
+                            system: row.get(1)?,
+                            component: row.get(2)?,
+                        };
+                        let timestamp: i64 = row.get(3)?;
+                        Ok((stream, timestamp.cast_unsigned()))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut statement = conn.prepare("SELECT sysid, timestamp FROM beacon_floors")?;
+                let beacons = statement
+                    .query_map([], |row| {
+                        let sysid: u8 = row.get(0)?;
+                        let timestamp: i64 = row.get(1)?;
+                        let sysid = Sysid::new(sysid).ok_or_else(|| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                Type::Integer,
+                                "sysid out of range".into(),
+                            )
+                        })?;
+                        Ok((sysid, timestamp.cast_unsigned()))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok::<_, StoreError>(SigningFloors { streams, beacons })
             })
-            .await
+            .await;
+        loaded.map_err(|error| {
+            tracing::error!(%error, "signing floors not loaded");
+            SigningTimestampsUnreadable
+        })
     }
 
-    async fn save_timestamps(
+    async fn save_floors(
         &self,
-        endpoint: String,
-        timestamps: SigningTimestamps,
+        floors: SigningFloors,
+        durability: Durability,
     ) -> Result<(), StoreError> {
         self.store
-            .write(Durability::Normal, move |tx| {
-                for (stream, timestamp) in timestamps {
-                    // Never moves a stored timestamp back.
+            .write(durability, move |tx| {
+                // Never moves a stored floor back.
+                for (stream, timestamp) in floors.streams {
                     tx.execute(
-                        "INSERT INTO signing_timestamps
-                             (endpoint_json, link_id, system, component, timestamp)
-                         VALUES (?1, ?2, ?3, ?4, ?5)
-                         ON CONFLICT (endpoint_json, link_id, system, component)
+                        "INSERT INTO signing_floors (link_id, system, component, timestamp)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (link_id, system, component)
                          DO UPDATE SET timestamp = max(timestamp, excluded.timestamp)",
                         (
-                            &endpoint,
                             stream.link_id,
                             stream.system,
                             stream.component,
                             timestamp.cast_signed(),
                         ),
+                    )?;
+                }
+                for (sysid, timestamp) in floors.beacons {
+                    tx.execute(
+                        "INSERT INTO beacon_floors (sysid, timestamp) VALUES (?1, ?2)
+                         ON CONFLICT (sysid)
+                         DO UPDATE SET timestamp = max(timestamp, excluded.timestamp)",
+                        (sysid.get(), timestamp.cast_signed()),
                     )?;
                 }
                 Ok(())
@@ -221,27 +254,22 @@ impl LinkStore {
     }
 }
 
-/// The link manager calls these on the blocking pool, so they may wait for the database.
+/// The link manager calls this on the blocking pool, so it may wait for the database.
 impl SigningTimestampStore for LinkStore {
-    fn load(&self, endpoint: &LinkEndpoint) -> SigningTimestamps {
-        let loaded = tokio::runtime::Handle::current()
-            .block_on(self.load_timestamps(endpoint_json(endpoint)));
-        loaded.unwrap_or_else(|error| {
-            tracing::error!(%error, "signing timestamps not loaded, only the 60 s window guards replays");
-            SigningTimestamps::new()
-        })
-    }
-
-    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps) {
+    fn save(&self, floors: &SigningFloors, how: SigningSave) {
+        let durability = match how {
+            SigningSave::Periodic => Durability::Normal,
+            SigningSave::Durable => Durability::Critical,
+        };
         let saved = tokio::runtime::Handle::current()
-            .block_on(self.save_timestamps(endpoint_json(endpoint), timestamps.clone()));
+            .block_on(self.save_floors(floors.clone(), durability));
         if let Err(error) = saved {
-            tracing::error!(%error, "signing timestamps not saved");
+            tracing::error!(%error, "signing floors not saved");
         }
     }
 }
 
-/// The `endpoint_json` column. Equal endpoints give equal text, so it keys the timestamps.
+/// The `endpoint_json` column. Equal endpoints give equal text.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 enum EndpointRow {

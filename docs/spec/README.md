@@ -41,7 +41,7 @@
 - 안전 불변식 부록은 기능 블록이 아니라 규칙 목록이다. 규칙마다 옛 출처, 시험 이름, 만드는 PR이 있다. 안전 PR의 검토는 이 부록으로 판정한다.
   - [`parts/appendix-a.md`](parts/appendix-a.md): 부록 A 명령 안전 불변식 A-1~A-26
   - [`parts/appendix-b.md`](parts/appendix-b.md): 부록 B 시동 상태 차단(`ArmedGuard`와 `GuardSite` 위치 표)
-  - [`parts/appendix-c.md`](parts/appendix-c.md): 부록 C 임무 업로드 관문 C-1~C-8
+  - [`parts/appendix-c.md`](parts/appendix-c.md): 부록 C 임무 업로드 관문 C-1~C-9
 
 ## 제품 화면 구성
 
@@ -108,7 +108,7 @@
 | 7 | 세션 운반을 쿠키 하나로 | 쿠키 + localStorage 토큰 | 쿠키 하나. 드론 SW 패키지의 티켓 내려받기를 없앨 수 있는지가 여기에 달렸다 | PLT, DEP |
 | 8 | 복원 확인 뒤 재시작의 시동 검사 | 복원 확인 라우트에는 시동 검사가 없다. 셸의 재시작 경로가 검사하는지는 확인하지 않았다 | `ArmedGuard`를 지나게 한다 | PLT |
 
-- Sim-to-Real 설계의 결정 항목(기준 현장, Isaac Sim 배포 라이선스, 기상청 연동, 학습을 Studio에 넣을지)은 [`../design/sim-to-real.md`](../design/sim-to-real.md)에 있다.
+- Sim-to-Real 설계의 결정 항목(기준 현장 촬영 고르기, Isaac Sim 배포 라이선스, 기상청 연동, 학습을 Studio에 넣을지)은 [`../design/sim-to-real.md`](../design/sim-to-real.md)에 있다.
 - 구조 문서의 열린 질문(중앙 동기화, EPSG:5186, COLMAP, 월드 데이터 원천, 시뮬 영상 relay)도 그대로 남아 있다.
 
 ## 확인 범위

@@ -47,6 +47,8 @@ async fn main() {
     let manager = LinkManager::spawn(ManagerConfig {
         stream_rates: StreamRates::DEFAULT,
         discovery: None,
+        signing: Default::default(),
+        signing_floors: Default::default(),
         signing_timestamps: Arc::new(MemorySigningTimestamps::default()),
     });
     // No registry: the probe shows telemetry only, and every fenced move reads geofence_unknown.
@@ -62,7 +64,6 @@ async fn main() {
             endpoint: LinkEndpoint::TcpClient { host, port },
             role: LinkRole::Primary,
             origin: LinkOrigin::Manual,
-            signing: None,
         })
         .await
         .expect("link added");

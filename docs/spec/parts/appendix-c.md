@@ -11,7 +11,7 @@
 3. 관문. `survey_camera_refusal(...) or capture_refusal(...)`(`:200`). 첫 거부가 409 `api_error(409, code, **facts)`(`:203`)로 나간다. 사실 값은 `detail.params`에 실린다.
 4. 코덱 인코딩(A-24). 그 뒤 송신(A-17 임무 단일 비행).
 
-- 새 판은 3과 4 사이에 C-6~C-8을 더한다. 순서는 지형 추종 펼치기(C-7), 공역 판정(C-6), 안전 설정 올리기와 대조(C-8), 임무 송신이다. C-6~C-8은 옛 관문에 없던 규칙이라 옛 출처가 없다. 사용자 결정(2026-12-09)으로 업로드를 내보내기 전에 넣는다.
+- 새 판은 3과 4 사이에 C-6~C-9를 더한다. 순서는 지형 추종 펼치기(C-7), 공역 판정(C-6), 고도 상한(C-9), 안전 설정 올리기와 대조(C-8), 임무 송신이다. C-6~C-9는 옛 관문에 없던 규칙이라 옛 출처가 없다. 사용자 결정(2026-12-09)으로 업로드를 내보내기 전에 넣는다.
 - 관문에는 비행 상태 검사가 없다. 옛 서버는 업로드(`:174-244`)에서 armed와 고도를 읽지 않고, 지우기(`DELETE`, `:306-312`)도 바로 지운다. 비행 중 업로드는 화면만 막았다(`frontend/src/plan/use_plan_upload.ts:110-112`, 비행·복귀 중). 서버가 막을지는 명세 README 결정 2이고, `mis.md`는 `vehicle_airborne` 거부를 안으로 적었다. 이 부록은 그 결정을 다시 정하지 않는다.
 
 ### C-1 측량 카메라 불일치(`survey_camera_mismatch`)
@@ -64,11 +64,11 @@
 
 ### C-6 공역(`airspace_prohibited`, `airspace_unverified`)
 
-- 규칙: 업로드 때 서버가 펼친 경로를 받아 둔 V-World 공역 자료(MIS-36)로 다시 판정한다. 막는 층(비행금지구역 `LT_C_AISPRHC`, 비행제한구역 `LT_C_AISRESC`, 관제권 `LT_C_AISCTRC`, 위험구역 `LT_C_AISDNGC`) 도형 안의 점이나 그 도형을 지나는 구간이 있으면 409 `airspace_prohibited { zones }`로 거부한다. 요청에 운용자가 적은 비행 승인 번호가 있으면 올리고, 번호를 감사와 업로드 기록에 남긴다.
+- 규칙: 업로드 때 서버가 펼친 경로를 받아 둔 V-World 공역 자료(MIS-36)로 다시 판정한다. 막는 층(비행금지구역 `LT_C_AISPRHC`, 비행제한구역 `LT_C_AISRESC`, 관제권 `LT_C_AISCTRC`, 위험구역 `LT_C_AISDNGC`) 도형 안의 점이나 그 도형을 지나는 구간이 있으면 409 `airspace_prohibited { zones }`로 거부한다. 요청에 운용자가 적은 비행 승인 번호가 있으면 올리고, 번호를 감사와 업로드 기록에 남긴다. 승인 번호는 운용자 누구나 넣는다. 관리자 권한을 요구하지 않는다(사용자 결정 2026-12-09). 감사 행에 행위자, 번호, 걸린 구역, 기체 sysid가 남는다.
 - 계획 영역을 덮는 자료가 없거나, 막는 층 하나라도 받지 않았거나, 받은 지 정한 날수(기본 28일)가 지났으면 409 `airspace_unverified { reason, fetched_at }`로 거부한다. 요청이 확인 못 함을 명시하면 올리고, 그 사실을 감사와 업로드 기록에 남긴다. 조용히 통과하는 길은 없다.
 - 알리는 층에 걸리면 막지 않고 걸린 구역을 업로드 기록에 남긴다.
 - 이유: 공역 판정이 없으면 금지 공역 임무가 그대로 올라간다. 자료가 없을 때 통과시키면 오프라인 현장에서 판정이 조용히 사라진다. 실제 운용에는 승인받은 관제권 비행이 있어 승인 번호로 넘길 길을 둔다(사용자 결정 2026-12-09, 조정자 기본값).
-- 시험: `c6_airspace_prohibited_refused`, `c6_airspace_permit_recorded`, `c6_airspace_unverified_needs_ack`, `c6_airspace_advisory_recorded`
+- 시험: `c6_airspace_prohibited_refused`, `c6_airspace_permit_recorded`(관리자가 아닌 운용자), `c6_airspace_unverified_needs_ack`, `c6_airspace_advisory_recorded`
 - PR: G4-09(판정과 정책 함수는 G4-21)
 
 ### C-7 지형 모름(`terrain_unknown`, `home_unknown`)
@@ -82,7 +82,16 @@
 ### C-8 안전 설정 대조(`safety_not_verified`)
 
 - 규칙: 임무 안전 설정(MIS-38)이 있는 업로드는 안전 파라미터, 집결점, 온보드 펜스를 임무보다 먼저 올리고, 끝난 뒤 모두 다시 읽어 대조한다. 하나라도 다르면 업로드는 실패 `safety_not_verified { item, wanted, read }`다. 안전 설정을 다 올리지 못하면 임무를 보내지 않는다.
+- 링크 손실 값도 대조한다(사용자 결정 2026-12-09). GCS 링크만 끊기면 임무를 계속하고, RC가 끊기면 혼자든 GCS 링크와 함께든 RTL이다. ArduPilot `FS_OPTIONS` bit1 켬·bit0 끔, `FS_THR_ENABLE`=RTL, `FS_GCS_ENABLE` 켬. PX4 `COM_DLL_EXCEPT`에 mission 포함, `NAV_RCL_ACT`=RTL, `COM_RCL_EXCEPT`에 mission 제외. 비트 마스크는 정한 비트만 대조한다.
 - 쓰기는 `ArmedGuard(MissionSafetyPush)`를 지난다(부록 B). 시동 중이거나 시동 상태를 모르면 409 `maintenance_blocked`다.
 - 이유: 쓴 값을 읽어 보지 않으면 기체가 어떤 복귀 고도와 페일세이프로 나는지 알 수 없다.
-- 시험: `c8_safety_readback_mismatch_fails_upload`, `c8_safety_push_skips_equal_values`, `c8_mission_not_sent_after_safety_failure`
+- 시험: `c8_safety_readback_mismatch_fails_upload`, `c8_safety_push_skips_equal_values`, `c8_mission_not_sent_after_safety_failure`, `c8_link_loss_values_read_back`
 - PR: G4-09(올리기 함수는 G4-22)
+
+### C-9 고도 상한(`altitude_above_limit`)
+
+- 규칙: 업로드 때 서버가 펼친 경로의 점과 구간 표본마다 지면 위 고도를 지형(MIS-35)으로 계산한다. 하나라도 설정한 상한(기본 지면 위 150 m)을 넘으면 409 `altitude_above_limit { point, agl_m, limit_m }`로 거부한다. home 상대 임무라도 표본 하나의 지형을 모르면 지면 위 고도를 알 수 없으니 409 `terrain_unknown { reason, point }`로 거부한다. 모르는 표고를 0 m로 채우지 않는다(C-7과 같은 규칙). 요청에 비행 승인 번호가 있으면 올리고, 번호, 최고 고도, 그때의 상한을 감사와 업로드 기록에 남긴다.
+- 상한은 설정 값(`map.altitude.default_max_agl_m`, G3-04 지도 절)이고 코드에 고정한 값이 없다. 기본값은 관리자만 바꾸고 그 변경도 감사에 남는다. 승인 번호는 운용자 누구나 넣는다(사용자 결정 2026-12-09).
+- 이유: 고객 항우연은 국가기관이라 고고도 비행 승인을 받을 수 있다. 고정 상한은 승인받은 비행을 막는다. 승인 없는 고고도 비행은 번호 없이 지나지 못한다. 공역 차단 풀기(C-6)와 같은 규칙이다.
+- 시험: `c9_altitude_above_limit_refused`, `c9_altitude_permit_recorded`, `c9_terrain_unknown_refuses_never_zero`
+- PR: G4-09(검사와 정책 함수는 G4-22)

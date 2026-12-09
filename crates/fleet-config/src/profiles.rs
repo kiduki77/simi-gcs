@@ -879,6 +879,12 @@ impl Profiles {
     }
 
     /// A stored secret by its `secret://` reference, and its version.
+    /// The process's secrets file. Lock it across a change that must not interleave with a
+    /// profile write.
+    pub(crate) fn secrets(&self) -> &Secrets {
+        &self.inner.secrets
+    }
+
     pub(crate) async fn secret(&self, reference: &str) -> Option<(Secret, SecretInfo)> {
         let file = self.inner.secrets.lock().await;
         Some((file.get(reference)?, file.info(reference)?))

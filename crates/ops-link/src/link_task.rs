@@ -3,9 +3,9 @@
 //! evidence: a UDP send succeeds into nothing, and a radio can lose the uplink while the downlink
 //! still works.
 //!
-//! On a signed link every outgoing frame is signed, the first HEARTBEAT included, and liveness is
-//! decided after the signature check: with inbound enforcement an unsigned HEARTBEAT keeps
-//! nothing alive.
+//! Signing is per vehicle (see [`crate::signing`]): every frame to a signed vehicle is signed with
+//! that vehicle's key, and liveness is decided after the signature check, so an unsigned HEARTBEAT
+//! from a vehicle that enforces signing keeps nothing alive.
 //!
 //! The task never waits on its manager. Phase, route and signing events queue inside the task
 //! until the event channel has room; frames that find the channel full are dropped and counted. A
@@ -13,7 +13,7 @@
 //!
 //! All timing reads tokio's clock, so a test with paused time drives every deadline exactly.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{pending, ready};
 use std::io;
 use std::net::IpAddr;
@@ -22,13 +22,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use ops_api::link::BoxFuture;
-use ops_api::{
-    LinkId, LinkPhase, LinkSigning, MavlinkFrame, SigningKeys, SigningTimestamps, Stamp, Sysid,
-};
+use ops_api::{LinkId, LinkPhase, MavlinkFrame, SigningKey, SigningObservations, Stamp, Sysid};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     AUTOPILOT_VERSION_DATA, CAMERA_TRIGGER_DATA, COMMAND_LONG_DATA, HEARTBEAT_DATA,
     HOME_POSITION_DATA, MavAutopilot, MavCmd, MavMessage, MavModeFlag, MavState, MavType,
-    SYSTEM_TIME_DATA,
+    SETUP_SIGNING_DATA, SYSTEM_TIME_DATA,
 };
 use simi_mavlink::mavlink::{MavHeader, Message, MessageData};
 use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
@@ -39,7 +37,7 @@ use tokio::time::{sleep_until, timeout};
 
 use crate::codec::{FrameParser, autopilot_heartbeat, encode};
 use crate::route_expiry::VehicleRoutes;
-use crate::signing::{Signing, SigningPhase, Verdict};
+use crate::signing::{Checked, SharedSigning, Signing, SigningPhase};
 use crate::stream::StreamRate;
 use crate::transport::{Connect, Destination, Inbound, Transport};
 
@@ -76,15 +74,15 @@ const CONTROL_QUEUE: usize = 256;
 /// Reads already waiting that a deadline check takes in first, so a HEARTBEAT that arrived while
 /// the task was not scheduled still counts.
 const DRAIN_MAX: usize = 256;
+/// How often the task hands over what it saw of signed vehicles' frames, at most.
+const OBSERVATIONS_EVERY: Duration = Duration::from_millis(250);
 
 /// How a link starts.
 #[derive(Debug, Clone)]
 pub struct LinkConfig {
     pub stream_rate: StreamRate,
-    pub signing: Option<LinkSigning>,
-    /// The newest signing timestamp of every stream this link accepted before. A known stream
-    /// must move past it; a new one may be at most a minute behind the newest.
-    pub timestamps: SigningTimestamps,
+    /// The signed vehicles every link shares: keys, replay floors and our clock toward each.
+    pub signing: SharedSigning,
     /// Takes datagrams from this address alone when set; others are dropped unread.
     pub accept_from: Option<IpAddr>,
 }
@@ -96,15 +94,16 @@ pub struct LinkConfig {
     reason = "nearly every event is a frame; boxing would allocate once per frame"
 )]
 pub enum LinkEvent {
-    /// A decoded frame that passed the signature check, after the phase and route events it
-    /// caused. Dropped, never delayed, when the event channel is full;
+    /// A decoded frame that was not dropped by its vehicle's signature check, after the phase and
+    /// route events it caused. Dropped, never delayed, when the event channel is full;
     /// [`LinkHandle::dropped_frames`] counts them.
     Frame(MavlinkFrame),
     /// Sent whenever the phase value changes, so `Alive` repeats with each autopilot HEARTBEAT.
     /// While the manager lags, queued `Alive` events collapse into the newest one.
     Phase { link: LinkId, phase: LinkPhase },
-    /// A vehicle's autopilot was heard on this link for the first time since it last expired.
-    /// `signed` tells whether that HEARTBEAT passed the signature check.
+    /// A vehicle's autopilot was heard on this link for the first time since it last expired, or
+    /// signed for the first time since then. `signed` tells whether that HEARTBEAT passed the
+    /// signature check.
     VehicleHeard {
         link: LinkId,
         sysid: Sysid,
@@ -120,19 +119,45 @@ pub enum LinkEvent {
         sysid: Sysid,
         last_heartbeat: Stamp,
     },
-    /// The signed link's standing with the flight controller changed. Only signed links send it.
-    Signing { link: LinkId, phase: SigningPhase },
-    /// The signed link's key versions changed: a promotion, a retirement, or new keys.
-    Keys { link: LinkId, keys: SigningKeys },
+    /// The signing table now drops the vehicle's unsigned frames and the link heard it only
+    /// unsigned, so its route here carries nothing until a verified HEARTBEAT (spec A-16).
+    VehicleRefused {
+        link: LinkId,
+        sysid: Sysid,
+        at: Stamp,
+    },
+    /// The link's standing with a signed vehicle's flight controller changed. Sent for the signed
+    /// vehicles whose autopilot the link has heard, before the `VehicleHeard` of the first time.
+    Signing {
+        link: LinkId,
+        sysid: Sysid,
+        phase: SigningPhase,
+    },
 }
 
 /// A message for the link task to send, and from which of our components.
 #[derive(Debug)]
 pub(crate) struct Outbound {
-    message: MavMessage,
+    payload: Payload,
     from: u8,
     /// Sent even to a vehicle muted for an identity conflict.
     past_mute: bool,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every payload is a message; boxing would allocate once per frame"
+)]
+enum Payload {
+    Message(MavMessage),
+    /// SETUP_SIGNING. The task fills in its signing timestamp when it sends, and the key stays
+    /// out of any message that could be printed.
+    SetupSigning {
+        sysid: Sysid,
+        component: u8,
+        key: SigningKey,
+    },
 }
 
 /// The manager's side of a running link task. Dropping it stops the task and closes its socket
@@ -142,11 +167,10 @@ pub struct LinkHandle {
     id: LinkId,
     outbound: mpsc::Sender<Outbound>,
     stream_rate: watch::Sender<StreamRate>,
-    signing: watch::Sender<Option<LinkSigning>>,
-    retire: watch::Sender<u32>,
+    signing: watch::Sender<()>,
     muted: watch::Sender<Arc<BTreeSet<Sysid>>>,
     dropped_frames: Arc<AtomicU64>,
-    timestamps: watch::Receiver<SigningTimestamps>,
+    observations: watch::Receiver<SigningObservations>,
     task: JoinHandle<()>,
 }
 
@@ -167,7 +191,26 @@ impl LinkHandle {
     /// transport is down the message is dropped, and a vehicle's answer is the only evidence.
     pub fn send(&self, message: MavMessage) -> Result<(), QueueError> {
         self.queue(Outbound {
-            message,
+            payload: Payload::Message(message),
+            from: GCS_COMPONENT_ID,
+            past_mute: false,
+        })
+    }
+
+    /// Queues a SETUP_SIGNING that gives the vehicle's `component` this key, starting from the
+    /// link's current signing timestamp. MAVLink has no answer to it.
+    pub fn setup_signing(
+        &self,
+        sysid: Sysid,
+        component: u8,
+        key: SigningKey,
+    ) -> Result<(), QueueError> {
+        self.queue(Outbound {
+            payload: Payload::SetupSigning {
+                sysid,
+                component,
+                key,
+            },
             from: GCS_COMPONENT_ID,
             past_mute: false,
         })
@@ -176,7 +219,7 @@ impl LinkHandle {
     /// Like [`Self::send`], from component `from`, and sent even to a muted vehicle.
     pub(crate) fn send_past_mute(&self, message: MavMessage, from: u8) -> Result<(), QueueError> {
         self.queue(Outbound {
-            message,
+            payload: Payload::Message(message),
             from,
             past_mute: true,
         })
@@ -196,19 +239,11 @@ impl LinkHandle {
         self.stream_rate.send_replace(rate);
     }
 
-    /// Replaces the signing keys and policy. Observations stay, so a key change does not hold
-    /// commands again.
-    pub fn set_signing(&self, signing: Option<LinkSigning>) {
-        self.signing.send_replace(signing);
-    }
-
-    /// Stops accepting and using the retired key if its version is `version` or older.
-    pub fn retire_signing_key(&self, version: u32) {
-        self.retire.send_if_modified(|through| {
-            let newer = version > *through;
-            *through = (*through).max(version);
-            newer
-        });
+    /// Tells the link the shared signing table changed. What the link knows of a vehicle that
+    /// stays in it stays, so a key change does not hold commands again; a route it heard unsigned
+    /// from a vehicle that now drops unsigned frames is dropped.
+    pub fn signing_changed(&self) {
+        self.signing.send_replace(());
     }
 
     /// From now on nothing addressed to these vehicles leaves this link (spec A-15): neither the
@@ -222,22 +257,16 @@ impl LinkHandle {
         self.dropped_frames.load(Ordering::Relaxed)
     }
 
-    /// The newest signing timestamp of every stream the link accepted, the stored ones
-    /// included. Saved across restarts so a recorded frame stays a replay.
-    pub fn signing_timestamps(&self) -> SigningTimestamps {
-        self.timestamps.borrow().clone()
+    /// What the link saw of each signed vehicle's frames, at most [`OBSERVATIONS_EVERY`] old.
+    pub fn signing_observations(&self) -> SigningObservations {
+        self.observations.borrow().clone()
     }
 
-    /// True once after the link accepted a newer signing timestamp.
-    pub(crate) fn timestamps_advanced(&mut self) -> bool {
-        let advanced = self.timestamps.has_changed().unwrap_or(false);
-        self.timestamps.mark_unchanged();
-        advanced
-    }
-
-    /// Makes the next [`Self::timestamps_advanced`] true again, for a save that did not happen.
-    pub(crate) fn mark_timestamps_advanced(&mut self) {
-        self.timestamps.mark_changed();
+    /// True once after [`Self::signing_observations`] changed.
+    pub(crate) fn observations_changed(&mut self) -> bool {
+        let changed = self.observations.has_changed().unwrap_or(false);
+        self.observations.mark_unchanged();
+        changed
     }
 
     /// Stops the task and waits until its socket or port is closed, so the endpoint can be
@@ -265,11 +294,10 @@ pub fn spawn_link<C: Connect>(
 ) -> LinkHandle {
     let (outbound, outbound_rx) = mpsc::channel(CONTROL_QUEUE);
     let (rate_tx, rate_rx) = watch::channel(config.stream_rate);
-    let (signing_tx, signing_rx) = watch::channel(config.signing.clone());
-    let (retire_tx, retire_rx) = watch::channel(0);
+    let (signing_tx, signing_rx) = watch::channel(());
+    let (observations_tx, observations_rx) = watch::channel(SigningObservations::new());
     let (muted_tx, muted_rx) = watch::channel(Arc::default());
     let dropped_frames = Arc::new(AtomicU64::new(0));
-    let (timestamps_tx, timestamps_rx) = watch::channel(config.timestamps.clone());
     let start = now();
     let task = LinkTask {
         id,
@@ -278,14 +306,12 @@ pub fn spawn_link<C: Connect>(
         events,
         backlog: VecDeque::new(),
         dropped_frames: dropped_frames.clone(),
-        timestamps: timestamps_tx,
         stream_rate: rate_rx,
         muted: muted_rx,
-        signing: config
-            .signing
-            .map(|keys| Signing::new(keys, config.timestamps)),
-        reported_signing: None,
-        reported_keys: None,
+        signing: Signing::new(config.signing),
+        reported_signing: BTreeMap::new(),
+        observations: observations_tx,
+        observations_due: None,
         phase: LinkPhase::Opening { since: start },
         first_open: None,
         routes: VehicleRoutes::default(),
@@ -297,16 +323,15 @@ pub fn spawn_link<C: Connect>(
         heartbeat_due: start.mono,
         streams_due: start.mono + STREAM_REQUEST_INTERVAL,
     };
-    let task = tokio::spawn(task.run(outbound_rx, signing_rx, retire_rx));
+    let task = tokio::spawn(task.run(outbound_rx, signing_rx));
     LinkHandle {
         id,
         outbound,
         stream_rate: rate_tx,
         signing: signing_tx,
-        retire: retire_tx,
         muted: muted_tx,
         dropped_frames,
-        timestamps: timestamps_rx,
+        observations: observations_rx,
         task,
     }
 }
@@ -343,7 +368,6 @@ enum Wake<T> {
     Timer,
     Outbound(Option<Outbound>),
     Signing,
-    Retire,
     StreamRate,
     Room(Result<mpsc::OwnedPermit<LinkEvent>, mpsc::error::SendError<()>>),
     Transport(TransportWake<T>),
@@ -358,14 +382,14 @@ struct LinkTask<C: Connect> {
     /// queue.
     backlog: VecDeque<LinkEvent>,
     dropped_frames: Arc<AtomicU64>,
-    /// The newest accepted signing timestamp per stream, also where a signing turned on later
-    /// starts from.
-    timestamps: watch::Sender<SigningTimestamps>,
     stream_rate: watch::Receiver<StreamRate>,
     muted: watch::Receiver<Arc<BTreeSet<Sysid>>>,
-    signing: Option<Signing>,
-    reported_signing: Option<SigningPhase>,
-    reported_keys: Option<SigningKeys>,
+    signing: Signing,
+    /// The phase last reported for each signed vehicle heard here.
+    reported_signing: BTreeMap<Sysid, SigningPhase>,
+    observations: watch::Sender<SigningObservations>,
+    /// When what the task saw of signed vehicles goes to `observations`, while something waits.
+    observations_due: Option<Instant>,
     phase: LinkPhase,
     /// When the transport first opened. The first-HEARTBEAT deadline counts from here.
     first_open: Option<Instant>,
@@ -409,8 +433,7 @@ impl<C: Connect> LinkTask<C> {
     async fn run(
         mut self,
         mut outbound: mpsc::Receiver<Outbound>,
-        mut signing_rx: watch::Receiver<Option<LinkSigning>>,
-        mut retire_rx: watch::Receiver<u32>,
+        mut signing_rx: watch::Receiver<()>,
     ) {
         let phase = self.phase;
         self.report(LinkEvent::Phase {
@@ -422,6 +445,9 @@ impl<C: Connect> LinkTask<C> {
             if self.flush().is_err() {
                 return;
             }
+            if self.observations_due.is_none() && self.signing.observed() {
+                self.observations_due = Some(clock() + OBSERVATIONS_EVERY);
+            }
             let wake_at = tokio::time::Instant::from_std(self.next_wake());
             let backlogged = !self.backlog.is_empty();
             // Timers first: steady inbound traffic must not delay the GCS HEARTBEAT or a death.
@@ -430,7 +456,6 @@ impl<C: Connect> LinkTask<C> {
                 () = sleep_until(wake_at) => Wake::Timer,
                 message = outbound.recv() => Wake::Outbound(message),
                 Ok(()) = signing_rx.changed() => Wake::Signing,
-                Ok(()) = retire_rx.changed() => Wake::Retire,
                 Ok(()) = self.stream_rate.changed() => Wake::StreamRate,
                 permit = self.events.clone().reserve_owned(), if backlogged => Wake::Room(permit),
                 woke = self.slot.next() => Wake::Transport(woke),
@@ -439,21 +464,36 @@ impl<C: Connect> LinkTask<C> {
             let handled = match wake {
                 Wake::Timer => self.on_timers(at).await,
                 Wake::Outbound(Some(outbound)) => {
-                    self.transmit(&outbound.message, outbound.from, outbound.past_mute)
+                    let message = match outbound.payload {
+                        Payload::Message(message) => message,
+                        Payload::SetupSigning {
+                            sysid,
+                            component,
+                            key,
+                        } => MavMessage::SETUP_SIGNING(SETUP_SIGNING_DATA {
+                            initial_timestamp: self.signing.shared().next_timestamp(
+                                sysid,
+                                SystemTime::now(),
+                                at.mono,
+                            ),
+                            target_system: sysid.get(),
+                            target_component: component,
+                            secret_key: key.0,
+                        }),
+                    };
+                    self.transmit(&message, outbound.from, outbound.past_mute)
                         .await;
                     Ok(())
                 }
                 Wake::Outbound(None) => return,
                 Wake::Signing => {
-                    let keys = signing_rx.borrow_and_update().clone();
-                    self.replace_signing(keys, at);
-                    Ok(())
-                }
-                Wake::Retire => {
-                    let version = *retire_rx.borrow_and_update();
-                    if let Some(signing) = &mut self.signing {
-                        signing.retire_through(version);
-                    }
+                    signing_rx.borrow_and_update();
+                    let up = matches!(self.slot, Slot::Up { .. });
+                    self.signing.table_changed(at, up);
+                    let signing = &self.signing;
+                    self.reported_signing
+                        .retain(|sysid, _| signing.phase(*sysid).is_some());
+                    self.drop_unverified_routes(at);
                     self.report_signing();
                     Ok(())
                 }
@@ -475,9 +515,7 @@ impl<C: Connect> LinkTask<C> {
                     };
                     self.first_open.get_or_insert(at.mono);
                     self.heartbeat_due = at.mono;
-                    if let Some(signing) = &mut self.signing {
-                        signing.transport_opened(at);
-                    }
+                    self.signing.transport_opened(at);
                     self.report_signing();
                     Ok(())
                 }
@@ -494,26 +532,6 @@ impl<C: Connect> LinkTask<C> {
                 return;
             }
         }
-    }
-
-    fn replace_signing(&mut self, keys: Option<LinkSigning>, at: Stamp) {
-        match (&mut self.signing, keys) {
-            (Some(signing), Some(keys)) => signing.replace_keys(keys),
-            (signing @ None, Some(keys)) => {
-                let stored = self.timestamps.borrow().clone();
-                let mut fresh = Signing::new(keys, stored);
-                if matches!(self.slot, Slot::Up { .. }) {
-                    fresh.transport_opened(at);
-                }
-                *signing = Some(fresh);
-            }
-            (signing, None) => {
-                *signing = None;
-                self.reported_signing = None;
-                self.reported_keys = None;
-            }
-        }
-        self.report_signing();
     }
 
     fn death_deadline(&self) -> Option<Instant> {
@@ -548,6 +566,7 @@ impl<C: Connect> LinkTask<C> {
             self.routes.next_expiry(),
             self.death_deadline(),
             self.dead_reopen_at(),
+            self.observations_due,
             retry_at,
         ]
         .into_iter()
@@ -595,6 +614,12 @@ impl<C: Connect> LinkTask<C> {
             self.heartbeat_due = at.mono + HEARTBEAT_INTERVAL;
             self.transmit(&gcs_heartbeat(), GCS_COMPONENT_ID, false)
                 .await;
+        }
+        if self.observations_due.is_some_and(|due| due <= at.mono) {
+            self.observations_due = None;
+            if let Some(seen) = self.signing.take_observations() {
+                self.observations.send_replace(seen);
+            }
         }
         if self.streams_due <= at.mono {
             self.streams_due = at.mono + STREAM_REQUEST_INTERVAL;
@@ -654,27 +679,22 @@ impl<C: Connect> LinkTask<C> {
             Inbound::Datagram { bytes, from } => (FrameParser::new().push(&bytes), Some(from)),
         };
         for frame in parsed {
-            let signed = match &mut self.signing {
-                Some(signing) => {
-                    let verdict = signing.check(&frame.raw, at);
-                    if verdict == Verdict::Accepted {
-                        self.timestamps.send_replace(signing.timestamps().clone());
-                    }
-                    if !signing.admits(verdict) {
-                        tracing::trace!(link = self.id.get(), ?verdict, "frame dropped");
-                        continue;
-                    }
-                    verdict == Verdict::Accepted
+            let signed = match self.signing.check(&frame.raw, at) {
+                Checked::Pass { signed } => signed,
+                Checked::Drop(rejection) => {
+                    tracing::trace!(link = self.id.get(), ?rejection, "frame dropped");
+                    continue;
                 }
-                None => false,
             };
+            let heartbeat = autopilot_heartbeat(&frame.header, &frame.message);
+            let first = heartbeat.is_some_and(|sysid| self.routes.heartbeat(sysid, at, signed));
             self.report_signing();
-            if let Some(sysid) = autopilot_heartbeat(&frame.header, &frame.message) {
+            if let Some(sysid) = heartbeat {
                 if let (Some(from), Slot::Up { transport, .. }) = (from, &mut self.slot) {
                     transport.admit_peer(from, sysid);
                 }
                 self.set_phase(LinkPhase::Alive { last_heartbeat: at });
-                if self.routes.heartbeat(sysid, at) {
+                if first {
                     self.report(LinkEvent::VehicleHeard {
                         link: self.id,
                         sysid,
@@ -696,6 +716,17 @@ impl<C: Connect> LinkTask<C> {
         Ok(())
     }
 
+    /// Spec A-16 at a table change: a route heard from unsigned frames of a vehicle that now
+    /// drops them carries nothing. The next verified HEARTBEAT opens it again, signed.
+    fn drop_unverified_routes(&mut self, at: Stamp) {
+        let link = self.id;
+        for sysid in self.signing.enforced_unverified() {
+            if self.routes.forget_unsigned(sysid) {
+                self.report(LinkEvent::VehicleRefused { link, sysid, at });
+            }
+        }
+    }
+
     fn set_phase(&mut self, phase: LinkPhase) {
         if self.phase == phase {
             return;
@@ -707,25 +738,23 @@ impl<C: Connect> LinkTask<C> {
         });
     }
 
-    /// Reports the signing phase and key versions when they differ from the last ones reported.
+    /// Reports the signing phase of each signed vehicle heard here when it differs from the last
+    /// one reported.
     fn report_signing(&mut self) {
-        let Some(signing) = &mut self.signing else {
-            return;
-        };
-        let phase = signing.phase();
-        let keys = signing.keys(clock());
-        if self.reported_signing != Some(phase) {
-            self.reported_signing = Some(phase);
+        let mut changed = Vec::new();
+        for (sysid, _) in self.routes.iter() {
+            if let Some(phase) = self.signing.phase(sysid)
+                && self.reported_signing.get(&sysid) != Some(&phase)
+            {
+                self.reported_signing.insert(sysid, phase);
+                changed.push((sysid, phase));
+            }
+        }
+        for (sysid, phase) in changed {
             self.report(LinkEvent::Signing {
                 link: self.id,
+                sysid,
                 phase,
-            });
-        }
-        if self.reported_keys.as_ref() != Some(&keys) {
-            self.reported_keys = Some(keys.clone());
-            self.report(LinkEvent::Keys {
-                link: self.id,
-                keys,
             });
         }
     }
@@ -791,7 +820,7 @@ impl<C: Connect> LinkTask<C> {
         }
     }
 
-    /// Sends `message` once, or on a signed link once per key its receivers sign with.
+    /// Sends `message` once per key its receivers sign with, unsigned for unsigned vehicles.
     async fn transmit(&mut self, message: &MavMessage, component: u8, past_mute: bool) {
         let to = destination(message);
         if let Destination::Vehicle(sysid) = to
@@ -801,19 +830,8 @@ impl<C: Connect> LinkTask<C> {
             tracing::debug!(link = self.id.get(), sysid = sysid.get(), "muted, not sent");
             return;
         }
-        let keys = match (&mut self.signing, to) {
-            (None, _) => vec![None],
-            (Some(signing), Destination::Vehicle(sysid)) => signing
-                .keys_for(Some(sysid), clock())
-                .into_iter()
-                .map(Some)
-                .collect(),
-            (Some(signing), Destination::Everyone) => signing
-                .keys_for(None, clock())
-                .into_iter()
-                .map(Some)
-                .collect(),
-        };
+        let heard = self.routes.iter().map(|(sysid, _)| sysid);
+        let keys = self.signing.keys_for(to, heard, clock());
         for key in keys {
             let Slot::Up { transport, .. } = &mut self.slot else {
                 return;
@@ -824,7 +842,9 @@ impl<C: Connect> LinkTask<C> {
                 sequence: self.sequence,
             };
             self.sequence = self.sequence.wrapping_add(1);
-            let signing = self.signing.as_mut().zip(key.as_ref());
+            let signing = key
+                .as_ref()
+                .map(|(sysid, key)| (self.signing.shared(), *sysid, key));
             let bytes = encode(header, message, signing, SystemTime::now(), clock());
             match timeout(SEND_TIMEOUT, transport.send(&bytes, to)).await {
                 Ok(Ok(())) => {}

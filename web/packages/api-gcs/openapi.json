@@ -23,7 +23,8 @@
           "low_battery",
           "gps_loss",
           "source_fallback",
-          "device_identity"
+          "device_identity",
+          "signing"
         ],
         "type": "string"
       },
@@ -2662,6 +2663,54 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "Changes the MAVLink signing of every vehicle at the site (FLT-24).",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/SigningAction"
+              },
+              "kind": {
+                "enum": [
+                  "site_signing"
+                ],
+                "type": "string"
+              },
+              "site_profile": {
+                "$ref": "#/components/schemas/SiteProfileId"
+              }
+            },
+            "required": [
+              "action",
+              "site_profile",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Changes one vehicle's MAVLink signing (FLT-23).",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/SigningAction"
+              },
+              "kind": {
+                "enum": [
+                  "vehicle_signing"
+                ],
+                "type": "string"
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "sysid",
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2711,6 +2760,17 @@
         "enum": [
           "critical",
           "warning"
+        ],
+        "type": "string"
+      },
+      "SigningAction": {
+        "description": "What a signing run does to each vehicle.",
+        "enum": [
+          "stage",
+          "enforce",
+          "relax",
+          "rotate",
+          "rotate_compromised"
         ],
         "type": "string"
       },
