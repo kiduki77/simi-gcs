@@ -1506,7 +1506,7 @@ export interface components {
          * @description What a signing run does to each vehicle.
          * @enum {string}
          */
-        SigningAction: "stage" | "enforce" | "relax" | "rotate";
+        SigningAction: "stage" | "enforce" | "relax" | "rotate" | "rotate_compromised";
         /** @description One vehicle's signing as `GET /vehicles/{sysid}/link-signing` shows it. Never a key. */
         SigningView: {
             /** Format: int64 */
@@ -1517,6 +1517,11 @@ export interface components {
             can_edit: boolean;
             delivery?: components["schemas"]["Delivery"] | null;
             enforce: boolean;
+            /**
+             * @description The vehicle enforces signing and its key is missing or unreadable: the links drop every
+             *     frame from it.
+             */
+            key_missing: boolean;
             /** Format: int32 */
             key_version?: number | null;
             /** Format: int64 */
@@ -1589,6 +1594,11 @@ export interface components {
          */
         Stage: "unsigned" | "key_delivered" | "fc_signing" | "enforced";
         StartRun: {
+            /**
+             * @description Sysids whose key an admin lets cross a network link in the clear, for this run only.
+             *     Each vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.
+             */
+            acknowledge_plaintext_key?: number[];
             plan_id: string;
         };
         Station: {
@@ -1633,6 +1643,11 @@ export interface components {
             delivery?: components["schemas"]["Delivery"] | null;
             /** @description The registered name, `None` when no device is paired as the sysid. */
             name?: string | null;
+            /**
+             * @description The key would cross a network link in the clear: starting the run needs this sysid in
+             *     `acknowledge_plaintext_key` (spec A-16).
+             */
+            needs_plaintext_ack?: boolean;
             /** Format: int32 */
             sysid: number;
         };

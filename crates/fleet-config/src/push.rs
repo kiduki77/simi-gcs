@@ -850,7 +850,8 @@ impl VehicleConfigs {
             .busy
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(&sysid.get())
+            .held
+            .contains_key(&sysid.get())
     }
 
     pub(crate) fn guard(&self) -> &ArmedGuard {

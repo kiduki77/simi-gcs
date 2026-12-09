@@ -23,7 +23,8 @@
           "low_battery",
           "gps_loss",
           "source_fallback",
-          "device_identity"
+          "device_identity",
+          "signing"
         ],
         "type": "string"
       },
@@ -2459,7 +2460,8 @@
           "stage",
           "enforce",
           "relax",
-          "rotate"
+          "rotate",
+          "rotate_compromised"
         ],
         "type": "string"
       },

@@ -50,7 +50,7 @@ export interface components {
             by: string;
         };
         /** @enum {string} */
-        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity";
+        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity" | "signing";
         /** @description One standing alert. It stays listed until its condition clears, acknowledged or not. */
         AlertView: {
             acknowledged?: components["schemas"]["AcknowledgementView"] | null;
@@ -725,7 +725,7 @@ export interface components {
          * @description What a signing run does to each vehicle.
          * @enum {string}
          */
-        SigningAction: "stage" | "enforce" | "relax" | "rotate";
+        SigningAction: "stage" | "enforce" | "relax" | "rotate" | "rotate_compromised";
         /** @description A random UUID, so an id is never reused after a delete. */
         SiteProfileId: string;
         /** @enum {string} */

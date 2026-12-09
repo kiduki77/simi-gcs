@@ -2874,7 +2874,8 @@
           "stage",
           "enforce",
           "relax",
-          "rotate"
+          "rotate",
+          "rotate_compromised"
         ],
         "type": "string"
       },
@@ -2906,6 +2907,10 @@
             ]
           },
           "enforce": {
+            "type": "boolean"
+          },
+          "key_missing": {
+            "description": "The vehicle enforces signing and its key is missing or unreadable: the links drop every\nframe from it.",
             "type": "boolean"
           },
           "key_version": {
@@ -2958,6 +2963,7 @@
           "stage",
           "rotating",
           "enforce",
+          "key_missing",
           "verified",
           "unsigned",
           "bad_signature",
@@ -3162,6 +3168,15 @@
       "StartRun": {
         "additionalProperties": false,
         "properties": {
+          "acknowledge_plaintext_key": {
+            "description": "Sysids whose key an admin lets cross a network link in the clear, for this run only.\nEach vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "plan_id": {
             "type": "string"
           }
@@ -3346,6 +3361,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "needs_plaintext_ack": {
+                "description": "The key would cross a network link in the clear: starting the run needs this sysid in\n`acknowledge_plaintext_key` (spec A-16).",
+                "type": "boolean"
               },
               "sysid": {
                 "format": "int32",

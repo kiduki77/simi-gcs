@@ -604,7 +604,7 @@ export interface components {
         /** @enum {string} */
         AlertCode: "response_authentication_failed" | "encryption_key_changed";
         /** @enum {string} */
-        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity";
+        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity" | "signing";
         AlertListView: {
             /** @description Critical first, then by vehicle and kind. */
             alerts: components["schemas"]["AlertView"][];

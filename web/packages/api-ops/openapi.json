@@ -113,7 +113,8 @@
           "low_battery",
           "gps_loss",
           "source_fallback",
-          "device_identity"
+          "device_identity",
+          "signing"
         ],
         "type": "string"
       },
