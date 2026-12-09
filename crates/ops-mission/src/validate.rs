@@ -81,6 +81,23 @@ pub enum PlanIssueCode {
     PathLeavesKeepIn,
     /// The straight path from this point to the next crosses the keep-out zone.
     PathCrossesKeepOut,
+    /// The survey area is not a polygon the planner can use. `params.reason` names the rule
+    /// (`self_intersecting`, `area_too_small`, `out_of_range`, ...); `params.share` the split piece.
+    SurveyAreaInvalid,
+    /// The survey needs `params.count` items, over `params.max`. A wider spacing needs fewer.
+    SurveyTooLarge,
+    /// No sweep line crosses the area: the spacing is wider than the area.
+    SurveyZeroCoverage,
+    /// The survey would take about `params.count` photos, over `params.max`.
+    SurveyTooManyPhotos,
+    /// The target GSD needs altitude `params.alt_m`, outside `params.min`..=`params.max`.
+    SurveyAltitudeOutOfRange,
+    /// `params.count` vehicles cannot form a grid with at least two rows and two columns.
+    ShareGridInvalid,
+    /// A split piece is `params.width_m` wide, under the minimum.
+    ShareTooThin,
+    /// A split piece falls apart in two, because the area is concave.
+    ShareDisjoint,
 }
 
 /// One issue. `slot` and `step_index` place it; an issue of a whole lane has a slot and no index,

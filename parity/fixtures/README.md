@@ -18,6 +18,9 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mission/plan_expand.json` | 옛 화면 `plan_upload.ts`의 `buildOrderedMission`, `uploadBlockReason`, 옛 백엔드 `validate_ordered_mission`, `steps_to_mission_items` | 레인별 계획 펼침 244건 | G4-01 |
 | `mission/plan_validate.json` | 옛 화면 `mission_command_validation.ts`의 `planCommandIssues`, `plan_segments.ts`의 `commandIndexOfNumber`, 옛 백엔드 `check_fence_safety` | 계획 검사 201건 | G4-01 |
 | `mission/qgc_plan.json` | 옛 화면 `qgc_plan_export.ts`의 `exportQgcPlan` | 레인별 QGC `.plan` 내보내기 124건 | G4-02 |
+| `survey/area.json` | `MissionService.plan`(면적 측량), `survey_photo_coverage.photo_coverage` | 면적 측량 400건 | G4-03 |
+| `survey/split.json` | `MissionService.plan_shares`, `survey_photo_coverage.photo_coverage` | 분담 측량 100건 | G4-03 |
+| `survey/separation.json` | 옛 화면 `plan_separation.ts`의 `buildLegPaths`, `MissionService.leg_separation` | 구간 이격 120건 | G4-03 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 | `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |
@@ -238,3 +241,15 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 4. `--out` 인자를 받게 하고 `tests/test_dump.py`의 `DUMPS`에 스크립트와 파일 이름을 더한다.
 5. 이 README의 묶음 표와 묶음 절을 채운다.
 6. 덤프를 돌려 만든 JSON을 커밋한다. 덤프에 쓴 옛 커밋은 파일 머리에 남는다.
+
+## survey 묶음
+
+- 면적 측량과 분담 측량은 옛 화면과 측량 창이 보낸 요청을 그대로 옛 `MissionService.plan`과 `plan_shares`에 넣는다. 요청 꼴은 셋이다. 간격을 손으로 준 요청(옛 계획 화면), 카메라와 고도를 준 요청, 카메라와 목표 GSD를 준 요청(`survey_profile`)이다.
+- `input`은 같은 요청을 Simi `POST /missions/survey/area` 본문으로 쓴 것이다. 분담 사례는 여기에 `split`(`count`, `shape`)이 붙는다.
+- `result.outcome`은 `planned` 또는 `rejected`다. 거절이면 옛 오류 코드(`code`)와 문구(`detail`)를 싣는다. 문구는 참고로만 싣는다.
+- 촬영점은 옛 `photo_coverage`가 계획 경로 위에 사진을 놓는 자리다. 첫 waypoint에서 한 간격 뒤에 첫 장, 그다음 간격마다 한 장이고 선회 구간도 센다. 덤프는 사진 발자국을 경로보다 크게 주어 사진마다 생기는 발자국 사각형의 가운데를 읽는다.
+- 장수(`photo_count`)는 전부 비교한다. 파일을 줄이려고 촬영점은 `photo_stride`마다 하나씩 120개 안쪽만 싣는다.
+- 분담 조각의 꼭짓점 순서와 시작점은 GEOS가 정한다. 시험은 일직선 위 꼭짓점을 빼고 반시계, 가장 남쪽 꼭짓점부터로 맞춰 비교한다.
+- 구간 이격 사례는 옛 화면 모양의 계획(레인 1~4개, 측량은 옛 계획기가 만든 waypoint)을 Node로 옛 `buildLegPaths`에 넣고, 나온 구간을 옛 `leg_separation`으로 잰다. `plan`은 같은 계획의 Simi `MissionPlan` v1이다.
+- 허용오차는 좌표 1 mm(`1e-8`도), 거리 1 mm, 장수·판정·코드는 그대로다. 옛 `invalid_input`은 값, 구역, 격자 수를 모두 뜻했으므로 시험은 `value_out_of_range`, `survey_area_invalid`, `share_grid_invalid` 중 하나면 맞다고 본다.
+- 옛 계획기는 UTM-K 사용 범위 밖 구역도 그대로 계획했다. Simi는 펜스와 같은 `simi_geo::ValidPolygon`으로 구역을 읽으므로 범위 밖을 `survey_area_invalid`로 거절한다. 이 차이는 fixture가 아니라 `crates/ops-mission/tests/survey.rs`가 시험한다.
