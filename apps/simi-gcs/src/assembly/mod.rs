@@ -9,6 +9,7 @@ pub mod ops;
 pub mod platform;
 mod stream;
 pub mod studio_link;
+pub mod terrain;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -67,6 +68,7 @@ pub struct Domains<'a> {
     pub health: &'a platform::health::Health,
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
+    pub terrain: &'a ops_mission::terrain::Terrain,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -91,6 +93,7 @@ pub fn assemble(
         health,
         host,
         first_run,
+        terrain,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -156,6 +159,7 @@ pub fn assemble(
             ops_vehicle::fence::onboard_http::routes(ops.onboard.clone()),
         )
         .nest(OPS_API, missions::routes(ops.fences.clone()))
+        .nest(OPS_API, terrain::routes(terrain))
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),

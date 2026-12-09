@@ -20,6 +20,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 | `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |
+| `terrain/elevations.json`와 `terrain/*.tif` | `backend.missions.terrain.terrain_dataset.sample_terrain_points_each_sync`, `flown_track_terrain._grid_shape` | 합성 GeoTIFF 3장(GLO-30 배치 COG, LZW 줄, int16 타일)에서 읽은 점 600건, 모든 표고점 3127건, 격자 모양 100건 | G4-05 |
 
 ## 돌리기
 

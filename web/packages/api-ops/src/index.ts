@@ -268,6 +268,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/terrain/elevations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ground heights at points. */
+        post: operations["elevations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/terrain/grid": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The terrain surface over a box, for the 3D view. */
+        post: operations["grid"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/terrain/path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ground heights along a path, and the highest ground each leg can meet. */
+        post: operations["path"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles": {
         parameters: {
             query?: never;
@@ -952,6 +1003,31 @@ export interface components {
             /** Format: int64 */
             unreleased_bytes: number;
         };
+        /** @description A ground height, or why there is none. */
+        Elevation: {
+            /**
+             * Format: double
+             * @description Metres above the source's geoid (AMSL).
+             */
+            amsl_m: number;
+            source: components["schemas"]["TerrainSource"];
+            /** @enum {string} */
+            status: "known";
+        } | {
+            reason: components["schemas"]["UnknownElevation"];
+            /** @enum {string} */
+            status: "unknown";
+        };
+        ElevationsReply: {
+            /** @description One per point, in order. */
+            elevations: components["schemas"]["Elevation"][];
+            /** @description Every source a sample names. */
+            sources: components["schemas"]["TerrainSourceInfo"][];
+        };
+        ElevationsRequest: {
+            /** @description 1 to 500 points. */
+            points: components["schemas"]["PlanPoint"][];
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -1063,6 +1139,44 @@ export interface components {
             /** Format: int32 */
             satellites?: number | null;
         };
+        GridReply: {
+            /** Format: int32 */
+            cols: number;
+            /** Format: double */
+            east: number;
+            /** @description `rows` rows of `cols`, the first row along `south`, each row from `west` to `east`. */
+            elevations: components["schemas"]["Elevation"][];
+            /** Format: double */
+            north: number;
+            /** Format: int32 */
+            rows: number;
+            sources: components["schemas"]["TerrainSourceInfo"][];
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
+        };
+        GridRequest: {
+            /**
+             * Format: int32
+             * @description Points a side, 2 to 192. Left out, 96. Fewer when the data is coarser.
+             */
+            cells?: number | null;
+            /**
+             * Format: double
+             * @description At most 0.25 degrees east of `west`.
+             */
+            east: number;
+            /**
+             * Format: double
+             * @description At most 0.25 degrees north of `south`.
+             */
+            north: number;
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
+        };
         /** @description Observed values. */
         HealthReading: {
             report: components["schemas"]["AgentHealth"];
@@ -1075,6 +1189,8 @@ export interface components {
         };
         /** @enum {string} */
         HealthStatus: "ok" | "degraded" | "failed" | "unknown" | "disabled";
+        /** @enum {string} */
+        HeightDatum: "egm2008";
         /** @description The altitude is above mean sea level. */
         Home: {
             /** Format: double */
@@ -1722,6 +1838,46 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description The stretch between two path points. */
+        PathLeg: {
+            /**
+             * @description The highest post of every cell the leg passes through. No height along the leg is above
+             *     it, so a clearance check against it cannot miss a ridge between samples.
+             */
+            ceiling: components["schemas"]["Elevation"];
+            /** Format: double */
+            length_m: number;
+        };
+        PathReply: {
+            /** @description One per pair of consecutive points. */
+            legs: components["schemas"]["PathLeg"][];
+            samples: components["schemas"]["PathSample"][];
+            sources: components["schemas"]["TerrainSourceInfo"][];
+        };
+        PathRequest: {
+            /**
+             * Format: double
+             * @description The longest gap between two samples, at least 1 m. At most 10,000 samples in all.
+             */
+            max_spacing_m: number;
+            /** @description 2 to 500 points. */
+            points: components["schemas"]["PlanPoint"][];
+        };
+        /** @description One sample of a path. */
+        PathSample: {
+            at: components["schemas"]["PlanPoint"];
+            /**
+             * Format: double
+             * @description Along the path from its first point.
+             */
+            distance_m: number;
+            elevation: components["schemas"]["Elevation"];
+            /**
+             * Format: int32
+             * @description The leg the sample is on, from 0. A leg's end point is the next leg's first sample.
+             */
+            leg: number;
+        };
         Pending: {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;
@@ -2019,7 +2175,27 @@ export interface components {
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
         /** @enum {string} */
+        TerrainSource: "copernicus_glo30";
+        /** @description What a [`TerrainSource`] is. */
+        TerrainSourceInfo: {
+            /** @description Shown wherever the data is shown. */
+            attribution: string;
+            id: components["schemas"]["TerrainSource"];
+            name: string;
+            /**
+             * Format: double
+             * @description North-south post spacing. East-west spacing is this times cos(latitude).
+             */
+            resolution_m: number;
+            surface: components["schemas"]["TerrainSurface"];
+            vertical_datum: components["schemas"]["HeightDatum"];
+        };
+        /** @enum {string} */
+        TerrainSurface: "dsm";
+        /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
+        /** @enum {string} */
+        UnknownElevation: "void" | "no_coverage" | "offline" | "fallback_off" | "unreadable";
         UploadBody: {
             /** @description What the flight controller does on a breach. There is no default. */
             action: components["schemas"]["BreachActionName"];
@@ -2885,6 +3061,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StreamRatesBody"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    elevations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElevationsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElevationsReply"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    grid: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GridRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GridReply"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    path: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PathRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PathReply"];
                 };
             };
             /** @description ErrorEnvelope */

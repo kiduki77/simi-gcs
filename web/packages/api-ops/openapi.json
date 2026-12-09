@@ -1328,6 +1328,92 @@
         ],
         "type": "object"
       },
+      "Elevation": {
+        "description": "A ground height, or why there is none.",
+        "oneOf": [
+          {
+            "properties": {
+              "amsl_m": {
+                "description": "Metres above the source's geoid (AMSL).",
+                "format": "double",
+                "type": "number"
+              },
+              "source": {
+                "$ref": "#/components/schemas/TerrainSource"
+              },
+              "status": {
+                "enum": [
+                  "known"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "amsl_m",
+              "source",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/UnknownElevation"
+              },
+              "status": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ElevationsReply": {
+        "properties": {
+          "elevations": {
+            "description": "One per point, in order.",
+            "items": {
+              "$ref": "#/components/schemas/Elevation"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "description": "Every source a sample names.",
+            "items": {
+              "$ref": "#/components/schemas/TerrainSourceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "elevations",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "ElevationsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "points": {
+            "description": "1 to 500 points.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "type": "object"
+      },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
         "properties": {
@@ -1736,6 +1822,99 @@
         ],
         "type": "object"
       },
+      "GridReply": {
+        "properties": {
+          "cols": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "east": {
+            "format": "double",
+            "type": "number"
+          },
+          "elevations": {
+            "description": "`rows` rows of `cols`, the first row along `south`, each row from `west` to `east`.",
+            "items": {
+              "$ref": "#/components/schemas/Elevation"
+            },
+            "type": "array"
+          },
+          "north": {
+            "format": "double",
+            "type": "number"
+          },
+          "rows": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/TerrainSourceInfo"
+            },
+            "type": "array"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east",
+          "cols",
+          "rows",
+          "elevations",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "GridRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "description": "Points a side, 2 to 192. Left out, 96. Fewer when the data is coarser.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "east": {
+            "description": "At most 0.25 degrees east of `west`.",
+            "format": "double",
+            "type": "number"
+          },
+          "north": {
+            "description": "At most 0.25 degrees north of `south`.",
+            "format": "double",
+            "type": "number"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east"
+        ],
+        "type": "object"
+      },
       "HealthReading": {
         "description": "Observed values.",
         "oneOf": [
@@ -1784,6 +1963,12 @@
           "failed",
           "unknown",
           "disabled"
+        ],
+        "type": "string"
+      },
+      "HeightDatum": {
+        "enum": [
+          "egm2008"
         ],
         "type": "string"
       },
@@ -4021,6 +4206,104 @@
         ],
         "type": "object"
       },
+      "PathLeg": {
+        "description": "The stretch between two path points.",
+        "properties": {
+          "ceiling": {
+            "$ref": "#/components/schemas/Elevation",
+            "description": "The highest post of every cell the leg passes through. No height along the leg is above\nit, so a clearance check against it cannot miss a ridge between samples."
+          },
+          "length_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "length_m",
+          "ceiling"
+        ],
+        "type": "object"
+      },
+      "PathReply": {
+        "properties": {
+          "legs": {
+            "description": "One per pair of consecutive points.",
+            "items": {
+              "$ref": "#/components/schemas/PathLeg"
+            },
+            "type": "array"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/PathSample"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/TerrainSourceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "samples",
+          "legs",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "PathRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "max_spacing_m": {
+            "description": "The longest gap between two samples, at least 1 m. At most 10,000 samples in all.",
+            "format": "double",
+            "type": "number"
+          },
+          "points": {
+            "description": "2 to 500 points.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "points",
+          "max_spacing_m"
+        ],
+        "type": "object"
+      },
+      "PathSample": {
+        "description": "One sample of a path.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "distance_m": {
+            "description": "Along the path from its first point.",
+            "format": "double",
+            "type": "number"
+          },
+          "elevation": {
+            "$ref": "#/components/schemas/Elevation"
+          },
+          "leg": {
+            "description": "The leg the sample is on, from 0. A leg's end point is the next leg's first sample.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "distance_m",
+          "leg",
+          "elevation"
+        ],
+        "type": "object"
+      },
       "Pending": {
         "properties": {
           "land_here": {
@@ -5042,11 +5325,68 @@
         ],
         "type": "object"
       },
+      "TerrainSource": {
+        "enum": [
+          "copernicus_glo30"
+        ],
+        "type": "string"
+      },
+      "TerrainSourceInfo": {
+        "description": "What a [`TerrainSource`] is.",
+        "properties": {
+          "attribution": {
+            "description": "Shown wherever the data is shown.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/TerrainSource"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resolution_m": {
+            "description": "North-south post spacing. East-west spacing is this times cos(latitude).",
+            "format": "double",
+            "type": "number"
+          },
+          "surface": {
+            "$ref": "#/components/schemas/TerrainSurface"
+          },
+          "vertical_datum": {
+            "$ref": "#/components/schemas/HeightDatum"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "surface",
+          "vertical_datum",
+          "resolution_m",
+          "attribution"
+        ],
+        "type": "object"
+      },
+      "TerrainSurface": {
+        "enum": [
+          "dsm"
+        ],
+        "type": "string"
+      },
       "UnknownCauseName": {
         "enum": [
           "unreachable",
           "unreadable",
           "not_configured"
+        ],
+        "type": "string"
+      },
+      "UnknownElevation": {
+        "enum": [
+          "void",
+          "no_coverage",
+          "offline",
+          "fallback_off",
+          "unreadable"
         ],
         "type": "string"
       },
@@ -6723,6 +7063,162 @@
           }
         ],
         "summary": "Saves the rates and asks every vehicle again at once."
+      }
+    },
+    "/api/ops/v1/terrain/elevations": {
+      "post": {
+        "operationId": "elevations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElevationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElevationsReply"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ground heights at points."
+      }
+    },
+    "/api/ops/v1/terrain/grid": {
+      "post": {
+        "operationId": "grid",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GridRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridReply"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The terrain surface over a box, for the 3D view."
+      }
+    },
+    "/api/ops/v1/terrain/path": {
+      "post": {
+        "operationId": "path",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathReply"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ground heights along a path, and the highest ground each leg can meet."
       }
     },
     "/api/ops/v1/vehicles": {

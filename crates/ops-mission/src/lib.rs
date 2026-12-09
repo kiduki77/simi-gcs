@@ -6,11 +6,13 @@
 //! - [`validate`]: every issue of a plan, as data.
 //! - [`support`]: which mission commands each firmware accepts.
 //! - [`http`]: the routes under `/api/ops/v1/missions`.
+//! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
 
 pub mod expand;
 pub mod http;
 pub mod plan;
 pub mod support;
+pub mod terrain;
 pub mod validate;
 
 pub use expand::{Expanded, OrderedMission, expand};
