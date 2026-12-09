@@ -732,6 +732,8 @@ export interface components {
              * @description Unix milliseconds. A released device is paired to no sysid.
              */
             released_at?: number | null;
+            /** @description A sim companion a Studio attached. It leaves only with its attachment. */
+            sim: boolean;
             /** Format: int32 */
             sysid: number;
         };
@@ -1130,6 +1132,17 @@ export interface components {
             /** @description By sysid. */
             vehicles: components["schemas"]["RegistryVehicle"][];
         };
+        /** @description Whether a vehicle flies or is simulated. Every screen marks a sim vehicle (spec OPS-28). */
+        RegistryOrigin: {
+            /** @enum {string} */
+            kind: "real";
+        } | {
+            /** @enum {string} */
+            kind: "sim";
+            run_id: string;
+            /** @description The Studio's name, as its service token is named. */
+            studio: string;
+        };
         /**
          * @description A change to one vehicle. Absent fields stay as they are. A sysid with no row is registered,
          *     and then `name` is required and `color` defaults to the first free one.
@@ -1149,6 +1162,7 @@ export interface components {
             hardware: components["schemas"]["Hardware"];
             name: components["schemas"]["VehicleName"];
             notes: string;
+            origin: components["schemas"]["RegistryOrigin"];
             /**
              * Format: int64
              * @description Unix milliseconds.

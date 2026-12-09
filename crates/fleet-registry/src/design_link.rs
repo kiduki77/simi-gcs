@@ -194,7 +194,7 @@ impl Registry {
             .collect()
     }
 
-    async fn stored_design(
+    pub(crate) async fn stored_design(
         &self,
         hash: ContentHash,
     ) -> Result<Option<(DesignFile, i64)>, RegistryError> {

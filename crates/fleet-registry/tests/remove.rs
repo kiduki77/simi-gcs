@@ -667,3 +667,79 @@ async fn delete_is_atomic() {
         "the same delete goes through once nothing breaks: {deleted}"
     );
 }
+
+const SIM_DEVICE: &str = "dx-SIM00000000000000001";
+
+/// A sim companion that takes any claim.
+struct SimCompanion;
+
+impl fleet_registry::DevicePairing for SimCompanion {
+    fn code_digest(&self, _: &str) -> Option<[u8; 32]> {
+        Some([7; 32])
+    }
+
+    fn pair<'a>(
+        &'a self,
+        _: std::net::SocketAddr,
+        _: &'a str,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<fleet_registry::ClaimedDevice, fleet_registry::RegistryError>> {
+        Box::pin(async {
+            Ok(fleet_registry::ClaimedDevice {
+                public_key: "pub-sim".to_owned(),
+                encryption_key: "enc-sim".to_owned(),
+                encryption_key_epoch: 1,
+                declared_sysid: None,
+            })
+        })
+    }
+
+    fn paired_with_us<'a>(&'a self, _: std::net::SocketAddr, _: &'a Device) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+}
+
+#[tokio::test]
+async fn a_sim_vehicle_leaves_only_by_detach() {
+    let server = server().await;
+    let request = fleet_registry::EnrollRequest {
+        device_id: SIM_DEVICE.to_owned(),
+        address: "127.0.0.1:47101".to_owned(),
+        pairing_code: "ABCDE-FGHJK".to_owned(),
+        sysid: Some(250),
+        name: Some("sim 250".to_owned()),
+        hardware: None,
+    };
+    let studio = Actor::Service {
+        name: "lab studio".to_owned(),
+        scope: simi_http::Scope::SimAttach,
+    };
+    server
+        .registry
+        .enroll_sim(
+            request,
+            "lab studio".to_owned(),
+            "run-1".to_owned(),
+            &SimCompanion,
+            studio,
+        )
+        .await
+        .unwrap();
+    server.vehicles.set(250, Armed::Disarmed);
+
+    for path in [
+        format!("/devices/{SIM_DEVICE}/pairing?confirm=sim%20250"),
+        "/vehicles/250?confirm=sim%20250".to_owned(),
+    ] {
+        let (status, error) = server.admin("DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {error}");
+        assert_eq!(error["code"], "sim_vehicle_use_detach", "{path}: {error}");
+    }
+    let sim = Sysid::new(250).unwrap();
+    assert!(server.registry.vehicles().contains_key(&sim), "row kept");
+    let device = &server.registry.devices()[SIM_DEVICE];
+    assert_eq!(device.released_at, None, "device still paired");
+    assert!(server.told().is_empty(), "no agent told");
+    assert!(server.audited("fleet.device.unpair").await.is_empty());
+    assert!(server.audited("fleet.registry.delete").await.is_empty());
+}

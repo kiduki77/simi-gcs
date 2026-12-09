@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use ops_api::{ArmedGuard, SystemClock, VehicleStates};
+use ops_api::{ArmedGuard, SystemClock, VehicleOrigin, VehicleStates};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
-use ops_records::{EventKind, GcsEvent, Recorder};
+use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::readiness::Sources;
 use ops_vehicle::{
@@ -23,6 +23,8 @@ pub struct Ops {
     /// The fleet, the one source of vehicle state: the vehicle routes, the stream and the guard
     /// read it.
     pub vehicles: Arc<dyn VehicleStates>,
+    /// The same fleet, for marking and forgetting sim vehicles.
+    pub fleet: Fleet,
     /// Issues operator commands to the fleet's vehicles through the link manager.
     pub commander: Commander,
     /// Flush it before the store closes.
@@ -74,7 +76,7 @@ impl Ops {
             fences.subscribe(),
             None,
         );
-        let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet);
+        let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
         let onboard = OnboardFences::new(
             Arc::new(manager.clone()),
@@ -101,6 +103,7 @@ impl Ops {
         Ok(Ops {
             manager,
             vehicles,
+            fleet,
             commander,
             recorder,
             book: Arc::new(book),
@@ -121,14 +124,17 @@ fn link_views(links: &VehicleLinks) -> LinkViews {
             let view = LinkView {
                 link: vehicle.link,
                 identity: vehicle.identity.clone(),
+                sim: vehicle.sim,
             };
             (*sysid, view)
         })
         .collect()
 }
 
+/// Records the fleet's events, each marked with the origin its vehicle showed when it happened.
 async fn forward_events(fleet: Fleet, recorder: Recorder) {
     let mut events = fleet.events();
+    let snapshots = fleet.subscribe();
     drop(fleet);
     while let Some(delivery) = events.recv().await {
         let VehicleEvent { sysid, at, kind } = match delivery {
@@ -156,6 +162,14 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
         recorder.record(GcsEvent {
             at,
             sysid: Some(sysid),
+            origin: match snapshots
+                .borrow()
+                .get(&sysid)
+                .map(|vehicle| &vehicle.origin)
+            {
+                Some(VehicleOrigin::Sim { .. }) => RecordOrigin::Sim,
+                Some(VehicleOrigin::Real) | None => RecordOrigin::Real,
+            },
             kind,
         });
     }
