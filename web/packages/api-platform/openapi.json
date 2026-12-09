@@ -568,6 +568,18 @@
         ],
         "type": "object"
       },
+      "MapSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "terrain": {
+            "$ref": "#/components/schemas/TerrainSettings"
+          }
+        },
+        "required": [
+          "terrain"
+        ],
+        "type": "object"
+      },
       "MapStep": {
         "additionalProperties": false,
         "properties": {
@@ -844,7 +856,7 @@
           {
             "properties": {
               "doc": {
-                "$ref": "#/components/schemas/NoSettingsYet"
+                "$ref": "#/components/schemas/MapSettings"
               },
               "section": {
                 "enum": [
@@ -1196,6 +1208,20 @@
         },
         "required": [
           "checks"
+        ],
+        "type": "object"
+      },
+      "TerrainSettings": {
+        "additionalProperties": false,
+        "description": "Read on every terrain request that needs a tile this PC does not have.",
+        "properties": {
+          "online_fallback": {
+            "description": "Fetch a missing Copernicus GLO-30 tile from the internet, waiting at most 3 s. Off, a\nplace with no tile on this PC has no height.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "online_fallback"
         ],
         "type": "object"
       },
