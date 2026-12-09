@@ -31,7 +31,7 @@ jobs:
     # A drone_commit move compiles PX4 from source once, about half an hour; later runs hit the cache.
     timeout-minutes: 90
     env:
-      SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion
+      SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion,companion-container
       SIMI_DRONE_REPO: ${{ github.workspace }}/dx-sky_drone
       # Leave containers up so the failure step can print their logs.
       SIMI_SITL_KEEP: "1"

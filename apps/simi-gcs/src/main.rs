@@ -12,14 +12,14 @@ use accounts::Accounts;
 use catalog::Catalog;
 use fleet_agent::FleetAgent;
 use fleet_agent::discovery::Discovery;
-use fleet_config::Profiles;
+use fleet_config::{Profiles, VehicleConfigs};
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
 use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
 
-use crate::assembly::agents::RegistryAgents;
+use crate::assembly::agents::{ConfigCompanions, RegistryAgents};
 use crate::assembly::ops::Ops;
 use crate::assembly::platform::Host;
 use crate::assembly::platform::first_run::{
@@ -160,6 +160,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         },
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
+    let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let link = StudioLink::new(&identity, accounts.clone());
     let (listener_state, listener_seen) = watch::channel(ListenerState::Serving);
     let scrape_token = match ScrapeToken::write(&var.join("metrics-token")) {
@@ -197,6 +198,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             catalog: &catalog,
             models: &models,
             profiles: &profiles,
+            configs: &configs,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -269,6 +271,31 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         // A failure exit, so the service starts the GCS again.
         Stop::ListenerLost => Err("main API listener lost".into()),
     }
+}
+
+/// Config pushes reach each vehicle's paired companion through the registry and the agent client,
+/// and appendix B reads the live fleet.
+async fn vehicle_configs(
+    store: &Store,
+    profiles: &Profiles,
+    registry: &Registry,
+    agent: &FleetAgent,
+    identity: &GcsIdentity,
+    ops: &Ops,
+) -> Result<VehicleConfigs, fleet_config::ConfigPushError> {
+    let companions = ConfigCompanions {
+        registry: registry.clone(),
+        agent: agent.clone(),
+        gcs_id: identity.gcs_id().to_owned(),
+    };
+    VehicleConfigs::open(
+        store.clone(),
+        profiles.clone(),
+        Arc::new(companions),
+        ops.guard.clone(),
+        fleet_config::Timing::default(),
+    )
+    .await
 }
 
 async fn until_stopped(mut stopped: watch::Receiver<bool>) {
@@ -406,6 +433,7 @@ async fn print_openapi() -> Result<(), Error> {
     )?;
     let discovery = Arc::new(Discovery::default());
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
+    let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let host = Host::new(
         store.clone(),
         dir.path(),
@@ -427,6 +455,7 @@ async fn print_openapi() -> Result<(), Error> {
             catalog: &catalog,
             models: &models,
             profiles: &profiles,
+            configs: &configs,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,

@@ -336,6 +336,84 @@ export interface paths {
         patch: operations["patch_vehicle"];
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The vehicle's last config job and approval, without asking the vehicle. */
+        get: operations["config_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/config/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approves the previewed document for operators. 409 `approval_stale` when it changed since. */
+        post: operations["config_approve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/config/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads the vehicle's config from its agent and shows what a push would change: the diff, the
+         *     secrets it would deliver, the services it restarts, whether appendix B allows it now, and
+         *     whether the caller needs an admin's approval. The `token` confirms this preview in the push.
+         */
+        post: operations["config_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/config/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pushes the previewed document. Refused with 409 `preview_stale` when anything changed since
+         *     the preview, 403 `config_approval_required` for an operator without an admin's approval, and
+         *     409 `vehicle_armed` when the vehicle is armed or its state unknown and the push changes paths
+         *     outside `ai.` and `payload.camera.`. The job streams as `Fleet(ConfigJob)` until it is
+         *     `applied`, `not_applied`, or `unknown`.
+         */
+        post: operations["config_push"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/design": {
         parameters: {
             query?: never;
@@ -445,6 +523,22 @@ export interface components {
         };
         /** @enum {string} */
         AirframeKind: "quad" | "hexa" | "octo" | "fixed_wing" | "vtol";
+        /** @description The approval the caller sees beside a preview. */
+        ApprovalView: {
+            /** @description An admin approved the document this preview shows. */
+            approved: boolean;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            approved_at?: number | null;
+            approved_by?: string | null;
+            /** @description The caller's push needs an admin's approval. Admins push without one. */
+            required: boolean;
+        };
+        ApproveRequest: {
+            token: string;
+        };
         AuditEvent: {
             actor: string;
             /** @description UTC, `2026-12-08T00:00:00.000Z`. */
@@ -482,6 +576,106 @@ export interface components {
         CandidateVisibility: {
             hidden: boolean;
         };
+        /** @description One path whose value differs. A section on one side only shows as its leaf paths. */
+        Change: {
+            actual: Record<string, unknown>;
+            desired: Record<string, unknown>;
+            path: string;
+        };
+        /** @description One push to one vehicle. */
+        ConfigJob: components["schemas"]["JobState"] & {
+            by: string;
+            /** @description The paths the push changes. */
+            changed: string[];
+            /** @description The digest of the pushed document. */
+            digest: string;
+            dry_run: boolean;
+            /** @description The digest the vehicle reported when the push started. */
+            from_digest: string;
+            job_id: string;
+            /** @description The idempotency key the agent knows the push by. */
+            request_id: string;
+            restart: boolean;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
+        /** @description What a push would do, read from the agent now. */
+        ConfigPreview: components["schemas"]["ConfigState"] & {
+            actual?: components["schemas"]["DocumentView"] | null;
+            approval: components["schemas"]["ApprovalView"];
+            changes: components["schemas"]["Change"][];
+            desired?: components["schemas"]["DocumentView"] | null;
+            guard: components["schemas"]["GuardView"];
+            last_job?: components["schemas"]["ConfigJob"] | null;
+            /** @description Only paths the vehicle applies at once, armed or not, change. */
+            live_only: boolean;
+            /** @description The companion services the push restarts. */
+            restart_units: string[];
+            secrets: components["schemas"]["SecretSync"][];
+            /** Format: int32 */
+            sysid: number;
+            /**
+             * @description Send it back with the push or the approval. It changes when the document, the device, or a
+             *     secret version does.
+             */
+            token?: string | null;
+            warnings: components["schemas"]["ConfigWarning"][];
+        };
+        /** @description Where a vehicle's config stands against what the GCS wants. */
+        ConfigState: {
+            /** @enum {string} */
+            state: "in_sync";
+        } | {
+            /** @enum {string} */
+            state: "never_pushed";
+        } | {
+            /** @enum {string} */
+            state: "pending";
+        } | {
+            /** @enum {string} */
+            state: "drifted";
+        } | {
+            /** @enum {string} */
+            state: "push_disabled";
+        } | {
+            document_error?: string | null;
+            /** @enum {string} */
+            state: "local_setup_required";
+        } | {
+            computed: string;
+            reported: string;
+            /** @enum {string} */
+            state: "digest_mismatch";
+        } | (components["schemas"]["NoDesired"] & {
+            /** @enum {string} */
+            state: "no_desired";
+        }) | {
+            references: string[];
+            /** @enum {string} */
+            state: "secret_missing";
+        };
+        /** @description What the GCS last knew of a vehicle's config, without asking the agent. */
+        ConfigStatus: {
+            /** Format: int64 */
+            approved_at?: number | null;
+            /** @description The last approval, whatever document it was for. */
+            approved_by?: string | null;
+            last_job?: components["schemas"]["ConfigJob"] | null;
+            /** Format: int32 */
+            sysid: number;
+        };
+        /**
+         * @description A part of the owned config the composition left as the vehicle has it.
+         * @enum {string}
+         */
+        ConfigWarning: "video_camera_missing" | "video_camera_local" | "video_record_unsupported" | "rtk_caster_missing";
         /**
          * @description Studio's spec id. Every revision of one spec has the same id.
          * @example x500-survey
@@ -541,6 +735,10 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        DocumentView: {
+            digest: string;
+            document: Record<string, unknown>;
+        };
         DxmodelContents: {
             labels: string[];
             manifest: Record<string, unknown>;
@@ -582,6 +780,13 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /** @enum {string} */
+        GuardReason: "armed" | "armed_unknown" | "stale" | "link_lost";
+        /** @description Whether appendix B lets this push run now. */
+        GuardView: {
+            allowed: boolean;
+            reason?: components["schemas"]["GuardReason"] | null;
+        };
         /**
          * @description What a vehicle is built from, as an admin enters it. One form for enrollment and for the
          *     vehicle's own page. Absent and `unknown` mean nobody said.
@@ -600,6 +805,32 @@ export interface components {
             lte_modem?: components["schemas"]["Tristate"];
             propeller?: string | null;
             rtk?: components["schemas"]["Tristate"];
+        };
+        JobState: {
+            /** @enum {string} */
+            state: "sending";
+        } | {
+            /** @enum {string} */
+            state: "applying";
+        } | {
+            /**
+             * @description The agent said it put off restarting the companion services because it could not
+             *     tell the vehicle was landed and disarmed. They pick the document up at the next restart.
+             */
+            restart_deferred: boolean;
+            /** @enum {string} */
+            state: "applied";
+        } | {
+            /** @enum {string} */
+            state: "rehearsed";
+        } | {
+            reason: components["schemas"]["NotApplied"];
+            /** @enum {string} */
+            state: "not_applied";
+        } | {
+            reason: components["schemas"]["UnknownReason"];
+            /** @enum {string} */
+            state: "unknown";
         };
         /** @description A re-pairing replaced a device's encryption key with one of a later epoch. */
         KeyChange: {
@@ -709,6 +940,36 @@ export interface components {
          * @enum {string}
          */
         MultirotorLayout: "quad_x" | "hexa_x" | "octo_x";
+        /** @description Why no desired document exists for a vehicle. */
+        NoDesired: {
+            field: string;
+            problem: string;
+            /** @enum {string} */
+            reason: "desired_invalid";
+        } | {
+            paths: string[];
+            /** @enum {string} */
+            reason: "container_unsupported";
+        };
+        NotApplied: {
+            guard: components["schemas"]["GuardReason"];
+            /** @enum {string} */
+            kind: "vehicle_armed";
+        } | {
+            /** @enum {string} */
+            kind: "not_sent";
+        } | {
+            /** @enum {string} */
+            kind: "not_received";
+        } | {
+            code: string;
+            /** @enum {string} */
+            kind: "refused";
+        } | {
+            code: string;
+            /** @enum {string} */
+            kind: "failed";
+        };
         /** @description What the admin does next follows from the outcome. */
         NtripOutcome: {
             /** @enum {string} */
@@ -858,6 +1119,11 @@ export interface components {
             /** @enum {string} */
             status: "failed";
         };
+        PushRequest: {
+            dry_run?: boolean;
+            /** @description The token of the preview being confirmed. */
+            token: string;
+        };
         RegistryList: {
             /** @description The caller may change the registry. Screens lock their edit controls when false. */
             can_edit: boolean;
@@ -971,6 +1237,18 @@ export interface components {
              */
             version: number;
         };
+        /** @description One secret the desired document names. */
+        SecretSync: {
+            /**
+             * Format: int32
+             * @description The version this GCS holds, `None` when it holds none.
+             */
+            desired_version?: number | null;
+            in_sync: boolean;
+            /** Format: int64 */
+            installed_version?: number | null;
+            reference: string;
+        };
         SiteAssignment: {
             site_profile?: components["schemas"]["SiteProfileId"] | null;
         };
@@ -1046,6 +1324,8 @@ export interface components {
         TestedFrom: "gcs";
         /** @enum {string} */
         Tristate: "unknown" | "yes" | "no";
+        /** @enum {string} */
+        UnknownReason: "agent_unreachable" | "timeout" | "digest_disagrees" | "dry_run_mismatch" | "record_lost" | "changed_after_failure";
         Unmounted: {
             at: components["schemas"]["AuditTime"];
             /** @description The audit log's actor: `user:<name>`. */
@@ -2282,6 +2562,170 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RegistryVehicle"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    config_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigStatus"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    config_approve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    config_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigPreview"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    config_push: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigJob"];
                 };
             };
             /** @description ErrorEnvelope */

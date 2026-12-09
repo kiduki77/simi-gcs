@@ -56,6 +56,8 @@ pub struct Domains<'a> {
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
     pub profiles: &'a fleet_config::Profiles,
+    /// Vehicle companion config previews, approvals, and pushes.
+    pub configs: &'a fleet_config::VehicleConfigs,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -80,6 +82,7 @@ pub fn assemble(
         catalog,
         models,
         profiles,
+        configs,
         registry,
         agent,
         discovery,
@@ -113,6 +116,7 @@ pub fn assemble(
                     fences: ops.fences.subscribe(),
                     alerts: ops.alerts.subscribe(),
                     readiness: ops.readiness.subscribe(),
+                    config_jobs: configs.subscribe_jobs(),
                 },
             ),
         )
@@ -136,6 +140,7 @@ pub fn assemble(
         )
         .nest(FLEET_API, profiles.routes())
         .nest(FLEET_API, fleet::routes(profiles))
+        .nest(FLEET_API, configs.routes())
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
