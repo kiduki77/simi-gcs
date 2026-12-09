@@ -473,6 +473,15 @@ export interface components {
             /** @description Must be `true`: the admin has seen where the install token is and who can read it. */
             security_acknowledged: boolean;
         };
+        /** @description Read whenever kept V-World layers are shown or checked. */
+        AirspaceSettings: {
+            /**
+             * Format: int32
+             * @description A kept layer older than this many days is stale, which the airspace check never passes.
+             *     1 to 365; 28 is one aeronautical information cycle.
+             */
+            max_age_days: number;
+        };
         AuditEvent: {
             actor: string;
             /** @description UTC, `2026-12-08T00:00:00.000Z`. */
@@ -634,6 +643,7 @@ export interface components {
             version: string;
         };
         MapSettings: {
+            airspace?: components["schemas"]["AirspaceSettings"];
             terrain: components["schemas"]["TerrainSettings"];
         };
         MapStep: {
@@ -818,7 +828,7 @@ export interface components {
             params: Record<string, unknown>;
         };
         /** @enum {string} */
-        SettingsFieldErrorCode: "malformed" | "required" | "too_long" | "invalid_characters" | "address_not_allowed";
+        SettingsFieldErrorCode: "malformed" | "required" | "too_long" | "invalid_characters" | "address_not_allowed" | "out_of_range";
         /** @description What saving would do, without saving. `changes` is empty when `errors` is not. */
         SettingsPreview: {
             changes: components["schemas"]["SettingsChange"][];

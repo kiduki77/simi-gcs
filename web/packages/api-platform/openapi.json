@@ -31,6 +31,22 @@
         ],
         "type": "object"
       },
+      "AirspaceSettings": {
+        "additionalProperties": false,
+        "description": "Read whenever kept V-World layers are shown or checked.",
+        "properties": {
+          "max_age_days": {
+            "description": "A kept layer older than this many days is stale, which the airspace check never passes.\n1 to 365; 28 is one aeronautical information cycle.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_age_days"
+        ],
+        "type": "object"
+      },
       "AuditEvent": {
         "properties": {
           "actor": {
@@ -571,6 +587,9 @@
       "MapSettings": {
         "additionalProperties": false,
         "properties": {
+          "airspace": {
+            "$ref": "#/components/schemas/AirspaceSettings"
+          },
           "terrain": {
             "$ref": "#/components/schemas/TerrainSettings"
           }
@@ -1132,7 +1151,8 @@
           "required",
           "too_long",
           "invalid_characters",
-          "address_not_allowed"
+          "address_not_allowed",
+          "out_of_range"
         ],
         "type": "string"
       },
