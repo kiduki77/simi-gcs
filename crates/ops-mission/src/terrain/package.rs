@@ -13,7 +13,7 @@ use std::ops::RangeInclusive;
 use simi_geo::raster::{ChunkCache, GeoRaster, bilinear};
 use simi_geo::{LonLat, ValidPolygon};
 
-use super::sample::{CellWalk, corners, snap, weighted_at};
+use super::sample::{CellWalk, corners, on_map, snap, weighted_at};
 use super::{Elevation, MAX_PATH_CELLS, TerrainSource, TerrainSurface};
 
 /// Heights below the Dead Sea shore or above Everest are fill, not ground.
@@ -61,7 +61,7 @@ impl PackageLayer {
     /// `p` in this raster's post units, x east from the west column and y north, so row `r` is
     /// at `y = -r`.
     fn local(&self, p: LonLat) -> (f64, f64) {
-        let (col, row) = self.raster.georef().fractional(p);
+        let (col, row) = self.raster.georef().fractional(on_map(p));
         (snap(col), snap(-row))
     }
 

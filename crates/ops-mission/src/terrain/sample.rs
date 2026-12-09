@@ -76,7 +76,7 @@ const OFF_MAP: LonLat = LonLat {
 };
 
 /// `p`, or [`OFF_MAP`] when either coordinate is outside +-180 / +-90 or not finite.
-fn on_map(p: LonLat) -> LonLat {
+pub(super) fn on_map(p: LonLat) -> LonLat {
     if (-180.0..=180.0).contains(&p.lon) && (-90.0..=90.0).contains(&p.lat) {
         p
     } else {

@@ -550,3 +550,24 @@ async fn extent_must_be_a_polygon_on_the_map() {
         })
     );
 }
+
+#[tokio::test]
+async fn a_point_off_the_map_is_never_a_package_height() {
+    let fixture = Fixture::new().await;
+    fixture.import(MINIMAL).await.unwrap();
+    for p in [
+        LonLat {
+            lon: f64::NAN,
+            lat: f64::NAN,
+        },
+        LonLat {
+            lon: 127.0015 + 360.0,
+            lat: 37.498,
+        },
+    ] {
+        assert!(
+            !matches!(fixture.height(p).await, Elevation::Known { .. }),
+            "{p:?}"
+        );
+    }
+}
