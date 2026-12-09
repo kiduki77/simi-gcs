@@ -108,7 +108,7 @@
 | 7 | 세션 운반을 쿠키 하나로 | 쿠키 + localStorage 토큰 | 쿠키 하나. 드론 SW 패키지의 티켓 내려받기를 없앨 수 있는지가 여기에 달렸다 | PLT, DEP |
 | 8 | 복원 확인 뒤 재시작의 시동 검사 | 복원 확인 라우트에는 시동 검사가 없다. 셸의 재시작 경로가 검사하는지는 확인하지 않았다 | `ArmedGuard`를 지나게 한다 | PLT |
 
-- Sim-to-Real 설계의 결정 항목(기준 현장, Isaac Sim 배포 라이선스, 기상청 연동, 학습을 Studio에 넣을지)은 [`../design/sim-to-real.md`](../design/sim-to-real.md)에 있다.
+- Sim-to-Real 설계의 결정 항목(기준 현장 촬영 고르기, Isaac Sim 배포 라이선스, 기상청 연동, 학습을 Studio에 넣을지)은 [`../design/sim-to-real.md`](../design/sim-to-real.md)에 있다.
 - 구조 문서의 열린 질문(중앙 동기화, EPSG:5186, COLMAP, 월드 데이터 원천, 시뮬 영상 relay)도 그대로 남아 있다.
 
 ## 확인 범위
