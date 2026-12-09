@@ -255,6 +255,11 @@ impl Terrain {
         }
     }
 
+    /// North-south post spacing of the data this service reads.
+    pub fn resolution_m(&self) -> f64 {
+        M_PER_DEG_LAT / f64::from(self.inner.tiles.posts_per_degree())
+    }
+
     /// One elevation per point, in order.
     pub async fn elevations(&self, points: &[LonLat]) -> Result<Vec<Elevation>, TerrainRefusal> {
         let ppd = self.inner.tiles.posts_per_degree();
@@ -367,4 +372,4 @@ fn leg_length_m(a: LonLat, b: LonLat) -> f64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

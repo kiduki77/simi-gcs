@@ -19,7 +19,7 @@ const PPD: u32 = 10;
 
 /// A GLO-30-laid-out tile at `PPD` posts a degree: post `(row, col)` at
 /// `(lon + col / PPD, lat + 1 - row / PPD)`.
-fn tile_bytes(lat: i16, lon: i16, ppd: u32, height: impl Fn(LonLat) -> f32) -> Vec<u8> {
+pub(crate) fn tile_bytes(lat: i16, lon: i16, ppd: u32, height: impl Fn(LonLat) -> f32) -> Vec<u8> {
     let step = 1.0 / f64::from(ppd);
     let mut values = Vec::new();
     for row in 0..ppd {
@@ -62,7 +62,7 @@ fn plane(p: LonLat) -> f32 {
     (100.0 + 50.0 * (p.lon - 127.0) + 20.0 * (p.lat - 37.0)) as f32
 }
 
-enum Behaviour {
+pub(crate) enum Behaviour {
     Fail,
     NotFound,
     /// Serves after `release` is notified.
@@ -70,14 +70,14 @@ enum Behaviour {
     Garbage,
 }
 
-struct Fake {
+pub(crate) struct Fake {
     enabled: AtomicBool,
     calls: AtomicUsize,
     behaviour: Mutex<Behaviour>,
 }
 
 impl Fake {
-    fn new(enabled: bool, behaviour: Behaviour) -> Arc<Fake> {
+    pub(crate) fn new(enabled: bool, behaviour: Behaviour) -> Arc<Fake> {
         Arc::new(Fake {
             enabled: AtomicBool::new(enabled),
             calls: AtomicUsize::new(0),

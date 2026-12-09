@@ -283,6 +283,28 @@
         ],
         "type": "string"
       },
+      "AssumedHome": {
+        "description": "The home the preview assumed.",
+        "properties": {
+          "above_ground_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "ground_amsl_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "position": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "position",
+          "ground_amsl_m",
+          "above_ground_m"
+        ],
+        "type": "object"
+      },
       "BreachActionName": {
         "enum": [
           "report",
@@ -1817,6 +1839,100 @@
           }
         ]
       },
+      "FollowPreview": {
+        "oneOf": [
+          {
+            "properties": {
+              "home": {
+                "$ref": "#/components/schemas/AssumedHome"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/PreviewItem"
+                },
+                "type": "array"
+              },
+              "legs": {
+                "items": {
+                  "$ref": "#/components/schemas/LegClearance"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "followed"
+                ],
+                "type": "string"
+              },
+              "warnings": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "home",
+              "items",
+              "legs",
+              "warnings",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FollowPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "home": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PreviewHome",
+                "description": "Where the vehicle takes off. Left out, the plan's first position, on the ground."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lane_id": {
+            "description": "The lane to fly. `null` for a plan without lanes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan": {
+            "$ref": "#/components/schemas/MissionPlan"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
       "Footprint": {
         "description": "What the camera sees from the survey altitude.",
         "properties": {
@@ -2192,6 +2308,14 @@
         ],
         "type": "object"
       },
+      "IssueSeverity": {
+        "description": "Whether an issue stops the plan. Each code has one severity.",
+        "enum": [
+          "error",
+          "warning"
+        ],
+        "type": "string"
+      },
       "LandHereWait": {
         "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
         "properties": {
@@ -2240,6 +2364,51 @@
           "vertical_m",
           "at",
           "conflict"
+        ],
+        "type": "object"
+      },
+      "LegClearance": {
+        "description": "How close one stretch comes to the highest ground under it.",
+        "properties": {
+          "ceiling_amsl_m": {
+            "description": "The highest ground under the stretch, above sea level. `null` when unknown.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "clearance_m": {
+            "description": "The lower end's height above the ceiling. `null` when the ceiling is unknown.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "follows_terrain": {
+            "description": "Both ends are above the ground, so the stretch keeps the clearance ratio.",
+            "type": "boolean"
+          },
+          "from": {
+            "description": "Indexes in the followed items.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "to": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "length_m",
+          "follows_terrain"
         ],
         "type": "object"
       },
@@ -4782,6 +4951,9 @@
           "params": {
             "type": "object"
           },
+          "severity": {
+            "$ref": "#/components/schemas/IssueSeverity"
+          },
           "slot": {
             "oneOf": [
               {
@@ -4802,6 +4974,7 @@
         },
         "required": [
           "code",
+          "severity",
           "params"
         ],
         "type": "object"
@@ -4827,7 +5000,10 @@
           "jump_after_end",
           "survey_not_planned",
           "survey_photo_distance",
-          "altitude_frame_unsupported",
+          "terrain_unknown",
+          "home_unknown",
+          "terrain_clearance",
+          "home_amsl_disagrees",
           "firmware_unsupported",
           "fence_unknown",
           "fences_unknown",
@@ -4989,6 +5165,71 @@
           "position",
           "at",
           "source"
+        ],
+        "type": "object"
+      },
+      "PreviewHome": {
+        "additionalProperties": false,
+        "properties": {
+          "above_ground_m": {
+            "description": "How high above the ground the vehicle stands, a rooftop for one.",
+            "format": "double",
+            "type": "number"
+          },
+          "position": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "position",
+          "above_ground_m"
+        ],
+        "type": "object"
+      },
+      "PreviewItem": {
+        "description": "One item as the vehicle would receive it.",
+        "properties": {
+          "above_home_m": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "added": {
+            "description": "Added by terrain following.",
+            "type": "boolean"
+          },
+          "at": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint",
+                "description": "`null` for an item without a position."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command": {
+            "description": "MAV_CMD.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/SlotRef"
+          },
+          "step_index": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command",
+          "slot",
+          "step_index",
+          "added"
         ],
         "type": "object"
       },
@@ -8319,6 +8560,58 @@
           }
         ],
         "summary": "Splits an area survey into pieces of equal area and plans each. All pieces or none."
+      }
+    },
+    "/api/ops/v1/missions/terrain-follow/preview": {
+      "post": {
+        "operationId": "terrain_follow_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FollowPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every altitude of one lane made relative to home, the points terrain following adds, and how\nclose each stretch comes to the ground. A plan that cannot be followed is `rejected` with its\nissues."
       }
     },
     "/api/ops/v1/missions/validate": {

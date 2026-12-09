@@ -245,8 +245,14 @@ fn step_items(
                 lat_deg: 0.0,
                 lon_deg: 0.0,
             });
-            // MAV_ROI_LOCATION, in the mission frame as the old GCS sent it (SITL-verified).
+            // MAV_ROI_LOCATION. A relative altitude goes in the mission frame as the old GCS sent
+            // it (SITL-verified); any other names its frame so terrain following can convert it.
+            let frame = match alt.frame {
+                AltitudeFrame::Relative => MavFrame::MAV_FRAME_MISSION,
+                other => frame_of(other),
+            };
             vec![WireItem {
+                frame,
                 x: degrees_e7(point.lat_deg),
                 y: degrees_e7(point.lon_deg),
                 z: alt.m as f32,
@@ -384,8 +390,9 @@ fn command(command: MavCmd, params: [f32; 4]) -> WireItem {
     }
 }
 
-/// The frame an altitude goes out in. Only [`AltitudeFrame::Relative`] passes the plan check
-/// today; the others are mapped so turning them on is a change to the check alone.
+/// The frame an altitude is expanded in. Terrain following
+/// ([`crate::terrain_follow::follow`]) turns the other two into [`AltitudeFrame::Relative`] before
+/// anything is sent.
 pub(crate) fn frame_of(frame: AltitudeFrame) -> MavFrame {
     match frame {
         AltitudeFrame::Relative => MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT,
