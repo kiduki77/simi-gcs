@@ -132,6 +132,8 @@ pub fn assemble(
         Arc::clone(&vehicles),
         ops.manager.subscribe_frames(),
     );
+    let param_writes =
+        fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(ASSISTANT_API, assistant.routes())
         .nest(AUTH_API, accounts.routes())
@@ -186,6 +188,7 @@ pub fn assemble(
         .nest(FLEET_API, agent.fleet_routes())
         .nest(FLEET_API, agent.provisioning_routes(ops.guard.clone()))
         .nest(FLEET_API, params.routes())
+        .nest(FLEET_API, param_writes.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
             OPS_API,
