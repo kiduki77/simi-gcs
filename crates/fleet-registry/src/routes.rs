@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use design_api::{ContentHash, MAX_DESIGN_BYTES};
 use ops_api::Sysid;
+use ops_api::readiness::ReadinessBook;
 use serde::{Deserialize, Serialize};
 use simi_http::{Actor, AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
 use utoipa::ToSchema;
@@ -49,7 +50,13 @@ pub fn routes(registry: Registry) -> Routes {
         .with_state(registry)
 }
 
-pub fn readiness_routes(readiness: watch::Receiver<Arc<FleetReadiness>>) -> Routes {
+#[derive(Clone)]
+struct Judging {
+    readiness: watch::Receiver<ReadinessBook>,
+    registry: Registry,
+}
+
+pub fn readiness_routes(registry: Registry, readiness: watch::Receiver<ReadinessBook>) -> Routes {
     Routes::new()
         .route(
             simi_http::handler!(fleet_readiness),
@@ -59,7 +66,10 @@ pub fn readiness_routes(readiness: watch::Receiver<Arc<FleetReadiness>>) -> Rout
                 assistant: AssistantClass::Read,
             },
         )
-        .with_state(readiness)
+        .with_state(Judging {
+            readiness,
+            registry,
+        })
 }
 
 #[derive(Clone)]
@@ -424,12 +434,12 @@ struct ReadinessQuery {
         (status = 404, description = "`team_not_found`"),
     ))]
 async fn fleet_readiness(
-    State(readiness): State<watch::Receiver<Arc<FleetReadiness>>>,
+    State(judging): State<Judging>,
     Query(query): Query<ReadinessQuery>,
 ) -> Result<Json<FleetReadiness>, RegistryError> {
-    let now = readiness.borrow().clone();
+    let now = crate::readiness::now(&judging.readiness, &judging.registry);
     match query.team {
-        None => Ok(Json(FleetReadiness::clone(&now))),
+        None => Ok(Json(now)),
         Some(id) => now
             .of_team(&team_id(&id)?)
             .map(Json)

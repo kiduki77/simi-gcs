@@ -324,59 +324,87 @@ impl Companions for FakeAgent {
     }
 }
 
-/// The fleet as appendix B reads it.
-struct Vehicles(watch::Sender<FleetSnapshot>);
+/// The fleet as appendix B reads it. Every vehicle heartbeats twice a second, as over a live
+/// link, so its armed sample stays fresh however slow the machine running the test is.
+struct Vehicles {
+    fleet: watch::Sender<FleetSnapshot>,
+    armed: Mutex<BTreeMap<u8, Armed>>,
+}
 
 impl Vehicles {
     fn new() -> Arc<Vehicles> {
-        Arc::new(Vehicles(watch::channel(FleetSnapshot::default()).0))
+        let vehicles = Arc::new(Vehicles {
+            fleet: watch::channel(FleetSnapshot::default()).0,
+            armed: Mutex::new(BTreeMap::new()),
+        });
+        let heartbeat = Arc::downgrade(&vehicles);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let Some(vehicles) = heartbeat.upgrade() else {
+                    return;
+                };
+                vehicles.publish();
+            }
+        });
+        vehicles
     }
 
     fn set(&self, id: u8, armed: Armed) {
-        let now = Stamp::now();
-        let sysid = Sysid::new(id).unwrap();
-        let vehicle = VehicleSnapshot {
-            armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
-            ..VehicleSnapshot::unobserved(
-                sysid,
-                VehicleOrigin::Real,
-                LinkState::Alive {
-                    route: RouteSummary {
-                        link: LinkId::new(1),
-                        autopilot_component: 1,
-                        priority: Priority(10),
-                        signed: false,
-                    },
-                    last_heartbeat: now,
-                },
-                IdentityState::Ok,
-                Availabilities::from_fn(|_| Availability::Allowed),
-                now,
-            )
-        };
-        self.0.send_modify(|fleet| {
-            let mut next: BTreeMap<_, _> = (**fleet).clone();
-            next.insert(sysid, Arc::new(vehicle));
-            *fleet = Arc::new(next);
-        });
+        self.armed.lock().unwrap().insert(id, armed);
+        self.publish();
     }
 
     fn remove(&self, id: u8) {
-        self.0.send_modify(|fleet| {
-            let mut next: BTreeMap<_, _> = (**fleet).clone();
-            next.remove(&Sysid::new(id).unwrap());
-            *fleet = Arc::new(next);
-        });
+        self.armed.lock().unwrap().remove(&id);
+        self.publish();
+    }
+
+    fn publish(&self) {
+        let now = Stamp::now();
+        let fleet = self
+            .armed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, &armed)| {
+                let sysid = Sysid::new(id).unwrap();
+                (sysid, Arc::new(vehicle(sysid, armed, now)))
+            })
+            .collect();
+        self.fleet.send_replace(Arc::new(fleet));
+    }
+}
+
+fn vehicle(sysid: Sysid, armed: Armed, now: Stamp) -> VehicleSnapshot {
+    VehicleSnapshot {
+        armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
+        ..VehicleSnapshot::unobserved(
+            sysid,
+            VehicleOrigin::Real,
+            LinkState::Alive {
+                route: RouteSummary {
+                    link: LinkId::new(1),
+                    autopilot_component: 1,
+                    priority: Priority(10),
+                    signed: false,
+                },
+                last_heartbeat: now,
+            },
+            IdentityState::Ok,
+            Availabilities::from_fn(|_| Availability::Allowed),
+            now,
+        )
     }
 }
 
 impl VehicleStates for Vehicles {
     fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
-        self.0.borrow().get(&sysid).cloned()
+        self.fleet.borrow().get(&sysid).cloned()
     }
 
     fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
-        self.0.subscribe()
+        self.fleet.subscribe()
     }
 }
 
@@ -903,8 +931,8 @@ async fn an_interrupted_push_ends_applied_not_applied_or_unknown() {
         gcs.agent.rename("Survey-7");
         gcs.agent.with(|state| state.behavior = behavior);
         let preview = gcs.preview(ADMIN).await;
-        let (status, _) = gcs.push(ADMIN, &preview["token"]).await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{behavior:?}");
+        let (status, job) = gcs.push(ADMIN, &preview["token"]).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{behavior:?}: {job}");
         let job = gcs.settled_job().await;
         let mut ended = json!({ "state": job["state"] });
         if let Some(reason) = job.get("reason") {
@@ -933,6 +961,20 @@ async fn one_push_at_a_time_per_vehicle() {
     );
     assert_eq!(gcs.preview(ADMIN).await["state"], "pending");
     gcs.settled_job().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vehicle_is_free_once_its_job_shows_ended() {
+    let gcs = gcs().await;
+    gcs.agent.rename("Survey-7");
+    gcs.agent
+        .with(|state| state.behavior = Behavior::Refuse("push_disabled"));
+    let preview = gcs.preview(ADMIN).await;
+    for round in 0..20 {
+        let (status, job) = gcs.push(ADMIN, &preview["token"]).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "round {round}: {job}");
+        assert_eq!(gcs.settled_job().await["state"], "not_applied");
+    }
 }
 
 #[tokio::test]
@@ -1013,7 +1055,7 @@ async fn a_restarted_gcs_asks_the_agent_how_its_unfinished_jobs_ended() {
             })
             .await
             .unwrap();
-        drop(store);
+        store.close().await.unwrap();
         agent.with(|state| {
             if landed {
                 state.digest = digest_of(&pushed);
@@ -1093,8 +1135,8 @@ async fn only_secrets_the_gcs_composed_are_delivered() {
         state.digest = digest_of(&state.document);
     });
     let preview = gcs.preview(ADMIN).await;
-    let (status, _) = gcs.push(ADMIN, &preview["token"]).await;
-    assert_eq!(status, StatusCode::ACCEPTED);
+    let (status, job) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
     assert_eq!(gcs.settled_job().await["state"], "applied");
     let received = gcs.agent.with(|state| state.received.clone());
     assert_eq!(received.len(), 1);
