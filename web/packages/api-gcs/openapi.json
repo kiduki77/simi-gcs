@@ -109,6 +109,12 @@
               }
             ]
           },
+          "failed": {
+            "description": "Asked for, and still failing after retries.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "fetched": {
             "description": "Fetched and kept by this download.",
             "format": "int64",
@@ -127,7 +133,7 @@
             "type": "array"
           },
           "missing": {
-            "description": "Asked for, and V-World had none.",
+            "description": "Asked for, and outside V-World's service area.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -155,7 +161,8 @@
           "total",
           "already_kept",
           "fetched",
-          "missing"
+          "missing",
+          "failed"
         ],
         "type": "object"
       },
@@ -357,7 +364,7 @@
       "DownloadOutcome": {
         "oneOf": [
           {
-            "description": "Every tile was asked for.",
+            "description": "Every tile was asked for. `failed` says whether some still failed.",
             "properties": {
               "outcome": {
                 "enum": [

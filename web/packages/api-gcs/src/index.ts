@@ -81,6 +81,11 @@ export interface components {
             ended?: components["schemas"]["DownloadEnd"] | null;
             /**
              * Format: int64
+             * @description Asked for, and still failing after retries.
+             */
+            failed: number;
+            /**
+             * Format: int64
              * @description Fetched and kept by this download.
              */
             fetched: number;
@@ -92,7 +97,7 @@ export interface components {
             layers: components["schemas"]["TileLayer"][];
             /**
              * Format: int64
-             * @description Asked for, and V-World had none.
+             * @description Asked for, and outside V-World's service area.
              */
             missing: number;
             name: string;

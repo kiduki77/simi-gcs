@@ -22,6 +22,7 @@ pub struct RegionRow {
     pub max_zoom: u8,
     pub status: BasemapRegionStatus,
     pub missing: u64,
+    pub failed: u64,
     pub created_by: String,
     pub created_at: i64,
     pub ended_at: Option<i64>,
@@ -160,13 +161,21 @@ impl TileStore {
         region_id: i64,
         status: BasemapRegionStatus,
         missing: u64,
+        failed: u64,
         ended_at: i64,
     ) -> Result<(), StoreError> {
         self.store
             .write(Durability::Critical, move |tx| {
                 tx.execute(
-                    "UPDATE gcs_regions SET status = ?2, missing = ?3, ended_at = ?4 WHERE id = ?1",
-                    params![region_id, status.as_str(), count_sql(missing), ended_at],
+                    "UPDATE gcs_regions SET status = ?2, missing = ?3, failed = ?4, ended_at = ?5
+                     WHERE id = ?1",
+                    params![
+                        region_id,
+                        status.as_str(),
+                        count_sql(missing),
+                        count_sql(failed),
+                        ended_at
+                    ],
                 )?;
                 Ok::<_, StoreError>(())
             })
@@ -225,8 +234,8 @@ impl TileStore {
                 let rows = conn
                     .prepare(
                         "SELECT r.id, r.name, r.west, r.south, r.east, r.north, r.layers,
-                         r.min_zoom, r.max_zoom, r.status, r.missing, r.created_by, r.created_at,
-                         r.ended_at, COUNT(t.tile_data), COALESCE(SUM(LENGTH(t.tile_data)), 0)
+                         r.min_zoom, r.max_zoom, r.status, r.missing, r.failed, r.created_by,
+                         r.created_at, r.ended_at, COUNT(t.tile_data), COALESCE(SUM(LENGTH(t.tile_data)), 0)
                          FROM gcs_regions r
                          LEFT JOIN gcs_region_tiles h ON h.region_id = r.id
                          LEFT JOIN layer_tiles t ON t.layer = h.layer
@@ -262,11 +271,12 @@ fn region_row(row: &Row<'_>) -> rusqlite::Result<RegionRow> {
         max_zoom: row.get(8)?,
         status: BasemapRegionStatus::parse(&status).ok_or_else(|| bad_column(9, "status"))?,
         missing: count(row.get(10)?),
-        created_by: row.get(11)?,
-        created_at: row.get(12)?,
-        ended_at: row.get(13)?,
-        tiles: count(row.get(14)?),
-        bytes: count(row.get(15)?),
+        failed: count(row.get(11)?),
+        created_by: row.get(12)?,
+        created_at: row.get(13)?,
+        ended_at: row.get(14)?,
+        tiles: count(row.get(15)?),
+        bytes: count(row.get(16)?),
     })
 }
 

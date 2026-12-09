@@ -9,6 +9,9 @@
 //!   maximum. One download runs at a time. Its progress is the app stream's `ops`
 //!   `basemap_download`. Cancelled or stopped, the region keeps the tiles that arrived and is
 //!   `partial`.
+//! - A tile outside V-World's service area (a 404, or its `200` XML exception report) counts as
+//!   `missing`. A 5xx or 429 is asked again with backoff, honouring `Retry-After`; a tile still
+//!   failing then counts as `failed`, and any failed tile leaves the region `partial`.
 //! - A tile lives while any region holds it, so deleting one of two overlapping regions keeps
 //!   what the other uses.
 
@@ -19,7 +22,7 @@ mod store;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -28,7 +31,7 @@ use simi_store::{Store, StoreError};
 use tokio::sync::{Mutex, watch};
 use utoipa::ToSchema;
 
-use crate::vworld::client::{ApiKey, FetchError, VworldClient, encode};
+use crate::vworld::client::{ApiKey, Failed, FetchError, VworldClient, encode};
 use crate::vworld::{Bbox, SpatialHost, now_ms, trimmed_name};
 pub use search::{SearchHit, SearchKind, SearchResults};
 pub use store::MIGRATIONS;
@@ -50,6 +53,13 @@ const FETCHES_IN_FLIGHT: usize = 4;
 /// Tiles per write transaction.
 const BATCH: usize = 32;
 const MAX_TILE_BYTES: usize = 4 << 20;
+/// A 5xx or 429 tile is asked again this many times, waiting [`FIRST_BACKOFF`] doubled each
+/// time, or what `Retry-After` asked up to [`MAX_RETRY_WAIT`].
+const RETRIES: u32 = 3;
+const FIRST_BACKOFF: Duration = Duration::from_millis(250);
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
+/// After this many 5xx or 429 answers in a row, online tiles wait [`OFFLINE_RETRY_MS`].
+const ONLINE_SERVER_ERRORS: u32 = 3;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
@@ -161,9 +171,10 @@ pub fn tiles_for(bbox: Bbox, max_zoom: u8) -> Vec<TileId> {
 pub enum BasemapRegionStatus {
     /// Its download is running.
     Downloading,
-    /// Every tile was asked for. V-World may have had none for some.
+    /// Every tile is kept or lies outside V-World's service area.
     Complete,
-    /// Cancelled, failed, or stopped with the process. The tiles that arrived are kept.
+    /// Cancelled, failed, a tile still failing after retries, or stopped with the process. The
+    /// tiles that arrived are kept.
     Partial,
 }
 
@@ -199,8 +210,10 @@ pub struct BasemapRegion {
     pub tiles: u64,
     /// Their size in bytes.
     pub bytes: u64,
-    /// Tiles V-World had none of, such as open sea.
+    /// Tiles outside V-World's service area, such as open sea.
     pub missing: u64,
+    /// Tiles still failing after retries. Downloading the region again asks for them.
+    pub failed: u64,
     pub created_by: String,
     /// Unix milliseconds.
     pub created_at: i64,
@@ -221,6 +234,7 @@ impl From<RegionRow> for BasemapRegion {
             tiles: row.tiles,
             bytes: row.bytes,
             missing: row.missing,
+            failed: row.failed,
             created_by: row.created_by,
             created_at: row.created_at,
             ended_at: row.ended_at,
@@ -256,7 +270,7 @@ pub struct NewDownload {
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum DownloadOutcome {
-    /// Every tile was asked for.
+    /// Every tile was asked for. `failed` says whether some still failed.
     Done,
     Cancelled,
     /// A failure every later tile would share. What arrived is kept.
@@ -291,8 +305,10 @@ pub struct BasemapDownload {
     pub already_kept: u64,
     /// Fetched and kept by this download.
     pub fetched: u64,
-    /// Asked for, and V-World had none.
+    /// Asked for, and outside V-World's service area.
     pub missing: u64,
+    /// Asked for, and still failing after retries.
+    pub failed: u64,
     /// `None` while it runs.
     pub ended: Option<DownloadEnd>,
 }
@@ -364,6 +380,8 @@ struct Inner {
     progress: watch::Sender<Option<BasemapDownload>>,
     /// Unix milliseconds before which a missing tile is not asked of V-World.
     online_after: AtomicI64,
+    /// 5xx and 429 answers to online tiles in a row.
+    online_server_errors: AtomicU32,
 }
 
 /// The basemap service. Cheap to clone.
@@ -390,6 +408,7 @@ impl Basemap {
                 running: Mutex::new(None),
                 progress: watch::channel(None).0,
                 online_after: AtomicI64::new(0),
+                online_server_errors: AtomicU32::new(0),
             }),
         })
     }
@@ -427,21 +446,38 @@ impl Basemap {
             .key()
             .await
             .ok_or(BasemapError::TileNotFound)?;
-        match fetch_tile(&self.inner.client, &key, layer, id, ONLINE_TIMEOUT).await {
-            Ok((content_type, bytes)) => Ok(Tile {
-                content_type,
-                bytes,
-                source: TileSource::Online,
-            }),
-            Err(error) => {
-                if error == FetchError::Unreachable {
-                    self.inner
-                        .online_after
-                        .store(now + OFFLINE_RETRY_MS, Ordering::Relaxed);
-                }
-                Err(BasemapError::TileNotFound)
+        let fetched = fetch_tile(&self.inner.client, &key, layer, id, ONLINE_TIMEOUT).await;
+        let wait_ms = match &fetched {
+            Err(TileError::EndsJob(FetchError::Unreachable)) => Some(OFFLINE_RETRY_MS),
+            Err(TileError::Retry { retry_after, .. }) => {
+                let errors = self
+                    .inner
+                    .online_server_errors
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                let asked = retry_after.map(|wait| {
+                    i64::try_from(wait.min(MAX_RETRY_WAIT).as_millis()).unwrap_or(i64::MAX)
+                });
+                (errors >= ONLINE_SERVER_ERRORS)
+                    .then_some(OFFLINE_RETRY_MS)
+                    .or(asked)
             }
+            _ => {
+                self.inner.online_server_errors.store(0, Ordering::Relaxed);
+                None
+            }
+        };
+        if let Some(wait_ms) = wait_ms {
+            self.inner
+                .online_after
+                .store(now + wait_ms, Ordering::Relaxed);
         }
+        let (content_type, bytes) = fetched.map_err(|_| BasemapError::TileNotFound)?;
+        Ok(Tile {
+            content_type,
+            bytes,
+            source: TileSource::Online,
+        })
     }
 
     /// Keeps a new region and starts downloading its tiles.
@@ -491,6 +527,7 @@ impl Basemap {
             already_kept: total - todo.len() as u64,
             fetched: 0,
             missing: 0,
+            failed: 0,
             ended: None,
         };
         self.inner.progress.send_replace(Some(download.clone()));
@@ -614,8 +651,8 @@ async fn run_download(
                 return (layer, id, None);
             }
             let fetched = match inner.host.key().await {
-                None => Err(FetchError::NoKey),
-                Some(key) => fetch_tile(&inner.client, &key, layer, id, DOWNLOAD_TIMEOUT).await,
+                None => Err(TileError::EndsJob(FetchError::NoKey)),
+                Some(key) => fetch_with_retries(&inner.client, &key, layer, id, cancel).await,
             };
             (layer, id, Some(fetched))
         })
@@ -626,8 +663,12 @@ async fn run_download(
         match fetched {
             None => outcome = DownloadOutcome::Cancelled,
             Some(Ok((_, bytes))) => batch.push((layer, id, bytes)),
-            Some(Err(error)) if error.ends_job() => outcome = DownloadOutcome::Failed { error },
-            Some(Err(_)) => download.missing += 1,
+            Some(Err(TileError::EndsJob(error))) => outcome = DownloadOutcome::Failed { error },
+            Some(Err(TileError::OutsideArea)) => download.missing += 1,
+            Some(Err(TileError::Retry { error, .. } | TileError::Failed(error))) => {
+                tracing::warn!(?error, layer = layer.id(), z = id.z, "basemap tile failed");
+                download.failed += 1;
+            }
         }
         if outcome != DownloadOutcome::Done || cancel.load(Ordering::Relaxed) {
             break;
@@ -647,7 +688,7 @@ async fn run_download(
     if !save(inner, &mut download, &mut batch).await {
         outcome = DownloadOutcome::NotSaved;
     }
-    let status = if outcome == DownloadOutcome::Done {
+    let status = if outcome == DownloadOutcome::Done && download.failed == 0 {
         BasemapRegionStatus::Complete
     } else {
         BasemapRegionStatus::Partial
@@ -655,7 +696,7 @@ async fn run_download(
     let at = now_ms().unwrap_or(0);
     if let Err(error) = inner
         .tiles
-        .end_region(download.id, status, download.missing, at)
+        .end_region(download.id, status, download.missing, download.failed, at)
         .await
     {
         // The region stays `downloading` and opens as `partial` next time.
@@ -690,14 +731,69 @@ async fn save(
     }
 }
 
-/// One WMTS tile. A body that is not a PNG or JPEG image counts as no tile.
+/// Why one tile did not arrive.
+#[derive(Debug, PartialEq)]
+enum TileError {
+    /// Outside V-World's service area: a 404, or its `200` XML exception report.
+    OutsideArea,
+    /// A 5xx or 429, which may pass when asked again.
+    Retry {
+        error: FetchError,
+        retry_after: Option<Duration>,
+    },
+    /// This tile failed and asking again would not help.
+    Failed(FetchError),
+    /// Every later tile would fail the same way.
+    EndsJob(FetchError),
+}
+
+impl From<Failed> for TileError {
+    fn from(Failed { error, retry_after }: Failed) -> Self {
+        match error {
+            FetchError::HttpStatus { status: 404 } => TileError::OutsideArea,
+            FetchError::HttpStatus {
+                status: 429 | 500..=599,
+            } => TileError::Retry { error, retry_after },
+            error if error.ends_job() => TileError::EndsJob(error),
+            error => TileError::Failed(error),
+        }
+    }
+}
+
+/// [`fetch_tile`], asking again after a 5xx or 429 until [`RETRIES`] run out or `cancel` is
+/// set. A tile still refused then is [`TileError::Failed`].
+async fn fetch_with_retries(
+    client: &VworldClient,
+    key: &ApiKey,
+    layer: TileLayer,
+    id: TileId,
+    cancel: &AtomicBool,
+) -> Result<(&'static str, Vec<u8>), TileError> {
+    let mut backoff = FIRST_BACKOFF;
+    let mut retries = 0;
+    loop {
+        match fetch_tile(client, key, layer, id, DOWNLOAD_TIMEOUT).await {
+            Err(TileError::Retry { error, retry_after }) => {
+                if retries == RETRIES || cancel.load(Ordering::Relaxed) {
+                    return Err(TileError::Failed(error));
+                }
+                tokio::time::sleep(retry_after.unwrap_or(backoff).min(MAX_RETRY_WAIT)).await;
+                backoff *= 2;
+                retries += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// One WMTS tile. Only a PNG or JPEG body is a tile.
 async fn fetch_tile(
     client: &VworldClient,
     key: &ApiKey,
     layer: TileLayer,
     id: TileId,
     timeout: Duration,
-) -> Result<(&'static str, Vec<u8>), FetchError> {
+) -> Result<(&'static str, Vec<u8>), TileError> {
     let (name, extension) = layer.wmts();
     let path = format!(
         "/req/wmts/1.0.0/{}/{name}/{}/{}/{}.{extension}",
@@ -707,10 +803,28 @@ async fn fetch_tile(
         id.x
     );
     let answer = client
-        .get(&path, timeout, MAX_TILE_BYTES, layer.id())
+        .get_or_wait(&path, timeout, MAX_TILE_BYTES, layer.id())
         .await?;
-    let content_type = image_type(&answer.body).ok_or(FetchError::Malformed)?;
-    Ok((content_type, answer.body.to_vec()))
+    if let Some(content_type) = image_type(&answer.body) {
+        Ok((content_type, answer.body.to_vec()))
+    } else if is_outside_area_report(&answer.body) {
+        Err(TileError::OutsideArea)
+    } else {
+        Err(TileError::Failed(FetchError::Malformed))
+    }
+}
+
+/// V-World's answer to a tile outside its service area: `200` with an OWS `ExceptionReport`
+/// whose code is `FileNotFound`.
+fn is_outside_area_report(body: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with('<')
+        && text.contains("ExceptionReport")
+        && (text.contains("exceptionCode=\"FileNotFound\"")
+            || text.contains("exceptionCode='FileNotFound'"))
 }
 
 fn image_type(bytes: &[u8]) -> Option<&'static str> {

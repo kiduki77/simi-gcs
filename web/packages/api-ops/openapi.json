@@ -335,6 +335,12 @@
               }
             ]
           },
+          "failed": {
+            "description": "Asked for, and still failing after retries.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "fetched": {
             "description": "Fetched and kept by this download.",
             "format": "int64",
@@ -353,7 +359,7 @@
             "type": "array"
           },
           "missing": {
-            "description": "Asked for, and V-World had none.",
+            "description": "Asked for, and outside V-World's service area.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -381,7 +387,8 @@
           "total",
           "already_kept",
           "fetched",
-          "missing"
+          "missing",
+          "failed"
         ],
         "type": "object"
       },
@@ -412,6 +419,12 @@
               "null"
             ]
           },
+          "failed": {
+            "description": "Tiles still failing after retries. Downloading the region again asks for them.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
@@ -433,7 +446,7 @@
             "type": "integer"
           },
           "missing": {
-            "description": "Tiles V-World had none of, such as open sea.",
+            "description": "Tiles outside V-World's service area, such as open sea.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -462,6 +475,7 @@
           "tiles",
           "bytes",
           "missing",
+          "failed",
           "created_by",
           "created_at"
         ],
@@ -1704,7 +1718,7 @@
       "DownloadOutcome": {
         "oneOf": [
           {
-            "description": "Every tile was asked for.",
+            "description": "Every tile was asked for. `failed` says whether some still failed.",
             "properties": {
               "outcome": {
                 "enum": [

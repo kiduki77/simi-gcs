@@ -1193,6 +1193,11 @@ export interface components {
             ended?: components["schemas"]["DownloadEnd"] | null;
             /**
              * Format: int64
+             * @description Asked for, and still failing after retries.
+             */
+            failed: number;
+            /**
+             * Format: int64
              * @description Fetched and kept by this download.
              */
             fetched: number;
@@ -1204,7 +1209,7 @@ export interface components {
             layers: components["schemas"]["TileLayer"][];
             /**
              * Format: int64
-             * @description Asked for, and V-World had none.
+             * @description Asked for, and outside V-World's service area.
              */
             missing: number;
             name: string;
@@ -1237,6 +1242,11 @@ export interface components {
              * @description Unix milliseconds. `None` while downloading.
              */
             ended_at?: number | null;
+            /**
+             * Format: int64
+             * @description Tiles still failing after retries. Downloading the region again asks for them.
+             */
+            failed: number;
             /** Format: int64 */
             id: number;
             layers: components["schemas"]["TileLayer"][];
@@ -1246,7 +1256,7 @@ export interface components {
             min_zoom: number;
             /**
              * Format: int64
-             * @description Tiles V-World had none of, such as open sea.
+             * @description Tiles outside V-World's service area, such as open sea.
              */
             missing: number;
             name: string;

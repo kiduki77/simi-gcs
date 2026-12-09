@@ -1011,6 +1011,7 @@ mod tests {
             already_kept: 0,
             fetched,
             missing: 0,
+            failed: 0,
             ended: None,
         };
         let (downloads, downloads_rx) = watch::channel(Some(download(0)));

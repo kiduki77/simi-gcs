@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::http::header::RETRY_AFTER;
 use axum::http::{Request, StatusCode};
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -127,6 +128,23 @@ pub(crate) struct Answer {
     pub body: Bytes,
 }
 
+/// A failed GET. `retry_after` is the delay a refusal asked for in seconds; an HTTP date is
+/// not read.
+#[derive(Debug)]
+pub(crate) struct Failed {
+    pub error: FetchError,
+    pub retry_after: Option<Duration>,
+}
+
+impl From<FetchError> for Failed {
+    fn from(error: FetchError) -> Self {
+        Failed {
+            error,
+            retry_after: None,
+        }
+    }
+}
+
 type Client =
     hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
@@ -214,9 +232,22 @@ impl VworldClient {
         max_bytes: usize,
         what: &str,
     ) -> Result<Answer, FetchError> {
+        self.get_or_wait(path_and_query, timeout, max_bytes, what)
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// [`Self::get`], keeping the `Retry-After` seconds of a refusal that sent one.
+    pub(crate) async fn get_or_wait(
+        &self,
+        path_and_query: &str,
+        timeout: Duration,
+        max_bytes: usize,
+        what: &str,
+    ) -> Result<Answer, Failed> {
         let request = Request::get(format!("{}{path_and_query}", self.base))
             .body(Empty::new())
-            .map_err(|_| FetchError::Malformed)?;
+            .map_err(|_| Failed::from(FetchError::Malformed))?;
         tokio::time::timeout(timeout, async {
             let response = self.http.request(request).await.map_err(|error| {
                 tracing::warn!(
@@ -229,11 +260,20 @@ impl VworldClient {
             match response.status() {
                 StatusCode::OK => {}
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    return Err(FetchError::KeyRejected);
+                    return Err(FetchError::KeyRejected.into());
                 }
                 status => {
-                    return Err(FetchError::HttpStatus {
-                        status: status.as_u16(),
+                    let retry_after = response
+                        .headers()
+                        .get(RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|text| text.trim().parse().ok())
+                        .map(Duration::from_secs);
+                    return Err(Failed {
+                        error: FetchError::HttpStatus {
+                            status: status.as_u16(),
+                        },
+                        retry_after,
                     });
                 }
             }
@@ -247,7 +287,7 @@ impl VworldClient {
         .await
         .map_err(|_| {
             tracing::warn!(what, "a V-World answer timed out");
-            FetchError::Unreachable
+            Failed::from(FetchError::Unreachable)
         })?
     }
 

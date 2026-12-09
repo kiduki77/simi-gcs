@@ -1,5 +1,7 @@
 -- var/basemap.mbtiles. MBTiles 1.3 readers see the base layer through the `tiles` view and
--- `metadata`; the satellite layer and the regions are ours.
+-- `metadata`; the satellite layer and the regions are ours. MBTiles has one `metadata` per
+-- file, so `format` describes the `tiles` view, which holds only base tiles (png). Satellite
+-- tiles are jpeg; the app reads each tile's type from its bytes.
 
 CREATE TABLE metadata (
     name TEXT NOT NULL PRIMARY KEY,
@@ -39,8 +41,10 @@ CREATE TABLE gcs_regions (
     min_zoom INTEGER NOT NULL,
     max_zoom INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('downloading', 'complete', 'partial')),
-    -- Tiles V-World had none of, such as open sea.
+    -- Tiles outside V-World's service area, such as open sea.
     missing INTEGER NOT NULL DEFAULT 0,
+    -- Tiles still failing after retries. Any of them makes the region partial.
+    failed INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     ended_at INTEGER

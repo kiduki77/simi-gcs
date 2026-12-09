@@ -69,6 +69,41 @@ struct FakeState {
     bad_key: bool,
     /// Tiles answer later than any timeout here.
     slow: bool,
+    /// Tiles answered with a scripted reply while its count lasts, then normally.
+    scripted: HashMap<(u8, u32, u32), (Scripted, u32)>,
+    /// When each scripted tile was asked for.
+    scripted_asks: HashMap<(u8, u32, u32), Vec<std::time::Instant>>,
+}
+
+#[derive(Clone, Copy)]
+enum Scripted {
+    Status(StatusCode, Option<u64>),
+    /// V-World's `200` answer to a tile outside its service area.
+    OutsideAreaXml,
+    Html,
+}
+
+/// The OWS exception report V-World sends with `200` for a tile outside its service area
+/// (application/xml, about 436 bytes, probed 2026-12-09).
+const OUTSIDE_AREA_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ExceptionReport xmlns="http://www.opengis.net/ows/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.opengis.net/ows/1.1 http://schemas.opengis.net/ows/1.1.0/owsExceptionReport.xsd" version="1.1.0" language="ko">
+  <Exception exceptionCode="FileNotFound">
+    <ExceptionText>서비스 제공영역이 아닙니다</ExceptionText>
+  </Exception>
+</ExceptionReport>
+"#;
+
+impl FakeState {
+    fn script(&mut self, id: TileId, reply: Scripted, times: u32) {
+        self.scripted.insert((id.z, id.x, id.y), (reply, times));
+    }
+
+    fn asks(&self, id: TileId) -> Vec<std::time::Instant> {
+        self.scripted_asks
+            .get(&(id.z, id.x, id.y))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 /// A local V-World. Each tile answer takes one permit of `gate`.
@@ -146,9 +181,33 @@ async fn answer_tile(
     if slow {
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
-    let state = fake.state.lock().unwrap();
+    let mut state = fake.state.lock().unwrap();
     if key != KEY || state.bad_key {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Some((reply, times)) = state.scripted.get_mut(&(z, x, y)) {
+        let reply = *reply;
+        let live = *times > 0;
+        *times = times.saturating_sub(1);
+        state
+            .scripted_asks
+            .entry((z, x, y))
+            .or_default()
+            .push(std::time::Instant::now());
+        if live {
+            return match reply {
+                Scripted::Status(status, None) => status.into_response(),
+                Scripted::Status(status, Some(seconds)) => {
+                    (status, [("retry-after", seconds.to_string())]).into_response()
+                }
+                Scripted::OutsideAreaXml => {
+                    ([("content-type", "application/xml")], OUTSIDE_AREA_XML).into_response()
+                }
+                Scripted::Html => {
+                    ([("content-type", "text/html")], "<html>busy</html>").into_response()
+                }
+            };
+        }
     }
     if state.sea.contains(&(z, x, y)) {
         return StatusCode::NOT_FOUND.into_response();
@@ -739,5 +798,163 @@ async fn search_wraps_vworld_places_then_addresses() {
     assert_eq!(
         basemap.search("서울시청").await,
         Err(BasemapError::Search(FetchError::KeyRejected))
+    );
+}
+
+#[tokio::test]
+async fn transient_5xx_retried_then_partial() {
+    let dir = TempDir::new().unwrap();
+    let fake = FakeVworld::new();
+    let tiles = tiles_for(SMALL, 14);
+    let (recovers, stays_down) = (tiles[0], tiles[1]);
+    {
+        let mut state = fake.state.lock().unwrap();
+        state.script(
+            recovers,
+            Scripted::Status(StatusCode::SERVICE_UNAVAILABLE, None),
+            2,
+        );
+        state.script(
+            stays_down,
+            Scripted::Status(StatusCode::INTERNAL_SERVER_ERROR, None),
+            u32::MAX,
+        );
+    }
+    let basemap = open(&dir, &fake.serve().await).await;
+    let started = basemap
+        .start_download(request("장애", SMALL, &[TileLayer::Base], 14), "a".into())
+        .await
+        .unwrap();
+    let download = ended(&basemap, started.id).await;
+    assert_eq!(download.ended.unwrap().outcome, DownloadOutcome::Done);
+    assert_eq!((download.missing, download.failed), (0, 1));
+    let (recovers_asks, stays_down_asks) = {
+        let state = fake.state.lock().unwrap();
+        (state.asks(recovers).len(), state.asks(stays_down).len())
+    };
+    assert_eq!(recovers_asks, 3, "two 503s, then the tile");
+    assert_eq!(stays_down_asks, 1 + RETRIES as usize);
+
+    let kept = region(&basemap, started.id).await;
+    assert_eq!(
+        kept.status,
+        BasemapRegionStatus::Partial,
+        "a hole is not complete"
+    );
+    assert_eq!(
+        (kept.tiles, kept.missing, kept.failed),
+        (download.total - 1, 0, 1)
+    );
+    basemap.close().await.unwrap();
+    let offline = open(&dir, &unreachable_base().await).await;
+    assert_eq!(
+        offline
+            .tile(TileLayer::Base, recovers)
+            .await
+            .unwrap()
+            .source,
+        TileSource::Kept
+    );
+    assert_eq!(
+        offline.tile(TileLayer::Base, stays_down).await,
+        Err(BasemapError::TileNotFound)
+    );
+}
+
+#[tokio::test]
+async fn rate_limited_429_retried() {
+    let dir = TempDir::new().unwrap();
+    let fake = FakeVworld::new();
+    let limited = tiles_for(SMALL, 12)[0];
+    fake.state.lock().unwrap().script(
+        limited,
+        Scripted::Status(StatusCode::TOO_MANY_REQUESTS, Some(1)),
+        1,
+    );
+    let basemap = open(&dir, &fake.serve().await).await;
+    let started = basemap
+        .start_download(request("한도", SMALL, &[TileLayer::Base], 12), "a".into())
+        .await
+        .unwrap();
+    let download = ended(&basemap, started.id).await;
+    assert_eq!(download.ended.unwrap().outcome, DownloadOutcome::Done);
+    assert_eq!((download.missing, download.failed), (0, 0));
+    let asks = fake.state.lock().unwrap().asks(limited);
+    assert_eq!(asks.len(), 2);
+    assert!(
+        asks[1] - asks[0] >= Duration::from_millis(950),
+        "Retry-After: 1 is honoured, waited {:?}",
+        asks[1] - asks[0]
+    );
+    let kept = region(&basemap, started.id).await;
+    assert_eq!(kept.status, BasemapRegionStatus::Complete);
+    assert_eq!(kept.tiles, download.total);
+}
+
+#[tokio::test]
+async fn xml_exception_body_is_missing_not_stored() {
+    let dir = TempDir::new().unwrap();
+    let fake = FakeVworld::new();
+    let tiles = tiles_for(SMALL, 14);
+    let (outside, garbled) = (tiles[0], tiles[1]);
+    {
+        let mut state = fake.state.lock().unwrap();
+        state.script(outside, Scripted::OutsideAreaXml, u32::MAX);
+        state.script(garbled, Scripted::Html, u32::MAX);
+    }
+    let basemap = open(&dir, &fake.serve().await).await;
+    let started = basemap
+        .start_download(
+            request("영역 밖", SMALL, &[TileLayer::Base], 14),
+            "a".into(),
+        )
+        .await
+        .unwrap();
+    let download = ended(&basemap, started.id).await;
+    assert_eq!(download.ended.unwrap().outcome, DownloadOutcome::Done);
+    assert_eq!(
+        (download.missing, download.failed),
+        (1, 1),
+        "only V-World's exception report counts as outside the area"
+    );
+    let kept = region(&basemap, started.id).await;
+    assert_eq!(kept.status, BasemapRegionStatus::Partial);
+    assert_eq!(kept.tiles, download.total - 2);
+    assert_eq!(
+        basemap.tile(TileLayer::Base, outside).await,
+        Err(BasemapError::TileNotFound),
+        "the XML is never served as a tile"
+    );
+    basemap.close().await.unwrap();
+    let offline = open(&dir, &unreachable_base().await).await;
+    assert_eq!(
+        offline.tile(TileLayer::Base, outside).await,
+        Err(BasemapError::TileNotFound)
+    );
+}
+
+#[tokio::test]
+async fn online_tiles_back_off_after_repeated_5xx() {
+    let dir = TempDir::new().unwrap();
+    let fake = FakeVworld::new();
+    let tiles = tiles_for(SMALL, 15);
+    for &id in &tiles {
+        fake.state.lock().unwrap().script(
+            id,
+            Scripted::Status(StatusCode::BAD_GATEWAY, None),
+            u32::MAX,
+        );
+    }
+    let basemap = open(&dir, &fake.serve().await).await;
+    for &id in &tiles[..4] {
+        assert_eq!(
+            basemap.tile(TileLayer::Base, id).await,
+            Err(BasemapError::TileNotFound)
+        );
+    }
+    assert_eq!(
+        fake.tile_requests().len(),
+        ONLINE_SERVER_ERRORS as usize,
+        "V-World is not asked again within 30 s after three 5xx in a row"
     );
 }
