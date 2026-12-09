@@ -165,11 +165,13 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     // Derived data only, outside the backup: deleting it rebuilds it from the archive.
     let sortie_cache = SortieCache::open(&var.join(CACHE_FILE), &[]).await?;
+    let roster = registry.subscribe();
     let filler = Filler {
         cache: sortie_cache.clone(),
         index: store.clone(),
         archive: Archive::new(var.join(ARCHIVE_DIR)),
         guard: ops.guard.clone(),
+        registered: Arc::new(move || roster.borrow().keys().copied().collect()),
         steps: Vec::new(),
     }
     .spawn();
@@ -241,6 +243,9 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let retrievals =
+        assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
+            .await?;
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -265,6 +270,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            retrievals: &retrievals,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -327,6 +333,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let _ = task.await;
     }
     ops.recorder.flush().await;
+    retrievals.stop().await;
     filler.stop().await;
     if let Err(error) = sortie_cache.close().await {
         tracing::error!(%error, "sortie cache not closed cleanly");
@@ -595,6 +602,15 @@ async fn print_openapi() -> Result<(), Error> {
                     ops_mission::terrain::GLO30_BASE_URL,
                 ),
             ),
+            retrievals: &assembly::records::retrievals(
+                &store,
+                dir.path(),
+                &registry,
+                &agent,
+                &ops,
+                Arc::new(|| {}),
+            )
+            .await?,
         },
         dir.path(),
         AllowedHosts::new(&[]),

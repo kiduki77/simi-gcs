@@ -8,7 +8,7 @@ mod links;
 mod missions;
 pub mod ops;
 pub mod platform;
-mod records;
+pub mod records;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -79,6 +79,8 @@ pub struct Domains<'a> {
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
+    /// Sortie retrieval from the vehicles into the archive.
+    pub retrievals: &'a ops_records::Retrievals,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -107,6 +109,7 @@ pub fn assemble(
         host,
         first_run,
         terrain,
+        retrievals,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -153,6 +156,7 @@ pub fn assemble(
                     runs: runs.subscribe(),
                     spatial: spatial.subscribe(),
                     param_fetches: params.subscribe(),
+                    retrievals: retrievals.subscribe(),
                 },
             ),
         )
@@ -226,6 +230,7 @@ pub fn assemble(
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
         .nest(OPS_API, ops_records::sortie_routes(sorties))
+        .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))

@@ -8,13 +8,13 @@
 //! Writers take a [`Transaction`] so the step that fetched or imported the files indexes them in
 //! the same transaction as its own record.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use ops_api::Sysid;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use simi_store::StoreError;
 use simi_store::rusqlite::{Connection, Transaction, params};
 use utoipa::ToSchema;
@@ -109,7 +109,7 @@ impl EndReason {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             EndReason::Disarm => "disarm",
             EndReason::DisarmUnseen => "disarm_unseen",
@@ -117,7 +117,7 @@ impl EndReason {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         [
             EndReason::Disarm,
             EndReason::DisarmUnseen,
@@ -136,14 +136,14 @@ pub enum Holding {
 }
 
 impl Holding {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Holding::All => "all",
             Holding::Some => "some",
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         [Holding::All, Holding::Some]
             .into_iter()
             .find(|holding| holding.as_str() == text)
@@ -181,7 +181,7 @@ impl ArchiveState {
 
 /// A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256
 /// in lowercase hex, and its size.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 pub struct SortieFile {
     pub path: String,
     pub role: String,
@@ -234,9 +234,135 @@ impl Archive {
     }
 }
 
+/// Why [`put`] wrote nothing.
+#[derive(Debug)]
+pub enum PutError {
+    /// A file path that would leave the sortie directory, is no portable name on Windows, lands on
+    /// the same archive file as another, or sits where another file needs a directory. Or a sha256
+    /// that is not 64 lowercase hex digits.
+    InvalidFile(String),
+    Store(StoreError),
+}
+
+impl From<StoreError> for PutError {
+    fn from(error: StoreError) -> Self {
+        PutError::Store(error)
+    }
+}
+
+impl From<simi_store::rusqlite::Error> for PutError {
+    fn from(error: simi_store::rusqlite::Error) -> Self {
+        PutError::Store(error.into())
+    }
+}
+
+impl fmt::Display for PutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PutError::InvalidFile(path) => write!(f, "sortie file {path:?} is not archivable"),
+            PutError::Store(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PutError {}
+
+/// The longest file path, and the most parts it may have, as the sortie wire contract allows.
+const MAX_FILE_PATH_BYTES: usize = 240;
+const MAX_FILE_PATH_DEPTH: usize = 8;
+const MAX_PART_BYTES: usize = 255;
+
+/// A `/`-separated path under the sortie directory whose every part is a plain name on Windows: no
+/// `.` or `..`, no device name, no 8.3 alias, no trailing dot or space, no reserved or control
+/// character.
+pub fn is_file_path(path: &str) -> bool {
+    path.len() <= MAX_FILE_PATH_BYTES
+        && path.split('/').count() <= MAX_FILE_PATH_DEPTH
+        && path.split('/').all(is_portable_part)
+}
+
+fn is_portable_part(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
+        upper.strip_prefix(prefix).is_some_and(|rest| {
+            let mut chars = rest.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+            )
+        })
+    });
+    let short_alias = stem.rsplit_once('~').is_some_and(|(_, number)| {
+        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    });
+    !part.is_empty()
+        && part.len() <= MAX_PART_BYTES
+        && !part.ends_with(['.', ' '])
+        && !part.chars().any(is_forbidden)
+        && !matches!(
+            upper.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        && !numbered_device
+        && !short_alias
+}
+
+/// Control characters, Windows' reserved punctuation, and the bidi controls.
+fn is_forbidden(c: char) -> bool {
+    matches!(
+        c,
+        '\0'..='\u{1f}'
+            | '\u{7f}'
+            | '<'
+            | '>'
+            | ':'
+            | '"'
+            | '\\'
+            | '|'
+            | '?'
+            | '*'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Every path archivable, no two the same file on Windows, none under another, every digest hex.
+fn check_files(files: &[SortieFile]) -> Result<(), PutError> {
+    let mut names = HashSet::new();
+    let mut directories = HashSet::new();
+    for file in files {
+        if !is_file_path(&file.path) || !is_sha256_hex(&file.sha256) {
+            return Err(PutError::InvalidFile(file.path.clone()));
+        }
+        // Windows compares names without case.
+        let name = file.path.to_lowercase();
+        directories.extend(
+            name.match_indices('/')
+                .map(|(end, _)| name[..end].to_owned()),
+        );
+        if !names.insert(name) {
+            return Err(PutError::InvalidFile(file.path.clone()));
+        }
+    }
+    match files
+        .iter()
+        .find(|file| directories.contains(&file.path.to_lowercase()))
+    {
+        Some(file) => Err(PutError::InvalidFile(file.path.clone())),
+        None => Ok(()),
+    }
+}
+
 /// Indexes `sortie`, replacing what was held for its key: a new generation replaces the old one and
-/// its file list. Write it in the transaction that placed the files.
-pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<(), StoreError> {
+/// its file list. Write it in the transaction that placed the files. A file list the archive could
+/// not hold under the sortie directory is refused before anything is written.
+pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<(), PutError> {
+    check_files(&sortie.files)?;
     let row = &sortie.row;
     let (device, id) = (row.key.device.as_str(), row.key.sortie.as_str());
     tx.execute(
@@ -281,6 +407,16 @@ pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<
         ])?;
     }
     Ok(())
+}
+
+/// The bytes of every held file, summed.
+pub fn held_bytes(conn: &Connection) -> Result<u64, StoreError> {
+    let total: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(bytes), 0) FROM sortie_files",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(total).unwrap_or(0))
 }
 
 /// Every held sortie of `device` with its files, in sortie id order.

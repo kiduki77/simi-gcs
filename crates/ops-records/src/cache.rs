@@ -4,14 +4,16 @@
 //! [`DerivedStep`], empties it, and the [`Filler`] builds it again from the archive.
 //!
 //! Filling is background work. It waits while `ArmedGuard(BackgroundDefer, AllVehicles)` blocks
-//! (spec appendix B decision 3), so a flight never shares the PC with it.
+//! (spec appendix B decision 3), so a flight never shares the PC with it. A registered vehicle the
+//! fleet has not heard since the GCS started counts as unknown, so a GCS that starts mid-flight does
+//! not fill before it has heard the vehicle land.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ops_api::{ArmedGuard, Blocker, GuardDecision, GuardScope, GuardSite};
+use ops_api::{ArmedGuard, Blocker, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet};
 use simi_store::rusqlite::{Connection, Transaction, params};
 use simi_store::{Durability, Store, StoreError};
 use tokio::sync::Notify;
@@ -24,6 +26,29 @@ pub const CACHE_FILE: &str = "sortie-cache.db";
 pub const DEFER_RECHECK: Duration = Duration::from_secs(30);
 /// How often the filler looks for work nobody woke it for, such as a sortie that failed before.
 pub const RESCAN: Duration = Duration::from_secs(600);
+
+/// The sysids registered on this GCS, read at each check.
+pub type Registered = Arc<dyn Fn() -> Vec<Sysid> + Send + Sync>;
+
+/// Who `ArmedGuard(BackgroundDefer)` blocks: every vehicle in the fleet, and every registered one,
+/// which is unknown until the fleet has heard it. Empty when background work may run.
+pub fn background_blockers(guard: &ArmedGuard, registered: &Registered) -> Vec<Blocker> {
+    let mut blockers = Vec::new();
+    if let GuardDecision::Blocked(found) =
+        guard.check(GuardSite::BackgroundDefer, &GuardScope::AllVehicles)
+    {
+        blockers.extend(found);
+    }
+    if let Some(sysids) = SysidSet::new(registered())
+        && let GuardDecision::Blocked(found) =
+            guard.check(GuardSite::BackgroundDefer, &GuardScope::Vehicles(sysids))
+    {
+        blockers.extend(found);
+    }
+    blockers.sort_by_key(|blocker| blocker.sysid);
+    blockers.dedup();
+    blockers
+}
 
 /// The rows a step wrote for one sortie are replaced in one transaction with its bookkeeping row.
 pub type CacheWrite = Box<dyn FnOnce(&Transaction<'_>) -> Result<(), StoreError> + Send>;
@@ -53,12 +78,32 @@ pub struct SortieCache {
 
 impl SortieCache {
     /// Opens or creates the cache at `path` for `steps`. A cache built for other steps, or other
-    /// versions of them, is emptied first.
+    /// versions of them, is emptied first. A cache that does not open, as when it is corrupt, is
+    /// deleted and made again: everything in it comes from the archive.
     pub async fn open(path: &Path, steps: &[Arc<dyn DerivedStep>]) -> Result<Self, StoreError> {
+        match Self::open_once(path, steps).await {
+            Ok(cache) => Ok(cache),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "sortie cache unreadable, made again");
+                for suffix in ["", "-wal", "-shm", "-journal"] {
+                    let mut file = path.as_os_str().to_owned();
+                    file.push(suffix);
+                    match std::fs::remove_file(&file) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(StoreError::from(error)),
+                    }
+                }
+                Self::open_once(path, steps).await
+            }
+        }
+    }
+
+    async fn open_once(path: &Path, steps: &[Arc<dyn DerivedStep>]) -> Result<Self, StoreError> {
         let store = Store::open(path)?;
         let format = format_of(steps);
         let schemas: Vec<&'static str> = steps.iter().map(|step| step.schema()).collect();
-        store
+        let opened = store
             .write(Durability::Normal, move |tx| {
                 let current: Option<String> = tx
                     .query_row("SELECT format FROM cache_format", [], |row| row.get(0))
@@ -90,8 +135,15 @@ impl SortieCache {
                 tx.execute("INSERT INTO cache_format (format) VALUES (?1)", [format])?;
                 Ok::<_, StoreError>(())
             })
-            .await?;
-        Ok(Self { store })
+            .await;
+        match opened {
+            Ok(()) => Ok(Self { store }),
+            Err(error) => {
+                // The file is deleted next, which Windows refuses while it is open.
+                let _ = store.close().await;
+                Err(error)
+            }
+        }
     }
 
     /// For the readers of derived rows.
@@ -143,6 +195,7 @@ pub struct Filler {
     pub index: Store,
     pub archive: Archive,
     pub guard: ArmedGuard,
+    pub registered: Registered,
     pub steps: Vec<Arc<dyn DerivedStep>>,
 }
 
@@ -180,10 +233,8 @@ impl Filler {
             }
             for step in pending {
                 let mark = mark(step);
-                if let GuardDecision::Blocked(blockers) = self
-                    .guard
-                    .check(GuardSite::BackgroundDefer, &GuardScope::AllVehicles)
-                {
+                let blockers = background_blockers(&self.guard, &self.registered);
+                if !blockers.is_empty() {
                     return Ok(Fill::Deferred(blockers));
                 }
                 let (step, input, dir) = (
@@ -277,6 +328,12 @@ impl FillerTask {
     /// Asks for a pass now, as after a sortie was indexed.
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    /// [`FillerTask::wake`] for whoever indexes sorties without holding the task.
+    pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let wake = Arc::clone(&self.wake);
+        Arc::new(move || wake.notify_one())
     }
 
     pub async fn stop(self) {

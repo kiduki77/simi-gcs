@@ -1,5 +1,5 @@
 //! The GCS event recorder, the vehicle message log (spec OPS-04, REC-25), and the sortie index with
-//! its derived cache (REC-16, REC-24).
+//! its derived cache (REC-16, REC-24), and sortie retrieval from the vehicles (REC-17, REC-18).
 //!
 //! A [`Recorder`] takes events and STATUSTEXT chunks without ever blocking the sender, joins the
 //! chunks into lines, and writes both to the store in batches. Whatever it could not keep, because
@@ -10,6 +10,7 @@ mod events;
 pub mod index;
 pub mod listing;
 mod message_log;
+pub mod retrieval;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +24,7 @@ pub use events::{
 };
 pub use listing::Sorties;
 pub use message_log::{MessagePage, Severity, StatusText, VehicleMessage};
+pub use retrieval::Retrievals;
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "ops_records",
@@ -30,7 +32,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0001_gcs_events",
         "0002_message_log",
         "0003_event_origin",
-        "0004_sortie_index"
+        "0004_sortie_index",
+        "0005_retrieval_jobs"
     ]
 );
 
@@ -61,12 +64,51 @@ pub fn sortie_routes(sorties: Sorties) -> Routes {
         .with_state(sorties)
 }
 
+/// The retrieval routes: start, list, cancel, and the archive's usage, to nest under
+/// `/api/ops/v1`. Operators may retrieve; it only copies to the GCS (spec REC-17).
+pub fn retrieval_routes(retrievals: Retrievals) -> Routes {
+    let write = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("audited in the transaction that writes the job, with the sysid"),
+        assistant: AssistantClass::Forbidden,
+    };
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(retrieval::start_retrieval), write)
+        .route(simi_http::handler!(retrieval::list_retrievals), read)
+        .route(simi_http::handler!(retrieval::cancel_retrieval), write)
+        .route(simi_http::handler!(retrieval::archive_usage), read)
+        .with_state(retrievals)
+}
+
 #[derive(Debug)]
 pub enum RecordsError {
     /// The sysid is outside 1..=250.
     UnknownVehicle,
     /// No companion is paired for the sysid, so it holds no sorties this GCS can list.
     DeviceNotPaired,
+    /// Appendix B `FlightLogRetrieval`: the vehicle is armed, or its armed state is not known.
+    VehicleArmed {
+        reason: ops_api::BlockReason,
+    },
+    CompanionUnreachable,
+    /// The companion answered, but not with a listing this GCS can use.
+    CompanionListingFailed,
+    SortieNotOnVehicle,
+    UnknownSortieFile,
+    NoFilesChosen,
+    RetrievalInProgress,
+    StorageInsufficient {
+        needed: u64,
+        free: u64,
+    },
+    UnknownRetrieval,
+    RetrievalFinished,
+    InvalidQuery,
     Storage,
 }
 
@@ -75,14 +117,53 @@ impl DomainError for RecordsError {
         match self {
             RecordsError::UnknownVehicle => "unknown_vehicle",
             RecordsError::DeviceNotPaired => "device_not_paired",
+            RecordsError::VehicleArmed { .. } => "vehicle_armed",
+            RecordsError::CompanionUnreachable => "companion_unreachable",
+            RecordsError::CompanionListingFailed => "companion_listing_failed",
+            RecordsError::SortieNotOnVehicle => "sortie_not_on_vehicle",
+            RecordsError::UnknownSortieFile => "unknown_sortie_file",
+            RecordsError::NoFilesChosen => "no_files_chosen",
+            RecordsError::RetrievalInProgress => "retrieval_in_progress",
+            RecordsError::StorageInsufficient { .. } => "gcs_storage_insufficient",
+            RecordsError::UnknownRetrieval => "unknown_retrieval",
+            RecordsError::RetrievalFinished => "retrieval_finished",
+            RecordsError::InvalidQuery => "invalid_query",
             RecordsError::Storage => "internal_error",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            RecordsError::UnknownVehicle | RecordsError::DeviceNotPaired => StatusCode::NOT_FOUND,
+            RecordsError::UnknownVehicle
+            | RecordsError::DeviceNotPaired
+            | RecordsError::SortieNotOnVehicle
+            | RecordsError::UnknownRetrieval => StatusCode::NOT_FOUND,
+            RecordsError::UnknownSortieFile
+            | RecordsError::NoFilesChosen
+            | RecordsError::InvalidQuery => StatusCode::BAD_REQUEST,
+            RecordsError::VehicleArmed { .. }
+            | RecordsError::RetrievalInProgress
+            | RecordsError::StorageInsufficient { .. }
+            | RecordsError::RetrievalFinished => StatusCode::CONFLICT,
+            RecordsError::CompanionListingFailed => StatusCode::BAD_GATEWAY,
+            RecordsError::CompanionUnreachable => StatusCode::SERVICE_UNAVAILABLE,
             RecordsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn params(&self) -> simi_http::Params {
+        let params = match self {
+            RecordsError::VehicleArmed { reason } => {
+                serde_json::json!({ "reason": reason.as_str() })
+            }
+            RecordsError::StorageInsufficient { needed, free } => {
+                serde_json::json!({ "needed_bytes": needed, "free_bytes": free })
+            }
+            _ => return simi_http::Params::new(),
+        };
+        match params {
+            serde_json::Value::Object(params) => params,
+            _ => simi_http::Params::new(),
         }
     }
 

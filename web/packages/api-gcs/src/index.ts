@@ -275,6 +275,10 @@ export interface components {
             data: components["schemas"]["OpsMessage"];
             /** @enum {string} */
             type: "ops";
+        } | {
+            data: components["schemas"]["RecordsMessage"];
+            /** @enum {string} */
+            type: "records";
         };
         GimbalPointing: {
             /** @enum {string} */
@@ -847,6 +851,62 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description Flight record jobs, sent when they move. */
+        RecordsMessage: {
+            /** @description A retrieval job whose state changed, whole. `verified` means the sortie is indexed now. */
+            data: components["schemas"]["RetrievalJob"];
+            /** @enum {string} */
+            type: "retrieval_state";
+        } | {
+            /** @description A running job's bytes so far. */
+            data: components["schemas"]["RetrievalProgress"];
+            /** @enum {string} */
+            type: "retrieval_progress";
+        };
+        /** @description A retrieval job as the routes and the stream show it. */
+        RetrievalJob: {
+            /** Format: int64 */
+            created_at_ms: number;
+            device_id: string;
+            /** @description The files it fetches, in path order. */
+            files: string[];
+            /** Format: int64 */
+            generation: number;
+            /** Format: int64 */
+            id: number;
+            reason?: components["schemas"]["RetrievalReason"] | null;
+            /**
+             * Format: int64
+             * @description Bytes on the GCS so far, verified or not. Equal to `total_bytes` does not mean verified;
+             *     only `state: verified` does.
+             */
+            received_bytes: number;
+            sortie_id: string;
+            state: components["schemas"]["RetrievalState"];
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            updated_at_ms: number;
+        };
+        RetrievalProgress: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        /**
+         * @description Why a job is not running.
+         * @enum {string}
+         */
+        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation";
+        /** @enum {string} */
+        RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
         /** @description A random UUID, so an id is never reused after a delete. */
         RtkProfileId: string;
         Run: components["schemas"]["RunKind"] & {

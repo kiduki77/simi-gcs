@@ -34,7 +34,8 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::identity_alert::ResponseAuthentication;
 
-/// One exchange, connection and handshake included, gives up after this long.
+/// One exchange, connection and handshake included, gives up after this long. A large read gives
+/// its body a budget of its own on top (see [`AgentClient::get_limited`]).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const JSON: &str = "application/json";
@@ -80,18 +81,25 @@ impl AgentClient {
 
     /// A signed `GET`. `path_and_query` goes on the wire and into the signature byte for byte.
     pub async fn get(&self, path_and_query: &str) -> Result<VerifiedBody, AgentError> {
-        self.send("GET", path_and_query, "", Vec::new(), MAX_RESPONSE_BYTES)
+        self.send("GET", path_and_query, "", Vec::new(), ReadLimit::USUAL)
             .await
     }
 
     /// A signed `GET` whose answer may be up to `max_bytes`, not the usual 4 MiB. A longer body is
-    /// [`AgentError::ResponseTooLarge`], refused without reading past `max_bytes`.
+    /// [`AgentError::ResponseTooLarge`], refused without reading past `max_bytes`. [`TIMEOUT`]
+    /// bounds the exchange up to the headers, and `body_timeout` the body after them, so a slow
+    /// link can still bring a large answer.
     pub async fn get_limited(
         &self,
         path_and_query: &str,
         max_bytes: usize,
+        body_timeout: Duration,
     ) -> Result<VerifiedBody, AgentError> {
-        self.send("GET", path_and_query, "", Vec::new(), max_bytes)
+        let limit = ReadLimit {
+            max_bytes,
+            body_timeout: Some(body_timeout),
+        };
+        self.send("GET", path_and_query, "", Vec::new(), limit)
             .await
     }
 
@@ -100,13 +108,13 @@ impl AgentClient {
         path_and_query: &str,
         body: Vec<u8>,
     ) -> Result<VerifiedBody, AgentError> {
-        self.send("POST", path_and_query, JSON, body, MAX_RESPONSE_BYTES)
+        self.send("POST", path_and_query, JSON, body, ReadLimit::USUAL)
             .await
     }
 
     /// A signed `DELETE` without a body.
     pub async fn delete(&self, path_and_query: &str) -> Result<VerifiedBody, AgentError> {
-        self.send("DELETE", path_and_query, "", Vec::new(), MAX_RESPONSE_BYTES)
+        self.send("DELETE", path_and_query, "", Vec::new(), ReadLimit::USUAL)
             .await
     }
 
@@ -117,6 +125,16 @@ impl AgentClient {
         &self,
         path_and_query: &str,
     ) -> Result<hyper::Response<StreamedBody>, AgentError> {
+        self.get_streamed_with(path_and_query, &[]).await
+    }
+
+    /// [`AgentClient::get_streamed`] with more request headers, such as `Range`. They are not part
+    /// of the signature.
+    pub async fn get_streamed_with(
+        &self,
+        path_and_query: &str,
+        headers: &[(&'static str, String)],
+    ) -> Result<hyper::Response<StreamedBody>, AgentError> {
         within_timeout(async {
             let uri = relative_uri(path_and_query)?;
             let signed = self.sign("GET", &uri, "", &[])?;
@@ -125,6 +143,9 @@ impl AgentClient {
                 .uri(uri)
                 .header(HOST, self.agent.address.to_string());
             for (name, value) in signed.headers() {
+                request = request.header(*name, value);
+            }
+            for (name, value) in headers {
                 request = request.header(*name, value);
             }
             let request = request.body(Full::new(Bytes::new())).map_err(protocol)?;
@@ -171,9 +192,11 @@ impl AgentClient {
         path_and_query: &str,
         content_type: &str,
         body: Vec<u8>,
-        max_bytes: usize,
+        limit: ReadLimit,
     ) -> Result<VerifiedBody, AgentError> {
-        within_timeout(async {
+        let headers_by = tokio::time::Instant::now() + TIMEOUT;
+        let timed_out = || AgentError::Unreachable(io::ErrorKind::TimedOut.into());
+        let exchange = async {
             let uri = relative_uri(path_and_query)?;
             let signed = self.sign(method, &uri, content_type, &body)?;
             let mut request = Request::builder()
@@ -194,6 +217,17 @@ impl AgentClient {
                     .map_err(protocol)?;
             let connection = AbortOnDrop(tokio::spawn(connection));
             let response = sender.send_request(request).await.map_err(protocol)?;
+            Ok::<_, AgentError>((signed, connection, response))
+        };
+        let (signed, connection, response) = tokio::time::timeout_at(headers_by, exchange)
+            .await
+            .unwrap_or_else(|_| Err(timed_out()))?;
+        let body_by = match limit.body_timeout {
+            Some(budget) => tokio::time::Instant::now() + budget,
+            None => headers_by,
+        };
+        let max_bytes = limit.max_bytes;
+        let read = async {
             let status = response.status().as_u16();
             // A header that is not text is malformed, not missing.
             let signature = response
@@ -225,8 +259,10 @@ impl AgentClient {
                 alerts.observe(device_id, verified.is_ok(), unix_now_ms());
             }
             verified.map_err(AgentError::ResponseSignatureInvalid)
-        })
-        .await
+        };
+        tokio::time::timeout_at(body_by, read)
+            .await
+            .unwrap_or_else(|_| Err(timed_out()))
     }
 
     /// Signs the path and query exactly as the request line will carry them.
@@ -266,6 +302,21 @@ impl AgentClient {
         }
         connected
     }
+}
+
+/// How much of an answer [`AgentClient::send`] reads, and how long the body may take.
+#[derive(Debug, Clone, Copy)]
+struct ReadLimit {
+    max_bytes: usize,
+    /// `None`: the body shares [`TIMEOUT`] with the rest of the exchange.
+    body_timeout: Option<Duration>,
+}
+
+impl ReadLimit {
+    const USUAL: ReadLimit = ReadLimit {
+        max_bytes: MAX_RESPONSE_BYTES,
+        body_timeout: None,
+    };
 }
 
 /// Why an exchange with a paired agent gave nothing usable.

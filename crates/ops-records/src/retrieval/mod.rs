@@ -1,0 +1,815 @@
+//! Retrieving sorties from a vehicle's companion into the archive (spec REC-17, REC-18), at the
+//! appendix B site `FlightLogRetrieval` under the `GroundRetrieval` policy.
+//!
+//! A job names one sortie at one generation and the files it fetches, as the vehicle listed them
+//! when the job started. Each file comes in ranged chunks into a partial file named after its path
+//! and sha256, so a job that stopped resumes from the first byte it lacks, and a file the vehicle
+//! changed never resumes from the old bytes. A file whose sha256 matches waits in the partial area
+//! until every file of the job matches. Only then do the files move into the archive, and the job's
+//! `verified` transition and the sortie's index row commit in one transaction. Until that commit
+//! the index, and so every listing, says the sortie is not held.
+//!
+//! The guard is asked before the job starts, which refuses, and before each chunk, which pauses the
+//! job as `paused_armed`. Only a person resumes it, by starting the sortie again.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::num::NonZeroU64;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
+use axum::Json;
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::StatusCode;
+use ops_api::{
+    ArmedGuard, BlockReason, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet, VehicleOrigin,
+    VehicleStates,
+};
+use serde::{Deserialize, Serialize};
+use simi_http::{Actor, BoxFuture, EventKind, record_audit};
+use simi_store::rusqlite::params;
+use simi_store::{Durability, Store, StoreError};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use utoipa::{IntoParams, ToSchema};
+
+use crate::index::{
+    self, Archive, DeviceId, EndReason, Holding, IndexedSortie, SortieFile, SortieId,
+    SortieIndexRow, SortieKey,
+};
+use crate::listing::{CompanionListing, CompanionSortiesPort, ListingError, OfferedSortie};
+use crate::{RecordOrigin, RecordsError, page_limit, unix_ms};
+
+mod fetch;
+mod jobs;
+
+use fetch::{file_len, part_name, run, space, staged_name};
+use jobs::{load, plan_job, prune, select};
+
+/// The bytes asked for in one ranged request, as the old GCS asked.
+pub const CHUNK_BYTES: u64 = 1024 * 1024;
+/// Where unverified and not yet published files wait, under the archive root. A dot keeps it apart
+/// from every device directory.
+pub const PARTIAL_DIR: &str = ".partial";
+/// Finished jobs the live book keeps for the stream.
+const BOOK_FINISHED: usize = 100;
+
+const START: EventKind = EventKind::setting("records.retrieval_start");
+const CANCEL: EventKind = EventKind::setting("records.retrieval_cancel");
+
+/// Ranged reads of the files a companion lists, as the assembly reaches them.
+pub trait CompanionFilesPort: Send + Sync + 'static {
+    /// `chunk.len` bytes of the file from `chunk.offset`, or fewer at its end. The answer must be
+    /// for the file the listing named: the same sha256 and size.
+    fn fetch(
+        &self,
+        sysid: Sysid,
+        chunk: ChunkRequest,
+    ) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkRequest {
+    pub device: DeviceId,
+    pub sortie: SortieId,
+    pub path: String,
+    pub offset: u64,
+    pub len: u64,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkError {
+    /// No connection, or no answer in time.
+    Unreachable,
+    /// The TLS pin failed: not the paired device.
+    ResponseForged,
+    /// Another device is paired for the sysid now.
+    DeviceChanged,
+    /// The companion answered with another status.
+    CompanionFailed { status: u16 },
+    /// The vehicle serves other bytes for the file than it listed: another size or sha256.
+    SortieChanged,
+    /// The answer was not the range asked for.
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalState {
+    Running,
+    /// The guard blocked between chunks. A person resumes it.
+    PausedArmed,
+    /// Stopped by a restart or a lost companion. A person resumes it.
+    Interrupted,
+    /// Stopped for a reason a retry may not cure. A person may still resume it.
+    Failed,
+    Verified,
+    Cancelled,
+    /// A start for a newer generation of the sortie replaced it.
+    Superseded,
+}
+
+impl RetrievalState {
+    const ALL: [RetrievalState; 7] = [
+        RetrievalState::Running,
+        RetrievalState::PausedArmed,
+        RetrievalState::Interrupted,
+        RetrievalState::Failed,
+        RetrievalState::Verified,
+        RetrievalState::Cancelled,
+        RetrievalState::Superseded,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            RetrievalState::Running => "running",
+            RetrievalState::PausedArmed => "paused_armed",
+            RetrievalState::Interrupted => "interrupted",
+            RetrievalState::Failed => "failed",
+            RetrievalState::Verified => "verified",
+            RetrievalState::Cancelled => "cancelled",
+            RetrievalState::Superseded => "superseded",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == text)
+    }
+
+    /// A person can still resume it, so it holds the sortie's one open slot.
+    fn is_open(self) -> bool {
+        matches!(
+            self,
+            RetrievalState::Running
+                | RetrievalState::PausedArmed
+                | RetrievalState::Interrupted
+                | RetrievalState::Failed
+        )
+    }
+}
+
+const OPEN_STATES: &str = "('running', 'paused_armed', 'interrupted', 'failed')";
+
+/// Why a job is not running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalReason {
+    GcsRestarted,
+    CompanionUnreachable,
+    ResponseForged,
+    DeviceChanged,
+    CompanionFailed,
+    /// The vehicle's files changed since the job started. Start the sortie again.
+    SortieChanged,
+    /// A chunk was not the range asked for.
+    ChunkInvalid,
+    /// The bytes received do not hash to the listed sha256. They were thrown away.
+    HashMismatch,
+    /// The archive could not be written, or the verified job could not be indexed.
+    ArchiveWriteFailed,
+    Armed,
+    ArmedUnknown,
+    Stale,
+    LinkLost,
+    NewerGeneration,
+}
+
+impl RetrievalReason {
+    const ALL: [RetrievalReason; 14] = [
+        RetrievalReason::GcsRestarted,
+        RetrievalReason::CompanionUnreachable,
+        RetrievalReason::ResponseForged,
+        RetrievalReason::DeviceChanged,
+        RetrievalReason::CompanionFailed,
+        RetrievalReason::SortieChanged,
+        RetrievalReason::ChunkInvalid,
+        RetrievalReason::HashMismatch,
+        RetrievalReason::ArchiveWriteFailed,
+        RetrievalReason::Armed,
+        RetrievalReason::ArmedUnknown,
+        RetrievalReason::Stale,
+        RetrievalReason::LinkLost,
+        RetrievalReason::NewerGeneration,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            RetrievalReason::GcsRestarted => "gcs_restarted",
+            RetrievalReason::CompanionUnreachable => "companion_unreachable",
+            RetrievalReason::ResponseForged => "response_forged",
+            RetrievalReason::DeviceChanged => "device_changed",
+            RetrievalReason::CompanionFailed => "companion_failed",
+            RetrievalReason::SortieChanged => "sortie_changed",
+            RetrievalReason::ChunkInvalid => "chunk_invalid",
+            RetrievalReason::HashMismatch => "hash_mismatch",
+            RetrievalReason::ArchiveWriteFailed => "archive_write_failed",
+            RetrievalReason::Armed => "armed",
+            RetrievalReason::ArmedUnknown => "armed_unknown",
+            RetrievalReason::Stale => "stale",
+            RetrievalReason::LinkLost => "link_lost",
+            RetrievalReason::NewerGeneration => "newer_generation",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.as_str() == text)
+    }
+
+    fn of_block(reason: BlockReason) -> Self {
+        match reason {
+            BlockReason::Armed => RetrievalReason::Armed,
+            BlockReason::ArmedUnknown => RetrievalReason::ArmedUnknown,
+            BlockReason::Stale => RetrievalReason::Stale,
+            BlockReason::LinkLost => RetrievalReason::LinkLost,
+        }
+    }
+}
+
+/// A retrieval job as the routes and the stream show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct RetrievalJob {
+    pub id: i64,
+    pub sysid: u8,
+    pub device_id: String,
+    pub sortie_id: String,
+    pub generation: u64,
+    pub state: RetrievalState,
+    pub reason: Option<RetrievalReason>,
+    /// The files it fetches, in path order.
+    pub files: Vec<String>,
+    pub total_bytes: u64,
+    /// Bytes on the GCS so far, verified or not. Equal to `total_bytes` does not mean verified;
+    /// only `state: verified` does.
+    pub received_bytes: u64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Every job this process moved, by id, for the app stream.
+pub type RetrievalBook = BTreeMap<i64, RetrievalJob>;
+
+/// What [`Retrievals::open`] needs.
+pub struct RetrievalParts {
+    /// `gcs.db` with `ops_records::MIGRATIONS` applied.
+    pub store: Store,
+    pub archive: Archive,
+    pub guard: ArmedGuard,
+    /// Where a vehicle's origin, real or sim, is read when its job starts.
+    pub vehicles: Arc<dyn VehicleStates>,
+    pub listings: Arc<dyn CompanionSortiesPort>,
+    pub files: Arc<dyn CompanionFilesPort>,
+    /// Called after a sortie is indexed, as to wake the cache filler.
+    pub on_indexed: Arc<dyn Fn() + Send + Sync>,
+    /// [`CHUNK_BYTES`], or smaller in tests.
+    pub chunk_bytes: u64,
+}
+
+/// The retrieval jobs and their running tasks. Cheap to clone.
+#[derive(Clone)]
+pub struct Retrievals {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    parts: RetrievalParts,
+    book: watch::Sender<RetrievalBook>,
+    running: Mutex<HashMap<SortieKey, Running>>,
+}
+
+struct Running {
+    job: i64,
+    cancel: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+/// A job as stored.
+#[derive(Debug, Clone)]
+struct Job {
+    id: i64,
+    key: SortieKey,
+    sysid: Sysid,
+    generation: NonZeroU64,
+    origin: RecordOrigin,
+    armed_at_ms: Option<i64>,
+    disarmed_at_ms: Option<i64>,
+    end: EndReason,
+    holding: Holding,
+    files: Vec<SortieFile>,
+    total_bytes: u64,
+    received_bytes: u64,
+    state: RetrievalState,
+    reason: Option<RetrievalReason>,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+}
+
+impl Job {
+    fn view(&self) -> RetrievalJob {
+        RetrievalJob {
+            id: self.id,
+            sysid: self.sysid.get(),
+            device_id: self.key.device.to_string(),
+            sortie_id: self.key.sortie.to_string(),
+            generation: self.generation.get(),
+            state: self.state,
+            reason: self.reason,
+            files: self.files.iter().map(|file| file.path.clone()).collect(),
+            total_bytes: self.total_bytes,
+            received_bytes: self.received_bytes,
+            created_at_ms: self.created_at_ms,
+            updated_at_ms: self.updated_at_ms,
+        }
+    }
+
+    fn index_entry(&self) -> IndexedSortie {
+        IndexedSortie {
+            row: SortieIndexRow {
+                key: self.key.clone(),
+                generation: self.generation,
+                origin: self.origin,
+                sysid: Some(self.sysid),
+                armed_at_ms: self.armed_at_ms,
+                disarmed_at_ms: self.disarmed_at_ms,
+                end: self.end,
+                holding: self.holding,
+                archive: index::ArchiveState::Ok,
+            },
+            files: self.files.clone(),
+        }
+    }
+}
+
+/// How a run of a job ended short of verified.
+enum Stop {
+    /// A person cancelled it. The cancel already wrote the state.
+    Cancelled,
+    At(RetrievalState, RetrievalReason),
+}
+
+impl From<io::Error> for Stop {
+    fn from(error: io::Error) -> Self {
+        tracing::error!(%error, "sortie archive write failed");
+        Stop::At(RetrievalState::Failed, RetrievalReason::ArchiveWriteFailed)
+    }
+}
+
+impl Stop {
+    fn of_chunk(error: ChunkError) -> Self {
+        let (state, reason) = match error {
+            ChunkError::Unreachable => (
+                RetrievalState::Interrupted,
+                RetrievalReason::CompanionUnreachable,
+            ),
+            ChunkError::ResponseForged => (RetrievalState::Failed, RetrievalReason::ResponseForged),
+            ChunkError::DeviceChanged => (RetrievalState::Failed, RetrievalReason::DeviceChanged),
+            ChunkError::CompanionFailed { .. } => {
+                (RetrievalState::Failed, RetrievalReason::CompanionFailed)
+            }
+            ChunkError::SortieChanged => (RetrievalState::Failed, RetrievalReason::SortieChanged),
+            ChunkError::Invalid => (RetrievalState::Failed, RetrievalReason::ChunkInvalid),
+        };
+        Stop::At(state, reason)
+    }
+}
+
+/// `POST /vehicles/{sysid}/retrievals`. No `files` means every file the vehicle lists.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct StartRetrieval {
+    pub sortie_id: String,
+    pub files: Option<Vec<String>>,
+}
+
+impl Retrievals {
+    /// Jobs that were running when the GCS stopped become `interrupted` (`gcs_restarted`).
+    pub async fn open(parts: RetrievalParts) -> Result<Self, StoreError> {
+        let now = unix_ms(SystemTime::now());
+        parts
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "UPDATE retrieval_jobs SET state = 'interrupted', reason = 'gcs_restarted',
+                         updated_at_ms = ?1 WHERE state = 'running'",
+                    [now],
+                )?;
+                prune(tx, now)
+            })
+            .await?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                parts,
+                book: watch::channel(RetrievalBook::new()).0,
+                running: Mutex::new(HashMap::new()),
+            }),
+        })
+    }
+
+    /// The jobs this process moved, after each move and each chunk.
+    pub fn subscribe(&self) -> watch::Receiver<RetrievalBook> {
+        self.inner.book.subscribe()
+    }
+
+    /// Stops every running task where it is. Its job stays `running` in the store until the next
+    /// [`Retrievals::open`] marks it `interrupted`.
+    pub async fn stop(&self) {
+        let running: Vec<Running> = self
+            .inner
+            .lock_running()
+            .drain()
+            .map(|(_, running)| running)
+            .collect();
+        for running in running {
+            running.task.abort();
+            let _ = running.task.await;
+        }
+    }
+
+    async fn start(
+        &self,
+        actor: &Actor,
+        sysid: Sysid,
+        request: StartRetrieval,
+    ) -> Result<RetrievalJob, RecordsError> {
+        let parts = &self.inner.parts;
+        blocked(&parts.guard, sysid)?;
+        let CompanionListing::Paired { device, listing } = parts.listings.list(sysid).await else {
+            return Err(RecordsError::DeviceNotPaired);
+        };
+        let listing = listing.map_err(|error| match error {
+            ListingError::Unreachable => RecordsError::CompanionUnreachable,
+            _ => RecordsError::CompanionListingFailed,
+        })?;
+        let sortie = SortieId::parse(&request.sortie_id).ok_or(RecordsError::SortieNotOnVehicle)?;
+        let offer = listing
+            .sorties
+            .into_iter()
+            .find(|offer| offer.sortie == sortie)
+            .ok_or(RecordsError::SortieNotOnVehicle)?;
+        let chosen = chosen_files(&offer, request.files.as_deref())?;
+        let key = SortieKey { device, sortie };
+        if self.inner.lock_running().contains_key(&key) {
+            return Err(RecordsError::RetrievalInProgress);
+        }
+        self.check_space(&key, &chosen).await?;
+        let origin = match parts
+            .vehicles
+            .snapshot(sysid)
+            .map(|vehicle| vehicle.origin.clone())
+        {
+            Some(VehicleOrigin::Sim { .. }) => RecordOrigin::Sim,
+            _ => RecordOrigin::Real,
+        };
+        // Asked again right before the write: the companion round trip took time.
+        blocked(&parts.guard, sysid)?;
+        let actor = actor.clone();
+        let now = unix_ms(SystemTime::now());
+        let job = parts
+            .store
+            .write(Durability::Normal, move |tx| {
+                let job = plan_job(tx, &key, sysid, origin, &offer, &chosen, now)?;
+                record_audit(
+                    tx,
+                    &actor,
+                    START,
+                    &format!("vehicle:{}", sysid.get()),
+                    &serde_json::json!({
+                        "sysid": sysid.get(),
+                        "device_id": job.key.device.as_str(),
+                        "sortie_id": job.key.sortie.as_str(),
+                        "job_id": job.id,
+                        "generation": job.generation.get(),
+                        "files": job.files.len(),
+                    }),
+                )
+                .map_err(StoreError::from)?;
+                Ok::<_, RecordsError>(job)
+            })
+            .await?;
+        self.spawn(job.clone());
+        Ok(job.view())
+    }
+
+    /// Refuses a start that would not fit in the archive's free space. Free space that cannot be
+    /// read does not refuse.
+    async fn check_space(
+        &self,
+        key: &SortieKey,
+        chosen: &[SortieFile],
+    ) -> Result<(), RecordsError> {
+        let staging = self.inner.staging(key);
+        let sortie_dir = self.inner.parts.archive.sortie_dir(key);
+        let root = self.inner.parts.archive.root().to_owned();
+        let chosen = chosen.to_vec();
+        let (needed, free) = tokio::task::spawn_blocking(move || {
+            let needed: u64 = chosen
+                .iter()
+                .map(|file| {
+                    let held = file_len(&sortie_dir.join(&file.path))
+                        .filter(|len| *len == file.bytes)
+                        .or_else(|| file_len(&staging.join(staged_name(file))))
+                        .or_else(|| file_len(&staging.join(part_name(file))))
+                        .unwrap_or(0);
+                    file.bytes.saturating_sub(held)
+                })
+                .sum();
+            (needed, space(&root).map(|(free, _)| free))
+        })
+        .await
+        .map_err(|_| RecordsError::Storage)?;
+        match free {
+            Some(free) if free < needed => Err(RecordsError::StorageInsufficient { needed, free }),
+            _ => Ok(()),
+        }
+    }
+
+    async fn cancel(&self, actor: &Actor, id: i64) -> Result<RetrievalJob, RecordsError> {
+        let actor = actor.clone();
+        let now = unix_ms(SystemTime::now());
+        let job = self
+            .inner
+            .parts
+            .store
+            .write(Durability::Normal, move |tx| {
+                let mut job = load(tx, id)?.ok_or(RecordsError::UnknownRetrieval)?;
+                if !job.state.is_open() {
+                    return Err(RecordsError::RetrievalFinished);
+                }
+                tx.execute(
+                    "UPDATE retrieval_jobs SET state = 'cancelled', reason = NULL,
+                         updated_at_ms = ?2 WHERE id = ?1",
+                    params![id, now],
+                )
+                .map_err(StoreError::from)?;
+                prune(tx, now)?;
+                record_audit(
+                    tx,
+                    &actor,
+                    CANCEL,
+                    &format!("vehicle:{}", job.sysid.get()),
+                    &serde_json::json!({
+                        "sysid": job.sysid.get(),
+                        "device_id": job.key.device.as_str(),
+                        "sortie_id": job.key.sortie.as_str(),
+                        "job_id": id,
+                    }),
+                )
+                .map_err(StoreError::from)?;
+                job.state = RetrievalState::Cancelled;
+                job.reason = None;
+                job.updated_at_ms = now;
+                Ok::<_, RecordsError>(job)
+            })
+            .await?;
+        if let Some(running) = self.inner.lock_running().get(&job.key)
+            && running.job == id
+        {
+            running.cancel.store(true, Ordering::SeqCst);
+        }
+        let mut view = job.view();
+        if let Some(live) = self.inner.book.borrow().get(&id) {
+            view.received_bytes = live.received_bytes;
+        }
+        self.inner.publish(view.clone());
+        Ok(view)
+    }
+
+    async fn list(&self, query: RetrievalQuery) -> Result<RetrievalPage, RecordsError> {
+        let limit = page_limit(query.limit);
+        let state = match query.state.as_deref() {
+            Some(text) => Some(RetrievalState::parse(text).ok_or(RecordsError::InvalidQuery)?),
+            None => None,
+        };
+        let jobs = self
+            .inner
+            .parts
+            .store
+            .read(move |conn| select(conn, query.sysid, state, query.before, limit))
+            .await?;
+        let book = self.inner.book.borrow().clone();
+        let jobs: Vec<RetrievalJob> = jobs
+            .iter()
+            .map(|job| {
+                let mut view = job.view();
+                if job.state == RetrievalState::Running
+                    && let Some(live) = book.get(&job.id)
+                {
+                    view.received_bytes = live.received_bytes;
+                }
+                view
+            })
+            .collect();
+        let next_before = (jobs.len() == limit as usize)
+            .then(|| jobs.last().map(|job| job.id))
+            .flatten();
+        Ok(RetrievalPage { jobs, next_before })
+    }
+
+    async fn usage(&self) -> Result<ArchiveUsage, RecordsError> {
+        let held_bytes = self.inner.parts.store.read(index::held_bytes).await?;
+        let root = self.inner.parts.archive.root().to_owned();
+        let space = tokio::task::spawn_blocking(move || space(&root))
+            .await
+            .map_err(|_| RecordsError::Storage)?;
+        Ok(ArchiveUsage {
+            held_bytes,
+            free_bytes: space.map(|(free, _)| free),
+            total_bytes: space.map(|(_, total)| total),
+        })
+    }
+
+    fn spawn(&self, job: Job) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (key, id) = (job.key.clone(), job.id);
+        self.inner.publish(job.view());
+        let inner = Arc::clone(&self.inner);
+        let (flag, task_key) = (Arc::clone(&cancel), key.clone());
+        // Held across the spawn, so the task cannot remove its entry before it is inserted.
+        let mut running = self.inner.lock_running();
+        let task = tokio::spawn(async move {
+            run(&inner, job, &flag).await;
+            let mut running = inner.lock_running();
+            if running
+                .get(&task_key)
+                .is_some_and(|running| running.job == id)
+            {
+                running.remove(&task_key);
+            }
+        });
+        running.insert(
+            key,
+            Running {
+                job: id,
+                cancel,
+                task,
+            },
+        );
+    }
+}
+
+impl Inner {
+    fn lock_running(&self) -> std::sync::MutexGuard<'_, HashMap<SortieKey, Running>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn staging(&self, key: &SortieKey) -> PathBuf {
+        self.parts
+            .archive
+            .root()
+            .join(PARTIAL_DIR)
+            .join(key.device.as_str())
+            .join(key.sortie.as_str())
+    }
+
+    fn publish(&self, view: RetrievalJob) {
+        self.book.send_modify(|book| {
+            book.insert(view.id, view);
+            let finished: Vec<i64> = book
+                .values()
+                .filter(|job| !job.state.is_open())
+                .map(|job| job.id)
+                .collect();
+            for id in finished
+                .iter()
+                .take(finished.len().saturating_sub(BOOK_FINISHED))
+            {
+                book.remove(id);
+            }
+        });
+    }
+
+    fn progress(&self, id: i64, received: u64) {
+        self.book.send_modify(|book| {
+            if let Some(job) = book.get_mut(&id) {
+                job.received_bytes = received;
+            }
+        });
+    }
+}
+
+/// `Err` with the first blocked vehicle's reason when the guard refuses.
+fn blocked(guard: &ArmedGuard, sysid: Sysid) -> Result<(), RecordsError> {
+    match guard.check(
+        GuardSite::FlightLogRetrieval,
+        &GuardScope::Vehicles(SysidSet::one(sysid)),
+    ) {
+        GuardDecision::Clear => Ok(()),
+        GuardDecision::Blocked(blockers) => Err(RecordsError::VehicleArmed {
+            reason: blockers[0].reason,
+        }),
+    }
+}
+
+/// The offered files a start asked for, in path order.
+fn chosen_files(
+    offer: &OfferedSortie,
+    asked: Option<&[String]>,
+) -> Result<Vec<SortieFile>, RecordsError> {
+    let mut chosen: Vec<SortieFile> = match asked {
+        None => offer.files.clone(),
+        Some([]) => return Err(RecordsError::NoFilesChosen),
+        Some(paths) => paths
+            .iter()
+            .map(|path| {
+                offer
+                    .files
+                    .iter()
+                    .find(|file| &file.path == path)
+                    .cloned()
+                    .ok_or(RecordsError::UnknownSortieFile)
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    chosen.sort_by(|a, b| a.path.cmp(&b.path));
+    chosen.dedup_by(|a, b| a.path == b.path);
+    Ok(chosen)
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct RetrievalQuery {
+    sysid: Option<u8>,
+    /// One `RetrievalState`.
+    state: Option<String>,
+    /// Only jobs with a smaller id: the `next_before` of the previous page.
+    before: Option<i64>,
+    limit: Option<u32>,
+}
+
+/// Newest first.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RetrievalPage {
+    pub jobs: Vec<RetrievalJob>,
+    /// Pass as `before` for the next page. `null` on the last page.
+    pub next_before: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ArchiveUsage {
+    /// The bytes of every file the index holds.
+    pub held_bytes: u64,
+    /// Free and total bytes of the archive's volume, `null` when they cannot be read.
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+}
+
+/// Starts retrieving one sortie, or resumes its open job. Operators may. Refused while the guard
+/// blocks the vehicle (`vehicle_armed` with the reason), before the companion is asked.
+#[utoipa::path(post, path = "/vehicles/{sysid}/retrievals",
+    params(("sysid" = u8, Path)),
+    request_body = StartRetrieval,
+    responses(
+        (status = 202, body = RetrievalJob),
+        (status = 400, description = "unknown_sortie_file or no_files_chosen"),
+        (status = 404, description = "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"),
+        (status = 409, description = "vehicle_armed, retrieval_in_progress or gcs_storage_insufficient"),
+        (status = 502, description = "companion_listing_failed"),
+        (status = 503, description = "companion_unreachable"),
+    ))]
+pub(crate) async fn start_retrieval(
+    State(retrievals): State<Retrievals>,
+    actor: Actor,
+    UrlPath(sysid): UrlPath<u8>,
+    Json(request): Json<StartRetrieval>,
+) -> Result<(StatusCode, Json<RetrievalJob>), RecordsError> {
+    let sysid = Sysid::new(sysid).ok_or(RecordsError::UnknownVehicle)?;
+    let job = retrievals.start(&actor, sysid, request).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Retrieval jobs, newest first, by vehicle and state.
+#[utoipa::path(get, path = "/retrievals", params(RetrievalQuery),
+    responses((status = 200, body = RetrievalPage), (status = 400, description = "invalid_query")))]
+pub(crate) async fn list_retrievals(
+    State(retrievals): State<Retrievals>,
+    Query(query): Query<RetrievalQuery>,
+) -> Result<Json<RetrievalPage>, RecordsError> {
+    Ok(Json(retrievals.list(query).await?))
+}
+
+/// Cancels a job. A running one stops at its next chunk. Its partial files stay, so a new start
+/// resumes from them.
+#[utoipa::path(post, path = "/retrievals/{id}/cancel",
+    params(("id" = i64, Path)),
+    responses(
+        (status = 200, body = RetrievalJob),
+        (status = 404, description = "unknown_retrieval"),
+        (status = 409, description = "retrieval_finished"),
+    ))]
+pub(crate) async fn cancel_retrieval(
+    State(retrievals): State<Retrievals>,
+    actor: Actor,
+    UrlPath(id): UrlPath<i64>,
+) -> Result<Json<RetrievalJob>, RecordsError> {
+    Ok(Json(retrievals.cancel(&actor, id).await?))
+}
+
+/// What the archive holds and the room left on its volume.
+#[utoipa::path(get, path = "/archive/usage", responses((status = 200, body = ArchiveUsage)))]
+pub(crate) async fn archive_usage(
+    State(retrievals): State<Retrievals>,
+) -> Result<Json<ArchiveUsage>, RecordsError> {
+    Ok(Json(retrievals.usage().await?))
+}
