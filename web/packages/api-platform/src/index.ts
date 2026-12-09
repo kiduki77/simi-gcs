@@ -633,6 +633,9 @@ export interface components {
         Liveness: {
             version: string;
         };
+        MapSettings: {
+            terrain: components["schemas"]["TerrainSettings"];
+        };
         MapStep: {
             /** @description Stored and tried at once. `null` keeps the key as it is, for a site with no internet. */
             vworld_key?: string | null;
@@ -738,7 +741,7 @@ export interface components {
             /** @enum {string} */
             section: "network";
         } | {
-            doc: components["schemas"]["NoSettingsYet"];
+            doc: components["schemas"]["MapSettings"];
             /** @enum {string} */
             section: "map";
         } | {
@@ -840,6 +843,14 @@ export interface components {
         };
         SystemCheckReport: {
             checks: components["schemas"]["CheckResult"][];
+        };
+        /** @description Read on every terrain request that needs a tile this PC does not have. */
+        TerrainSettings: {
+            /**
+             * @description Fetch a missing Copernicus GLO-30 tile from the internet, waiting at most 3 s. Off, a
+             *     place with no tile on this PC has no height.
+             */
+            online_fallback: boolean;
         };
         /**
          * @description What a token may call. Only `sim_attach` exists.

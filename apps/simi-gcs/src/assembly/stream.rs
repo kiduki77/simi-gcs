@@ -1028,6 +1028,13 @@ mod tests {
                 health: &health,
                 host: &host,
                 first_run: &first_run,
+                terrain: &crate::assembly::terrain::terrain(
+                    dir.path(),
+                    crate::assembly::terrain::Glo30Https::new(
+                        crate::assembly::platform::settings::Settings::new(store.clone()),
+                        ops_mission::terrain::GLO30_BASE_URL,
+                    ),
+                ),
             },
             dir.path(),
             AllowedHosts::new(&[]),

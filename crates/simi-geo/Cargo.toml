@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 # float_roundtrip parses every coordinate to the nearest f64, as Python's float() does.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

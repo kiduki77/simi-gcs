@@ -119,8 +119,8 @@ sections! {
     General(GeneralSettings) owned_by "simi-gcs" for ["G3-04", "G3-03"];
     /// Network adapters, MAVLink links, stream rates.
     Network(NoSettingsYet) owned_by "ops-link" for ["G2-09", "G3-05"];
-    /// VWorld key, map downloads, world packages.
-    Map(NoSettingsYet) owned_by "simi-gcs" for ["G3-05", "G4-06", "G4-07"];
+    /// VWorld key, terrain, map downloads, world packages.
+    Map(MapSettings) owned_by "simi-gcs" for ["G3-05", "G4-05", "G4-06", "G4-07"];
     /// The video server and its test.
     Video(VideoSettings) owned_by "ops-video" for ["G3-06", "G6-13"];
     /// Toast and inbox preferences by notice kind.
@@ -202,6 +202,35 @@ impl SettingsDoc for GeneralSettings {
         match error {
             Some(error) => Err(vec![error]),
             None => Ok(GeneralSettings { gcs_name }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MapSettings {
+    pub terrain: TerrainSettings,
+}
+
+impl SettingsDoc for MapSettings {
+    fn validate(self) -> Result<Self, Vec<SettingsFieldError>> {
+        Ok(self)
+    }
+}
+
+/// Read on every terrain request that needs a tile this PC does not have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainSettings {
+    /// Fetch a missing Copernicus GLO-30 tile from the internet, waiting at most 3 s. Off, a
+    /// place with no tile on this PC has no height.
+    pub online_fallback: bool,
+}
+
+impl Default for TerrainSettings {
+    fn default() -> Self {
+        TerrainSettings {
+            online_fallback: true,
         }
     }
 }

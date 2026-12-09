@@ -4,10 +4,12 @@
 //! - [`polygon`]: a polygon that is known to be valid, with exact planar queries on it.
 //! - [`datum`]: horizontal CRS, vertical datum and altitude reference, carried by every altitude.
 //! - [`drone`]: the drone's pixel to ground and gimbal pointing geometry.
+//! - [`raster`]: GeoTIFF elevation rasters, chunk cache, bilinear interpolation, and sample grids.
 
 pub mod datum;
 pub mod drone;
 pub mod polygon;
+pub mod raster;
 mod spans;
 pub mod tm;
 
