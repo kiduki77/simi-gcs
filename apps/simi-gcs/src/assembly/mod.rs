@@ -60,8 +60,10 @@ pub struct Domains<'a> {
     pub profiles: &'a fleet_config::Profiles,
     /// Vehicle companion config previews, approvals, and pushes.
     pub configs: &'a fleet_config::VehicleConfigs,
-    /// Runs over many vehicles: profile fan-out.
+    /// Runs over many vehicles: profile fan-out and site-wide signing.
     pub runs: &'a fleet_config::Runs,
+    /// MAVLink signing per vehicle.
+    pub signings: &'a fleet_config::VehicleSignings,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -89,6 +91,7 @@ pub fn assemble(
         profiles,
         configs,
         runs,
+        signings,
         registry,
         agent,
         discovery,
@@ -157,6 +160,7 @@ pub fn assemble(
         .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, configs.routes())
         .nest(FLEET_API, runs.routes())
+        .nest(FLEET_API, signings.routes())
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(

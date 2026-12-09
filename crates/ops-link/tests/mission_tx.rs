@@ -185,7 +185,7 @@ async fn vehicle(autopilot: MavAutopilot, flight_sw_version: u32) -> (LinkManage
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -560,11 +560,11 @@ async fn kept_on_two_links() -> (LinkManager, Vehicle, FakeLink, LinkId) {
     let manager = net.manager();
     let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550));
     let primary = manager
-        .add_link(spec(a.clone(), LinkRole::Primary, None))
+        .add_link(spec(a.clone(), LinkRole::Primary))
         .await
         .unwrap();
     manager
-        .add_link(spec(b.clone(), LinkRole::Secondary, None))
+        .add_link(spec(b.clone(), LinkRole::Secondary))
         .await
         .unwrap();
     settle_all().await;
@@ -672,11 +672,11 @@ async fn a24_another_boards_heartbeat_never_picks_the_codec() {
     let manager = net.manager();
     let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550));
     let primary = manager
-        .add_link(spec(a.clone(), LinkRole::Primary, None))
+        .add_link(spec(a.clone(), LinkRole::Primary))
         .await
         .unwrap();
     manager
-        .add_link(spec(b.clone(), LinkRole::Secondary, None))
+        .add_link(spec(b.clone(), LinkRole::Secondary))
         .await
         .unwrap();
     settle_all().await;

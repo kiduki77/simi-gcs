@@ -4,25 +4,35 @@
 //! its broadcast, ending discovery for every other GCS. The socket lives in [`BeaconSocket`],
 //! which offers no way to send.
 //!
-//! A beacon carries no authentication, so anyone on the LAN can claim a sysid. Discovery therefore
-//! stays below everything someone configured:
+//! An unsigned beacon carries no authentication, so anyone on the LAN can claim a sysid. A vehicle
+//! whose signing keys say `require_signed_beacon` is therefore discovered only by beacons signed
+//! with its current or pending key, each with a newer signing timestamp than the last one
+//! accepted. Any other beacon for it is dropped, recorded in the vehicle's signing observations
+//! as unsigned, badly signed or replayed, and counts for nothing below.
+//!
+//! Discovery stays below everything someone configured:
 //! - A discovered link opens only after its address sent 3 beacons in a row for the sysid, and
 //!   moves to a new address only after the old link has not heard the sysid for 15 s and the new
 //!   address sent 3 beacons in a row. Beacons from one address closer than 500 ms count once.
 //! - A discovered link is bound to the sysids that beaconed for it, at most 16. The manager
 //!   ignores every other sysid on it, ranks it below every configured role, never takes its frames
 //!   as identity evidence, and never owns, moves or removes a link it did not discover.
-//! - A discovered link serves only sysids no configured link has ever heard and whose last route
-//!   was not signed. Once a configured link hears the sysid, discovery lets it go.
-//! - A beacon from a loopback, unspecified, broadcast or multicast address opens nothing.
+//! - A discovered link serves only sysids no configured link has ever heard. Once a configured
+//!   link hears the sysid, discovery lets it go.
+//! - A discovered link verifies and signs with the signing table like every other link.
+//! - A beacon from a loopback, unspecified, broadcast or multicast address opens nothing, an
+//!   IPv4-mapped IPv6 address included.
 //! - A discovered link whose beacons stopped 60 s ago and that hears no vehicle is closed.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use ops_api::{LinkId, Sysid};
+use ops_api::{BeaconRejection, LinkId, Sysid, VehicleKeys};
+use simi_mavlink::keyring::{is_signed, signed_by};
+use simi_mavlink::mavlink::{MAVLinkMessageRaw, MAVLinkV2MessageRaw};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -52,6 +62,66 @@ const SWEEP_EVERY: Duration = Duration::from_secs(5);
 pub struct Beacon {
     pub sysid: Sysid,
     pub host: IpAddr,
+    /// The frame, when it carries a signature. The manager checks it against the vehicle's keys.
+    pub signed: Option<SignedBeacon>,
+}
+
+/// A beacon frame that carries a MAVLink 2 signature, not yet checked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SignedBeacon(MAVLinkV2MessageRaw);
+
+impl fmt::Debug for SignedBeacon {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SignedBeacon(..)")
+    }
+}
+
+impl Beacon {
+    /// The autopilot beacons in one datagram that came from `host`.
+    pub fn parse(datagram: &[u8], host: IpAddr) -> Vec<Self> {
+        let frames = FrameParser::new().push(datagram);
+        let beacons = frames.into_iter().filter_map(|frame| {
+            let sysid = autopilot_heartbeat(&frame.header, &frame.message)?;
+            let signed = match frame.raw {
+                MAVLinkMessageRaw::V2(raw) if is_signed(&raw) => Some(SignedBeacon(raw)),
+                _ => None,
+            };
+            Some(Self {
+                sysid,
+                host,
+                signed,
+            })
+        });
+        beacons.collect()
+    }
+}
+
+/// Spec A-25 for a vehicle whose beacons must be signed: the beacon counts when its current or
+/// pending key signed it and its timestamp is newer than `floor`, the last one accepted. Returns
+/// the timestamp to accept next time. With no keys (the vehicle's key is missing) nothing passes.
+pub(crate) fn verify_beacon(
+    beacon: &Beacon,
+    keys: Option<&VehicleKeys>,
+    floor: Option<u64>,
+) -> Result<u64, BeaconRejection> {
+    let Some(SignedBeacon(frame)) = &beacon.signed else {
+        return Err(BeaconRejection::Unsigned);
+    };
+    let ring = keys
+        .map(|keys| [Some(&keys.current), keys.pending.as_ref()])
+        .unwrap_or_default();
+    if !ring
+        .into_iter()
+        .flatten()
+        .any(|key| signed_by(frame, &key.key))
+    {
+        return Err(BeaconRejection::BadSignature);
+    }
+    let timestamp = frame.signature_timestamp();
+    if floor.is_some_and(|last| timestamp <= last) {
+        return Err(BeaconRejection::Replay);
+    }
+    Ok(timestamp)
 }
 
 /// A receive-only UDP socket.
@@ -89,30 +159,28 @@ pub async fn listen_beacons(
                     return;
                 }
             };
-            for frame in FrameParser::new().push(&buffer[..len]) {
-                if let Some(sysid) = autopilot_heartbeat(&frame.header, &frame.message) {
-                    let beacon = Beacon {
-                        sysid,
-                        host: from.ip(),
-                    };
-                    if beacons.is_closed() {
-                        return;
-                    }
-                    let _ = beacons.try_send(beacon);
+            for beacon in Beacon::parse(&buffer[..len], from.ip()) {
+                if beacons.is_closed() {
+                    return;
                 }
+                let _ = beacons.try_send(beacon);
             }
         }
     }))
 }
 
 /// An address a vehicle can be reached at. Loopback, unspecified, broadcast and multicast
-/// addresses are not.
+/// addresses are not, and an IPv4-mapped IPv6 address is judged as the IPv4 address it carries: a
+/// dual-stack socket reports 127.0.0.1 as `::ffff:127.0.0.1`.
 fn usable_host(host: IpAddr) -> bool {
     match host {
         IpAddr::V4(v4) => {
             !(v4.is_loopback() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast())
         }
-        IpAddr::V6(v6) => !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => usable_host(IpAddr::V4(v4)),
+            None => !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()),
+        },
     }
 }
 
@@ -156,7 +224,7 @@ impl Discoveries {
         now: Instant,
         silence: impl Fn(LinkId) -> Duration,
     ) -> Discovery {
-        let Beacon { sysid, host } = beacon;
+        let Beacon { sysid, host, .. } = beacon;
         if !usable_host(host) {
             return Discovery::Keep;
         }
@@ -261,5 +329,24 @@ impl Discoveries {
             .filter(|(_, stale)| *stale)
             .map(|(link, _)| link)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv4_mapped_addresses_are_judged_as_ipv4() {
+        let usable = |host: &str| usable_host(host.parse().unwrap());
+        assert!(!usable("127.0.0.1"));
+        assert!(!usable("::1"));
+        assert!(!usable("::ffff:127.0.0.1"));
+        assert!(!usable("::ffff:0.0.0.0"));
+        assert!(!usable("::ffff:255.255.255.255"));
+        assert!(!usable("::ffff:224.0.0.1"));
+        assert!(usable("::ffff:192.168.0.10"));
+        assert!(usable("192.168.0.10"));
+        assert!(usable("fe80::1"));
     }
 }

@@ -12,8 +12,8 @@ use std::time::Duration;
 use ops_api::link::BoxFuture;
 use ops_api::{
     ArmedGuard, Downloaded, FenceKind, FenceName, IdentityState, LinkAdminError, LinkControl,
-    LinkId, LinkSigning, LinkSpec, LinkStatus, MissionError, MissionTransfer, Onboard, ParamError,
-    ParamName, ParamReading, SendError, Sysid, SystemClock, TargetComponent, VehicleStates,
+    LinkId, LinkSpec, LinkStatus, MissionError, MissionTransfer, Onboard, ParamError, ParamName,
+    ParamReading, SendError, Sysid, SystemClock, TargetComponent, VehicleStates,
 };
 use ops_vehicle::Fences;
 use ops_vehicle::fence::{
@@ -165,14 +165,6 @@ impl LinkControl for Vehicle {
 
     fn link_statuses(&self) -> Vec<LinkStatus> {
         Vec::new()
-    }
-
-    fn set_link_signing(
-        &self,
-        _: LinkId,
-        _: Option<LinkSigning>,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
-        unimplemented!("parameters only")
     }
 
     fn send_command(

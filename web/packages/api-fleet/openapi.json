@@ -633,6 +633,14 @@
         ],
         "type": "string"
       },
+      "Delivery": {
+        "description": "How a vehicle gets its key.",
+        "enum": [
+          "companion",
+          "link"
+        ],
+        "type": "string"
+      },
       "DesignId": {
         "description": "Studio's spec id. Every revision of one spec has the same id.",
         "example": "x500-survey",
@@ -949,7 +957,12 @@
           "digest_mismatch",
           "desired_invalid",
           "container_unsupported",
-          "secret_missing"
+          "secret_missing",
+          "already_signing",
+          "already_enforced",
+          "stage_not_ready",
+          "rotation_in_progress",
+          "not_enforced"
         ],
         "type": "string"
       },
@@ -2659,6 +2672,54 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "Changes the MAVLink signing of every vehicle at the site (FLT-24).",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/SigningAction"
+              },
+              "kind": {
+                "enum": [
+                  "site_signing"
+                ],
+                "type": "string"
+              },
+              "site_profile": {
+                "$ref": "#/components/schemas/SiteProfileId"
+              }
+            },
+            "required": [
+              "action",
+              "site_profile",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Changes one vehicle's MAVLink signing (FLT-23).",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/SigningAction"
+              },
+              "kind": {
+                "enum": [
+                  "vehicle_signing"
+                ],
+                "type": "string"
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "sysid",
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2804,6 +2865,111 @@
         "required": [
           "reference",
           "in_sync"
+        ],
+        "type": "object"
+      },
+      "SigningAction": {
+        "description": "What a signing run does to each vehicle.",
+        "enum": [
+          "stage",
+          "enforce",
+          "relax",
+          "rotate",
+          "rotate_compromised"
+        ],
+        "type": "string"
+      },
+      "SigningView": {
+        "description": "One vehicle's signing as `GET /vehicles/{sysid}/link-signing` shows it. Never a key.",
+        "properties": {
+          "bad_signature": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "beacon_rejected": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "can_edit": {
+            "description": "Admins change signing; operators read it.",
+            "type": "boolean"
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Delivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enforce": {
+            "type": "boolean"
+          },
+          "key_missing": {
+            "description": "The vehicle enforces signing and its key is missing or unreadable: the links drop every\nframe from it.",
+            "type": "boolean"
+          },
+          "key_version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "replay": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rotating": {
+            "description": "A rotation waits for the vehicle to sign with `key_version`.",
+            "type": "boolean"
+          },
+          "signed_with": {
+            "description": "The key version its autopilot last signed with.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stage": {
+            "$ref": "#/components/schemas/Stage"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unsigned": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "verified": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "stage",
+          "rotating",
+          "enforce",
+          "key_missing",
+          "verified",
+          "unsigned",
+          "bad_signature",
+          "replay",
+          "beacon_rejected",
+          "can_edit"
         ],
         "type": "object"
       },
@@ -2989,9 +3155,28 @@
         ],
         "type": "object"
       },
+      "Stage": {
+        "description": "Where a vehicle stands with signing.",
+        "enum": [
+          "unsigned",
+          "key_delivered",
+          "fc_signing",
+          "enforced"
+        ],
+        "type": "string"
+      },
       "StartRun": {
         "additionalProperties": false,
         "properties": {
+          "acknowledge_plaintext_key": {
+            "description": "Sysids whose key an admin lets cross a network link in the clear, for this run only.\nEach vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "plan_id": {
             "type": "string"
           }
@@ -3159,12 +3344,27 @@
                 },
                 "type": "array"
               },
+              "delivery": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Delivery",
+                    "description": "How a signing run gives the vehicle its key."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "name": {
                 "description": "The registered name, `None` when no device is paired as the sysid.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "needs_plaintext_ack": {
+                "description": "The key would cross a network link in the clear: starting the run needs this sysid in\n`acknowledge_plaintext_key` (spec A-16).",
+                "type": "boolean"
               },
               "sysid": {
                 "format": "int32",
@@ -6189,6 +6389,60 @@
           }
         ],
         "summary": "Everything audited about one vehicle, newest first: registration, design, mounts, and any\nother change whose row names the vehicle in `sysid` or `sysids`. Rows from before the newest\nregistry delete of the sysid belong to the deleted vehicle; `deletion` reads those."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/link-signing": {
+      "get": {
+        "operationId": "link_signing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of\nits frames. Never a key. Staging, enforcing, relaxing and rotating are runs\n(`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind)."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/mounts": {

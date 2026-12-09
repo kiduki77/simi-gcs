@@ -34,8 +34,7 @@ async fn main() {
         EndpointConnector::new(endpoint),
         ops_link::LinkConfig {
             stream_rate: rate,
-            signing: None,
-            timestamps: Default::default(),
+            signing: Default::default(),
             accept_from: None,
         },
         events,

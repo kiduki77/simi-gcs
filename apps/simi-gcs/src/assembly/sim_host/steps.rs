@@ -88,7 +88,6 @@ impl GcsSteps<'_> {
                 // A listener on every interface takes the sim PC's datagrams alone.
                 peer: (!sim_pc.to_canonical().is_loopback()).then_some(sim_pc),
             },
-            signing: None,
         };
         // Before any frame arrives, so the vehicle shows with its run from the first one.
         let run = SimRun {

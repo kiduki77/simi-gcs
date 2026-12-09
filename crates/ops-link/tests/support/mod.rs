@@ -208,8 +208,7 @@ pub fn rate(hz: u8) -> StreamRate {
 pub fn config() -> LinkConfig {
     LinkConfig {
         stream_rate: rate(10),
-        signing: None,
-        timestamps: Default::default(),
+        signing: Default::default(),
         accept_from: None,
     }
 }

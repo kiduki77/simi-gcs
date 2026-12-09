@@ -1,9 +1,10 @@
 //! Firmware-neutral MAVLink vocabulary on the `mavlink` crate's ardupilotmega dialect: which
 //! firmware a vehicle runs, its mode table, the commands the GCS sends, parameter wire values,
-//! and mission and fence items. No I/O.
+//! mission and fence items, and MAVLink 2 signing. No I/O.
 
 pub mod encode;
 pub mod fence_codec;
+pub mod keyring;
 pub mod mission_codec;
 pub mod modes;
 pub mod param;
@@ -17,6 +18,7 @@ pub use encode::{
     Target, Unsupported, Wire, Yaw,
 };
 pub use fence_codec::{FenceKind, FencePolygon, Vertex};
+pub use keyring::{SigningKey, SigningStream, SigningTimestamps, VersionedKey};
 pub use mission_codec::{CodecError, MissionCodec, MissionKind, WireItem};
 pub use modes::{FlightMode, Mode, ModeCategory, ModeTable, SettableMode, mode_table};
 pub use param::{IntType, ParamConvention, ParamEncodeError, ParamType, ParamValue};

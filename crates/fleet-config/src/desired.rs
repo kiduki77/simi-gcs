@@ -15,8 +15,8 @@ use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use simi_wire::config_digest::{
-    CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, LIVE_APPLY_PREFIXES, NtripSection,
-    RTK_SECRET_PREFIX,
+    CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, LIVE_APPLY_PREFIXES, MavlinkSection,
+    MavlinkSigningSection, NtripSection, RTK_SECRET_PREFIX,
 };
 use utoipa::ToSchema;
 
@@ -78,6 +78,15 @@ pub struct Owned {
     pub name: String,
     /// The site the vehicle works at and its RTK profile, if the site names one.
     pub site: Option<(SiteProfile, Option<RtkProfile>)>,
+    /// The vehicle's own MAVLink signing key, when its companion is how it gets the key.
+    pub signing: Option<OwnedSigning>,
+}
+
+/// One vehicle's signing key as its config names it. Never another vehicle's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedSigning {
+    pub reference: String,
+    pub version: u32,
 }
 
 /// A part of the owned config the composition left as the vehicle has it.
@@ -143,6 +152,25 @@ pub fn compose(
             }),
             Rtk::Unchanged => {}
         }
+    }
+    if let Some(signing) = &owned.signing {
+        let section = document
+            .mavlink
+            .get_or_insert(MavlinkSection { signing: None });
+        let enforce = section
+            .signing
+            .as_ref()
+            .is_some_and(|signing| signing.enforce_gcs_inbound);
+        section.signing = Some(MavlinkSigningSection {
+            enabled: true,
+            credential_ref: Some(signing.reference.clone()),
+            key_version: u64::from(signing.version),
+            enforce_gcs_inbound: enforce,
+        });
+        secrets.push(ComposedSecret {
+            path: "mavlink.signing.credential_ref",
+            reference: signing.reference.clone(),
+        });
     }
     if let Some(runtime) = runtime.filter(|runtime| runtime.is_container()) {
         let refused: Vec<String> = changes(actual, &document)

@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use ops_api::{
     BoardId, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkRole,
-    LinkSigning, LinkUnavailable, ParamError, ParamName, SendError, SigningKey, SigningKeys,
-    SigningTimestampStore, SigningTimestamps, TargetComponent, VersionedKey,
+    LinkUnavailable, ParamError, ParamName, SendError, SigningFloors, SigningSave,
+    SigningTimestampStore, TargetComponent, VehicleKeys, VehicleSigning,
 };
 use ops_link::{
     ACK_QUARANTINE, ACK_TIMEOUT, AGREEING_BEACONS, ANSWER_WINDOW, BEACON_MIN_GAP, Beacon,
-    DISCOVERED_EXPIRY, DiscoveryInput, HEARTBEAT_TIMEOUT, LINK_TASK_COMPONENT_ID, LinkManager,
-    MAX_DISCOVERED_LINKS, MAX_SYSIDS_PER_DISCOVERED_LINK, ManagerConfig, PROBE_EVERY,
-    PROMOTE_AFTER_SILENCE, SIGNING_SAVE_EVERY,
+    DISCOVERED_EXPIRY, DiscoveryInput, HEARTBEAT_TIMEOUT, KEY_IN_USE, LINK_TASK_COMPONENT_ID,
+    LinkManager, MAX_DISCOVERED_LINKS, MAX_SYSIDS_PER_DISCOVERED_LINK, ManagerConfig, PROBE_EVERY,
+    SIGNING_SAVE_EVERY,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavAutopilot, MavCmd, MavMessage, MavResult, MavType,
@@ -52,19 +52,9 @@ fn hb() -> MavMessage {
     )
 }
 
-fn versioned(key: [u8; 32], version: u32) -> VersionedKey {
-    VersionedKey {
-        key: SigningKey(key),
-        version,
-    }
-}
-
-fn keys(pending: bool) -> LinkSigning {
-    LinkSigning {
-        current: versioned(OLD, 1),
-        pending: pending.then_some(versioned(NEW, 2)),
-        enforce_inbound: true,
-    }
+/// A vehicle on the old key, moving to the new one when `pending`. It enforces signing.
+fn keys(pending: bool) -> VehicleSigning {
+    vehicle_keys(OLD, pending.then_some(NEW), true)
 }
 
 fn ack(vehicle: u8, command: MavCmd, result: MavResult) -> Vec<u8> {
@@ -110,10 +100,7 @@ async fn links(roles: &[LinkRole]) -> (FakeNet, LinkManager, Vec<FakeLink>) {
     let mut fakes = Vec::new();
     for (index, role) in roles.iter().enumerate() {
         let at = endpoint(&format!("10.0.0.{}", index + 1), 14550);
-        manager
-            .add_link(spec(at.clone(), *role, None))
-            .await
-            .unwrap();
+        manager.add_link(spec(at.clone(), *role)).await.unwrap();
         fakes.push(net.link(&at));
     }
     settle_all().await;
@@ -139,6 +126,7 @@ fn with_discovery(net: &FakeNet) -> (LinkManager, mpsc::Sender<Beacon>) {
 
 fn beacon(vehicle: u8, host: [u8; 4]) -> Beacon {
     Beacon {
+        signed: None,
         sysid: sysid(vehicle),
         host: IpAddr::from(host),
     }
@@ -622,7 +610,7 @@ async fn a_discovered_link_never_serves_a_vehicle_a_configured_link_heard() {
     let (manager, beacons) = with_discovery(&net);
     let real_at = endpoint("10.0.0.1", 14551);
     manager
-        .add_link(spec(real_at.clone(), LinkRole::Primary, None))
+        .add_link(spec(real_at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -656,8 +644,9 @@ async fn a_lost_signed_vehicle_is_never_handed_to_discovery() {
     let net = FakeNet::default();
     let (manager, beacons) = with_discovery(&net);
     let real_at = endpoint("10.0.0.1", 14551);
+    sign_vehicles(&manager, &[(11, keys(false))]).await;
     manager
-        .add_link(spec(real_at.clone(), LinkRole::Primary, Some(keys(false))))
+        .add_link(spec(real_at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -695,7 +684,7 @@ async fn a_configured_link_takes_a_discovered_vehicle_for_good() {
     assert_eq!(discovered(&manager), 1);
     let real_at = endpoint("10.0.0.1", 14551);
     let real_id = manager
-        .add_link(spec(real_at.clone(), LinkRole::Recovery, None))
+        .add_link(spec(real_at.clone(), LinkRole::Recovery))
         .await
         .unwrap();
     settle_all().await;
@@ -709,20 +698,6 @@ async fn a_configured_link_takes_a_discovered_vehicle_for_good() {
     );
     beacon_run(&beacons, 12, [10, 0, 0, 67]).await;
     assert_eq!(discovered(&manager), 0, "a configured link has heard 12");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_discovered_link_is_never_signed() {
-    let net = FakeNet::default();
-    let (manager, beacons) = with_discovery(&net);
-    beacon_run(&beacons, 12, [10, 0, 0, 66]).await;
-    let found = discovered_ids(&manager);
-    assert_eq!(found.len(), 1);
-    assert_eq!(
-        manager.set_link_signing(found[0], Some(keys(false))).await,
-        Err(LinkAdminError::DiscoveredLink(found[0]))
-    );
-    assert_eq!(manager.set_link_signing(found[0], None).await, Ok(()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -844,14 +819,20 @@ async fn a_discovered_link_stays_while_any_of_its_sysids_beacons() {
     }
 }
 
-// M2, M3: key rollout.
+// M2, M3: key change, per vehicle.
 
-async fn signed_link(signing: LinkSigning) -> (FakeNet, LinkManager, LinkEndpoint, FakeLink) {
+/// A manager whose `vehicles` all have `keys`, with one primary link.
+async fn signed_vehicles(
+    vehicles: &[u8],
+    keys: VehicleSigning,
+) -> (FakeNet, LinkManager, LinkEndpoint, FakeLink) {
     let net = FakeNet::default();
     let manager = net.manager();
+    let table: Vec<_> = vehicles.iter().map(|v| (*v, keys.clone())).collect();
+    sign_vehicles(&manager, &table).await;
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, Some(signing)))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -859,8 +840,21 @@ async fn signed_link(signing: LinkSigning) -> (FakeNet, LinkManager, LinkEndpoin
     (net, manager, at, link)
 }
 
-fn link_keys(manager: &LinkManager) -> Option<SigningKeys> {
-    manager.link_statuses()[0].signing.clone()
+/// GCS HEARTBEATs sent after `mark`: (signed with OLD, signed with NEW, unsigned).
+fn heartbeats_since(link: &FakeLink, mark: usize) -> (usize, usize, usize) {
+    let (mut old, mut new, mut unsigned) = (0, 0, 0);
+    for (_, io) in link.io_log().into_iter().skip(mark) {
+        if let Io::Sent(bytes) = io
+            && decode(&bytes)
+                .iter()
+                .any(|(_, m)| matches!(m, MavMessage::HEARTBEAT(_)))
+        {
+            old += usize::from(signed_with(&bytes, OLD));
+            new += usize::from(signed_with(&bytes, NEW));
+            unsigned += usize::from(bytes[2] & 1 == 0);
+        }
+    }
+    (old, new, unsigned)
 }
 
 /// Frames the GCS sent to `vehicle` after `mark`, and the keys they were signed with.
@@ -889,108 +883,105 @@ fn sent_frames(link: &FakeLink) -> usize {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_vehicle_out_of_range_during_the_rollout_comes_back_on_the_retired_key() {
-    let (_net, manager, _at, link) = signed_link(keys(true)).await;
+async fn a_retired_key_works_for_its_vehicle_until_an_admin_retires_it() {
+    let (_net, manager, _at, link) = signed_vehicles(&[11, 12], keys(true)).await;
     let start = now();
     let mut ts = 1_000u64;
     link.deliver(signed(11, 1, &hb(), OLD, ts));
     link.deliver(signed(12, 1, &hb(), OLD, ts));
     settle_all().await;
-    for s in 1..=8u64 {
+    for s in 1..=3u64 {
         run_until(start + Duration::from_secs(s)).await;
         ts += U;
         link.deliver(signed(11, 1, &hb(), NEW, ts));
+        link.deliver(signed(12, 1, &hb(), OLD, ts));
         settle_all().await;
     }
-    assert!(Duration::from_secs(8) > PROMOTE_AFTER_SILENCE);
-    assert_eq!(
-        link_keys(&manager),
-        Some(SigningKeys {
-            current: 2,
-            pending: None,
-            retired: Some(1),
-            behind: Vec::new(),
-        }),
-        "12, silent for 8 s, did not hold the promotion"
-    );
     ts += U;
-    link.deliver(signed(12, 1, &hb(), OLD, ts));
+    link.deliver(signed(11, 1, &hb(), OLD, ts));
+    tokio::time::sleep(ops_link::SIGNING_OBSERVATIONS_EVERY).await;
     settle_all().await;
-    assert!(
-        route_link(&manager, sysid(12)).is_some(),
-        "12 is back on its old key"
+    assert_eq!(
+        observed(&manager, 11).signed_with.map(|(key, _)| key),
+        Some(1),
+        "11 moved to the new key and its old key is still accepted"
     );
     let mark = sent_frames(&link);
-    let _arm = send(&manager, 12, CommandLong::arm());
+    let _arm = send(&manager, 11, CommandLong::arm());
     settle_all().await;
+    let mut copies = frames_to(&link, 11, mark);
+    copies.sort_unstable();
     assert_eq!(
-        frames_to(&link, 12, mark),
-        [(true, false)],
-        "signed with 12's key"
+        copies,
+        [(false, true), (true, false)],
+        "one copy under each key 11 signed with lately"
     );
 
-    manager
-        .retire_signing_key(manager.link_statuses()[0].id, 1)
-        .await
-        .unwrap();
+    manager.retire_signing_key(sysid(11), 1).await.unwrap();
     settle_all().await;
-    assert_eq!(link_keys(&manager).unwrap().retired, None);
+    let before = observed(&manager, 11).counts.bad_signature;
+    ts += U;
+    link.deliver(signed(11, 1, &hb(), OLD, ts));
+    link.deliver(signed(12, 1, &hb(), OLD, ts));
+    tokio::time::sleep(ops_link::SIGNING_OBSERVATIONS_EVERY).await;
+    settle_all().await;
+    assert_eq!(
+        observed(&manager, 11).counts.bad_signature,
+        before + 1,
+        "11's retired key is gone"
+    );
+    assert_eq!(
+        observed(&manager, 12).counts.bad_signature,
+        0,
+        "12 has not moved: the same key is its current one"
+    );
     let mark = sent_frames(&link);
-    let _rtl = send(&manager, 12, CommandLong::rtl());
+    let _rtl = send(&manager, 11, CommandLong::rtl());
     settle_all().await;
-    let after = frames_to(&link, 12, mark);
+    let after = frames_to(&link, 11, mark);
     assert!(
         !after.is_empty() && after.iter().all(|keys| *keys == (false, true)),
-        "after the retirement everything goes out under the new key"
+        "after the retirement everything goes out under the new key: {after:?}"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn new_operator_keys_after_a_promotion_are_what_the_link_shows() {
-    let (_net, manager, _at, link) = signed_link(keys(true)).await;
+async fn new_keys_after_a_promotion_keep_the_old_key_retired() {
+    let (_net, manager, _at, link) = signed_vehicles(&[11], keys(true)).await;
     link.deliver(signed(11, 1, &hb(), NEW, 1_000));
     settle_all().await;
-    assert_eq!(link_keys(&manager).unwrap().current, 2);
-    let id = manager.link_statuses()[0].id;
-    let next = LinkSigning {
+    let next = VehicleSigning::Keys(VehicleKeys {
         current: versioned(NEW, 2),
         pending: Some(versioned(NEWER, 3)),
         enforce_inbound: true,
-    };
-    manager.set_link_signing(id, Some(next)).await.unwrap();
+        require_signed_beacon: false,
+    });
+    sign_vehicles(&manager, &[(11, next)]).await;
+    link.deliver(signed(11, 1, &hb(), OLD, 1_001));
+    link.deliver(signed(11, 1, &hb(), NEWER, 1_002));
+    tokio::time::sleep(ops_link::SIGNING_OBSERVATIONS_EVERY).await;
     settle_all().await;
+    let seen = observed(&manager, 11);
     assert_eq!(
-        link_keys(&manager),
-        Some(SigningKeys {
-            current: 2,
-            pending: Some(3),
-            retired: Some(1),
-            behind: vec![sysid(11)],
-        })
+        (seen.counts.verified, seen.counts.bad_signature),
+        (3, 0),
+        "the retired key and the next pending key both verify"
     );
+    assert_eq!(seen.signed_with.map(|(key, _)| key), Some(3));
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_broadcast_heartbeat_goes_out_once_per_key_in_use() {
-    let (_net, _manager, _at, link) = signed_link(keys(true)).await;
+    let (_net, _manager, _at, link) = signed_vehicles(&[11, 12], keys(true)).await;
     let start = now();
     link.deliver(signed(12, 1, &hb(), OLD, 1_000));
     link.deliver(signed(11, 1, &hb(), NEW, 1_000));
     settle_all().await;
     let mark = sent_frames(&link);
     run_until(start + Duration::from_secs(3)).await;
-    let (mut old, mut new) = (0, 0);
-    for (_, io) in link.io_log().into_iter().skip(mark) {
-        if let Io::Sent(bytes) = io
-            && decode(&bytes)
-                .iter()
-                .any(|(_, m)| matches!(m, MavMessage::HEARTBEAT(_)))
-        {
-            old += usize::from(signed_with(&bytes, OLD));
-            new += usize::from(signed_with(&bytes, NEW));
-        }
-    }
+    let (old, new, unsigned) = heartbeats_since(&link, mark);
     assert!(old >= 2 && old == new, "old {old}, new {new}");
+    assert_eq!(unsigned, 0, "every vehicle heard is signed");
 
     for s in 4..=8u64 {
         run_until(start + Duration::from_secs(s)).await;
@@ -999,47 +990,39 @@ async fn the_broadcast_heartbeat_goes_out_once_per_key_in_use() {
     }
     let mark = sent_frames(&link);
     run_until(start + Duration::from_secs(11)).await;
-    let (mut old, mut new) = (0, 0);
-    for (_, io) in link.io_log().into_iter().skip(mark) {
-        if let Io::Sent(bytes) = io
-            && decode(&bytes)
-                .iter()
-                .any(|(_, m)| matches!(m, MavMessage::HEARTBEAT(_)))
-        {
-            old += usize::from(signed_with(&bytes, OLD));
-            new += usize::from(signed_with(&bytes, NEW));
-        }
-    }
+    let (old, new, _) = heartbeats_since(&link, mark);
     assert_eq!(old, 0, "12 has been silent for more than 5 s");
     assert!(new >= 2, "new {new}");
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_heartbeat_falls_back_to_the_current_key_when_every_vehicle_is_silent() {
-    let (_net, _manager, _at, link) = signed_link(keys(true)).await;
+async fn the_heartbeat_goes_out_unsigned_while_no_signed_vehicle_is_heard() {
+    let (_net, _manager, _at, link) = signed_vehicles(&[11, 12], keys(true)).await;
     let start = now();
+    run_until(start + Duration::from_secs(2)).await;
+    let (old, new, unsigned) = heartbeats_since(&link, 0);
+    assert_eq!((old, new), (0, 0), "nobody heard yet");
+    assert!(unsigned >= 2, "unsigned {unsigned}");
+
     link.deliver(signed(12, 1, &hb(), OLD, 1_000));
     link.deliver(signed(11, 1, &hb(), NEW, 1_000));
+    link.deliver(autopilot_heartbeat(13));
     settle_all().await;
-    run_until(start + Duration::from_secs(6)).await;
     let mark = sent_frames(&link);
-    run_until(start + Duration::from_secs(9)).await;
-    let (mut old, mut new) = (0, 0);
-    for (_, io) in link.io_log().into_iter().skip(mark) {
-        if let Io::Sent(bytes) = io
-            && decode(&bytes)
-                .iter()
-                .any(|(_, m)| matches!(m, MavMessage::HEARTBEAT(_)))
-        {
-            old += usize::from(signed_with(&bytes, OLD));
-            new += usize::from(signed_with(&bytes, NEW));
-        }
-    }
-    assert!(old >= 2, "old {old}");
-    assert_eq!(
-        new, 0,
-        "nobody heard in the last 5 s signs with the pending key"
+    run_until(start + Duration::from_secs(4)).await;
+    let (old, new, unsigned) = heartbeats_since(&link, mark);
+    assert!(
+        old >= 2 && old == new && new == unsigned,
+        "one copy per key and one for the unsigned vehicle 13: {old} {new} {unsigned}"
     );
+
+    assert!(Duration::from_secs(6) > KEY_IN_USE);
+    run_until(start + Duration::from_secs(8)).await;
+    let mark = sent_frames(&link);
+    run_until(start + Duration::from_secs(11)).await;
+    let (old, new, unsigned) = heartbeats_since(&link, mark);
+    assert_eq!((old, new), (0, 0), "every signed vehicle has gone silent");
+    assert!(unsigned >= 2, "unsigned {unsigned}");
 }
 
 // M4, M6: the replay floor.
@@ -1052,8 +1035,9 @@ async fn a_frame_accepted_a_second_before_a_crash_stays_a_replay() {
     let b = a + 25 * U;
     {
         let manager = net.manager();
+        sign_vehicles(&manager, &[(11, keys(false))]).await;
         manager
-            .add_link(spec(at.clone(), LinkRole::Primary, Some(keys(false))))
+            .add_link(spec(at.clone(), LinkRole::Primary))
             .await
             .unwrap();
         settle_all().await;
@@ -1068,8 +1052,9 @@ async fn a_frame_accepted_a_second_before_a_crash_stays_a_replay() {
         std::mem::forget(manager);
     }
     let manager = net.manager();
+    sign_vehicles(&manager, &[(11, keys(false))]).await;
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, Some(keys(false))))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -1090,44 +1075,54 @@ async fn known_streams_move_forward_and_new_ones_get_60_s_after_a_restart() {
     let a = 1_000 * U;
     {
         let manager = net.manager();
+        sign_vehicles(&manager, &[(11, keys(false))]).await;
         manager
-            .add_link(spec(at.clone(), LinkRole::Primary, Some(keys(false))))
+            .add_link(spec(at.clone(), LinkRole::Primary))
             .await
             .unwrap();
         settle_all().await;
         net.link(&at).deliver(signed(11, 1, &hb(), OLD, a));
         settle_all().await;
+        manager.save_signing_timestamps().await.unwrap();
     }
     store_settled().await;
-    let cases = [
-        ("known stream 59 s behind", 11, a - 59 * U, false),
-        ("new stream exactly 60 s behind", 12, a - 6_000_000, true),
-        ("new stream 60 s and 10 µs behind", 13, a - 6_000_001, false),
-    ];
-    for (label, vehicle, ts, accepted) in cases {
-        let manager = net.manager();
-        manager
-            .add_link(spec(at.clone(), LinkRole::Primary, Some(keys(false))))
-            .await
-            .unwrap();
-        settle_all().await;
-        net.link(&at).deliver(signed(vehicle, 1, &hb(), OLD, ts));
-        settle_all().await;
-        assert_eq!(
-            route_link(&manager, sysid(vehicle)).is_some(),
-            accepted,
-            "{label}"
-        );
-        drop(manager);
-        store_settled().await;
-    }
+    let manager = net.manager();
+    sign_vehicles(&manager, &[(11, keys(false)), (12, keys(false))]).await;
+    manager
+        .add_link(spec(at.clone(), LinkRole::Primary))
+        .await
+        .unwrap();
+    settle_all().await;
+    let floor = a + units(ops_link::LOAD_MARGIN);
+    let link = net.link(&at);
+    link.deliver(signed(11, 1, &hb(), OLD, a - 59 * U));
+    link.deliver(signed_on(1, 11, 1, &hb(), OLD, floor + 1));
+    link.deliver(signed_on(2, 11, 1, &hb(), OLD, floor - 60 * U - 1));
+    link.deliver(signed(12, 1, &hb(), OLD, a - 60 * U - 1));
+    tokio::time::sleep(ops_link::SIGNING_OBSERVATIONS_EVERY).await;
+    settle_all().await;
+    let counts = observed(&manager, 11).counts;
+    assert_eq!(
+        (counts.verified, counts.replay),
+        (1, 2),
+        "a known stream gets no window; a new one of the same vehicle no more than 60 s"
+    );
+    assert_eq!(
+        observed(&manager, 12).counts.verified,
+        1,
+        "vehicle 11's timestamps bound no other vehicle"
+    );
+}
+
+fn units(duration: Duration) -> u64 {
+    simi_mavlink::keyring::units(duration)
 }
 
 /// A store whose calls block, once the test closes its gate, until the test opens it again.
 #[derive(Default)]
 struct GatedStore {
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    saved: Mutex<SigningTimestamps>,
+    saved: Mutex<SigningFloors>,
 }
 
 impl GatedStore {
@@ -1139,14 +1134,9 @@ impl GatedStore {
 }
 
 impl SigningTimestampStore for GatedStore {
-    fn load(&self, _: &LinkEndpoint) -> SigningTimestamps {
+    fn save(&self, floors: &SigningFloors, _: SigningSave) {
         self.wait();
-        self.saved.lock().unwrap().clone()
-    }
-
-    fn save(&self, _: &LinkEndpoint, timestamps: &SigningTimestamps) {
-        self.wait();
-        self.saved.lock().unwrap().extend(timestamps);
+        self.saved.lock().unwrap().merge(floors);
     }
 }
 
@@ -1159,13 +1149,19 @@ async fn a_stuck_store_never_stops_the_manager() {
         ManagerConfig {
             stream_rates: ops_link::StreamRates::DEFAULT,
             discovery: None,
+            signing: Default::default(),
+            signing_floors: Default::default(),
             signing_timestamps: store.clone(),
         },
         move |endpoint: &LinkEndpoint| connect.link(endpoint),
     );
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, Some(keys(false))))
+        .set_signing(signing_table(&[(11, keys(false))]))
+        .await
+        .unwrap();
+    manager
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     let link = net.link(&at);
@@ -1178,7 +1174,7 @@ async fn a_stuck_store_never_stops_the_manager() {
     let other = manager.clone();
     let adding = tokio::spawn(async move {
         other
-            .add_link(spec(endpoint("10.0.0.2", 14550), LinkRole::Secondary, None))
+            .add_link(spec(endpoint("10.0.0.2", 14550), LinkRole::Secondary))
             .await
     });
     let rtl = tokio::time::timeout(
@@ -1204,11 +1200,12 @@ async fn a_stuck_store_never_stops_the_manager() {
         "the manager sent RTL while the store was stuck"
     );
     assert!(
-        !adding.is_finished(),
-        "the new link waits for its stored timestamps"
+        adding.is_finished(),
+        "a new link waits for nothing from the store"
     );
     drop(open);
     assert!(adding.await.unwrap().is_ok());
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(store.saved.lock().unwrap().values().max(), Some(&ts));
+    let saved = store.saved.lock().unwrap().streams.values().max().copied();
+    assert_eq!(saved, Some(signing_base() + ts));
 }
