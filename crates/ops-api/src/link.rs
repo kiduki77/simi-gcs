@@ -143,6 +143,57 @@ pub struct VersionedKey {
     pub version: u32,
 }
 
+/// One vehicle's MAVLink 2 signing keys (spec FLT-23). Every link verifies frames from the sysid
+/// with them; a sysid with no entry is unsigned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VehicleSigning {
+    pub current: VersionedKey,
+    /// The key the vehicle is moving to. Accepted inbound, and becomes current for outgoing
+    /// frames once the vehicle's autopilot signs with it.
+    pub pending: Option<VersionedKey>,
+    /// Unsigned and badly signed frames from this sysid are dropped on every link.
+    pub enforce_inbound: bool,
+    /// Its beacons count for discovery only when signed with `current` or `pending` and newer
+    /// than the last one accepted (spec A-25).
+    pub require_signed_beacon: bool,
+}
+
+/// The signing keys of every signed vehicle. Every link uses the same table.
+pub type SigningTable = BTreeMap<Sysid, VehicleSigning>;
+
+/// Why a signed vehicle's beacon was not used (spec A-25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BeaconRejection {
+    Unsigned,
+    BadSignature,
+    Replay,
+}
+
+/// How often the links saw each kind of frame from one signed vehicle since the process started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SigningCounts {
+    pub verified: u64,
+    pub unsigned: u64,
+    pub bad_signature: u64,
+    pub replay: u64,
+    pub beacon_rejected: u64,
+}
+
+/// What the links saw of one signed vehicle's frames. Times are when the newest one arrived.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SigningObservation {
+    /// The version of the key its autopilot (component 0 or 1) last signed a verified frame with.
+    pub signed_with: Option<(u32, Stamp)>,
+    pub last_unsigned: Option<Stamp>,
+    pub last_bad_signature: Option<Stamp>,
+    pub last_replay: Option<Stamp>,
+    pub beacon_rejected: Option<(BeaconRejection, Stamp)>,
+    pub counts: SigningCounts,
+}
+
+/// By sysid, for every sysid in the [`SigningTable`].
+pub type SigningObservations = BTreeMap<Sysid, SigningObservation>;
+
 /// Signing for one link. `pending` is accepted inbound while a key change rolls out;
 /// `enforce_inbound` drops unsigned and badly signed frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
