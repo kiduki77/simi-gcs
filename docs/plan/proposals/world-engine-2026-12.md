@@ -1,6 +1,8 @@
 # 제안. Universal Real-to-Sim World Engine 계획 변경안
 
-- 상태. **승인 대기.** 사용자가 승인하기 전에는 이 문서의 어떤 단위도 구현하지 않는다. 승인되면 `simi-gcs.md`, `simi-studio.md`, `../design/sim-to-real.md`를 고치는 계획 PR을 따로 낸다.
+> 반영함. 사용자가 2026-12-09에 승인했고 계획 PR #PRNUM이 `simi-gcs.md`, `simi-studio.md`, `../design/sim-to-real.md`, 명세에 옮겼다. 구현은 그 문서를 따른다. 이 문서는 근거 기록으로만 남는다.
+
+- 상태. **승인됨(2026-12-09), 계획에 반영함.** 위 머리 글을 본다.
 - 작성일 2026-12-09. 같은 날 사용자 답을 반영해 고쳤다(2판). 근거는 사용자 결정(2026-12-09)과 이 문서의 라이선스 메모다.
 - 비교 기준. `main`의 `simi-studio.md` S2·S6, `simi-gcs.md` G4·G6, 그리고 아직 합쳐지지 않은 PR #80(`g4-plan-mission-business`)의 G4-18~G4-32다. 이 제안은 PR #80이 합쳐진다고 보고 쓴다.
 

@@ -1,6 +1,6 @@
 # Simi Studio 구현 계획
 
-- 이 문서는 Simi Studio를 PR 단위로 만드는 순서다. 단계는 S0부터 S8까지다.
+- 이 문서는 Simi Studio를 PR 단위로 만드는 순서다. 단계는 S0부터 S8까지이고 PR은 121개다.
 - 무엇을 만드는지는 [`../spec/parts/stu.md`](../spec/parts/stu.md)와 [`../spec/parts/plt.md`](../spec/parts/plt.md)의 GCS·Studio 행이 정한다. 왜 그런 모양인지는 [`../architecture.md`](../architecture.md)와 [`../design/sim-to-real.md`](../design/sim-to-real.md)가 정한다. 형식과 검증 수준은 [`README.md`](README.md)를 따른다.
 - Studio는 simi-gcs가 끝난 뒤에 만든다. 공용 crate와 웹 공용 패키지는 simi-gcs 저장소에 있고, Studio는 그것을 태그로 고정해 쓴다.
 - PR의 **기능** 칸은 그 PR이 손대는 기능 ID다. 부록 A의 기능 행은 그 기능을 끝내는 PR 하나를 가리킨다. 기능의 일부만 맡는 PR은 부록 B에 적는다.
@@ -16,10 +16,10 @@
 
 Studio가 끝났다는 것은 아래 일곱 가지가 모두 참이라는 뜻이다.
 
-1. 부록 A의 기능 63개(Studio 56, GCS·Studio 7)가 모두 합쳐졌고, 각 PR의 **검증** 칸이 통과했다. 폐기 행(STU-10)은 해당 코드가 없음을 시험이 확인한다.
+1. 부록 A의 기능 66개(Studio 58, GCS·Studio 8)가 모두 합쳐졌고, 각 PR의 **검증** 칸이 통과했다. 폐기 행(STU-10)은 해당 코드가 없음을 시험이 확인한다.
 2. 엔진 동등성 수용 기준이 시뮬 PC의 야간 CI에서 통과한다. 같은 VehicleDesign·월드·시나리오·seed에서 Gazebo와 Isaac Sim의 표준 비행 점검 지표가 합격 기준 안에 든다. PX4 lockstep이 유지된다. 기체 2대 이상이 실시간 배수 0.95 이상으로 돈다. 시뮬 카메라 GSD 확인이 통과한다(S6-06).
 3. 두 PC를 Wi-Fi로 짝짓고 동반 컴퓨터를 포함한 시나리오가 통과한다. GCS가 시뮬 기체에 임무를 올리고 날린다. 독립 MAVLink 관찰자가 도착을 확인한다. 동반 페어링과 영상 수신을 GCS API가 되돌려 준다(S1-19).
-4. 기준 현장 촬영 한 번으로 만든 월드가 Gazebo에서 뜨고 정확도 보고서가 나온다. 편집으로 넣은 전선 하나에 시뮬 기체가 부딪친다(S2-16).
+4. 기준 현장 촬영 한 번으로 만든 월드가 Universal World Package(UWP)만으로 Gazebo에서 뜨고 정확도 보고서와 벤치마크 기록이 나온다. 편집으로 넣은 전선 하나에 시뮬 기체가 부딪친다(S2-16). Gazebo Gaussian 카메라(S2-35)는 R&D 트랙이라 이 끝 정의에 넣지 않는다.
 5. 기준 현장 실비행 하나를 재현 비행으로 돌리고 위치·자세·전류·비행 시간 오차가 숫자로 나온다(S4-12).
 6. 보정에 쓰지 않은 비행으로 독립 검증한 신뢰 범위 표가 나온다(S5-07).
 7. 모델 하나의 시뮬 검증 기록이 GCS 승인 화면에 증빙으로 들어가고(S7-06), 합성 데이터셋이 COCO·YOLO로 나가며 출처가 검증 기록까지 이어진다(S8-04).
@@ -48,7 +48,8 @@ simi-studio/
 │  ├─ simi-aero/              대기, 바람, 항력, 지면 효과, 로터 간섭. rlib + cdylib(C ABI)
 │  ├─ scenario-api/           Scenario, EnvironmentConditions, WindField, 시나리오 이벤트
 │  ├─ validation-api/         ValidationRecord, AcceptanceCriteria, 기록 조회 trait
-│  ├─ world/                  월드 저장, 층, 재구성 지휘, 편집, 바탕, 엔진 출력기(feature gazebo, isaac)
+│  ├─ world/                  월드 저장, 층, 재구성 지휘, 처리 모드, 엔진 레지스트리, 큰 월드 처리, 편집, 바탕, UWP 쓰기
+│  ├─ world-export/           시뮬레이터 출력기(gazebo, isaac, airsim 인터페이스). UWP만 읽는다
 │  ├─ sim-core/               SimRun 수명주기, 엔진 포트, 컨테이너 런타임, 스케줄러, 시나리오 실행기
 │  ├─ sim-host-http/          sim-api 호스트 포트를 GCS 공개 API로 부르는 구현
 │  ├─ linkemu/                링크 에뮬레이터 라이브러리(지연, 손실, 대역, 끊김, 거리 모델)
@@ -68,8 +69,13 @@ simi-studio/
 │  ├─ gz-world/               PX4 SITL 이미지 위에 Gazebo 플러그인을 얹은 월드 이미지
 │  ├─ linkemu/                simi-linkemu 이미지
 │  ├─ vcam/                   드론 저장소 sitl/vcam을 같은 커밋으로 묶는 이미지(부록 C-6 전까지)
-│  ├─ colmap/                 COLMAP(BSD) + 우리 래스터·텍스처 단계
-│  ├─ gsplat/                 gsplat(Apache 2.0) Gaussian Splatting 학습
+│  ├─ colmap/                 COLMAP 4.x(CGAL 포함 빌드) + 우리 래스터·진정사영상 단계
+│  ├─ openmvs/                OpenMVS 조밀 재구성, 메시 다듬기, 텍스처
+│  ├─ 3dgrut/                 3DGRUT Gaussian 학습(첫 엔진)과 USD 산출물
+│  ├─ gsplat/                 gsplat Gaussian 학습(기준선과 대체)
+│  ├─ gluemap/                GLUEMAP 대체 SfM
+│  ├─ citygs2/, gof/, geogs/, topogs/  Gaussian 표면 기하 후보
+│  ├─ predictor/              GCS와 같은 `simi-predictor`와 Pi3X ONNX 모델
 │  ├─ isaac/                  Isaac Sim + simi_isaac_ext. 배포 방식은 법무 결정 뒤
 │  └─ synth/                  합성 데이터 라벨 후처리와 COCO·YOLO 내보내기
 ├─ web/
@@ -80,7 +86,7 @@ simi-studio/
 │  ├─ fixtures/               옛 Python 출력 덤프 스크립트와 JSON fixture
 │  ├─ e2e/                    Studio 시나리오 e2e(독립 관찰자), 두 PC 시험
 │  ├─ engine/                 엔진 동등성 수용 시험
-│  ├─ recon/                  재구성 정확도 데이터셋 목록과 검사
+│  ├─ recon/                  재구성 데이터셋 목록(datasets.toml), 보류 분할(split.toml), 벤치마크 하네스(bench/)
 │  ├─ check_crate_graph.py    허용 표 밖의 crate 화살표를 실패로
 │  └─ check_shared_pin.py     공용 crate 태그와 submodule 커밋이 같은지
 ├─ packaging/                 .deb, systemd 유닛, 방화벽 규칙, 이미지 목록
@@ -89,7 +95,7 @@ simi-studio/
 
 ### 공용 crate를 쓰는 법
 
-- 공용 crate는 simi-gcs 저장소에 있다. `simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`, `accounts`, `catalog`, `catalog-api`, `design-api`, `world-api`, `sim-api`, `record-api`다. 이 목록은 GCS 계획의 "Studio가 기대는 것"과 같다.
+- 공용 crate는 simi-gcs 저장소에 있다. `simi-wire`, `simi-identity`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http`, `cli-sandbox`, `accounts`, `catalog`, `catalog-api`, `design-api`, `world-api`, `sim-api`, `record-api`, `capture-quality`다. 이 목록은 GCS 계획의 "Studio가 기대는 것"과 같다.
 - `simi-dev`만 GCS 영역 crate(`ops-*`, `fleet-*`, `assistant`)도 같은 태그로 가져온다.
 - Studio는 `Cargo.toml`의 `[workspace.dependencies]`에서 모두 같은 태그로 고정한다.
 
@@ -135,8 +141,9 @@ design-api = { git = "https://github.com/kiduki77/simi-gcs", tag = "v0.8.3" }
 | `simi-aero` | 대기, 바람장 표본, 항력, 공력 중심 토크, 지면 효과, 로터 간섭, 유입류. C ABI | 외부 수치 crate만(`nalgebra`, `rand_chacha`) | S1-05 |
 | `scenario-api` | Scenario, 슬롯, EnvironmentConditions, WindField, ScenarioEvent | `simi-geo`, `design-api`, `world-api` | S1-01 |
 | `validation-api` | ValidationRecord, AcceptanceCriteria, FidelityProfile, `ValidationRecords` trait | `simi-geo`, `design-api`, `world-api` | S1-16 |
-| `world` | 월드·버전 저장, 층, SDF 가져오기, 공개 바탕, 재구성 지휘, 편집, 왕복, 정확도 보고서, WorldPackage, 자산, 출력기 | `simi-geo`, `simi-store`, `world-api`, `scenario-api`, `validation-api`, `job-proto` | S2-01 |
-| `sim-core` | SimRun, 슬롯 포트 계획, 엔진 포트, Gazebo·Isaac 구현, 컨테이너 런타임, 이미지 판, 스케줄러, 시나리오 실행기, 지상진실 수집 | `sim-api`, `design-api`, `world-api`, `scenario-api`, `validation-api`, `vehicle-model`, `world`, `simi-mavlink`, `simi-store`, `simi-geo`, `job-proto` | S1-01 |
+| `world` | 월드·버전 저장, 층, SDF 가져오기, 공개 바탕, 재구성 지휘, 처리 모드, 엔진 레지스트리, 큰 월드 처리, 사무실 품질 분석, 편집, 왕복, 정확도 보고서, UWP 쓰기와 읽기, 자산 | `simi-geo`, `simi-store`, `world-api`, `record-api`, `capture-quality`, `scenario-api`, `validation-api`, `job-proto` | S2-01 |
+| `world-export` | 시뮬레이터 출력기. `WorldExporter` trait, Gazebo, Isaac, AirSim 인터페이스 | `world-api`, `simi-geo`만 | S2-04 |
+| `sim-core` | SimRun, 슬롯 포트 계획, 엔진 포트, Gazebo·Isaac 구현, 컨테이너 런타임, 이미지 판, 스케줄러, 시나리오 실행기, 지상진실 수집 | `sim-api`, `design-api`, `world-api`, `scenario-api`, `validation-api`, `vehicle-model`, `world`, `world-export`, `simi-mavlink`, `simi-store`, `simi-geo`, `job-proto` | S1-01 |
 | `sim-host-http` | `sim-api` 클라이언트(feature `client`)를 감싸 호스트 포트를 구현한다. mDNS 찾기, 짝짓기, 연결 점검, 시계 왕복, 재접속 | `sim-api`, `simi-identity` | S1-12 |
 | `linkemu` | 슬롯 링크 에뮬레이션 모델과 제어 규약 | `simi-mavlink` | S1-07 |
 | `job-proto` | 작업 컨테이너 입력 manifest, 진행 JSON 줄, 종료 코드 enum | 없음 | S2-05 |
@@ -147,6 +154,7 @@ design-api = { git = "https://github.com/kiduki77/simi-gcs", tag = "v0.8.3" }
 | `apps/simi-linkemu` | 링크 에뮬레이터 바이너리 | `linkemu` | S1-07 |
 
 - 영역별 API 접두어. `/api/catalog/v1`(공용 읽기 + `catalog-edit` 쓰기), `/api/design/v1`(`vehicle-model`), `/api/world/v1`(`world`), `/api/sim/v1`(`sim-core`), `/api/validation/v1`(`validation`), `/api/accounts/v1`(`accounts`).
+- `world-export`의 허용 의존은 `world-api`와 `simi-geo`뿐이다. 출력기가 `world` 내부를 읽으면 `check_crate_graph.py`가 실패한다. 장면은 한 번 재구성하고 모든 출력은 UWP만 읽는다는 규칙을 그래프로 지킨다.
 - C++와 Python 껍데기(`plugins/*`, `isaac/*`)는 cargo 밖이다. 이들은 `simi-aero`의 C 헤더 `simi_aero.h`와 지상진실 UDP 규약만 안다. 규약 정의는 `sim-core::truth::wire`에 있고, 껍데기 시험이 같은 바이트 벡터를 지난다.
 
 ## 핵심 데이터 모양
@@ -177,26 +185,27 @@ type VehicleDesignId = ContentHash;       // 파일 digest. 정규 JSON의 sha25
 // GCS 실기체가 가진 참조: VehicleDesignRef { id, revision, content_hash }
 ```
 
-### WorldPackage (world-api, Studio가 만든다)
+### Universal World Package (world-api, Studio가 만든다)
+
+- 형식의 주인은 GCS 계획 G4-06이다. 정의는 GCS 계획 "핵심 데이터 모양"의 월드 엔진 형식(`WorldPackageManifest`, `Artifact`, `ArtifactKind`, `LicenseInfo`)이다. Studio는 태그로 쓴다.
+- 재구성 한 번의 모든 산출물이 판, 해시, 의존과 함께 실린다. 모든 출력기(`world-export`)와 GCS는 이 패키지만 읽는다.
+- 모든 층이 하나의 `WorldFrame`(지리 원점 + 지역 ENU, 단위 m, 축척 1)을 쓰고 층마다 수직 datum을 싣는다. 저장은 WGS84 타원체고, GCS로 가는 지형은 EGM2008, 국내 보고와 검사점 비교는 KNGeoid18이다.
+- 시나리오는 GCS가 읽지 않는 불투명 산출물(`ArtifactKind::Scenario`)이다.
+
+### 처리 모드와 엔진 레지스트리 (world)
 
 ```rust
-struct WorldPackageManifest {
-    schema: WorldSchemaVersion,
-    world: WorldRef { world_id, version },
-    origin: GeoOrigin { lat, lon, h, vertical: VerticalDatum },   // 지리 좌표 원점
-    horizontal_crs: Crs,                  // EPSG:4326 원점 + 층마다 CRS
-    layers: Vec<LayerEntry>,              // 물리 층(지형 래스터, 장애물, 지표 분류, 거칠기)과 시각 층(메시, 정사영상, splat)
-    obstacles: Vec<Obstacle>,             // 다각형+높이, 전선(선+높이+지름), 평면
-    scenarios: Vec<OpaqueEntry>,          // Studio scenario-api 판과 바이트. GCS는 읽지 않는다
-    accuracy: Option<BlobRef>,            // 정확도 보고서
-    provenance: Vec<Provenance>,          // 촬영, 공개 데이터, 수동 편집, 출처 해시
-    blobs: Vec<BlobRef>,                  // blobs/sha256/<hash>, 크기
+enum ProcessingMode { Preview, Standard, HighFidelity, Benchmark }
+struct EngineEntry {
+    id: EngineId, stage: Stage,           // Sfm | Dense | Mesh | Texture | Gaussian | Surface | Depth | Predictor
+    version: String, image: ImageDigest, weights: Vec<WeightRef { name, sha256, license: LicenseInfo }>,
+    license: LicenseInfo,                 // 정보. 고르기에 쓰지 않는다
+    platforms: Vec<Platform { os, cuda_min, sm: Vec<u32> }>, vram_min_mb: u32,
+    gates: Vec<GateId>, admission: Option<BenchmarkRunId>,   // 기본 사슬에 들어온 근거
 }
-type WorldPackageId = ContentHash;        // manifest 정규 JSON의 sha256
+struct SelectionPolicy { mode: ProcessingMode, chain: Vec<EngineId>, fallback_on: Vec<GateFailure> }
+struct EngineDecision { stage, tried: Vec<(EngineId, GateOutcome)>, chosen: EngineId }   // 출처에 남는다
 ```
-
-- 지형 래스터는 GCS 지형 패키지 형식 그대로다. GCS가 바꾸지 않고 임무 계획에 쓴다.
-- 모든 층이 수평 CRS, 수직 datum(타원체고 또는 KNGeoid18 정표고), 고도 기준을 싣는다. 맞지 않으면 거부한다.
 
 ### Scenario (scenario-api)
 
@@ -377,7 +386,7 @@ struct Job {
 | 엔진 동등성 | 표준 비행 점검 지표, lockstep, 기체 2대 RTF ≥ 0.95, GSD 확인. Isaac Sim 전에는 Gazebo 단독 | `parity/engine/` | 시뮬 PC 야간, 엔진·출력기 판이 바뀌는 PR |
 | 시나리오 e2e | Studio API로 실행을 몰고, 기체가 실제로 그랬는지는 슬롯에 따로 붙인 독립 MAVLink 관찰자와 지상진실로 본다. skip은 실패 | `parity/e2e/` | 운용 PR, 시뮬 PC |
 | 두 PC 시험 | 시뮬 PC와 GCS PC를 같은 Wi-Fi에 두고 짝짓기, 연결 점검, 붙이기, 동반, 영상, 임무 | `parity/e2e/two_pc/` | 자체 호스트 러너 두 대, 야간과 S1 이후 운용 PR |
-| 재구성 정확도 | 기존 측량 소티 아카이브와 기준 현장 촬영으로 재구성하고, 검사점·카메라 위치 잔차·공개 DEM 차이를 문턱과 비교 | `parity/recon/` | 재구성 PR, 주 1회 |
+| 재구성 정확도와 벤치마크 | 기준 데이터셋(`kr_skku_library`, `public_eurosdr_rpas`, `public_pistachio_oblique`, `survey_archive_01`, 정해지면 `reference_site_v1`)으로 재구성하고, 보류 사진·검사점·카메라 잔차·시간·VRAM을 이전 기록과 비교(S2-33) | `parity/recon/` | 재구성 PR, 주 1회. Ubuntu 네이티브와 WSL2 |
 | 재현 비교 | 들여온 실비행으로 재현하고 오차 지표를 이전 결과와 비교. 회귀면 실패 | `parity/e2e/replay/` | S4 이후 검증 PR |
 
 - fixture 덤프 스크립트는 옛 저장소를 읽기만 한다. `DXSKY_OLD=<old/dx-sky_gcs>`를 받아 옛 함수를 부르고 JSON을 `parity/fixtures/<이름>/`에 쓴다. 덤프 결과는 저장소에 넣고, 스크립트는 다시 돌릴 수 있다.
@@ -422,6 +431,9 @@ struct Job {
 - OS는 Ubuntu 24.04 LTS다.
 - GPU 드라이버는 NVIDIA 독점 드라이버를 Isaac Sim이 지원하는 판 줄기로 고정한다. 판은 S6-01이 근거와 함께 정하고, 그 전에는 Gazebo와 COLMAP이 쓰는 CUDA 판에 맞춘다. NVIDIA Container Toolkit을 넣는다.
 - 컨테이너는 Docker Engine이다. `simi-studio`는 `/var/run/docker.sock`으로 Docker Engine API를 부른다(`bollard`).
+- 검증 기계는 i7 13세대, RTX 5070 12 GB, RAM 64 GB다. RTX 4060 8 GB에서도 어떤 크기의 작업이든 OOM 없이 끝나야 한다. 오래 걸려도 된다(사용자 2026-12-09).
+- 검증 OS는 Ubuntu 24.04 네이티브와 Windows 11 + WSL2 Ubuntu 24.04 둘 다다(사용자 2026-12-09). 두 환경 모두 Docker Engine + NVIDIA Container Toolkit을 쓰고 설치 스크립트 하나가 맡는다. WSL2는 Windows 쪽 NVIDIA 드라이버만 쓰고 WSL 안에는 CUDA 툴킷(WSL-Ubuntu 판)만 넣는다. 데이터와 작업 폴더는 WSL ext4 안에 둔다. `.wslconfig` 메모리 값을 정한다. Docker Desktop은 Benchmark 모드에서 쓰지 않는다.
+- 모든 CUDA 이미지는 CUDA 12.8 이상, PyTorch 2.7 이상이고 `sm_120`(Blackwell)을 포함해 빌드한다.
 - 설치본은 `simi-studio_<판>_amd64.deb`다.
   - `/usr/bin/simi-studio`, `/usr/bin/simi-linkemu`
   - systemd 유닛 `simi-studio.service`. 사용자 `simi`, `docker` 그룹, `AmbientCapabilities=CAP_NET_BIND_SERVICE`로 80번에서 듣는다. 화면 주소는 `http://<시뮬 PC>/studio/`다.
@@ -954,28 +966,34 @@ struct Job {
 
 ### 목표
 
-- 월드를 버전 있는 개체로 저장하고 물리 층과 시각 층으로 나눈다.
-- 월드 캡처 임무(MIS-34)로 찍은 사진 한 번으로 W2 월드를 만들고 정확도 보고서를 붙인다.
+- Universal Real-to-Sim World Generation Engine을 만든다(사용자 승인 2026-12-09). 시뮬레이터 하나에 묶이지 않는다. 장면은 한 번 재구성하고 모든 시뮬레이터 출력은 저장된 재구성(UWP)을 다시 쓴다.
+- 월드를 버전 있는 개체로 저장하고, 서로 독립이면서 한 좌표틀과 축척을 공유하는 층으로 나눈다.
+- 월드 캡처 임무(MIS-34, MIS-47)로 찍은 사진으로 W2 월드를 만들고 정확도 보고서를 붙인다. 처리 모드는 Preview, Standard, High Fidelity, Benchmark다.
+- 어떤 크기의 작업도 12 GB와 8 GB GPU에서 OOM 없이 끝낸다(적응 타일, out-of-core, 체크포인트).
 - 재구성이 놓친 전선·기둥·유리·수면을 편집과 Blender·CAD 왕복으로 채운다.
-- Gazebo 월드 출력기와 WorldPackage 내보내기를 만든다.
+- UWP 쓰기와 Gazebo 출력기를 만든다. Gazebo가 첫 대상, Isaac Sim이 둘째(S6), AirSim 계열은 인터페이스만(S6-08)이다.
 
 ### 끝 조건
 
-- 기준 현장 월드가 Gazebo에서 뜨고 정확도 보고서가 나온다.
+- 기준 현장 월드가 UWP만으로 Gazebo에서 뜨고 정확도 보고서가 나온다. 현장이 정해지기 전에는 `public_eurosdr_rpas`로 판정한다.
 - 전선 하나를 편집으로 넣고 시뮬 기체가 그 전선에 부딪친다(지상진실에 접촉).
-- WorldPackage를 GCS가 들여와 임무 계획 지형과 장애물로 쓴다.
+- UWP `Gcs` 프로필을 GCS가 들여와 임무 계획 지형과 장애물로 쓴다.
+- 벤치마크 하네스(S2-33)가 Ubuntu와 WSL2에서 기록을 낸다. 예산을 낮춘 8 GB 시험 `vram_constrained_budget_completes`가 통과한다.
+- Gazebo Gaussian 카메라 렌더러(S2-35)는 R&D 트랙이라 끝 조건에 넣지 않는다.
 
 ### 만드는 crate와 화면
 
-- crate. `world`, `job-proto`. 이미지. `containers/colmap`, `containers/gsplat`.
+- crate. `world`, `world-export`, `job-proto`. 이미지. `containers/colmap`, `containers/openmvs`, `containers/3dgrut`, `containers/gsplat`, `containers/gluemap`, Gaussian 표면 후보 넷, `containers/predictor`.
 - 화면. World 목록, 새 월드(촬영으로 만들기, 공개 데이터, SDF 가져오기), 재구성 진행, 월드 상세와 정확도 보고서, 월드 편집.
 
 ### 위험
 
-- 기준 현장이 아직 정해지지 않았다. S2-07을 시작하기 전에 사용자가 정해야 한다. 그 전에는 기존 측량 소티 아카이브(사진과 RTK 위치)로 재구성을 개발한다.
-- OpenMVS는 라이선스를 확인하지 못해 쓰지 않는다. 텍스처 메시와 정사영상은 우리 단계(`simi-recon-texture`)가 만든다. 이음새 보정이 없어 시각 품질이 낮을 수 있다. 정확도 보고서에 적는다.
-- 사진 고도(타원체고)와 공개 DEM(정표고)을 섞으면 지면이 수십 m 어긋난다(추정). KNGeoid18 격자로 바꾸고 모든 층에 수직 datum을 싣는다. 격자 파일 배포 조건은 국토지리정보원 약관 확인 뒤 정한다.
-- GPU 메모리가 큰 단계(조밀 재구성, Splat 학습)는 실시간 실행과 부딪친다. 모든 단계가 스케줄러 작업이다.
+- 국내 기준 현장은 공개 데이터셋 `kr_skku_library`다(사용자 2026-12-09). 검사점과 1 km² 규모는 이 데이터로 잴 수 없어 항우연 첫 실제 촬영을 `reference_site_v1`로 지정해 잰다. 그 전에는 `public_eurosdr_rpas` 검사점으로 기하 정확도를 잰다. 데이터셋은 `sim-to-real.md`의 벤치마크 데이터셋 절이 정한다.
+- 연구 코드(GLUEMAP, Pi3X, CityGaussianV2, GOF, GeoGS, TopoGS)는 판 고정이 느슨하고 GPU 구조별 CUDA 빌드가 필요하다. 엔진마다 판 고정 컨테이너 하나로 가두고 Rust crate에 링크하지 않는다. 후보는 벤치마크를 이겨야 기본 사슬에 들어가므로 빌드가 깨져도 기본 파이프라인은 멈추지 않는다.
+- 1 km², 4K 2,000장은 한 번에 VRAM에 올라가지 않는다. 감지한 VRAM에서 예산을 정하고 적응 타일, out-of-core, 체크포인트로 끝까지 돈다(S2-22~S2-29).
+- 사진 고도(타원체고)와 공개 DEM(정표고)을 섞으면 지면이 수십 m 어긋난다(추정). 수직 datum 변환은 S2-21 한 곳이 한다. KNGeoid18 격자 파일 배포 조건은 국토지리정보원 약관 확인 뒤 정한다.
+- GPU 메모리가 큰 단계(조밀 재구성, Gaussian 학습)는 실시간 실행과 부딪친다. 모든 단계가 스케줄러 작업이고 S2-29가 체크포인트에서 양보한다.
+- 라이선스는 엔진을 들이는 관문이 아니다. 엔진과 가중치의 라이선스는 레지스트리와 UWP 출처에 정보로 싣고 항우연 납품 전에 검토한다(사용자 2026-12-09).
 
 #### S2-01 world 저장소와 월드 층 모델
 
@@ -983,9 +1001,9 @@ struct Job {
 - **의존.** S0-03. GCS 계획의 `world-api` WorldPackage 형식, `simi-geo` 수직 datum 계약.
 - **만든다.**
   - `crates/world`. 표 `worlds`, `world_versions`, `world_layers`, `world_provenance`. 월드 버전은 불변이다. 실행과 검증 기록은 월드 버전을 가리킨다.
-  - 층 `Layer { kind: Terrain | Obstacles | SurfaceClass | Roughness | VisualMesh | Ortho | Splat, crs, vertical, blob, applies_to: Vec<EngineKind> }`. 물리 층은 엔진 중립이다.
-  - 원점 `GeoOrigin`. 모든 층과 원점이 수평 CRS, 수직 datum, 고도 기준을 싣는다. 맞지 않으면 `WorldError::DatumMismatch`.
-  - `world::geoid::KnGeoid18`. 타원체고와 정표고를 격자 보간으로 바꾼다.
+  - 층 종류는 UWP `ArtifactKind`(G4-06)와 같다. `Dtm`, `Dsm`, `SensorMesh`, `CollisionMesh`, `Gaussian { engine }`, `Ortho`, `SurfaceClass`, `Roughness`, `Semantic`, `Obstacles`. 물리 층은 엔진 중립이다.
+  - 모든 층이 하나의 `WorldFrame`(지리 원점 + 지역 ENU, 단위 m, 축척 1)을 쓴다. 저장 기준은 WGS84 타원체고이고 층마다 수직 datum을 싣는다. 맞지 않으면 `WorldError::DatumMismatch`.
+  - `world::geoid::KnGeoid18`. 타원체고와 정표고를 격자 보간으로 바꾼다. KNGeoid18은 정확도 보고와 국내 검사점 비교에 쓴다. 변환 전체는 S2-21이 한 모듈로 묶는다.
   - 내장 월드 `empty`(W0). 기본 월드는 Studio 설정 표에 둔다. 없거나 자산이 빠지면 `empty`로 돌아가고 이유를 알린다.
   - 연산 `GET /api/world/v1/worlds`, `GET /worlds/{id}/versions/{v}`, `PUT /api/world/v1/default-world`.
   - `GazeboEngine`이 `empty` 대신 월드 버전을 받게 한다.
@@ -1019,13 +1037,14 @@ struct Job {
 #### S2-04 Gazebo 월드 출력기
 
 - **기능.** STU-24.
-- **의존.** S2-03, S1-03.
+- **의존.** S2-03, S1-03, S2-15.
 - **만든다.**
-  - `world::exporters::gazebo`(feature `gazebo`). 메시 지형(타일 분할, 단순화는 `meshopt`), 건물 메시, 편집한 장애물, 충돌 형상, 정사영상 텍스처, `<spherical_coordinates>` 원점. 큰 좌표는 원점 기준 지역 좌표로 바꾼다.
+  - 새 crate `crates/world-export`(허용 의존 `world-api`, `simi-geo`). `trait WorldExporter { fn target(&self) -> ExportTarget; fn needs(&self) -> LayerNeeds; fn export(&self, uwp: &UwpReader, out: &Path) -> Result<ExportReport, ExportError>; }`.
+  - `world_export::gazebo`. UWP만 읽는다. 충돌은 `CollisionMesh`, 보이는 것은 `SensorMesh`와 정사영상이다. 지형 메시(타일 분할, 단순화는 `meshopt`), 건물 메시, 편집한 장애물, `<spherical_coordinates>` 원점. 큰 좌표는 원점 기준 지역 좌표로 바꾼다. 큰 월드는 타일 색인(S2-22)을 따른다.
   - 전선은 지름이 있는 원기둥 사슬로, 평면(유리·수면)은 상자로 충돌을 만든다.
   - 공유 월드 규칙(원점 2 km)을 넘는 월드는 타일을 나눠 싣는다.
   - `GazeboEngine::load`가 이 출력물을 쓴다. 시뮬 기체의 GNSS가 실제 좌표를 낸다.
-- **검증.** 계산 PR 수준. `gazebo_world::tests::origin_round_trip`(원점 위경도 1e-7도), `collision_present_for_each_obstacle`. e2e `w1_world_gnss_matches_origin`(관찰자 GLOBAL_POSITION_INT가 출발점 위경도와 0.5 m 안).
+- **검증.** 계산 PR 수준. `gazebo_world::tests::origin_round_trip`(원점 위경도 1e-7도), `collision_present_for_each_obstacle`, `gazebo_world_from_uwp_only`, crate 그래프의 `every_exporter_reads_only_uwp`. e2e `w1_world_gnss_matches_origin`(관찰자 GLOBAL_POSITION_INT가 출발점 위경도와 0.5 m 안).
 - **끝.** W1 월드가 Gazebo에서 뜨고 시뮬 기체 GNSS가 실제 좌표를 낸다.
 
 #### S2-05 작업 컨테이너 규약과 재구성 이미지
@@ -1034,44 +1053,45 @@ struct Job {
 - **의존.** S1-15.
 - **만든다.**
   - `crates/job-proto`. 입력 `JobManifest { job_id, step, inputs: Vec<BlobRef>, params: Value, out_dir }`, 진행 줄 `Progress { step, fraction, message_key }`(stdout JSON 줄), 종료 코드 enum `JobExit { Ok = 0, InputInvalid = 10, NotEnoughOverlap = 20, RegistrationFailed = 30, DenseFailed = 40, OutOfGpuMemory = 50, Internal = 99 }`.
-  - `containers/colmap/Dockerfile`. COLMAP(BSD)을 CUDA로 소스 빌드하고 판을 고정한다. 우리 단계 바이너리(`simi-recon-raster`, `simi-recon-texture`, Rust)를 함께 넣는다.
-  - `containers/gsplat/Dockerfile`. gsplat(Apache 2.0)을 판 고정으로 넣는다. 원본 Inria 구현은 쓰지 않는다.
-  - 라이선스 목록 `containers/LICENSES.md`. ODM(AGPL)은 넣지 않는다. OpenMVS는 쓰지 않는다.
+  - `containers/colmap/Dockerfile`. COLMAP 4.x를 CUDA와 CGAL을 넣어 소스 빌드하고 판을 고정한다. 우리 단계 바이너리(`simi-recon-raster`, `simi-recon-texture` 진정사영상, Rust)를 함께 넣는다.
+  - `containers/openmvs/Dockerfile`, `containers/3dgrut/Dockerfile`, `containers/gsplat/Dockerfile`. 나머지 엔진 컨테이너는 각 엔진 단위가 더한다. 이미지마다 레지스트리 항목(S2-18)을 싣는다.
+  - 모든 CUDA 이미지는 CUDA 12.8 이상이고 `sm_86;sm_89;sm_120`을 포함해 빌드한다. 같은 이미지가 Ubuntu 네이티브 Docker Engine과 WSL2 Ubuntu 안의 Docker Engine 양쪽에서 돈다. 설치 스크립트 하나가 두 환경을 맡는다.
+  - 라이선스 목록 `containers/LICENSES.md`는 정보다. 빼는 규칙은 없다. 납품 전 검토가 읽는다.
   - `sim_core::jobs::ContainerJob`. 스케줄러 작업으로 컨테이너 단계를 돌리고 진행 줄을 WS로 낸다.
-- **검증.** 모든 PR 수준. `job_proto::tests::exit_codes_stable`. 시뮬 PC `colmap_image_runs_feature_extractor`(작은 사진 묶음).
-- **끝.** 재구성 이미지 둘이 시뮬 PC에서 대기열 작업으로 돌고 진행이 보인다.
+- **검증.** 모든 PR 수준. `job_proto::tests::exit_codes_stable`. 시뮬 PC `colmap_image_runs_feature_extractor`(작은 사진 묶음), `gpu_arch_supported`(이미지마다 `torch.cuda.get_arch_list()`와 COLMAP 빌드 정보에 sm_120).
+- **끝.** 재구성 이미지 넷이 시뮬 PC에서 대기열 작업으로 돌고 진행이 보인다.
 
 #### S2-06 촬영 들여오기와 겹침 미리 보기
 
 - **기능.** STU-24.
-- **의존.** S2-05. GCS 계획의 소티 아카이브 내보내기, 월드 캡처 임무.
+- **의존.** S2-05. GCS 계획의 소티 아카이브 내보내기, 월드 캡처 임무, 사진별 촬영 기록(G6-18).
 - **만든다.**
   - `world::recon::ingest`. 입력 `CaptureSource::{SortieArchive, SortieVideo, Photos}`. 기대 품질을 입력마다 기록한다.
-    - 소티 아카이브. 사진마다 위치(RTK면 cm), 짐벌 자세, 시각.
+    - 소티 아카이브. 사진마다 `CaptureRecord`(위치, 자세, 시각, 보정, 노출과 각 값의 신뢰도).
     - 소티 영상. 프레임을 뽑아(ffmpeg CLI) 채널의 위치·자세 시계열을 시각으로 붙인다.
     - 그 밖의 사진·영상. EXIF GPS만 있거나 없다. 지상 기준점이나 공개 DEM 정합으로 축척과 위치를 맞춘다.
   - 사진 고도는 타원체고로 받고 datum을 표시한다.
-  - 겹침과 빈 곳 미리 보기 `coverage::estimate(poses, terrain) -> CoverageMap`. 모자라면 보충 촬영 범위를 GCS 임무 파일(Ordered Mission Schema 0.2)로 낸다.
-  - 연산 `POST /api/world/v1/captures`(파일 올리기 또는 소티 아카이브), `GET /captures/{id}/coverage`, `GET /captures/{id}/supplement-mission`.
-- **검증.** 모든 PR 수준. `ingest::tests::sortie_archive_poses_parsed`, `video_frames_get_interpolated_pose`. `parity/recon/survey_archive_01`(기존 측량 아카이브)의 겹침 지도 해시.
-- **끝.** 측량 소티 아카이브를 들여와 겹침 지도를 보고 보충 임무 파일을 받는다.
+  - 겹침과 빈 곳 미리 보기 `coverage::estimate(poses, terrain) -> CoverageMap`. 임무 파일은 내지 않는다. 보충 촬영은 현장 GCS(G6-20)가 먼저 내고, 사무실에서는 S2-31이 같은 `ReshootRequest`로 낸다.
+  - 연산 `POST /api/world/v1/captures`(파일 올리기 또는 소티 아카이브), `GET /captures/{id}/coverage`.
+- **검증.** 모든 PR 수준. `ingest::tests::sortie_archive_poses_parsed`, `capture_records_carry_confidence`, `video_frames_get_interpolated_pose`. `parity/recon/survey_archive_01`(기존 측량 아카이브)의 겹침 지도 해시.
+- **끝.** 측량 소티 아카이브를 들여와 사진별 촬영 기록과 겹침 지도를 본다.
 
-#### S2-07 정합과 조밀 재구성
+#### S2-07 COLMAP 4.x 기본 SfM과 품질 문턱
 
 - **기능.** STU-24.
-- **의존.** S2-06.
+- **의존.** S2-06, S2-17, S2-18.
 - **만든다.**
-  - `world::recon::sfm`. COLMAP 단계 지휘(특징 추출, 매칭, 알려진 자세를 사전 값으로 쓴 정합, 지상 기준점이 있으면 넣기). 결과 카메라 위치와 기체 RTK 위치의 잔차를 저장한다.
-  - `world::recon::dense`. COLMAP 조밀 재구성(패치 매치 스테레오, 융합), 메시(poisson mesher). 단계별 진행과 실패 코드.
-  - `simi-recon-raster`. 조밀 점군에서 DSM(격자 0.1~0.5 m 선택), DTM(점진 형태학 필터 직접 구현)을 만든다.
-  - 모든 출력이 KNGeoid18 정표고로 바뀐 뒤 저장된다.
-- **검증.** 계산 PR 수준. `parity/recon/survey_archive_01`에서 카메라 위치 잔차 중앙값이 RTK 아카이브면 0.1 m 이하. `dtm::tests::flat_ground_with_box`(합성 데이터). 시뮬 PC 주간 작업.
-- **끝.** 측량 아카이브에서 DSM, DTM, 메시가 나오고 카메라 잔차가 문턱 안이다.
+  - `world::recon::sfm`. 특징 추출, 매칭(사진 위치로 이웃 후보를 좁힌다), 정합은 COLMAP 4.x global mapper가 기본이고 incremental mapper를 레지스트리 대체로 둔다. 위치 사전 값의 가중치는 `CaptureRecord.position.sigma`다. 지상 기준점이 있으면 넣는다.
+  - 출력은 `SfmModel` 산출물(카메라, 사진 자세, 희소 점)과 품질 지표 `SfmQuality { registered_ratio, reproj_px_median, track_len_median, prior_residual_m: (h, v), components }`, 문턱 판정이다. 결과 자세와 RTK 위치 잔차를 저장한다.
+  - 문턱을 못 넘으면 레지스트리 대체 사슬(S2-18, GLUEMAP은 S2-34)로 간다.
+  - 조밀 재구성, 메시, `simi-recon-raster`는 S2-20으로 옮겼다.
+- **검증.** 계산 PR 수준. `parity/recon/survey_archive_01`과 `public_eurosdr_rpas`에서 `registered_ratio ≥ 0.95`, RTK 촬영이면 카메라 위치 잔차 중앙값 0.1 m 이하. `sfm_gate_fails_on_low_registration`(사진 절반을 지운 합성 입력), `prior_weight_follows_sigma`. 시뮬 PC 주간 작업.
+- **끝.** 측량 아카이브와 공개 데이터셋이 COLMAP 4.x로 정합되고 품질 지표가 산출물에 붙는다.
 
 #### S2-08 지표 분류와 거칠기
 
 - **기능.** STU-24.
-- **의존.** S2-07.
+- **의존.** S2-20.
 - **만든다.**
   - `world::recon::classify`. 규칙 기반 분류기. nDSM 높이, 평면성, 법선, 색 지수(ExG), 재구성 신뢰도 구멍을 쓴다. 클래스 `Ground, Building, Vegetation, Water, Glass, WireCandidate`. 클래스마다 신뢰도를 둔다.
   - 유리·수면 후보는 평면으로 바꿀 것을, 전선 후보는 편집에서 확인할 것을 표시한다. 움직이는 물체 흔적은 일관성 낮은 영역으로 표시한다.
@@ -1080,24 +1100,25 @@ struct Job {
 - **검증.** 모든 PR 수준. `classify::tests` 합성 장면(건물 상자, 나무 원뿔, 수면 평면). `parity/recon/survey_archive_01`의 손 표시 영역 대비 정확도를 시험 출력에 남긴다.
 - **끝.** 월드에 지표 분류 층과 거칠기 층이 생긴다.
 
-#### S2-09 시각 층과 Splat 학습
+#### S2-09 진정사영상과 gsplat 기준선
 
 - **기능.** STU-24.
-- **의존.** S2-07.
+- **의존.** S2-20, S2-19.
 - **만든다.**
-  - `simi-recon-texture`. 메시 면마다 각도와 거리로 가장 좋은 사진을 골라 텍스처 아틀라스를 만든다. 진정사영상은 DSM 셀을 가장 좋은 사진으로 역투영해 만든다.
-  - `world::recon::splat`. gsplat 컨테이너로 COLMAP 정합 결과에서 Gaussian Splatting을 학습해 시각 층으로 저장한다. Isaac Sim이 들어오면 쓴다(S6-04).
-  - 두 작업 모두 스케줄러의 `Reconstruction`, `SplatTraining` 클래스다.
-- **검증.** 모든 PR 수준. `texture::tests::view_selection_prefers_nadir_for_flat`. 시뮬 PC `splat_training_completes`(작은 장면, 학습 반복 수 낮춤).
-- **끝.** 월드에 텍스처 메시, 정사영상, splat 층이 생긴다.
+  - 텍스처 메시는 OpenMVS `TextureMesh`(이음새 보정 포함, S2-20)가 만든다. 우리 텍스처 아틀라스 단계는 만들지 않는다.
+  - `simi-recon-texture`에는 진정사영상만 남는다. DSM 셀을 가장 좋은 사진으로 역투영해 만든다.
+  - `world::recon::splat`. gsplat은 기준선과 대체 엔진으로 남는다. Gaussian 층의 첫 엔진은 3DGRUT(S2-19)이고, 벤치마크(S2-33)에서 같은 보류 사진으로 둘을 비교한다.
+  - 작업은 스케줄러의 `Reconstruction`, `SplatTraining` 클래스다.
+- **검증.** 모든 PR 수준. `true_ortho::tests::dsm_cell_picks_most_nadir_view`. 시뮬 PC `splat_training_completes`(gsplat, 작은 장면, 학습 반복 수 낮춤).
+- **끝.** 월드에 진정사영상과 gsplat 기준선 층이 생긴다.
 
 #### S2-10 바탕 이어 붙이기와 월드 버전 저장
 
 - **기능.** STU-24.
-- **의존.** S2-03, S2-04, S2-08, S2-09.
+- **의존.** S2-03, S2-04, S2-08, S2-09, S2-23, S2-25, S2-26, S2-28.
 - **만든다.**
   - `world::recon::stitch`. 촬영 범위 경계를 공개 DEM과 VWorld 건물에 맞춘다. 경계 띠에서 높이를 섞고, 촬영 범위 안 건물은 재구성 메시를 쓴다.
-  - 재구성 전체를 한 흐름으로 묶는다. `ReconPipeline { steps: [Ingest, Sfm, Dense, Raster, Classify, Texture, Splat, Stitch, Accuracy, Save] }`. 단계마다 진행과 실패 코드를 WS로 낸다. 실패한 단계부터 다시 시작한다(단계 산출물은 내용 해시로 재사용).
+  - 재구성 전체를 한 흐름으로 묶는다. `ReconPipeline`의 단계 목록은 처리 모드(S2-17)가 정한다. 단계마다 진행과 실패 코드를 WS로 낸다. 재개, 산출물 캐시, 의존 추적은 S2-25, S2-26, S2-28이 만든 것을 쓴다.
   - 저장 결과는 W2 월드 버전이다. 층마다 출처가 남는다.
   - 연산 `POST /api/world/v1/worlds/from-capture`(capture id, 바탕 범위).
 - **검증.** 운용 PR 수준. e2e `capture_world_runs_in_gazebo`(측량 아카이브로 만든 월드에서 기체가 뜨고 출발점 지면 높이가 DSM과 0.3 m 안). `pipeline::tests::resume_from_failed_step`.
@@ -1113,6 +1134,7 @@ struct Job {
     2. 기체 RTK 위치와 재구성 카메라 위치의 차이.
     3. 공개 DEM·VWorld 건물 높이와의 차이 지도.
   - 촬영 범위, 빈 곳, 해상도, 편집한 영역, 층마다 출처를 함께 낸다.
+  - 기하 지표는 벤치마크 하네스(S2-33)와 같은 함수를 쓴다. 검사점은 S2-33 분할 규칙에 따라 재구성에서 빠진다.
   - 보고서는 월드 버전에 붙고 `ValidationRecord { kind: WorldAccuracy }`로도 남는다. 검사점이 없다고 월드를 막지 않는다. 등급이 낮게 적히고 그 월드로 낸 결과의 충실도 근거에 등급이 따라간다.
   - 연산 `GET /api/world/v1/worlds/{id}/versions/{v}/accuracy`, `POST .../checkpoints`(검사점 CSV).
 - **검증.** 계산 PR 수준. `accuracy::tests::grade_follows_best_reference`, `rmse_computation`. `parity/recon/`의 보고서 수치가 이전 실행보다 나빠지면 실패.
@@ -1151,26 +1173,241 @@ struct Job {
 - **검증.** 화면 PR 수준. `vitest` `wire_tool_builds_edit_op`. 단계 끝 시연.
 - **끝.** 화면에서 전선을 그려 넣고 새 버전을 만든다.
 
-#### S2-15 WorldPackage 내보내기
+#### S2-15 Universal World Package 쓰기와 읽기
 
 - **기능.** STU-27.
-- **의존.** S2-10, S2-12. GCS 계획의 WorldPackage 들여오기.
+- **의존.** S2-01. GCS 계획의 UWP 형식(G4-06). 재구성 층은 각 층 단위가 합쳐지면 따라 실린다.
 - **만든다.**
-  - `world::package::export(world_version, scenarios) -> WorldPackage`. `world-api` 형식이다. 지형 래스터(GCS 지형 패키지 형식), 장애물 형상, 지표 분류, 시각 층 참조, 시나리오(불투명 항목), 정확도 보고서, 출처. 내용 해시가 ID인 불변 파일이다. USB로도 옮긴다.
-  - 연산 `POST /api/world/v1/packages`, `GET /packages/{hash}/file`, `POST /packages/import`(Studio 사이 이동용).
-- **검증.** 계약 PR 수준. `package::tests::id_is_manifest_hash`, `terrain_layer_is_gcs_format`. `parity/e2e/world_package_to_gcs.rs`(GCS가 들여오고 지형 표고 조회가 패키지 값을 돌려준다).
-- **끝.** Studio 월드가 파일 하나로 GCS 임무 계획에 들어간다.
+  - `world::package`. 재구성 한 번의 모든 산출물을 UWP 파일(`.simiworld`, manifest + `blobs/sha256/`)로 낸다. 원본 촬영 목록과 촬영 기록, 카메라 보정, SfM 모델, 정렬 변환, DTM, DSM, 정사영상, 센서 메시, 충돌 메시, Gaussian 층(3DGRUT, gsplat), 지표 분류, 거칠기, 의미 층, 장애물과 편집, 건물·도로, 타일 색인, 정확도 보고서, 충실도·벤치마크 보고서, 시나리오(불투명), 출처. 산출물마다 종류, 스키마 판, sha256, 크기, 만든 단계·엔진·매개변수 해시, 의존 산출물을 싣는다. `UwpReader`가 읽는다.
+  - 프로필. `Full`은 전부, `Gcs`는 EGM2008 지형·장애물·건물·도로·정사영상만 포함하고 나머지를 외부 항목으로 적는다. `Engine(kind)`는 출력기가 선언한 필요 층만 포함한다. W1 월드도 UWP로 나간다.
+  - 라이선스 정보. 의존 사슬의 모든 엔진과 가중치의 `LicenseInfo`를 manifest `licenses`에 모은다. 거부 규칙은 없다.
+  - 연산 `POST /api/world/v1/packages`(`{ world_version, profile }`), `GET /packages/{hash}/file`, `POST /packages/import`(Studio 사이 이동용). USB로도 옮긴다.
+- **검증.** 계약 PR 수준. `package::tests::id_is_manifest_hash`, `gcs_profile_terrain_is_egm2008`, `licenses_list_covers_every_engine_in_chain`, `external_artifact_listed_with_hash`, `reader_rejects_bad_blob_hash`. `parity/e2e/world_package_to_gcs.rs`(GCS가 들이고 지형 표고 조회가 패키지 값을 준다). 형식 시험 파일 `world-api/tests/fixtures/minimal.simiworld`.
+- **끝.** W1 월드와 재구성 월드가 같은 형식으로 나가고, GCS가 `Gcs` 프로필을 들인다.
 
 #### S2-16 S2 수용 시험
 
 - **기능.** 없음(기반).
-- **의존.** S2-11, S2-14, S2-15.
+- **의존.** S2-11, S2-14, S2-15, S2-32, S2-33.
 - **만든다.**
-  - `parity/recon/reference_site.rs`. 기준 현장 촬영 아카이브로 월드를 만들고 정확도 보고서가 나오는지, 등급과 수치를 기록한다.
+  - `parity/recon/reference_site.rs`. 기준 현장 촬영 아카이브(`reference_site_v1`, 정해지기 전에는 `public_eurosdr_rpas`)로 월드를 만들고 정확도 보고서가 나오는지, 등급과 수치를 기록한다.
+  - UWP 왕복 `gazebo_world_from_uwp_only`(Gazebo 출력기가 UWP만으로 월드를 띄운다)와 `benchmark_record_exists`(같은 작업의 벤치마크 기록 하나).
   - `parity/e2e/wire_collision.rs`. 기준 현장 월드에 편집으로 전선 하나를 넣고, 시나리오 실행기가 기체를 전선 쪽으로 보내 지상진실에 접촉이 남는지 본다.
   - `realtime_starts_during_reconstruction`을 실제 재구성으로 돌린다.
 - **검증.** 단계 끝 수준. skip 0. 사용자에게 화면 시연.
 - **끝.** S2 끝 조건이 시험 셋으로 초록이다.
+
+#### S2-17 처리 모드
+
+- **기능.** STU-58.
+- **의존.** S2-05. GCS 계획의 `capture-quality`(G6-19).
+- **만든다.**
+  - `world::recon::mode`. 모드 이름, 촬영 크기, 기계 프로필(감지한 VRAM, RAM)을 받아 `ModeProfile { image_scale, steps, params_per_stage, layers_required, gates, time_budget }`을 낸다. 모드 표는 데이터 파일 `modes@1.toml`이다.
+  - Preview. `capture-quality`의 `preview@1.toml`을 그대로 가리킨다. SfM과 희소 덮기, 희소 DTM. Gaussian 없음. 사무실 분석(S2-31)이 쓴다.
+  - Standard. 사진 1/2, 납품 층 전부, OpenMVS 메시, 3DGRUT 하나, DA3-Large 깊이 사전 값.
+  - High Fidelity. 원본 해상도, 반복 수를 늘리고 Gaussian 엔진 둘과 들어온 표면 기하 후보(S2-36)를 다 돌릴 수 있다. DA3-Giant.
+  - Benchmark. seed와 판을 고정하고 레지스트리의 지정 엔진을 모두 돌려 지표를 모은다. 결과는 월드로 올리지 않고 벤치마크 기록이 된다.
+- **검증.** 모든 PR 수준. `mode_table_parses`, `preview_has_no_gaussian`, `preview_table_shared_with_capture_quality`, `benchmark_pins_seed_and_versions`.
+- **끝.** 같은 촬영을 모드만 바꿔 넣으면 단계 목록과 필요한 층이 표대로 바뀐다.
+
+#### S2-18 엔진 레지스트리와 품질 실패 대체
+
+- **기능.** STU-58.
+- **의존.** S2-05, S2-17.
+- **만든다.**
+  - `world::engines`. `EngineEntry`, `SelectionPolicy`, `EngineDecision`(핵심 데이터 모양). 이미지 목록(`images.toml`)과 엔진 항목 표를 읽는다. `license`는 정보 칸이고 고르기에 쓰지 않는다.
+  - 기본 사슬에 들어가는 조건. 기준 데이터셋 벤치마크 기록(S2-33) 하나가 같은 단계의 지금 기본보다 낫거나, 기본이 실패하는 경우를 고친다는 기록.
+  - 대체 규칙. 기본 엔진 실행 → 문턱 판정 → 실패하면 사슬의 다음 엔진. 사슬은 처리 모드마다 다르다. 시도와 결과가 모두 `EngineDecision`으로 출처에 남는다.
+  - 처음 항목. SfM은 COLMAP 4.x global mapper(기본), COLMAP incremental(대체), GLUEMAP(S2-34). 조밀·메시는 OpenMVS(기본), COLMAP PatchMatch+Poisson·Delaunay(기준선). 텍스처는 OpenMVS `TextureMesh`. Gaussian은 3DGRUT(기본), gsplat(기준선·대체). 깊이 사전 값은 DA3-Large(8 GB 기계), DA3-Giant(High Fidelity), DA3 Metric-Large(축척이 필요할 때). 표면 기하는 후보만(S2-36). 품질 예측은 G6-21과 같은 모델.
+  - 연산 `GET /api/world/v1/engines`(판, 플랫폼, VRAM 하한, 라이선스 정보).
+- **검증.** 모든 PR 수준. `fallback_runs_only_after_gate_failure`, `decision_recorded_in_provenance`, `entry_without_benchmark_not_in_default_chain`, `license_info_carried_to_provenance`.
+- **끝.** 문턱을 일부러 높인 시험에서 대체 엔진이 돌고 그 결정이 출처에 남는다. 모드와 레지스트리로 STU-58이 끝난다.
+
+#### S2-19 3DGRUT Gaussian 엔진
+
+- **기능.** STU-24.
+- **의존.** S2-07, S2-18, S2-22.
+- **만든다.**
+  - `containers/3dgrut/Dockerfile`. 판 고정, CUDA 12.8, `sm_86;sm_89;sm_120` 포함 빌드.
+  - `world::recon::gaussian`. `SfmModel`, 사진(모드의 해상도), 타일 색인, 감지한 VRAM 예산을 받아 `Gaussian { engine: 3dgrut }` 산출물(타일마다 PLY와 USD)과 학습 지표를 낸다. 학습은 3DGUT(래스터 경로)가 기본이고 반복 수와 해상도는 모드가 정한다. 타일 단위로 학습해 VRAM 예산 안에 든다.
+  - USD 내보내기는 3DGRUT가 주는 길을 판 고정 뒤 이 PR이 확인한다. 없으면 우리 변환기를 `world_export::isaac`에 둔다.
+  - 3DGRUT는 왜곡 카메라(어안, 롤링 셔터)를 다루고 USD 길이 있어 Isaac 대상과 맞는다. 벤치마크가 gsplat이 보류 사진 PSNR과 시간에서 모두 낫다고 보이면 사슬 순서를 바꾼다.
+- **검증.** 시뮬 PC. `grut_training_completes_small_scene`, `grut_adapts_to_detected_vram`(8 GB 프로필), `grut_vs_gsplat_heldout_psnr`(벤치마크 기록으로 남김). 데이터 `public_pistachio_oblique`.
+- **끝.** 공개 데이터셋에서 3DGRUT 층이 나오고 gsplat과 같은 보류 사진으로 비교한 기록이 남는다.
+
+#### S2-20 기하 엔진. OpenMVS 조밀·메시·텍스처, 센서 메시와 충돌 메시
+
+- **기능.** STU-24.
+- **의존.** S2-07, S2-22, S2-23.
+- **만든다.**
+  - `containers/openmvs`. COLMAP 결과를 `InterfaceCOLMAP`으로 넘기고 `DensifyPointCloud` → `ReconstructMesh` → `RefineMesh` → `TextureMesh`를 타일마다 돈다. COLMAP PatchMatch+Poisson·Delaunay를 기준선 항목으로 두고, OpenMVS가 실패한 타일을 대체한다. 기본은 S2-33 기록으로 다시 본다.
+  - 출력은 `Dsm`, `Dtm`, `SensorMesh`(텍스처 포함), `CollisionMesh`(타일마다 닫힌 메시, 단순화, 오차 상한 표기)다.
+  - 질감 없는 면과 겹침 낮은 곳은 DA3-Large(Standard)나 DA3-Giant(High Fidelity) 깊이를 사전 값으로 채울 수 있다. 깊이로 채운 면은 신뢰도 표시를 단다.
+  - 충돌 메시. 지면은 DTM 높이장, 건물·구조물은 닫힌 메시, 가는 장애물은 편집(S2-12)의 기본 도형. `meshopt`로 모드별 오차 상한 ε(Standard 0.1 m, High Fidelity 0.05 m. 시작 값)까지 줄인다.
+  - `simi-recon-raster`(조밀 점군에서 DSM 격자 0.1~0.5 m, DTM 점진 형태학 필터)를 옛 S2-07에서 여기로 옮긴다.
+- **검증.** 계산 PR 수준. `collision_within_epsilon_of_sensor_mesh`(한쪽 Hausdorff ≤ ε), `collision_tiles_watertight`, `depth_filled_faces_flagged`, `texture_mesh_has_no_untextured_faces_in_covered_area`, `dtm::tests::flat_ground_with_box`. `public_eurosdr_rpas` DSM이 검사점에서 기준선(COLMAP Poisson)보다 나빠지지 않는다.
+- **끝.** 한 월드에 텍스처 센서 메시와 충돌 메시가 따로 생기고 둘의 차이가 ε 안이다.
+
+#### S2-21 층 정렬과 공통 CRS·축척
+
+- **기능.** STU-24.
+- **의존.** S2-01, S2-07.
+- **만든다.**
+  - `world::frame`. `SfmModel`, `CaptureRecord` 위치, 지상 기준점, 공개 DEM(RTK가 없을 때)으로 SfM 좌표에서 `WorldFrame`(지역 ENU, 단위 m)으로 가는 Sim(3)을 한 번 푼다. 산출물 `Alignment { sim3, residuals, source: Rtk | Gnss | Gcp | PublicDem, grade }`. 모든 층의 `LayerCrs.to_frame`이 그 하나를 가리킨다. 층끼리 서로를 가리키지 않는다.
+  - 축척은 정렬 뒤 1로 고정하고 축척 잔차를 정확도 보고서에 적는다.
+  - 수직 datum 변환(타원체고, EGM2008, KNGeoid18)은 이 모듈 하나가 한다. 저장은 타원체고, GCS로 가는 지형은 EGM2008, 국내 보고는 KNGeoid18이다(계획에서 정한 것 15). EGM2008 격자는 G4-05가 쓰는 것을 같이 쓴다.
+- **검증.** 계산 PR 수준. `sim3_round_trip`, `layers_share_one_alignment`, `egm2008_and_kngeoid18_conversions_match_reference`(공개 검사점), `scale_residual_reported`.
+- **끝.** 한 월드의 모든 층이 같은 정렬 하나를 가리키고, 층 하나를 다시 만들어도 다른 층이 바뀌지 않는다.
+
+#### S2-22 적응 타일 분할
+
+- **기능.** STU-24.
+- **의존.** S2-07, S2-29.
+- **만든다.**
+  - `world::tiling`. 사진 밀도와 감지한 VRAM 예산에 맞춰 범위를 타일로 나눈다. 산출물 `TileIndex { tiles: Vec<Tile { id, bounds, overlap_m, images, budget_mb }> }`.
+  - 사진 수와 점 밀도로 사분 나무를 나누고, 타일마다 어림 VRAM이 예산 안이 될 때까지 쪼갠다. 가장 작은 타일로도 넘으면 타일 안 사진 해상도를 낮추거나 학습 사진을 묶음으로 나눠 돈다. 크기로 작업을 거부하지 않는다. 겹침 띠 폭은 모드 표 값이다.
+  - VRAM 규칙. 작업 시작 때 NVML로 남은 VRAM을 재고(WSL2에서도 같은 값을 읽는다) 화면 여유분을 뺀 값을 예산으로 쓴다. 고정 기계 프로필 값은 쓰지 않는다. 시험은 `SIMI_VRAM_BUDGET_MB`로 예산을 낮춰 작은 GPU를 흉내 낸다.
+- **검증.** 계산 PR 수준. `tiles_fit_detected_budget`(4, 8, 12 GB 예산), `dense_area_gets_smaller_tiles`, `never_refuses_job_for_size`, `index_hash_stable`.
+- **끝.** 기준 작업이 8 GB 예산 타일로 나뉘고 거부되는 타일이 없다.
+
+#### S2-23 겹침과 경계 융합
+
+- **기능.** STU-24.
+- **의존.** S2-22, S2-20, S2-19.
+- **만든다.**
+  - `world::fuse`. 타일 경계에서 메시, DSM, Gaussian을 이음새 없이 합친다. 래스터는 겹침 띠 가중 혼합, 메시는 경계 잘라 붙이기와 꼭짓점 맞추기, 텍스처는 경계 면을 한 타일이 소유, Gaussian은 소유 타일 규칙으로 중복을 지운다. 이음새 지표를 낸다.
+- **검증.** 계산 PR 수준. `seam_height_step_below_threshold`, `no_duplicate_gaussians_in_overlap`, `collision_mesh_closed_across_tiles`.
+- **끝.** 경계 높이 단차가 문턱(시작 값 5 cm) 안이다.
+
+#### S2-24 out-of-core 처리
+
+- **기능.** STU-24.
+- **의존.** S2-22.
+- **만든다.**
+  - 사진, 점, Gaussian을 RAM과 VRAM에 다 올리지 않고 처리한다. 사진 디코드 캐시 상한, 점군과 메시는 타일 단위 스트림 읽기·쓰기, 학습은 타일별 사진만 올린다. RAM 예산도 감지한 값에서 정한다. WSL2는 `.wslconfig` 상한을 읽는다. 최대 메모리를 기록한다.
+- **검증.** 계산 PR 수준. `peak_ram_under_detected_budget`, `streamed_mesh_equals_in_memory`.
+- **끝.** 기준 작업이 감지한 RAM 안에서 끝난다.
+
+#### S2-25 체크포인트와 재개
+
+- **기능.** STU-24.
+- **의존.** S2-05, S2-26.
+- **만든다.**
+  - `job-proto`에 `Checkpoint { step, unit, path }`를 더한다. SfM은 부분 모델, 조밀은 끝난 타일, 학습은 반복 수 단위다. 스케줄러가 양보할 때 체크포인트를 쓴다. 8 GB 기계의 긴 작업이 끊겨도 처음부터 다시 하지 않는다.
+- **검증.** 계산 PR 수준. `resume_after_kill_matches_uninterrupted`(해시 같음 또는 지표 허용 안), `pipeline::tests::resume_from_failed_step`.
+- **끝.** 학습 중 컨테이너를 죽여도 마지막 체크포인트부터 이어 같은 결과가 나온다.
+
+#### S2-26 산출물 캐시
+
+- **기능.** STU-24.
+- **의존.** S2-05.
+- **만든다.**
+  - 같은 입력·엔진·매개변수의 산출물은 다시 만들지 않는다. 키는 `sha256(입력 산출물 해시들, 엔진 이미지 digest, 매개변수 해시, 모드)`이고 저장은 `blobs/sha256/`이다. 디스크 상한과 오래된 것부터 지우기를 두되, 월드 버전이 가리키는 것은 지우지 않는다.
+- **검증.** 모든 PR 수준. `same_inputs_hit_cache`, `engine_version_change_misses`, `referenced_blob_never_evicted`.
+- **끝.** 같은 작업을 두 번 돌리면 둘째는 단계를 건너뛴다.
+
+#### S2-27 증분 재구성
+
+- **기능.** STU-59.
+- **의존.** S2-07, S2-28.
+- **만든다.**
+  - 재촬영 사진을 기존 모델에 붙이고 닿은 타일만 다시 만든다. 새 사진은 처음 트랙에 PnP로 정합한다(COLMAP image registrator). 그다음 국소 BA. 닿은 타일만 조밀·메시·학습을 다시 돈다. 회차마다 기록한다.
+- **검증.** 계산 PR 수준. `pnp_registers_new_images`, `only_touched_tiles_rebuilt`, `round_two_improves_gap_metric`.
+- **끝.** 재촬영 한 회차가 전체 재구성 없이 들어간다.
+
+#### S2-28 의존 추적
+
+- **기능.** STU-24.
+- **의존.** S2-01.
+- **만든다.**
+  - 월드 저장소에 산출물 그래프 표를 둔다. 입력이나 편집이 바뀌면 아래로 낡음 표시를 하고 낡은 산출물과 다시 할 단계 계획을 낸다. UWP의 `depends_on`이 같은 그래프다.
+- **검증.** 모든 PR 수준. `edit_invalidates_only_downstream`, `graph_matches_package_depends_on`.
+- **끝.** 전선 하나를 편집하면 충돌 메시와 출력만 다시 돈다.
+
+#### S2-29 재구성 자원 스케줄러
+
+- **기능.** STU-24.
+- **의존.** S1-15, S2-17.
+- **만든다.**
+  - S1-15 스케줄러 위에 감지한 VRAM 예산, 타일 동시 수, 단계 크기 어림을 더한다. `ResourceEstimate`를 단계·타일·모드·엔진별 어림 표로 채우고 벤치마크 실측으로 고친다.
+  - 큰 작업은 거부하지 않고 동시 타일 수를 줄여 순서대로 돈다. 실시간 실행이 오면 다음 타일을 미루고 체크포인트에서 양보한다. 그래도 OOM이 나면 그 타일을 반으로 나눠 다시 돌고, 그 일을 어림 표 오류로 기록해 벤치마크가 실패로 보인다.
+- **검증.** 운용 PR 수준. `estimate_from_benchmark_table`, `large_job_admitted_with_lower_concurrency`, `realtime_starts_during_reconstruction`(실제 재구성), `oom_splits_tile_and_flags_estimate`. 합격 시험 `vram_constrained_budget_completes`(12 GB 기계에서 예산을 6 GB와 4 GB로 낮춰 `reference_site_mini` 전체 작업이 끝나고 최대 VRAM이 예산 안). 측정 `full_reference_job_completes_on_8gb`(RTX 4060 8 GB에서 기준 작업 전체의 시간, VRAM, RAM을 기록. 끝나는 것만 보고 시간은 판정하지 않는다).
+- **끝.** 실시간 실행이 재구성 중에 시작되고 재구성은 OOM 없이 이어진다.
+
+#### S2-30 실행 중 타일 스트리밍
+
+- **기능.** 없음(기반).
+- **의존.** S2-04, S2-22.
+- **만든다.**
+  - 시뮬 실행 중 기체 위치에 따라 UWP 타일을 싣고 내린다. Gazebo는 우리 플러그인이 타일 모델을 넣고 뺀다. 충돌 타일은 기체 둘레 반경을 늘 싣는다. Isaac은 S6-04가 같은 규칙을 쓴다.
+- **검증.** 운용 PR 수준. `collision_tile_loaded_before_vehicle_arrives`, `memory_flat_on_long_flight`, e2e `vehicle_crosses_tile_boundary`.
+- **끝.** 2 km를 넘는 월드를 기체가 건너도 충돌이 끊기지 않는다.
+
+#### S2-31 사무실 품질 분석 경로 (보조)
+
+- **기능.** STU-59.
+- **의존.** S2-06, S2-07, S2-17. GCS 계획의 G6-19, G4-34, 예측기 단계는 G6-21.
+- **만든다.**
+  - `world::recon::quality`. 현장에서 분석하지 못한 촬영이나 다시 볼 촬영을 Preview SfM 결과를 `SparseModel`로 읽어 `capture_quality::assess`와 `plan_reshoot`에 넣는다. 분석 코드를 새로 쓰지 않는다.
+  - GPU가 있으므로 예측기 단계(G6-21과 같은 ONNX 모델, `containers/predictor`)를 기본으로 켠다.
+  - 요청(출처 `Studio`)은 S1-12 연결로 짝지은 GCS의 G4-34에 보낸다. 현장 분석 결과가 이미 있으면 그 요청의 다음 회차로 번호를 잇는다. Studio는 비행할 수 있는 임무를 만들지 않는다.
+- **검증.** 계산 PR 수준. `studio_uses_capture_quality_unchanged`(같은 입력에서 GCS와 같은 요청), `round_number_continues_field_round`. `survey_archive_01`에서 일부러 뺀 띠 자리가 상위 대상으로 나온다.
+- **끝.** 띠 하나를 뺀 아카이브에서 그 자리가 대상으로 나오고 요청이 짝지은 GCS의 승인 대기에 선다.
+
+#### S2-32 재방문 회차와 증분 반영
+
+- **기능.** STU-59.
+- **의존.** S2-27, S2-31. GCS 계획의 G4-34.
+- **만든다.**
+  - 승인되어 날아 온 재촬영 사진을 PnP로 붙이고(S2-27) 품질 지도를 다시 계산해 회차 기록 `RevisitRound { round, request, accepted, new_images, before, after }`과 갱신된 월드 버전을 낸다.
+  - 현장 회차와 사무실 회차를 한 줄로 잇는다. 회차 상한은 설정(기본 3)이고 이득이 문턱 아래면 다음 요청을 내지 않는다.
+  - 연산 `GET /api/world/v1/captures/{id}/rounds`.
+- **검증.** 계산과 e2e. `round_stops_when_gain_below_threshold`, `field_rounds_imported_in_order`. e2e `reshoot_round_trip`(가짜 GCS가 승인하고 SITL 사진을 돌려줌).
+- **끝.** 한 회차가 요청 → GCS 승인 → 사진 → 증분 정합 → 전후 지표까지 돈다.
+
+#### S2-33 벤치마크와 충실도 검증 하네스
+
+- **기능.** 없음(기반).
+- **의존.** S2-17, S2-18. 엔진 단위가 합쳐질 때마다 항목이 는다.
+- **만든다.**
+  - `parity/recon/bench/`. 모든 엔진과 모드를 같은 기준 데이터셋과 보류 평가로 잰다. 단계마다 벽시계 시간, 최대 VRAM·RAM, 디스크. 품질은 SfM 지표, 기하(검사점 수평·수직 RMSE, DSM 차이, 카메라 잔차, 충돌·센서 메시 Hausdorff), 겉모습(보류 사진 PSNR·SSIM·LPIPS), 출력 시간(Gazebo, Isaac), 렌더 FPS. 결과는 `ValidationRecord { kind: ReconBenchmark }`와 UWP `BenchmarkReport`다.
+  - 데이터셋. `parity/recon/datasets.toml`에 사진마다 sha256과 출처를 적는다. 데이터는 저장소 밖 시뮬 PC에 둔다. `kr_skku_library`(국내 기준 현장), `public_eurosdr_rpas`(주간 주 데이터셋, 검사점), `public_pistachio_oblique`(연직·사선 섞기, 야간 축소판), `survey_archive_01`(내부), 정해지면 `reference_site_v1`(항우연 첫 실제 촬영). 내려받기와 sha256 확인 스크립트, CC BY 출처 표기를 `BenchmarkReport`에 싣는다.
+  - 보류 분할 `parity/recon/split.toml`(seed 고정). 보간 보류는 띠마다 8장에 1장, 외삽 보류는 프로필마다 띠 하나와 고리 고도 하나(공개 데이터셋은 비행 하나), 기하 보류는 검사점이다. 보류 사진은 SfM, 조밀, 학습 어디에도 들어가지 않는다. 보류 자세는 언 모델에 PnP로 따로 구한다. `kr_skku_library`는 공통 시험 사진 200장이 보류 집합이다.
+  - 두 환경. Ubuntu 24.04 네이티브와 Windows 11 + WSL2 Ubuntu 24.04에서 같은 명령(`cargo xtask bench`)으로 돈다. 시작 때 `bench doctor`가 GPU 전달(`nvidia-smi`, 컨테이너 안 `torch.cuda.get_arch_list()`, COLMAP 빌드의 sm 목록), 작업 폴더 파일 시스템, Docker 종류, WSL 메모리 상한을 보고 문제가 있으면 이유와 함께 멈춘다.
+  - 기록은 기계 프로필(GPU, VRAM, CPU, RAM, OS, 환경 `UbuntuNative | Wsl2 { kernel, docker }`, 드라이버, CUDA)과 엔진 판을 싣는다. 회귀 비교는 같은 환경의 이전 기록과만 하고, 나빠지면 실패다.
+  - 초기 목표(계획에서 정한 것 16)를 매주 추적한다. 합격 판정에 쓰지 않는다.
+- **검증.** 모든 PR 수준과 시뮬 PC 주간. `split_is_deterministic`, `heldout_never_in_training`(학습 입력과 보류 목록의 교집합이 비어 있음. 모든 실행에서 먼저 돌고 섞이면 그 실행은 무효), `regression_flagged`, `machine_profile_records_environment`, `doctor_refuses_dataset_on_9p_mount`, `doctor_refuses_benchmark_under_docker_desktop`, `regression_compares_same_environment_only`.
+- **끝.** 공개 데이터셋에서 COLMAP+OpenMVS+3DGRUT와 COLMAP+gsplat의 기록이 Ubuntu와 WSL2 각각에서 나오고, 보류 사진이 학습에 들어가면 시험이 실패한다.
+
+#### S2-34 GLUEMAP 대체 SfM
+
+- **기능.** 없음(기반).
+- **의존.** S2-07, S2-18, S2-33.
+- **만든다.**
+  - `containers/gluemap`(판 고정, 기본 백본 Pi3, LightGlue 등 기본 의존). 레지스트리에 S2-07의 대체로 둔다. COLMAP 4.x가 품질 문턱을 넘지 못하는 촬영에서만 돈다.
+  - 같은 컨테이너에서 백본 VGGT-1B, VGGT-1B-Commercial(신청제 후보), `map-anything` 판을 벤치마크로 비교하고 가장 나은 백본을 기본으로 고른다. 국방 고객이 없으므로 VGGT-1B-Commercial의 군사 용도 제외 조건은 걸리지 않는다. 판단 기록 `docs/decisions/alt-sfm.md`에 백본별 수치를 남겨 납품 전 검토에서 백본을 바꿀 수 있게 한다.
+- **검증.** 벤치마크 기록. `alt_sfm_only_on_gate_failure`, `gluemap_recovers_synthetic_repetitive_scene`(COLMAP이 문턱을 못 넘는 반복 무늬 합성 입력).
+- **끝.** COLMAP이 실패하는 시험 입력에서 GLUEMAP이 문턱을 넘고, 백본별 수치가 판단 기록에 남는다.
+
+#### S2-35 Gazebo Gaussian 카메라 렌더러 (R&D 트랙)
+
+- **기능.** 없음(기반).
+- **의존.** S2-19, S2-04, S1-10. S2 끝 조건과 Studio 끝 정의에 넣지 않는다.
+- **만든다.**
+  - gz-sim 렌더링 센서 플러그인. gsplat CUDA 래스터라이저로 UWP `Gaussian` 층의 배경 색과 깊이를 그리고, Gazebo(Ogre) 장면의 깊이와 픽셀마다 앞뒤를 가린다. 센서 시각과 lockstep을 맞춘다. Gazebo 판은 S1-03이 고정한 판 줄기를 따른다.
+  - 단계는 오프라인 렌더 → 실시간 30 FPS → 그림자·노출 맞추기 순이다. 단계마다 판단 기록을 남기고, 목표에 못 미치면 멈추는 결정도 기록한다.
+- **검증.** 시뮬 PC. `gaussian_camera_fhd_fps`(초기 목표 30 이상. 합격 기준이 아니라 추적 지표), `vehicle_occludes_background_correctly`, `heldout_view_psnr_vs_isaac`.
+- **끝.** 기준 현장 월드에서 Gazebo FHD Gaussian 카메라 수치가 기록되고, 기체가 배경 앞에 바르게 그려진다. 합격하면 Gazebo W3를 다시 정한다.
+
+#### S2-36 Gaussian 표면 기하 후보 (CityGaussianV2, GOF, GeoGS, TopoGS)
+
+- **기능.** 없음(기반).
+- **의존.** S2-20, S2-22, S2-33.
+- **만든다.**
+  - 엔진마다 판 고정 컨테이너 하나(`containers/citygs2`, `containers/gof`, `containers/geogs`, `containers/topogs`). 모두 `sm_120`을 넣어 다시 빌드한다. 타일 단위로 돌려 S2-23 융합을 지난다. CityGaussianV2를 먼저 넣는다(도시 규모를 겨냥한다). GOF와 GeoGS는 벽면·질감 없는 면 비교용, TopoGS는 벤치마크 후보다. Urban-GS는 코드가 공개되면 같은 자리에 더한다.
+  - 지표는 검사점 RMSE, OpenMVS 메시와의 Hausdorff, 얇은 구조 재현, 시간, VRAM이다. 판단 기록 `docs/decisions/gaussian-surface.md`.
+- **검증.** 시뮬 PC 주간. `surface_candidate_runs_per_tile_within_budget`, `surface_candidate_beats_openmvs_or_not_admitted`.
+- **끝.** 네 후보의 수치가 공개 데이터셋에서 나오고, OpenMVS를 이긴 후보만 High Fidelity 사슬에 들어간다.
 
 ## S3. 바람 A1·A2, 환경, 시나리오
 
@@ -1579,14 +1816,14 @@ struct Job {
 
 ### 만드는 crate와 화면
 
-- crate. `sim-core`(`engine::isaac`), `vehicle-model`(feature `isaac`), `world`(feature `isaac`), `validation`(엔진 비교). Python. `isaac/simi_isaac_ext`. 이미지. `containers/isaac`.
+- crate. `sim-core`(`engine::isaac`), `vehicle-model`(feature `isaac`), `world-export`(`isaac`, AirSim 인터페이스), `validation`(엔진 비교, 카메라 충실도). Python. `isaac/simi_isaac_ext`. 이미지. `containers/isaac`.
 - 화면. Sim 시작 선택지에 엔진, Validation > 엔진 비교.
 
 ### 위험
 
 - PX4와 Isaac Sim을 잇는 브리지 후보(Pegasus Simulator, rs_isaac_uav_sim)는 지원 판이 Isaac Sim 판보다 늦게 따라온다. S6-01이 측정으로 고른다.
 - Isaac Sim 재배포는 NVIDIA AI Enterprise 라이선스가 걸린다. 설치본에 넣을지 고객이 직접 받게 할지 법무 결정 전에는 `containers/isaac`을 설치본에 넣지 않고, 시뮬 PC에서 고객이 받은 Isaac Sim 이미지를 가리키게 한다.
-- 3DGUT 학습 도구의 라이선스는 확인되지 않았다. 확인 전에는 쓰지 않는다. S6-04가 확인하고 대안(gsplat 결과의 USD 변환)을 함께 본다.
+- NuRec·Isaac 약관은 사용자가 법무 검토 없이 진행하기로 했다(2026-12-09). 기본 경로는 우리 출력기이고 NuRec은 선택 경로다.
 
 #### S6-01 Isaac Sim 브리지 측정과 결정
 
@@ -1623,13 +1860,14 @@ struct Job {
 #### S6-04 Isaac Sim 월드 출력기 W3
 
 - **기능.** STU-38.
-- **의존.** S6-03, S2-09.
+- **의존.** S6-03, S2-19, S2-15.
 - **만든다.**
-  - `world::exporters::isaac`(feature `isaac`). 물리 층의 충돌 메시와 지형을 USD로 낸다. 원점은 지리 좌표 기준이다.
-  - 시각 층. NuRec 흐름(COLMAP 정합 → 3DGUT 학습 → USD)으로 Gaussian Splatting을 싣는다. 3DGUT 도구 라이선스를 이 PR에서 확인하고 판단 기록에 남긴다. 확인되지 않으면 S2-09의 gsplat 결과를 USD로 바꾸는 길을 쓴다.
-  - 월드 충실도 W3를 실행 기록에 적는다. Gazebo는 W2까지다.
-- **검증.** 운용 PR 수준. e2e `w3_world_loads_and_collides`(splat이 그려지고 충돌은 메시로 된다). `origin_round_trip_isaac`.
-- **끝.** 기준 현장 월드가 Isaac Sim에서 Gaussian Splatting으로 그려지고 충돌한다.
+  - `world_export::isaac`. UWP만 읽는다. 3DGRUT의 USD 산출물(`Gaussian { 3dgrut }`)을 시각 층으로 싣고, 충돌은 `CollisionMesh`와 `Dtm`을 USD로 낸다. 원점은 지리 좌표 기준이다. 큰 월드는 S2-30 타일 규칙을 같이 쓴다.
+  - NuRec 컨테이너는 선택 경로로 쓸 수 있다. 기본 경로는 우리 출력기다. gsplat → USD 길은 3DGRUT 산출물이 품질 문턱을 넘지 못할 때의 대체로 남긴다.
+  - Isaac Sim 자체는 기존 결정대로 설치본에 넣지 않는다.
+  - 월드 충실도 W3를 실행 기록에 적는다. Gazebo는 W2까지다. S2-35가 합격하면 Gazebo W3를 다시 정한다.
+- **검증.** 운용 PR 수준. e2e `w3_world_loads_and_collides`(Gaussian이 그려지고 충돌은 메시로 된다), `origin_round_trip_isaac`, `isaac_export_reads_only_uwp`.
+- **끝.** 기준 현장 월드가 Isaac Sim에서 3DGRUT Gaussian으로 그려지고 충돌한다.
 
 #### S6-05 엔진 간 비교
 
@@ -1648,7 +1886,7 @@ struct Job {
 - **의존.** S6-05, S4-07.
 - **만든다.**
   - `parity/engine/acceptance.rs`를 두 엔진으로 넓힌다. 표준 비행 점검 지표 차이가 합격 기준(`criteria/engine_parity@1.json`) 안, PX4 lockstep 유지, 엔진마다 기체 2대 RTF ≥ 0.95, GSD 확인 통과.
-  - 엔진 판이나 출력기(`vehicle-model`, `world` feature `gazebo`·`isaac`, 플러그인)가 바뀌는 PR은 이 시험을 필수 검사로 건다(CI 경로 필터).
+  - 엔진 판이나 출력기(`vehicle-model`, `world-export`, 플러그인)가 바뀌는 PR은 이 시험을 필수 검사로 건다(CI 경로 필터).
 - **검증.** 단계 끝 수준의 일부. 야간 작업 초록.
 - **끝.** 동등성 수용 기준이 상시 시험으로 돈다.
 
@@ -1660,6 +1898,26 @@ struct Job {
   - 기준 현장 월드와 대표 설계 셋으로 S6-06을 돌리고 결과를 단계 끝 보고로 남긴다.
 - **검증.** 단계 끝 수준. skip 0. 사용자에게 화면 시연(Isaac Sim 실행 보기와 엔진 비교).
 - **끝.** 같은 월드·설계에서 두 엔진이 동등성 수용 기준을 통과한다.
+
+#### S6-08 AirSim·Project AirSim 출력기 인터페이스
+
+- **기능.** 없음(기반).
+- **의존.** S2-04, S2-15.
+- **만든다.**
+  - 뒤의 대상인 AirSim 계열이 UWP만으로 붙을 수 있게 인터페이스를 정해 둔다(사용자 2026-12-09). `world_export::target::AirSim`이 `WorldExporter`의 `needs`와 좌표 규칙(UE 단위 cm, 원점, 축 방향)만 구현하고 `export`는 `Unsupported`를 돌려준다.
+  - 판단 기록 `docs/decisions/airsim-interface.md`. 실제 출력 코드는 없다.
+- **검증.** 모든 PR 수준. `airsim_declares_needs_without_export`, `every_exporter_reads_only_uwp`(crate 그래프).
+- **끝.** AirSim 대상이 레지스트리에 인터페이스로 보이고 출력은 미지원으로 답한다.
+
+#### S6-09 엔진별 카메라 충실도 비교
+
+- **기능.** 없음(기반).
+- **의존.** S6-04, S2-33, S6-06.
+- **만든다.**
+  - 같은 보류 자세(S2-33 분할)에서 실제 사진과 시뮬 카메라 영상을 비교해 월드 W 축의 근거를 만든다. 시뮬 카메라를 보류 자세에 두고 같은 내부 매개변수로 찍는다. 하늘과 움직이는 물체는 마스크로 뺀다.
+  - 결과 `ValidationRecord { kind: SensorFidelity }`. 엔진마다 PSNR, SSIM, GSD 차이, FHD FPS. 실행 기록의 충실도 근거에 붙는다.
+- **검증.** 시뮬 PC 야간. `fidelity_record_per_engine`, `gsd_check_matches_plan`, `isaac_gaussian_camera_fhd_fps`(초기 목표 30 FPS. 합격 기준이 아니라 추적 지표).
+- **끝.** 기준 현장 월드(정해지기 전에는 공개 데이터셋 보류 자세)에서 두 엔진의 카메라 충실도 기록이 나온다.
 
 ## S7. 자산 라이브러리, AI 검증, 벤치마크
 
@@ -1739,6 +1997,7 @@ struct Job {
   - 무인 실행 묶음으로 돌린다. 기준은 첫 실제 실행 결과로 채우고 손으로 적지 않는다.
   - 통합 사례. 같은 기체를 무풍·약풍·강풍에서 날리는 내장 묶음(이슈 #825).
   - 회귀 판정. 물리 모델이나 PX4 설정이 바뀐 뒤 기체별 지표가 기준을 벗어나면 표시한다.
+  - 재구성 벤치마크는 S2-33으로 따로 둔다. 결과 형식(`ValidationRecord`)만 같이 쓴다.
   - 화면 `/studio/validation/benchmarks`. 연산 `POST /api/validation/v1/benchmarks/run`, `GET /benchmarks/{id}`.
 - **검증.** 운용 PR 수준. e2e `benchmark_first_run_sets_baseline`, `regression_flagged`.
 - **끝.** 벤치마크가 제품 안에서 돌고 기체별 회귀가 보인다.
@@ -1823,15 +2082,20 @@ struct Job {
   3. Studio 저장소에 `*-api` 두 개를 더 둔다. `scenario-api`와 `validation-api`다(crate 표).
   4. 카탈로그 편집은 Studio의 `catalog-edit` crate다. 항목표와 부품 종류는 공용 `catalog`에 있으므로 그 변경은 simi-gcs PR로 낸다(S0-06).
   5. Studio 화면은 시뮬 PC 80번 `http://<시뮬 PC>/studio/`다. 슬롯은 16개(47100~47163)이고 슬롯마다 네 번째 포트(47103 + 4n)는 예약만 한다.
-  6. 텍스처 메시와 정사영상은 우리 단계가 만든다. OpenMVS는 라이선스를 확인하지 못해 쓰지 않는다. 이음새 보정이 없는 품질 한계는 정확도 보고서에 적는다(S2-09).
+  6. OpenMVS가 조밀 재구성, 메시 다듬기, 텍스처의 첫 엔진이다. 우리 단계는 진정사영상만 만든다(S2-09, S2-20).
   7. Isaac Sim은 법무 결정 전에는 설치본에 넣지 않는다. 고객이 NVIDIA에서 받은 이미지를 가리킨다(S6-02).
   8. 지상진실은 우리 C++ 플러그인과 고정 UDP 규약으로 낸다. Isaac Sim 확장도 같은 바이트를 낸다(S1-04, S6-02).
   9. `simi-aero`는 S1에서 만든다. S0의 조합 계산은 지금 상수 밀도를 쓰고, S1-05가 항력·지면 효과·간섭을, S3-01이 밀도를 `simi-aero`로 옮긴다. 기본 조건 결과는 그대로다.
   10. 바람 재생 경향의 문턱(풍속 상관 0.8, 평균 풍향 차 20°)은 시작 값이다. S3-08이 첫 실측 뒤 기준 파일로 고정한다.
   11. AI 검증 기록 파일은 Studio 키로 서명하고, GCS는 짝짓기 때 받은 Studio 공개 키로 확인한다(S7-04).
   12. 무인 실행에서 동반 컨테이너와 지상진실은 같은 시뮬 PC의 벽시계를 쓴다. 그래서 탐지 기록 시각을 따로 맞추지 않아도 된다. GCS가 붙은 실행만 두 PC 시계 차이를 쓴다(S1-13, S7-03).
+  13. 월드 엔진(사용자 승인 2026-12-09). 장면은 한 번 재구성하고 모든 출력은 UWP만 읽는다. 출력기는 `world-export`에 두고 허용 의존은 `world-api`, `simi-geo`뿐이다(S2-04). 엔진은 레지스트리 항목으로만 부르고, 기본 엔진이 품질 문턱을 넘지 못할 때만 대체로 간다(S2-18). 남의 연구 코드는 판 고정 컨테이너로만 부른다.
+  14. 엔진은 품질, 성능, 맞음새로 고른다. 라이선스는 정보로 싣고 항우연 납품 전에 검토한다(사용자 2026-12-09). 첫 판의 라이선스 관문은 없다.
+  15. 수직 datum. 저장은 WGS84 타원체고, GCS로 가는 지형은 EGM2008(G4-05와 같은 격자), 국내 보고와 검사점 비교는 KNGeoid18이다. 변환은 S2-21 한 모듈이 한다.
+  16. 시간·FPS 수치(첫 월드 48 h, 최적화 뒤 12 h, Gazebo 출력 10분, Isaac 출력 20분, Gaussian 카메라 FHD 30 FPS, 현장 분석 소티당 10분)는 초기 목표다. 합격 기준이 아니라 S2-33이 매주 추적하는 지표다. RTX 4060 8 GB에서 OOM 없이 끝나는 것은 합격 기준이다(`vram_constrained_budget_completes`).
+  17. 재촬영 분석은 현장 GCS가 먼저다(G6-20). Studio 분석(S2-31)은 같은 `capture-quality`를 쓰는 보조 경로이고 비행할 수 있는 임무를 만들지 않는다.
 - 사용자가 정할 것.
-  1. 기준 현장 한 곳. S2-07을 시작하기 전에 정한다. 그 전에는 기존 측량 소티 아카이브로 재구성을 개발한다.
+  1. 기준 현장은 정했다(사용자 2026-12-09). 국내 기준은 공개 데이터셋 `kr_skku_library`이고, 정확도와 1 km² 규모는 항우연 첫 실제 촬영을 `reference_site_v1`로 지정해 잰다. 남은 일은 `reference_site_v1`이 될 촬영을 고르는 것이다.
   2. Isaac Sim 배포 방식. S6-02 전에 법무와 정한다.
   3. KNGeoid18 격자 파일을 설치본에 넣어도 되는지. S2-01 전에 국토지리정보원 약관을 확인한다.
   4. 기상청 원자료 연동. 정해지기 전에는 파일 들여오기만 한다(S3-02).
@@ -1860,9 +2124,13 @@ struct Job {
 | GCS 계획: 시뮬 기체 표시(OPS-28) | 붙인 기체에 시뮬 표시가 뜨는지 e2e가 본다 | S1-14 | G5-20 |
 | GCS 계획: `simi-geo`의 수직 datum 계약 타입(타원체고, KNGeoid18 정표고, 고도 기준) | 월드 모든 층과 원점이 싣는다 | S2-01 | G2-16 |
 | GCS 계획: 지형 래스터 읽기 `simi-geo::raster`. W1 바탕의 VWorld 건물 조회는 Studio `world`가 맡는다. GCS도 월드 캡처 고리 계획용으로 V-World 건물 층을 받는다(G4-20) | W1 바탕, WorldPackage 지형 층 | S2-03 | G4-05 |
-| GCS 계획: 월드 캡처 임무(MIS-34, MIS-39). 사진마다 위치, RTK 상태, 짐벌 자세, 시각, 노출 값과 촬영 명세(`CaptureManifest`, 촬영 품질 보고)가 소티 아카이브에 실림 | 재구성 입력 | S2-06 | G4-08, G4-23 |
+| GCS 계획: 월드 캡처 임무(MIS-34, MIS-39, MIS-47). 촬영 명세(`CaptureManifest`, 촬영 품질 보고, 프로필 표지)가 소티 아카이브에 실림 | 재구성 입력 | S2-06 | G4-08, G4-23, G4-33 |
+| GCS 계획: 사진별 촬영 기록(`record-api::CaptureRecord`, `captures.jsonl`, 보정 파일, 신뢰도) | 재구성 입력, 위치 사전 값 가중치 | S2-06 | G6-18 |
+| GCS 계획: `capture-quality` crate(`assess`, `plan_reshoot`, COLMAP 희소 모델 읽기, `preview@1.toml`) | 사무실 품질 분석, Preview 모드 표 | S2-17 | G6-19 |
+| GCS 계획: 재촬영 요청 형식(`world-api::reshoot`)과 8443 받기, 안전 검사, 운용자 승인 | 사무실 분석이 요청을 보낸다 | S2-31 | G4-34, G5-19 |
+| GCS 계획: `simi-predictor`와 Pi3X ONNX 모델 | 사무실 분석의 예측기 단계 | S2-31 | G6-21 |
 | GCS 계획: 리허설 연산 `sim-api::rehearsal`과 GCS 요청(MIS-44) | Studio가 요청을 받아 실행한다 | S3-09 | G4-27 |
-| GCS 계획: `WorldPackage` 형식(`world-api`, 시나리오는 불투명 항목)과 GCS 들여오기(MIS-29) | Studio가 패키지를 만든다 | S2-15 | G4-06 |
+| GCS 계획: Universal World Package 판 1 형식(`world-api`, 시나리오는 불투명 산출물)과 GCS `Gcs` 프로필 들여오기(MIS-29) | Studio가 패키지를 만든다 | S2-01 | G4-06 |
 | GCS 계획: 비행 기록(`record-api` 소티 아카이브 형식, 내보내기 REC-23), 시뮬 소티 구분(REC-05) | 비행 기록 들여오기, 재현 | S4-03 | G6-11, G6-04 |
 | GCS 계획: 모델 파일 내려받기(DEP-06)와 목록의 sha256 | AI 모델 들여오기 | S7-02 | G5-21, G5-23 |
 | GCS 계획: 모델 검증 기록 형식(`record-api`)과 승인 화면 들여오기(DEP-04), Studio 공개 키 신뢰 | 서명된 검증 기록 내보내기 | S7-04 | G5-22 |
@@ -1871,7 +2139,7 @@ struct Job {
 
 ## 부록 A. 기능 덮기
 
-- Studio 기능 56개와 GCS·Studio 기능 8개다. PR 칸은 그 기능을 끝내는 PR이다. 기능의 다른 부분을 맡는 PR은 부록 B에 있다.
+- Studio 기능 58개와 GCS·Studio 기능 8개다. PR 칸은 그 기능을 끝내는 PR이다. 기능의 다른 부분을 맡는 PR은 부록 B에 있다.
 - STU-35(시뮬 기체 만들기 마법사)는 제품이 GCS인 폐기 기능이라 GCS 계획이 덮는다. Studio에서는 실행을 설계·월드·출발점으로 만들고(S1-08) GCS 등록부 항목은 붙일 때 생기므로(S1-14) 이 마법사가 필요 없다.
 
 | ID | 기능 | 단계 | PR |
@@ -1940,6 +2208,8 @@ struct Job {
 | STU-55 | 학습용 합성 데이터 생성 | S8 | S8-03 |
 | STU-56 | 탐지 대상 자산 라이브러리 | S7 | S7-01 |
 | STU-57 | 월드 편집과 Blender·CAD 왕복 | S2 | S2-14 |
+| STU-58 | 재구성 처리 모드 | S2 | S2-18 |
+| STU-59 | 재촬영 회차와 증분 반영 | S2 | S2-32 |
 
 ## 부록 B. 기능 행이 가리키지 않는 PR
 
@@ -1953,7 +2223,14 @@ struct Job {
 | S0-02 | web monorepo, Studio 앱 틀, API 생성 |
 | S0-05 | `simi-dev` 올인원 바이너리 |
 | S1-19 | S1 수용 시험(두 PC 동반 임무, Gazebo 단독 엔진 수용, ArduPilot 설계 SITL) |
-| S2-05 | 작업 컨테이너 규약, COLMAP·gsplat 이미지 |
+| S2-05 | 작업 컨테이너 규약, COLMAP·OpenMVS·3DGRUT·gsplat 이미지 |
+| S2-30 | 실행 중 타일 스트리밍 |
+| S2-33 | 벤치마크와 충실도 검증 하네스(Ubuntu, WSL2) |
+| S2-34 | GLUEMAP 대체 SfM |
+| S2-35 | Gazebo Gaussian 카메라 렌더러(R&D 트랙, 끝 정의 밖) |
+| S2-36 | Gaussian 표면 기하 후보 |
+| S6-08 | AirSim·Project AirSim 출력기 인터페이스 |
+| S6-09 | 엔진별 카메라 충실도 비교 |
 | S2-16 | S2 수용 시험(기준 현장 월드, 전선 충돌) |
 | S3-08 | S3 수용 시험(바람 재생 경향, 이벤트 전부) |
 | S4-12 | S4 수용 시험(기준 현장 실비행 재현) |
@@ -1982,11 +2259,24 @@ struct Job {
 | S1-15 | STU-37 스케줄러 | S4-05 |
 | S1-16 | STU-39 판정과 표준 점검 실행 | S4-04 |
 | S2-01 | STU-21 월드 저장과 층 | S2-13 |
-| S2-04 | STU-24 Gazebo 월드 출력기 | S2-10 |
+| S2-04 | STU-24 `world-export`와 Gazebo 출력기 | S2-10 |
 | S2-06 | STU-24 들여오기 | S2-10 |
-| S2-07 | STU-24 정합과 조밀 재구성 | S2-10 |
+| S2-07 | STU-24 COLMAP 4.x SfM과 품질 문턱 | S2-10 |
 | S2-08 | STU-24 지표 분류 | S2-10 |
-| S2-09 | STU-24 시각 층 | S2-10 |
+| S2-09 | STU-24 진정사영상과 gsplat 기준선 | S2-10 |
+| S2-17 | STU-58 처리 모드 표 | S2-18 |
+| S2-19 | STU-24 3DGRUT Gaussian 층 | S2-10 |
+| S2-20 | STU-24 OpenMVS 기하·텍스처, 센서·충돌 메시 | S2-10 |
+| S2-21 | STU-24 층 정렬과 공통 CRS | S2-10 |
+| S2-22 | STU-24 적응 타일 | S2-10 |
+| S2-23 | STU-24 경계 융합 | S2-10 |
+| S2-24 | STU-24 out-of-core | S2-10 |
+| S2-25 | STU-24 체크포인트와 재개 | S2-10 |
+| S2-26 | STU-24 산출물 캐시 | S2-10 |
+| S2-27 | STU-59 증분 재구성 | S2-32 |
+| S2-28 | STU-24 의존 추적 | S2-10 |
+| S2-29 | STU-24 재구성 자원 스케줄러 | S2-10 |
+| S2-31 | STU-59 사무실 품질 분석 | S2-32 |
 | S2-12 | STU-57 편집 연산과 왕복 | S2-14 |
 | S3-01 | STU-25 환경 조건 | S3-06 |
 | S3-02 | STU-25 A1 바람 | S3-06 |
