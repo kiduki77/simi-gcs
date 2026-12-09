@@ -159,6 +159,10 @@ pub fn world_package_routes(packages: &WorldPackages) -> Routes {
     ops_mission::world_import_http::routes(packages.clone())
 }
 
+pub fn follow_routes(terrain: &Terrain) -> Routes {
+    ops_mission::terrain_follow::routes(terrain.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;

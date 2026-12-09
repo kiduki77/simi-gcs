@@ -18,8 +18,8 @@ use utoipa::ToSchema;
 
 use crate::expand::expand_order;
 use crate::plan::{
-    AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanLane, PlanPoint,
-    PlanStep, SlotRef, StepRef,
+    AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanAltitude, PlanLane,
+    PlanPoint, PlanStep, SlotRef, StepRef,
 };
 use crate::support;
 
@@ -64,8 +64,19 @@ pub enum PlanIssueCode {
     SurveyNotPlanned,
     /// Distance photos need a distance above 0.
     SurveyPhotoDistance,
-    /// `params.frame` altitudes cannot be flown yet.
-    AltitudeFrameUnsupported,
+    /// A terrain-following altitude needs the ground at `params.point`, and the terrain has none
+    /// there. `params.reason` is why (`void`, `no_coverage`, `offline`, ...). Never read as 0 m.
+    TerrainUnknown,
+    /// The ground under home is not known, so no altitude can be made relative to it.
+    /// `params.reason`.
+    HomeUnknown,
+    /// The straight path from this point to the next comes within `params.clearance_m` of the
+    /// highest ground under it, below zero: it runs into the surface. `params.point`.
+    TerrainClearance,
+    /// Warning. The home altitude the vehicle reports is `params.vehicle_amsl_m`, more than
+    /// `params.tolerance_m` from the home the terrain gives (`params.home_amsl_m`). Only the
+    /// terrain's is used.
+    HomeAmslDisagrees,
     /// `params.firmware` does not accept MAV_CMD `params.command`.
     FirmwareUnsupported,
     /// The plan names a fence that is not registered. `params.fence`.
@@ -100,15 +111,60 @@ pub enum PlanIssueCode {
     ShareDisjoint,
 }
 
+/// Whether an issue stops the plan. Each code has one severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueSeverity {
+    /// The plan cannot be uploaded.
+    Error,
+    /// The operator is told; the plan can still be uploaded.
+    Warning,
+}
+
+impl PlanIssueCode {
+    pub fn severity(self) -> IssueSeverity {
+        match self {
+            Self::HomeAmslDisagrees => IssueSeverity::Warning,
+            _ => IssueSeverity::Error,
+        }
+    }
+}
+
 /// One issue. `slot` and `step_index` place it; an issue of a whole lane has a slot and no index,
 /// one of the whole plan neither.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct PlanIssue {
     pub code: PlanIssueCode,
+    pub severity: IssueSeverity,
     pub slot: Option<SlotRef>,
     pub step_index: Option<usize>,
     #[schema(value_type = Object)]
     pub params: Map<String, Value>,
+}
+
+impl PlanIssue {
+    /// `params` other than an object reads as no params.
+    pub fn new(
+        code: PlanIssueCode,
+        slot: Option<SlotRef>,
+        step_index: Option<usize>,
+        params: Value,
+    ) -> PlanIssue {
+        PlanIssue {
+            code,
+            severity: code.severity(),
+            slot,
+            step_index,
+            params: match params {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            },
+        }
+    }
+
+    pub(crate) fn at(code: PlanIssueCode, step: &StepRef, params: Value) -> PlanIssue {
+        PlanIssue::new(code, Some(step.slot.clone()), Some(step.index), params)
+    }
 }
 
 /// A registered fence as the check sees it.
@@ -190,23 +246,15 @@ impl Issues {
         step_index: Option<usize>,
         params: Value,
     ) {
-        let params = match params {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        };
+        let issue = PlanIssue::new(code, slot, step_index, params);
         let key = (
-            slot.clone(),
-            step_index,
+            issue.slot.clone(),
+            issue.step_index,
             code,
-            Value::Object(params.clone()).to_string(),
+            Value::Object(issue.params.clone()).to_string(),
         );
         if self.seen.insert(key) {
-            self.list.push(PlanIssue {
-                code,
-                slot,
-                step_index,
-                params,
-            });
+            self.list.push(issue);
         }
     }
 
@@ -293,14 +341,26 @@ const fn range(field: &'static str, min: f64, max: f64) -> Range {
     Range { field, min, max }
 }
 
+/// Above home or above the ground, as the old command catalog had it.
 const ALT: Range = range("alt", 1.0, 500.0);
+/// Above sea level: the ground decides what is high, and the flight ceiling is the mission safety
+/// profile's (G4-22). These bounds only keep the value a number the wire's f32 carries to the
+/// centimetre, from below the Dead Sea shore to far above any multirotor.
+const ALT_AMSL: Range = range("alt", -1_000.0, 50_000.0);
+
+fn alt_range(alt: &PlanAltitude) -> (Range, f64) {
+    match alt.frame {
+        AltitudeFrame::Relative | AltitudeFrame::Terrain => (ALT, alt.m),
+        AltitudeFrame::Amsl => (ALT_AMSL, alt.m),
+    }
+}
 
 fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
     match item {
         MissionItem::Takeoff { alt }
         | MissionItem::LoiterUnlimited { alt, .. }
         | MissionItem::LoiterToAlt { alt, .. } => {
-            vec![(ALT, alt.m)]
+            vec![alt_range(alt)]
         }
         MissionItem::Waypoint {
             alt,
@@ -308,12 +368,12 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
             accept_radius_m,
             ..
         } => vec![
-            (ALT, alt.m),
+            alt_range(alt),
             (range("hold_s", 0.0, 3600.0), *hold_s),
             (range("accept_radius_m", 0.0, 1000.0), *accept_radius_m),
         ],
         MissionItem::LoiterTime { alt, time_s, .. } => {
-            vec![(ALT, alt.m), (range("time_s", 1.0, 3600.0), *time_s)]
+            vec![alt_range(alt), (range("time_s", 1.0, 3600.0), *time_s)]
         }
         MissionItem::LoiterTurns {
             alt,
@@ -321,7 +381,7 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
             radius_m,
             ..
         } => vec![
-            (ALT, alt.m),
+            alt_range(alt),
             (range("turns", 0.1, 100.0), *turns),
             (range("radius_m", 1.0, 1000.0), *radius_m),
         ],
@@ -337,7 +397,10 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
             (range("angle_deg", 0.0, 359.9), *angle_deg),
             (range("rate_deg_s", 0.0, 180.0), *rate_deg_s),
         ],
-        MissionItem::SetRoi { alt, .. } => vec![(range("alt", 0.0, 500.0), alt.m)],
+        MissionItem::SetRoi { alt, .. } => match alt.frame {
+            AltitudeFrame::Amsl => vec![(ALT_AMSL, alt.m)],
+            _ => vec![(range("alt", 0.0, 500.0), alt.m)],
+        },
         MissionItem::Jump { repeat, .. } => vec![(range("repeat", 1.0, 999.0), f64::from(*repeat))],
         MissionItem::Gimbal { pitch_deg, yaw_deg } => vec![
             (range("pitch_deg", -90.0, 45.0), *pitch_deg),
@@ -345,7 +408,7 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
         ],
         MissionItem::Intent {
             intent: MissionIntent::Survey(survey),
-        } => vec![(ALT, survey.geometry.alt.m)],
+        } => vec![alt_range(&survey.geometry.alt)],
         MissionItem::Land | MissionItem::Rtl | MissionItem::ClearRoi => Vec::new(),
     }
 }
@@ -424,15 +487,6 @@ fn lane_issues(
                     json!({ "field": bounds.field, "min": bounds.min, "max": bounds.max, "value": value }),
                 );
             }
-        }
-        if let Some(alt) = item.altitude()
-            && alt.frame != AltitudeFrame::Relative
-        {
-            issues.at(
-                PlanIssueCode::AltitudeFrameUnsupported,
-                at,
-                json!({ "frame": alt.frame }),
-            );
         }
         match item {
             MissionItem::Land if !positioned_before => {

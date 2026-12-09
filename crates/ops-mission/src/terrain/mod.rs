@@ -294,6 +294,11 @@ impl Terrain {
             .unwrap_or_else(PoisonError::into_inner) = Arc::new(package::Layers(layers));
     }
 
+    /// North-south post spacing of the data this service reads.
+    pub fn resolution_m(&self) -> f64 {
+        M_PER_DEG_LAT / f64::from(self.inner.tiles.posts_per_degree())
+    }
+
     /// One elevation per point, in order.
     pub async fn elevations(&self, points: &[LonLat]) -> Result<Vec<Elevation>, TerrainRefusal> {
         self.points(points.to_vec()).await
@@ -357,8 +362,12 @@ impl Terrain {
             .windows(2)
             .map(|pair| sample::Leg::new(pair[0], pair[1], max_spacing_m, ppd))
             .collect();
-        let samples = 1 + legs.iter().map(|leg| leg.steps).sum::<usize>();
-        let cells = legs.iter().map(sample::Leg::cell_count).sum::<usize>();
+        let samples = legs
+            .iter()
+            .fold(1usize, |sum, leg| sum.saturating_add(leg.steps));
+        let cells = legs
+            .iter()
+            .fold(0usize, |sum, leg| sum.saturating_add(leg.cell_count()));
         if samples > MAX_PATH_SAMPLES || cells > MAX_PATH_CELLS {
             return Err(TerrainRefusal::PathTooLong { samples, cells });
         }
@@ -459,4 +468,4 @@ fn leg_length_m(a: LonLat, b: LonLat) -> f64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

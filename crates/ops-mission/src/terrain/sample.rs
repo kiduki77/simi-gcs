@@ -68,12 +68,28 @@ pub(super) fn snap(g: f64) -> f64 {
     if (g - post).abs() < SNAP { post } else { g }
 }
 
+/// Where no source has data: a position off the map, or not a number, reads from here, so every
+/// post sum and tile key stays in range and the ground there is [`UnknownElevation::NoCoverage`].
+const OFF_MAP: LonLat = LonLat {
+    lon: 200.0,
+    lat: 100.0,
+};
+
+/// `p`, or [`OFF_MAP`] when either coordinate is outside +-180 / +-90 or not finite.
+fn on_map(p: LonLat) -> LonLat {
+    if (-180.0..=180.0).contains(&p.lon) && (-90.0..=90.0).contains(&p.lat) {
+        p
+    } else {
+        OFF_MAP
+    }
+}
+
 fn global(p: LonLat, ppd: u32) -> (f64, f64) {
     let ppd = f64::from(ppd);
     (snap(p.lon * ppd), snap(p.lat * ppd))
 }
 
-/// Degrees within +-180 times posts a degree fit an i64.
+/// Degrees from [`on_map`] times posts a degree fit an i64.
 fn floor(g: f64) -> i64 {
     g.floor() as i64
 }
@@ -81,7 +97,7 @@ fn floor(g: f64) -> i64 {
 /// The four posts around `p` (south-west, south-east, north-west, north-east), `None` where the
 /// post carries no weight.
 fn weighted_posts(p: LonLat, ppd: u32) -> ([Option<(i64, i64)>; 4], f64, f64) {
-    weighted_at(global(p, ppd))
+    weighted_at(global(on_map(p), ppd))
 }
 
 /// [`weighted_posts`] for a position already in post units, x east and y north, with the
@@ -136,6 +152,7 @@ pub struct Leg {
 
 impl Leg {
     pub fn new(a: LonLat, b: LonLat, max_spacing_m: f64, ppd: u32) -> Leg {
+        let (a, b) = (on_map(a), on_map(b));
         let length_m = leg_length_m(a, b);
         // Bounded by the caller's sample cap before anything is allocated for it.
         let steps = ((length_m / max_spacing_m).ceil() as usize).max(1);

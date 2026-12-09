@@ -190,6 +190,7 @@ pub fn assemble(
         .nest(OPS_API, missions::routes(ops.fences.clone()))
         .nest(OPS_API, terrain::routes(terrain))
         .nest(OPS_API, terrain::world_package_routes(world_packages))
+        .nest(OPS_API, terrain::follow_routes(terrain))
         .nest(OPS_API, spatial::routes(&spatial))
         .nest(
             OPS_API,
