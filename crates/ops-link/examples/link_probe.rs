@@ -36,6 +36,7 @@ async fn main() {
             stream_rate: rate,
             signing: None,
             timestamps: Default::default(),
+            accept_from: None,
         },
         events,
     );
