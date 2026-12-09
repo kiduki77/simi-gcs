@@ -1,10 +1,14 @@
-//! The GCS event recorder and the vehicle message log (spec OPS-04, REC-25).
+//! The GCS event recorder, the vehicle message log (spec OPS-04, REC-25), and the sortie index with
+//! its derived cache (REC-16, REC-24).
 //!
 //! A [`Recorder`] takes events and STATUSTEXT chunks without ever blocking the sender, joins the
 //! chunks into lines, and writes both to the store in batches. Whatever it could not keep, because
 //! a sender fell behind or its queue was full, becomes an event of its own.
 
+pub mod cache;
 mod events;
+pub mod index;
+pub mod listing;
 mod message_log;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -17,11 +21,17 @@ use simi_store::{Store, StoreError};
 pub use events::{
     EventKind, EventKindName, EventPage, GcsEvent, RecordOrigin, RecordedEvent, Recorder,
 };
+pub use listing::Sorties;
 pub use message_log::{MessagePage, Severity, StatusText, VehicleMessage};
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "ops_records",
-    ["0001_gcs_events", "0002_message_log", "0003_event_origin"]
+    [
+        "0001_gcs_events",
+        "0002_message_log",
+        "0003_event_origin",
+        "0004_sortie_index"
+    ]
 );
 
 /// `GET /vehicles/{sysid}/messages` and `GET /events`, to nest under `/api/ops/v1`.
@@ -37,10 +47,26 @@ pub fn routes(store: Store) -> Routes {
         .with_state(store)
 }
 
+/// `GET /vehicles/{sysid}/sorties`, to nest under `/api/ops/v1`.
+pub fn sortie_routes(sorties: Sorties) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(listing::vehicle_sorties),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .with_state(sorties)
+}
+
 #[derive(Debug)]
 pub enum RecordsError {
     /// The sysid is outside 1..=250.
     UnknownVehicle,
+    /// No companion is paired for the sysid, so it holds no sorties this GCS can list.
+    DeviceNotPaired,
     Storage,
 }
 
@@ -48,13 +74,14 @@ impl DomainError for RecordsError {
     fn code(&self) -> &'static str {
         match self {
             RecordsError::UnknownVehicle => "unknown_vehicle",
+            RecordsError::DeviceNotPaired => "device_not_paired",
             RecordsError::Storage => "internal_error",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            RecordsError::UnknownVehicle => StatusCode::NOT_FOUND,
+            RecordsError::UnknownVehicle | RecordsError::DeviceNotPaired => StatusCode::NOT_FOUND,
             RecordsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

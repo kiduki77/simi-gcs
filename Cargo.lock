@@ -78,6 +78,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "assistant"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "getrandom 0.4.4",
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "simi-http",
+ "simi-secrets",
+ "simi-store",
+ "tempfile",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1471,6 +1492,7 @@ name = "ops-mission"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "encoding_rs",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",
@@ -1478,6 +1500,7 @@ dependencies = [
  "hyper-util",
  "multer",
  "ops-api",
+ "quick-xml",
  "rustls",
  "serde",
  "serde_json",
@@ -1494,6 +1517,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "world-api",
+ "zip",
 ]
 
 [[package]]
@@ -2106,6 +2130,7 @@ name = "simi-gcs"
 version = "0.0.0"
 dependencies = [
  "accounts",
+ "assistant",
  "axum",
  "base64",
  "catalog",

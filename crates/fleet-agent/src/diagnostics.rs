@@ -172,9 +172,10 @@ fn read<T: DeserializeOwned>(
             AgentError::Unreachable(_) => ReadFailure::Unreachable,
             AgentError::TlsPinMismatch(_) => ReadFailure::TlsPinMismatch,
             AgentError::ResponseSignatureInvalid(_) => ReadFailure::ResponseSignatureInvalid,
-            AgentError::Tls(_) | AgentError::Protocol(_) | AgentError::Unsignable(_) => {
-                ReadFailure::Unreadable
-            }
+            AgentError::Tls(_)
+            | AgentError::Protocol(_)
+            | AgentError::Unsignable(_)
+            | AgentError::ResponseTooLarge { .. } => ReadFailure::Unreadable,
         }
     })?;
     if body.status() != 200 {
