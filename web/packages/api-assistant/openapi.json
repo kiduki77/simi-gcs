@@ -1,0 +1,961 @@
+{
+  "components": {
+    "schemas": {
+      "AnswerPart": {
+        "enum": [
+          "fact",
+          "guess",
+          "next_check"
+        ],
+        "type": "string"
+      },
+      "AnsweredBy": {
+        "properties": {
+          "model": {
+            "description": "As the provider names it.",
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderId"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
+        ],
+        "type": "object"
+      },
+      "AssistantSettings": {
+        "additionalProperties": false,
+        "description": "The whole of the assistant's settings. A write replaces all of it.",
+        "properties": {
+          "enabled": {
+            "$ref": "#/components/schemas/EnabledProviders"
+          },
+          "routes": {
+            "$ref": "#/components/schemas/TaskRoutes"
+          }
+        },
+        "required": [
+          "enabled",
+          "routes"
+        ],
+        "type": "object"
+      },
+      "DroppedPart": {
+        "properties": {
+          "part": {
+            "$ref": "#/components/schemas/AnswerPart"
+          },
+          "problem": {
+            "$ref": "#/components/schemas/EvidenceProblem"
+          }
+        },
+        "required": [
+          "part",
+          "problem"
+        ],
+        "type": "object"
+      },
+      "EnabledProviders": {
+        "additionalProperties": false,
+        "properties": {
+          "claude_code": {
+            "type": "boolean"
+          },
+          "codex": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "claude_code",
+          "codex"
+        ],
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "description": "The body of every error response.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "status": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "status",
+          "params"
+        ],
+        "type": "object"
+      },
+      "EvidenceFact": {
+        "description": "A fact the rows confirm. `value` is the row's own value.",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "value": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "source_id",
+          "field",
+          "value"
+        ],
+        "type": "object"
+      },
+      "EvidenceGuess": {
+        "description": "A guess that names the rows it rests on.",
+        "properties": {
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "source_ids"
+        ],
+        "type": "object"
+      },
+      "EvidenceProblem": {
+        "description": "Why part of an answer did not survive the check.",
+        "oneOf": [
+          {
+            "description": "No row has this source id and field.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "not_in_evidence"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The row holds a different value.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "value_mismatch"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A guess names no source id, or one no row has.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unknown_source"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Numbers no row holds, as written.",
+            "properties": {
+              "numbers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reason": {
+                "enum": [
+                  "unknown_numbers"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "numbers",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Identifiers such as `KARI-12` no row holds.",
+            "properties": {
+              "identifiers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reason": {
+                "enum": [
+                  "unknown_identifiers"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "identifiers",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EvidenceRow": {
+        "description": "One row the answer may cite: a source id and the fields read under it.",
+        "properties": {
+          "fields": {
+            "type": "object"
+          },
+          "source_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "ModelName": {
+        "description": "A model name as its provider spells it. It reaches a command line, so only ASCII letters,\ndigits, and `.`, `_`, `-`, `:`, `/` are allowed, and it never starts with `-`, so it cannot\npass for a flag.",
+        "type": "string"
+      },
+      "OpenSortie": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id"
+        ],
+        "type": "object"
+      },
+      "ProviderEntry": {
+        "description": "A provider as the settings screen shows it.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "key": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SecretInfo",
+                "description": "The stored API key, if any. Its value never leaves the server."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProviderStatus"
+          }
+        },
+        "required": [
+          "provider",
+          "enabled",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ProviderId": {
+        "enum": [
+          "claude_code",
+          "codex"
+        ],
+        "type": "string"
+      },
+      "ProviderKey": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "ProviderList": {
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "type": "object"
+      },
+      "ProviderStatus": {
+        "description": "What this PC knows about a provider right now.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_installed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_logged_in"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unreachable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ScreenContext": {
+        "additionalProperties": false,
+        "description": "Where the operator was when they asked.",
+        "properties": {
+          "route": {
+            "type": "string"
+          },
+          "sortie": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OpenSortie"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sysid": {
+            "description": "The selected vehicle.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "route"
+        ],
+        "type": "object"
+      },
+      "SecretInfo": {
+        "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
+        "properties": {
+          "updated_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "description": "1 for the first value, one more for each change.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TaskKind": {
+        "enum": [
+          "lookup",
+          "explain",
+          "summary",
+          "image"
+        ],
+        "type": "string"
+      },
+      "TaskRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelName",
+                "description": "Absent: the provider's own default model."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderId"
+          },
+          "tools": {
+            "description": "The task may call the assistant's read tools.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "tools"
+        ],
+        "type": "object"
+      },
+      "TaskRoutes": {
+        "additionalProperties": false,
+        "properties": {
+          "explain": {
+            "$ref": "#/components/schemas/TaskRoute"
+          },
+          "image": {
+            "$ref": "#/components/schemas/TaskRoute"
+          },
+          "lookup": {
+            "$ref": "#/components/schemas/TaskRoute"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/TaskRoute"
+          }
+        },
+        "required": [
+          "lookup",
+          "explain",
+          "summary",
+          "image"
+        ],
+        "type": "object"
+      },
+      "TurnReply": {
+        "description": "A checked answer and the rows it was checked against.",
+        "properties": {
+          "answered_by": {
+            "$ref": "#/components/schemas/AnsweredBy"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "dropped": {
+            "description": "Facts, guesses, and next checks the check removed, and why.",
+            "items": {
+              "$ref": "#/components/schemas/DroppedPart"
+            },
+            "type": "array"
+          },
+          "evidence": {
+            "description": "Every row of this turn.",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRow"
+            },
+            "type": "array"
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceFact"
+            },
+            "type": "array"
+          },
+          "guesses": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceGuess"
+            },
+            "type": "array"
+          },
+          "next_checks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reply": {
+            "description": "Absent when the model wrote none or the check hid it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "withheld": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceProblem",
+                "description": "Why the check hid the reply. The screen says so and offers to ask again."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "conversation_id",
+          "task",
+          "answered_by",
+          "facts",
+          "guesses",
+          "next_checks",
+          "dropped",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "TurnRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "context": {
+            "$ref": "#/components/schemas/ScreenContext"
+          },
+          "conversation_id": {
+            "description": "Absent: start a new conversation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "utc_offset_minutes": {
+            "description": "So \"지난주\" means the operator's week.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "utterance": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "utterance",
+          "utc_offset_minutes",
+          "context"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "service_token": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "session": {
+        "in": "cookie",
+        "name": "simi_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Simi GCS",
+    "version": "0.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/assistant/v1/conversations/{conversation_id}": {
+      "delete": {
+        "operationId": "close_conversation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/assistant/v1/providers": {
+      "get": {
+        "operationId": "list_providers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Each provider: on or off, its state on this PC, and whether a key is stored."
+      }
+    },
+    "/api/assistant/v1/providers/{provider}/key": {
+      "delete": {
+        "operationId": "delete_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProviderId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProviderId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretInfo"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Store an API key for a provider, in place of a login."
+      }
+    },
+    "/api/assistant/v1/settings": {
+      "get": {
+        "operationId": "get_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantSettings"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantSettings"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Replace the whole of the settings."
+      }
+    },
+    "/api/assistant/v1/turns": {
+      "post": {
+        "operationId": "post_turn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnReply"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ask the assistant one question."
+      }
+    }
+  }
+}

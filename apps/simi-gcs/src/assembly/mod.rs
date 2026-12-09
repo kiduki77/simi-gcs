@@ -2,6 +2,7 @@
 //! one gate, one OpenAPI document, and one `Host` check.
 
 pub mod agents;
+pub mod assistant;
 mod fleet;
 mod links;
 mod missions;
@@ -44,6 +45,7 @@ use tower::util::service_fn;
 use tower_http::services::{ServeDir, ServeFile};
 use utoipa::openapi::{Info, OpenApi};
 
+pub const ASSISTANT_API: &str = "/api/assistant/v1";
 pub const AUTH_API: &str = "/api/auth/v1";
 pub const CATALOG_API: &str = "/api/catalog/v1";
 pub const GCS_API: &str = "/api/gcs/v1";
@@ -56,6 +58,7 @@ pub const APP: &str = "/gcs";
 #[derive(Clone, Copy)]
 pub struct Domains<'a> {
     pub accounts: &'a Accounts,
+    pub assistant: &'a ::assistant::Assistant,
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
     pub profiles: &'a fleet_config::Profiles,
@@ -87,6 +90,7 @@ pub fn assemble(
 ) -> (Router, OpenApi) {
     let Domains {
         accounts,
+        assistant,
         catalog,
         models,
         profiles,
@@ -116,6 +120,7 @@ pub fn assemble(
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
     let fleet_readiness = fleet_registry::readiness::spawn(ops.readiness.subscribe(), registry);
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
+        .nest(ASSISTANT_API, assistant.routes())
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
         .nest(GCS_API, gcs_routes(Arc::clone(&document)))

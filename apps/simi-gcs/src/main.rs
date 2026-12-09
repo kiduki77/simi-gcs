@@ -120,6 +120,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         .migrate(&[
             simi_http::MIGRATIONS,
             accounts::MIGRATIONS,
+            assistant::MIGRATIONS,
             catalog::MIGRATIONS,
             fleet_config::MIGRATIONS,
             fleet_models::MIGRATIONS,
@@ -209,6 +210,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         Arc::new(accounts.clone()),
         scrape_token,
     );
+    let assistant = assembly::assistant::assistant(store.clone(), secrets.clone());
     let host = Host::new(store.clone(), &var, watched_ports(&config), secrets);
     let (restart, restart_requested) = RestartRequest::new();
     let first_run = FirstRun::new(
@@ -234,6 +236,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         store.clone(),
         &Domains {
             accounts: &accounts,
+            assistant: &assistant,
             catalog: &catalog,
             models: &models,
             profiles: &profiles,
@@ -493,6 +496,7 @@ async fn print_openapi() -> Result<(), Error> {
     .await?;
     store
         .migrate(&[
+            assistant::MIGRATIONS,
             fleet_config::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
@@ -527,6 +531,7 @@ async fn print_openapi() -> Result<(), Error> {
         signings.clone(),
     )
     .await?;
+    let assistant = assembly::assistant::assistant(store.clone(), secrets.clone());
     let host = Host::new(
         store.clone(),
         dir.path(),
@@ -545,6 +550,7 @@ async fn print_openapi() -> Result<(), Error> {
         store.clone(),
         &Domains {
             accounts: &accounts,
+            assistant: &assistant,
             catalog: &catalog,
             models: &models,
             profiles: &profiles,
