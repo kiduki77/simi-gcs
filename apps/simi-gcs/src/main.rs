@@ -125,6 +125,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             fleet_models::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
+            ops_mission::MIGRATIONS,
             ops_records::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::settings::MIGRATIONS,
@@ -167,6 +168,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
+    let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone()).await?;
     let link = StudioLink::new(&identity, accounts.clone());
     let (listener_state, listener_seen) = watch::channel(ListenerState::Serving);
     let scrape_token = match ScrapeToken::write(&var.join("metrics-token")) {
@@ -193,6 +195,13 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         NetworkBinding::of(&config),
         restart,
     );
+    let terrain = assembly::terrain::terrain(
+        &var,
+        assembly::terrain::Glo30Https::new(
+            assembly::platform::settings::Settings::new(store.clone()),
+            ops_mission::terrain::GLO30_BASE_URL,
+        ),
+    );
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -205,6 +214,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             models: &models,
             profiles: &profiles,
             configs: &configs,
+            runs: &runs,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -213,6 +223,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             health: &health,
             host: &host,
             first_run: &first_run,
+            terrain: &terrain,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -436,6 +447,7 @@ async fn print_openapi() -> Result<(), Error> {
             fleet_config::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
+            ops_mission::MIGRATIONS,
             ops_records::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
@@ -457,6 +469,7 @@ async fn print_openapi() -> Result<(), Error> {
     let discovery = Arc::new(Discovery::default());
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
+    let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone()).await?;
     let host = Host::new(
         store.clone(),
         dir.path(),
@@ -479,6 +492,7 @@ async fn print_openapi() -> Result<(), Error> {
             models: &models,
             profiles: &profiles,
             configs: &configs,
+            runs: &runs,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -493,6 +507,13 @@ async fn print_openapi() -> Result<(), Error> {
             ),
             host: &host,
             first_run: &first_run,
+            terrain: &assembly::terrain::terrain(
+                dir.path(),
+                assembly::terrain::Glo30Https::new(
+                    assembly::platform::settings::Settings::new(store.clone()),
+                    ops_mission::terrain::GLO30_BASE_URL,
+                ),
+            ),
         },
         dir.path(),
         AllowedHosts::new(&[]),

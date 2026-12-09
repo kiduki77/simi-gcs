@@ -277,6 +277,85 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest runs, newest first. */
+        get: operations["run_list"];
+        put?: never;
+        /**
+         * Starts a previewed plan: one vehicle at a time, stopping at the first step that does not
+         *     succeed. 409 `plan_stale` when the included vehicles changed since the preview, `plan_expired`
+         *     past ten minutes, `run_in_progress` while another run is under way. Steps stream as
+         *     `Fleet(Run)`.
+         */
+        post: operations["run_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/runs/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lists the vehicles a run would change and why each other one is left out. The `plan_id`
+         *     starts the run within ten minutes.
+         */
+        post: operations["run_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["run_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/runs/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stops the run before its next vehicle. The step under way finishes. 409 `run_finished` when
+         *     it already ended.
+         */
+        post: operations["run_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/site-profiles": {
         parameters: {
             query?: never;
@@ -844,6 +923,11 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /**
+         * @description Why a preview leaves a vehicle out.
+         * @enum {string}
+         */
+        Exclusion: "armed" | "armed_unknown" | "stale" | "link_lost" | "device_not_paired" | "agent_unreachable" | "in_sync" | "push_in_flight" | "push_disabled" | "local_setup_required" | "digest_mismatch" | "desired_invalid" | "container_unsupported" | "secret_missing";
         /** @description Every registered vehicle once: in its team, or in `unassigned`. */
         FleetReadiness: {
             /** @description By name, ignoring case. */
@@ -1306,6 +1390,53 @@ export interface components {
             /** @description By name. */
             profiles: components["schemas"]["RtkProfile"][];
         };
+        Run: components["schemas"]["RunKind"] & {
+            by: string;
+            run_id: string;
+            /** Format: int64 */
+            started_at: number;
+            state: components["schemas"]["RunState"];
+            /** @description In the order they run. */
+            steps: components["schemas"]["RunStep"][];
+            /** Format: int64 */
+            updated_at: number;
+        };
+        /** @description What a run changes. */
+        RunKind: {
+            /** @enum {string} */
+            kind: "site_profile_push";
+            site_profile: components["schemas"]["SiteProfileId"];
+        } | {
+            /** @enum {string} */
+            kind: "rtk_profile_push";
+            rtk_profile: components["schemas"]["RtkProfileId"];
+        };
+        RunList: {
+            /** @description Newest first, at most [`LISTED_RUNS`]. */
+            runs: components["schemas"]["Run"][];
+        };
+        /** @description What a preview found. */
+        RunPreview: components["schemas"]["RunKind"] & {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            expires_at: number;
+            /** @description Start the run with this within [`PLAN_TTL`]. */
+            plan_id: string;
+            /** @description By sysid. */
+            targets: components["schemas"]["Target"][];
+        };
+        /** @enum {string} */
+        RunState: "running" | "succeeded" | "failed" | "stopped" | "interrupted";
+        RunStep: components["schemas"]["StepOutcome"] & {
+            /** @description The config job the step started, streamed as `Fleet(ConfigJob)`. */
+            job_id?: string | null;
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
         /**
          * @description What a response may say about a stored secret: that it exists, which change it is, and when
          *     it was set.
@@ -1381,6 +1512,9 @@ export interface components {
             /** @description By name. */
             profiles: components["schemas"]["SiteProfile"][];
         };
+        StartRun: {
+            plan_id: string;
+        };
         Station: {
             id: components["schemas"]["StationId"];
             /** @description What screens call it. */
@@ -1395,6 +1529,36 @@ export interface components {
         StationId: string;
         /** @enum {string} */
         Step: "connect" | "response";
+        StepOutcome: {
+            /** @enum {string} */
+            outcome: "pending";
+        } | {
+            /** @enum {string} */
+            outcome: "running";
+        } | {
+            /** @enum {string} */
+            outcome: "succeeded";
+        } | {
+            code: string;
+            /** @enum {string} */
+            outcome: "failed";
+        } | {
+            code: string;
+            /** @enum {string} */
+            outcome: "unknown";
+        } | {
+            /** @enum {string} */
+            outcome: "not_started";
+        };
+        /** @description One vehicle a preview considered. */
+        Target: components["schemas"]["Verdict"] & {
+            /** @description The config paths a push would change. */
+            changed: string[];
+            /** @description The registered name, `None` when no device is paired as the sysid. */
+            name?: string | null;
+            /** Format: int32 */
+            sysid: number;
+        };
         Team: {
             /** @description From the same palette as vehicle colors. */
             color: components["schemas"]["VehicleColor"];
@@ -1552,6 +1716,14 @@ export interface components {
             site_profile?: components["schemas"]["SiteProfileId"] | null;
             /** Format: int32 */
             sysid: number;
+        };
+        Verdict: {
+            /** @enum {string} */
+            verdict: "included";
+        } | {
+            reason: components["schemas"]["Exclusion"];
+            /** @enum {string} */
+            verdict: "excluded";
         };
     };
     responses: never;
@@ -2413,6 +2585,203 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NtripTest"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRun"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunKind"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunPreview"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
                 };
             };
             /** @description ErrorEnvelope */

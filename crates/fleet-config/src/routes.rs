@@ -1,5 +1,5 @@
 //! `/api/fleet/v1/site-profiles`, `/rtk-profiles`, `/vehicles/{sysid}/site-profile`, and
-//! `/vehicles/{sysid}/config`.
+//! `/vehicles/{sysid}/config`, and `/runs`.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -10,9 +10,10 @@ use simi_http::{Actor, AssistantClass, Audit, Auth, EventKind, Role, RouteSpec, 
 use utoipa::{IntoParams, ToSchema};
 
 use crate::approval::ApprovalView;
-use crate::error::ConfigPushError;
+use crate::error::{ConfigPushError, RunError};
 use crate::job::ConfigJob;
 use crate::push::{ApproveRequest, ConfigPreview, ConfigStatus, PushRequest, VehicleConfigs};
+use crate::run::{Run, RunKind, RunList, RunPreview, Runs, StartRun};
 use crate::{
     ProfileError, Profiles, RtkDeleted, RtkProfile, RtkProfileDraft, RtkProfileId, SiteDeleted,
     SiteProfile, SiteProfileDraft, SiteProfileId, VehicleSite, VehiclesGo,
@@ -352,4 +353,88 @@ async fn config_approve(
     Ok(Json(
         configs.approve(&actor, vehicle(sysid)?, request).await?,
     ))
+}
+
+/// `/api/fleet/v1/runs`, `/runs/preview`, `/runs/{id}`, `/runs/{id}/stop`.
+pub(crate) fn run_routes(runs: Runs) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(run_preview),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: asks each vehicle and changes nothing"),
+                assistant: AssistantClass::Proposal,
+            },
+        )
+        .route(
+            simi_http::handler!(run_start),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(run_stop),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("audited with the run's sysids once the stop is accepted"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(simi_http::handler!(run_get), READ)
+        .route(simi_http::handler!(run_list), READ)
+        .with_state(runs)
+}
+
+/// Lists the vehicles a run would change and why each other one is left out. The `plan_id`
+/// starts the run within ten minutes.
+#[utoipa::path(post, path = "/runs/preview", request_body = RunKind,
+    responses((status = 200, body = RunPreview)))]
+async fn run_preview(
+    State(runs): State<Runs>,
+    Json(kind): Json<RunKind>,
+) -> Result<Json<RunPreview>, RunError> {
+    Ok(Json(runs.preview(kind).await?))
+}
+
+/// Starts a previewed plan: one vehicle at a time, stopping at the first step that does not
+/// succeed. 409 `plan_stale` when the included vehicles changed since the preview, `plan_expired`
+/// past ten minutes, `run_in_progress` while another run is under way. Steps stream as
+/// `Fleet(Run)`.
+#[utoipa::path(post, path = "/runs", request_body = StartRun,
+    responses((status = 202, body = Run)))]
+async fn run_start(
+    actor: Actor,
+    State(runs): State<Runs>,
+    Json(request): Json<StartRun>,
+) -> Result<(StatusCode, Json<Run>), RunError> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(runs.start(&actor, request).await?),
+    ))
+}
+
+/// Stops the run before its next vehicle. The step under way finishes. 409 `run_finished` when
+/// it already ended.
+#[utoipa::path(post, path = "/runs/{id}/stop", params(("id" = String, Path)),
+    responses((status = 202, body = Run)))]
+async fn run_stop(
+    actor: Actor,
+    State(runs): State<Runs>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Run>), RunError> {
+    Ok((StatusCode::ACCEPTED, Json(runs.stop(&actor, &id).await?)))
+}
+
+#[utoipa::path(get, path = "/runs/{id}", params(("id" = String, Path)),
+    responses((status = 200, body = Run)))]
+async fn run_get(State(runs): State<Runs>, Path(id): Path<String>) -> Result<Json<Run>, RunError> {
+    Ok(Json(runs.run(&id).await?))
+}
+
+/// The newest runs, newest first.
+#[utoipa::path(get, path = "/runs", responses((status = 200, body = RunList)))]
+async fn run_list(State(runs): State<Runs>) -> Result<Json<RunList>, RunError> {
+    Ok(Json(runs.list().await?))
 }

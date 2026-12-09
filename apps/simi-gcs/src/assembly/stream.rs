@@ -9,7 +9,8 @@
 //! team (FLT-10) whole as `fleet`: each once after the first snapshot and again whenever it
 //! changes. A client that missed a change still gets the newest one. Standing alerts ride in each
 //! snapshot (spec OPS-01). Each vehicle's latest config push job (spec FLT-21) goes out as
-//! `fleet` `config_job` once on connect and again whenever it moves.
+//! `fleet` `config_job`, and the newest run over many vehicles (spec FLT-20) as `fleet` `run`,
+//! once on connect and again whenever it moves.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -19,7 +20,7 @@ use axum::extract::State;
 use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
 use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL};
-use fleet_config::{ConfigJob, ConfigJobs};
+use fleet_config::{ConfigJob, ConfigJobs, Run};
 use fleet_registry::readiness::FleetReadiness;
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
 use futures_util::stream::{self, PollNext};
@@ -68,6 +69,8 @@ pub enum FleetMessage {
     Readiness(FleetReadiness),
     /// One vehicle's latest config push job, after it moved.
     ConfigJob(ConfigJob),
+    /// The newest run over many vehicles, after it moved.
+    Run(Run),
 }
 
 /// Devices whose signed beacons were heard, for an admin to enroll.
@@ -126,6 +129,7 @@ struct Frames {
     candidates: watch::Receiver<Utf8Bytes>,
     fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     config_jobs: watch::Receiver<ConfigJobs>,
+    runs: watch::Receiver<Option<Run>>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -135,6 +139,7 @@ pub struct Feeds {
     pub readiness: watch::Receiver<ReadinessBook>,
     pub fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     pub config_jobs: watch::Receiver<ConfigJobs>,
+    pub runs: watch::Receiver<Option<Run>>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -160,6 +165,7 @@ pub fn routes(
         ),
         fleet_readiness: feeds.fleet_readiness,
         config_jobs: feeds.config_jobs,
+        runs: feeds.runs,
     };
     Routes::new()
         .route(
@@ -359,6 +365,23 @@ fn config_job_messages(jobs: watch::Receiver<ConfigJobs>) -> impl Stream<Item = 
     Box::pin(batches.flatten())
 }
 
+/// The newest run on connect and after each move.
+fn run_messages(mut runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
+    runs.mark_changed();
+    Box::pin(stream::unfold(runs, |mut runs| async move {
+        loop {
+            runs.changed().await.ok()?;
+            let text = runs.borrow_and_update().as_ref().map(|run| {
+                serde_json::to_string(&GcsStreamMessage::Fleet(FleetMessage::Run(run.clone())))
+                    .expect("a run serializes")
+            });
+            if let Some(text) = text {
+                return Some((Message::Text(text.into()), runs));
+            }
+        }
+    }))
+}
+
 fn fence_text(fences: &Fences) -> Utf8Bytes {
     serde_json::to_string(&GcsStreamMessage::FenceChanged(FenceRegistryView::from(
         fences,
@@ -395,6 +418,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut candidates,
         mut fleet_readiness,
         mut config_jobs,
+        runs,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -435,7 +459,10 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                 readiness,
                 stream::select(
                     candidates,
-                    stream::select(fleet_readiness, config_job_messages(config_jobs)),
+                    stream::select(
+                        fleet_readiness,
+                        stream::select(config_job_messages(config_jobs), run_messages(runs)),
+                    ),
                 ),
             ),
         ),
@@ -583,6 +610,8 @@ mod tests {
         std::mem::forget(fleet_tx);
         let (jobs_tx, config_jobs) = watch::channel(ConfigJobs::new());
         std::mem::forget(jobs_tx);
+        let (runs_tx, runs) = watch::channel(None);
+        std::mem::forget(runs_tx);
         Frames {
             snapshot,
             fences,
@@ -590,6 +619,7 @@ mod tests {
             candidates,
             fleet_readiness,
             config_jobs,
+            runs,
         }
     }
 
@@ -975,6 +1005,9 @@ mod tests {
         )
         .await
         .unwrap();
+        let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone())
+            .await
+            .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -983,6 +1016,7 @@ mod tests {
                 models: &models,
                 profiles: &profiles,
                 configs: &configs,
+                runs: &runs,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),
@@ -994,6 +1028,13 @@ mod tests {
                 health: &health,
                 host: &host,
                 first_run: &first_run,
+                terrain: &crate::assembly::terrain::terrain(
+                    dir.path(),
+                    crate::assembly::terrain::Glo30Https::new(
+                        crate::assembly::platform::settings::Settings::new(store.clone()),
+                        ops_mission::terrain::GLO30_BASE_URL,
+                    ),
+                ),
             },
             dir.path(),
             AllowedHosts::new(&[]),
@@ -1379,11 +1420,20 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{team}");
         let team = team["id"].as_str().unwrap().to_owned();
-        let fleet_path = format!("/api/fleet/v1/readiness?team={team}");
-        let by_team = until(&served.router, &cookie, &fleet_path, |body| {
-            body["teams"][0]["status"] == "not_ready"
-        })
+        let (status, _, by_team) = call(
+            &served.router,
+            "GET",
+            &format!("/api/fleet/v1/readiness?team={team}"),
+            Some(&cookie),
+            None,
+        )
         .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a team is judged once its write returns: {by_team}"
+        );
+        assert_eq!(by_team["teams"][0]["status"], "not_ready");
         assert_eq!(by_team["teams"][0]["vehicles"][0]["failed"][0], "battery");
 
         let mut client = open_stream(&served, &cookie).await;
