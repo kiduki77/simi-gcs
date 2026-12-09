@@ -20,6 +20,8 @@ const FIXTURE_BAD_KEY: &str =
     include_str!("../../tests/fixtures/vworld/getfeature_incorrect_key.json");
 const FIXTURE_NOT_FOUND: &str =
     include_str!("../../tests/fixtures/vworld/getfeature_not_found.json");
+const FIXTURE_INVALID_RANGE: &str =
+    include_str!("../../tests/fixtures/vworld/getfeature_invalid_range.json");
 
 /// About 1.8 km by 1.1 km near Seoul: two boxes.
 const SMALL: Bbox = Bbox {
@@ -67,8 +69,11 @@ enum Mode {
 
 #[derive(Default)]
 struct FakeState {
-    /// By layer ID. Any other layer, or a box meeting none, answers `NOT_FOUND`, as V-World does.
+    /// By layer ID. A layer of [`LAYERS`] missing here, or a box meeting none, answers
+    /// `NOT_FOUND`; an ID outside [`LAYERS`] answers `INVALID_RANGE`, as V-World does.
     features: HashMap<String, Vec<Value>>,
+    /// Layers answered `INVALID_RANGE` whatever the box, as V-World answers a box too big.
+    out_of_range: Vec<String>,
     /// Added to every `record.total`, as if V-World counted features it then never sent.
     total_extra: usize,
     /// Rows per page at most, whatever `size` asked for.
@@ -97,6 +102,10 @@ impl FakeVworld {
 
     fn set_page_cap(&self, cap: usize) {
         self.0.lock().unwrap().page_cap = Some(cap);
+    }
+
+    fn set_out_of_range(&self, layer: &str) {
+        self.0.lock().unwrap().out_of_range.push(layer.to_owned());
     }
 
     fn set_repeat_first_page(&self) {
@@ -141,7 +150,11 @@ async fn answer(
         Mode::Http500 => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         Mode::Serve => {}
     }
-    let Some(features) = state.features.get(&query["data"]) else {
+    let layer = &query["data"];
+    if !LAYERS.iter().any(|known| known.id == layer) || state.out_of_range.contains(layer) {
+        return FIXTURE_INVALID_RANGE.into_response();
+    }
+    let Some(features) = state.features.get(layer) else {
         return FIXTURE_NOT_FOUND.into_response();
     };
     let filter = query["geomFilter"]
@@ -678,7 +691,7 @@ async fn server_smaller_page_size_still_pages_to_total() {
 }
 
 #[tokio::test]
-async fn not_found_on_blocking_layer_is_never_clear() {
+async fn not_found_on_confirmed_blocking_layer_is_empty_complete() {
     let fake = FakeVworld::default();
     // `LT_C_AISRESC` has a zone in the west box only; the east box answers NOT_FOUND.
     fake.with(
@@ -700,16 +713,14 @@ async fn not_found_on_blocking_layer_is_never_clear() {
         .unwrap();
     let job = ended(&mut progress, 0).await;
     assert_eq!(job.ended.as_ref().unwrap().outcome, JobOutcome::Done);
-    // NOT_FOUND everywhere for a blocking layer: an empty box or a wrong layer ID. Not kept.
+    // A confirmed ID answering NOT_FOUND everywhere is an empty layer.
     assert_eq!(
         *layer_run(&job, "LT_C_AISPRHC"),
-        LayerRun::Failed {
-            error: FetchError::UnconfirmedNotFound
+        LayerRun::Kept {
+            status: FetchStatus::Complete,
+            features: 0
         }
     );
-    let region = &spatial.regions().await.unwrap().regions[0];
-    assert_eq!(layer_state(region, "LT_C_AISPRHC"), LayerState::NotFetched);
-    // One box answered OK, so V-World knows the layer: the other box's NOT_FOUND is empty.
     assert_eq!(
         *layer_run(&job, "LT_C_AISRESC"),
         LayerRun::Kept {
@@ -725,6 +736,81 @@ async fn not_found_on_blocking_layer_is_never_clear() {
             features: 0
         }
     );
+}
+
+#[tokio::test]
+async fn not_found_on_unconfirmed_blocking_layer_is_never_clear() {
+    let fake = FakeVworld::default();
+    let (_dir, store) = store().await;
+    let spatial = Spatial::new(store, FakeHost::new(), &fake.serve().await);
+    let unconfirmed = VworldLayer {
+        id_confirmed: false,
+        ..LAYERS[0]
+    };
+    let mut progress = SpatialFetch {
+        job: 1,
+        region_id: 1,
+        started_at: 0,
+        ended: None,
+        layers: vec![LayerProgress {
+            layer: unconfirmed.id,
+            kind: unconfirmed.kind,
+            run: LayerRun::Waiting,
+        }],
+    };
+    let fetched = fetch_layer(
+        &spatial.inner,
+        &unconfirmed,
+        &split_box(SMALL),
+        &AtomicBool::new(false),
+        &mut progress,
+        0,
+    )
+    .await;
+    assert_eq!(
+        fetched.map(|(status, features)| (status, features.len())),
+        Err(FetchError::UnconfirmedNotFound)
+    );
+}
+
+#[tokio::test]
+async fn invalid_range_is_a_failure_never_empty() {
+    let fake = FakeVworld::default();
+    let client = VworldClient::new(&fake.serve().await);
+    let invalid_range = FetchError::Refused {
+        code: "INVALID_RANGE".into(),
+    };
+    assert_eq!(
+        client
+            .fetch_box(
+                &ApiKey::new(KEY.into()),
+                "LT_C_NO_SUCH_LAYER",
+                SMALL,
+                &AtomicBool::new(false),
+                &mut BTreeMap::new(),
+            )
+            .await,
+        Err(invalid_range.clone())
+    );
+
+    // A blocking layer refused as out of range fails and is not kept.
+    fake.set_out_of_range("LT_C_AISPRHC");
+    let (_dir, store) = store().await;
+    let spatial = Spatial::new(store, FakeHost::new(), &fake.serve().await);
+    let mut progress = spatial.subscribe();
+    spatial
+        .create_region("small", SMALL, "admin".into())
+        .await
+        .unwrap();
+    let job = ended(&mut progress, 0).await;
+    assert_eq!(
+        *layer_run(&job, "LT_C_AISPRHC"),
+        LayerRun::Failed {
+            error: invalid_range
+        }
+    );
+    let region = &spatial.regions().await.unwrap().regions[0];
+    assert_eq!(layer_state(region, "LT_C_AISPRHC"), LayerState::NotFetched);
 }
 
 #[tokio::test]
@@ -1056,8 +1142,8 @@ async fn one_job_at_a_time_cancel_keeps_partial_and_regions_are_checked() {
 
 /// Opt-in, never in CI: `SIMI_VWORLD_LIVE_KEY=<key> cargo test -p ops-mission vworld_live_smoke
 /// -- --nocapture` asks the real V-World for one small box of every layer near Gimpo airport and
-/// prints each layer's total (or NOT_FOUND) and the property names of its first feature. A layer
-/// listing features here has a valid ID: set its `id_confirmed` in `layers.rs`.
+/// prints each layer's total (or NOT_FOUND) and the property names of its first feature. Features
+/// or NOT_FOUND mean a valid ID; `Refused { code: "INVALID_RANGE" }` means an unknown one.
 #[tokio::test]
 async fn vworld_live_smoke() {
     let Ok(key) = std::env::var("SIMI_VWORLD_LIVE_KEY") else {

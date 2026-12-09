@@ -64,7 +64,7 @@ pub enum FetchError {
     /// A box needs more than [`MAX_PAGES_PER_BOX`] pages.
     TooManyFeatures,
     /// Every box of a blocking airspace layer answered `NOT_FOUND`, and no answer has confirmed
-    /// the layer ID. V-World's `NOT_FOUND` means both "no features here" and "no such layer".
+    /// the layer ID.
     UnconfirmedNotFound,
 }
 
@@ -94,7 +94,7 @@ pub struct Feature {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     Found(Page),
-    /// No features in the box, or no such layer: V-World answers both the same way.
+    /// The layer has nothing in the box. An unknown layer ID is `ERROR` `INVALID_RANGE`.
     NotFound,
 }
 

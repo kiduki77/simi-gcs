@@ -42,8 +42,9 @@ pub struct VworldLayer {
     pub name: &'static str,
     pub kind: LayerKind,
     pub properties: KnownProperties,
-    /// A real V-World answer listed features for this ID (the opt-in live smoke). Until then a
-    /// blocking layer that answers `NOT_FOUND` everywhere may be a wrong ID and is not kept.
+    /// A live V-World answer showed this ID exists. Until then a blocking layer that answers
+    /// `NOT_FOUND` everywhere is not kept. Within a fetch, any `OK` answer, even one with `total`
+    /// 0, also counts as proof, which assumes V-World never answers `OK` for an unknown ID.
     pub id_confirmed: bool,
 }
 
@@ -53,10 +54,13 @@ const fn layer(id: &'static str, name: &'static str, kind: LayerKind) -> VworldL
         name,
         kind,
         properties: UNCONFIRMED,
-        id_confirmed: false,
+        id_confirmed: true,
     }
 }
 
+/// Every ID here answered a live probe on 2026-12-09 with features or `NOT_FOUND`. V-World
+/// answers a valid ID with nothing in the box `NOT_FOUND` and an unknown ID `ERROR`
+/// `INVALID_RANGE`, so `NOT_FOUND` for these IDs means the box is empty.
 pub const LAYERS: [VworldLayer; 15] = [
     layer("LT_C_AISPRHC", "비행금지구역", LayerKind::AirspaceBlocking),
     layer("LT_C_AISRESC", "비행제한구역", LayerKind::AirspaceBlocking),
