@@ -1,0 +1,227 @@
+//! When a rollout releases its next wave or halts, and how it stands. Pure
+//! functions over a rollout and its jobs.
+
+use crate::model::{HaltReason, Job, JobState, Rollout, RolloutStatus, Strategy};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveDecision {
+    Wait,
+    Release(u32),
+    Halt(HaltReason),
+}
+
+pub fn failures(jobs: &[Job]) -> u32 {
+    let failed = jobs.iter().filter(|job| job.state.is_failure()).count();
+    u32::try_from(failed).unwrap_or(u32::MAX)
+}
+
+fn over_cap(rollout: &Rollout, jobs: &[Job]) -> bool {
+    failures(jobs).saturating_sub(rollout.failures_acknowledged) > rollout.policy.max_failures
+}
+
+/// The next wave once every released job has ended, if any job waits in a
+/// later one.
+fn next_wave(rollout: &Rollout, jobs: &[Job]) -> Option<u32> {
+    let released_done = jobs
+        .iter()
+        .filter(|job| job.wave <= rollout.released_wave)
+        .all(|job| job.state.is_terminal());
+    if !released_done {
+        return None;
+    }
+    jobs.iter()
+        .filter(|job| job.state == JobState::Queued && job.wave > rollout.released_wave)
+        .map(|job| job.wave)
+        .min()
+}
+
+/// A canary wave holds the rest until all of it succeeded and `hold_s`
+/// passed since the last canary finished.
+fn canary_open(rollout: &Rollout, jobs: &[Job], now: i64) -> bool {
+    let Strategy::Canary { hold_s, .. } = rollout.policy.strategy else {
+        return true;
+    };
+    if rollout.released_wave != 0 {
+        return true;
+    }
+    let canaries: Vec<&Job> = jobs.iter().filter(|job| job.wave == 0).collect();
+    if canaries.iter().any(|job| job.state != JobState::Succeeded) {
+        return false;
+    }
+    let last = canaries.iter().filter_map(|job| job.finished_at).max();
+    last.is_some_and(|last| now >= last.saturating_add(i64::from(hold_s) * 1000))
+}
+
+pub fn decide(rollout: &Rollout, jobs: &[Job], now: i64) -> WaveDecision {
+    if rollout.halted.is_some() || !jobs.iter().any(|job| job.state == JobState::Queued) {
+        return WaveDecision::Wait;
+    }
+    if over_cap(rollout, jobs) {
+        return WaveDecision::Halt(HaltReason::FailureCap);
+    }
+    match next_wave(rollout, jobs) {
+        Some(wave)
+            if rollout.policy.strategy.advances_itself() && canary_open(rollout, jobs, now) =>
+        {
+            WaveDecision::Release(wave)
+        }
+        _ => WaveDecision::Wait,
+    }
+}
+
+/// The wave an admin's resume releases, if the released ones have ended.
+pub fn resume_wave(rollout: &Rollout, jobs: &[Job]) -> Option<u32> {
+    next_wave(rollout, jobs)
+}
+
+pub fn status(rollout: &Rollout, jobs: &[Job], now: i64) -> RolloutStatus {
+    if jobs.iter().all(|job| job.state.is_terminal()) {
+        return RolloutStatus::Finished;
+    }
+    if let Some((_, reason)) = rollout.halted {
+        return RolloutStatus::Halted { reason };
+    }
+    if rollout.policy.scheduled_at.is_some_and(|at| at > now) {
+        return RolloutStatus::Scheduled;
+    }
+    if !rollout.policy.strategy.advances_itself() && next_wave(rollout, jobs).is_some() {
+        return RolloutStatus::AwaitingResume;
+    }
+    RolloutStatus::Running
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use ops_api::Sysid;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::model::{JobId, RolloutId, RolloutPolicy, TransferTarget};
+
+    fn rollout(strategy: Strategy, max_failures: u32) -> Rollout {
+        Rollout {
+            id: RolloutId::random(),
+            kind: "fake".into(),
+            policy: RolloutPolicy {
+                strategy,
+                max_concurrent: NonZeroU32::new(4).unwrap(),
+                max_failures,
+                scheduled_at: None,
+            },
+            released_wave: 0,
+            failures_acknowledged: 0,
+            halted: None,
+            created_by: "user:admin".into(),
+            created_at: 0,
+        }
+    }
+
+    fn jobs(rollout: &Rollout, states: &[JobState]) -> Vec<Job> {
+        let waves = rollout.policy.strategy.waves(states.len());
+        states
+            .iter()
+            .zip(waves)
+            .enumerate()
+            .map(|(index, (&state, wave))| Job {
+                id: JobId::random(),
+                rollout: rollout.id.clone(),
+                kind: "fake".into(),
+                sysid: Sysid::new(u8::try_from(index + 1).unwrap()).unwrap(),
+                wave,
+                transfer: TransferTarget::Real,
+                payload: Value::Null,
+                artifacts: Vec::new(),
+                base_url: None,
+                state,
+                hold: None,
+                holds_slot: false,
+                word: None,
+                reason: None,
+                detail: String::new(),
+                created_at: 0,
+                updated_at: 0,
+                finished_at: state.is_terminal().then_some(1_000),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn strategies_split_waves() {
+        let two = NonZeroU32::new(2).unwrap();
+        assert_eq!(Strategy::AllAtOnce.waves(3), [0, 0, 0]);
+        assert_eq!(Strategy::OneByOne.waves(3), [0, 1, 2]);
+        assert_eq!(
+            Strategy::ManualBatches { batch_size: two }.waves(5),
+            [0, 0, 1, 1, 2]
+        );
+        assert_eq!(
+            Strategy::Canary {
+                size: two,
+                hold_s: 0
+            }
+            .waves(4),
+            [0, 0, 1, 1]
+        );
+    }
+
+    #[test]
+    fn one_failure_over_the_cap_halts_and_one_under_does_not() {
+        use JobState::{Failed, Queued, Succeeded};
+        let strict = rollout(Strategy::OneByOne, 0);
+        let one_failed = jobs(&strict, &[Failed, Queued, Queued]);
+        assert_eq!(
+            decide(&strict, &one_failed, 0),
+            WaveDecision::Halt(HaltReason::FailureCap)
+        );
+
+        let tolerant = rollout(Strategy::OneByOne, 1);
+        assert_eq!(decide(&tolerant, &one_failed, 0), WaveDecision::Release(1));
+
+        let mut acknowledged = rollout(Strategy::OneByOne, 0);
+        acknowledged.failures_acknowledged = 1;
+        assert_eq!(
+            decide(&acknowledged, &one_failed, 0),
+            WaveDecision::Release(1)
+        );
+
+        let fine = jobs(&strict, &[Succeeded, Queued, Queued]);
+        assert_eq!(decide(&strict, &fine, 0), WaveDecision::Release(1));
+    }
+
+    #[test]
+    fn a_wave_waits_for_every_released_job_to_end() {
+        let rollout = rollout(Strategy::OneByOne, 0);
+        let running = jobs(&rollout, &[JobState::Running, JobState::Queued]);
+        assert_eq!(decide(&rollout, &running, 0), WaveDecision::Wait);
+    }
+
+    #[test]
+    fn canaries_hold_the_rest_for_the_hold_time() {
+        use JobState::{Failed, Queued, Succeeded};
+        let size = NonZeroU32::new(1).unwrap();
+        let rollout = rollout(Strategy::Canary { size, hold_s: 60 }, 5);
+        let done = jobs(&rollout, &[Succeeded, Queued]);
+        assert_eq!(decide(&rollout, &done, 1_000 + 59_999), WaveDecision::Wait);
+        assert_eq!(
+            decide(&rollout, &done, 1_000 + 60_000),
+            WaveDecision::Release(1)
+        );
+        let failed = jobs(&rollout, &[Failed, Queued]);
+        assert_eq!(decide(&rollout, &failed, i64::MAX), WaveDecision::Wait);
+    }
+
+    #[test]
+    fn manual_batches_wait_for_a_resume() {
+        let batch_size = NonZeroU32::new(1).unwrap();
+        let rollout = rollout(Strategy::ManualBatches { batch_size }, 0);
+        let first_done = jobs(&rollout, &[JobState::Succeeded, JobState::Queued]);
+        assert_eq!(decide(&rollout, &first_done, 0), WaveDecision::Wait);
+        assert_eq!(
+            status(&rollout, &first_done, 0),
+            RolloutStatus::AwaitingResume
+        );
+        assert_eq!(resume_wave(&rollout, &first_done), Some(1));
+    }
+}

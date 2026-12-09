@@ -8,6 +8,7 @@ members = [
     "crates/design-api",
     "crates/fleet-agent",
     "crates/fleet-config",
+    "crates/fleet-deploy",
     "crates/fleet-models",
     "crates/fleet-registry",
     "crates/fleet-setup",

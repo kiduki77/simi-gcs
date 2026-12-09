@@ -122,6 +122,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             accounts::MIGRATIONS,
             catalog::MIGRATIONS,
             fleet_config::MIGRATIONS,
+            fleet_deploy::MIGRATIONS,
             fleet_models::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
@@ -183,6 +184,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         },
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
+    let transfer = fleet_deploy::Transfer::new(
+        store.clone(),
+        Arc::new(ops_api::SystemClock),
+        transfer_config(&config),
+    );
+    let transfer_task = transfer.serve(Arc::new(identity.tls_server_config()));
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
     let _ = ops.signings.set(signings.clone());
@@ -236,6 +243,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             accounts: &accounts,
             catalog: &catalog,
             models: &models,
+            transfer: &transfer,
             profiles: &profiles,
             configs: &configs,
             runs: &runs,
@@ -310,6 +318,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     if let Some(task) = link_task {
         let _ = task.await;
     }
+    transfer_task.abort();
     ops.recorder.flush().await;
     if let Err(error) = ops.manager.save_signing_timestamps().await {
         tracing::error!(?error, "signing timestamps not saved");
@@ -423,6 +432,30 @@ fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
 }
 
 /// The ports the system check watches. A port bound to loopback needs no firewall rule.
+/// The transfer listener binds the HTTP listen address. Real vehicles are
+/// told that address, or with a wildcard listen the first hostname that is
+/// an IP address. Port 0 turns it off.
+fn transfer_config(config: &GcsConfig) -> fleet_deploy::TransferConfig {
+    if config.transfer_port == 0 {
+        return fleet_deploy::TransferConfig {
+            binds: Vec::new(),
+            advertised: None,
+        };
+    }
+    let advertised = if config.listen.is_unspecified() {
+        config
+            .hostnames
+            .iter()
+            .find_map(|name| name.parse::<std::net::IpAddr>().ok())
+    } else {
+        Some(config.listen)
+    };
+    fleet_deploy::TransferConfig {
+        binds: vec![SocketAddr::new(config.listen, config.transfer_port)],
+        advertised,
+    }
+}
+
 fn watched_ports(config: &GcsConfig) -> Vec<WatchedPort> {
     let single = |role, protocol, port, inbound| WatchedPort {
         role,
@@ -541,12 +574,21 @@ async fn print_openapi() -> Result<(), Error> {
         NetworkBinding::of(&GcsConfig::default()),
         RestartRequest::new().0,
     );
+    let transfer = fleet_deploy::Transfer::new(
+        store.clone(),
+        Arc::new(ops_api::SystemClock),
+        fleet_deploy::TransferConfig {
+            binds: Vec::new(),
+            advertised: None,
+        },
+    );
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
             accounts: &accounts,
             catalog: &catalog,
             models: &models,
+            transfer: &transfer,
             profiles: &profiles,
             configs: &configs,
             runs: &runs,

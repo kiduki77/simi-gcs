@@ -984,6 +984,7 @@ mod tests {
                 accounts::MIGRATIONS,
                 catalog::MIGRATIONS,
                 fleet_config::MIGRATIONS,
+                fleet_deploy::MIGRATIONS,
                 fleet_models::MIGRATIONS,
                 fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
@@ -1107,6 +1108,14 @@ mod tests {
                 accounts: &accounts,
                 catalog: &Catalog::new(store.clone()),
                 models: &models,
+                transfer: &fleet_deploy::Transfer::new(
+                    store.clone(),
+                    Arc::new(ops_api::SystemClock),
+                    fleet_deploy::TransferConfig {
+                        binds: Vec::new(),
+                        advertised: None,
+                    },
+                ),
                 profiles: &profiles,
                 configs: &configs,
                 runs: &runs,

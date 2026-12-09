@@ -2971,6 +2971,28 @@
         ],
         "type": "object"
       },
+      "SimHostStatus": {
+        "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "reachable": {
+            "description": "A sim companion on that PC can reach the listener.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "reachable"
+        ],
+        "type": "object"
+      },
       "SiteAssignment": {
         "additionalProperties": false,
         "properties": {
@@ -3546,6 +3568,92 @@
           "gcs"
         ],
         "type": "string"
+      },
+      "TransferBindFailure": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "error"
+        ],
+        "type": "object"
+      },
+      "TransferListenerState": {
+        "enum": [
+          "ok",
+          "degraded",
+          "off"
+        ],
+        "type": "string"
+      },
+      "TransferStatus": {
+        "description": "`GET /api/fleet/v1/transfer/status`. The AI deploy screen and the OTA\npreflight both read it.",
+        "properties": {
+          "active_downloads": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "advertised_host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bound": {
+            "description": "Addresses listening now, as `ip:port`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "checked_at": {
+            "description": "Unix milliseconds of the last bind attempt.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/TransferBindFailure"
+            },
+            "type": "array"
+          },
+          "port": {
+            "description": "The port vehicles are told, once listening.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sim_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/SimHostStatus"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TransferListenerState"
+          }
+        },
+        "required": [
+          "state",
+          "bound",
+          "failed",
+          "active_downloads",
+          "sim_hosts"
+        ],
+        "type": "object"
       },
       "Tristate": {
         "enum": [
@@ -5752,6 +5860,47 @@
           }
         ],
         "summary": "Replaces a team's name, color and members in one transaction. A vehicle in another team\nmoves to this one; a vehicle left out leaves it."
+      }
+    },
+    "/api/fleet/v1/transfer/status": {
+      "get": {
+        "operationId": "transfer_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/fleet/v1/vehicles": {
