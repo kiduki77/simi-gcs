@@ -780,7 +780,7 @@ fn target_of(item: &WireItem) -> Option<Target> {
 }
 
 /// Commands that fly to their position. A region of interest has one and the vehicle stays put.
-fn moves_vehicle(command: MavCmd) -> bool {
+pub(crate) fn moves_vehicle(command: MavCmd) -> bool {
     use MavCmd::*;
     matches!(
         command,
@@ -808,7 +808,7 @@ fn added_waypoint(at: LonLat, above_home_m: f64) -> WireItem {
     }
 }
 
-fn item_lonlat(item: &WireItem) -> LonLat {
+pub(crate) fn item_lonlat(item: &WireItem) -> LonLat {
     LonLat {
         lon: f64::from(item.y) / 1e7,
         lat: f64::from(item.x) / 1e7,

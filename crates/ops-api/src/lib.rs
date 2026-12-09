@@ -8,6 +8,7 @@ pub mod guard;
 pub mod link;
 pub mod mission;
 pub mod pending;
+pub mod permit;
 pub mod readiness;
 pub mod time;
 pub mod vehicle;
@@ -31,6 +32,7 @@ pub use link::{
     VehicleKeys, VehicleResult, VehicleSigning, VersionedKey,
 };
 pub use mission::{Downloaded, MissionError, MissionTransfer, Onboard};
+pub use permit::{Permit, PermitError};
 pub use pending::{
     LandHereWait, PadBlocker, PadHold, PadOrderId, PadOrderWait, PadPhase, Pending, WaitReason,
 };

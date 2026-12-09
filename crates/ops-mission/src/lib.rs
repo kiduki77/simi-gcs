@@ -1,6 +1,8 @@
 //! Mission planning (spec MIS): the plan document, its expansion to the items one vehicle stores,
 //! and the plan check.
 //!
+//! - [`airspace`]: the path against the kept airspace zones, and the upload policy that passes a
+//!   blocking zone with an approval number and unchecked airspace with an acknowledgement.
 //! - [`plan`]: `MissionPlan` v1, the document the screen edits and the library stores.
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
 //! - [`validate`]: every issue of a plan, as data.
@@ -16,6 +18,7 @@
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
 //!   `/api/ops/v1/spatial`.
 
+pub mod airspace;
 pub mod expand;
 pub mod file;
 pub mod http;
