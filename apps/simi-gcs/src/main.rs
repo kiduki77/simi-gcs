@@ -15,6 +15,8 @@ use fleet_agent::discovery::Discovery;
 use fleet_config::{Profiles, VehicleConfigs};
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
+use ops_records::cache::{CACHE_FILE, Filler, SortieCache};
+use ops_records::index::{ARCHIVE_DIR, Archive};
 use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
@@ -39,8 +41,9 @@ const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
 
 serve           Serves the GCS. <dir> (default: the current directory) holds
                 var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
-                var/gcs-secrets.json, var/install-token, and logs/. Exits
-                with 75 when an admin asks it to restart.
+                var/gcs-secrets.json, var/install-token, the sortie archive
+                var/sorties/ with its cache var/sortie-cache.db, and logs/.
+                Exits with 75 when an admin asks it to restart.
 reset-password  Gives <username> a temporary password, printed once, to be
                 changed at next login. Ends their sessions, within 30 s when
                 the server is running. Run it at the server's console.
@@ -160,6 +163,16 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     )
     .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
+    // Derived data only, outside the backup: deleting it rebuilds it from the archive.
+    let sortie_cache = SortieCache::open(&var.join(CACHE_FILE), &[]).await?;
+    let filler = Filler {
+        cache: sortie_cache.clone(),
+        index: store.clone(),
+        archive: Archive::new(var.join(ARCHIVE_DIR)),
+        guard: ops.guard.clone(),
+        steps: Vec::new(),
+    }
+    .spawn();
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
@@ -314,6 +327,10 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let _ = task.await;
     }
     ops.recorder.flush().await;
+    filler.stop().await;
+    if let Err(error) = sortie_cache.close().await {
+        tracing::error!(%error, "sortie cache not closed cleanly");
+    }
     if let Err(error) = ops.manager.save_signing_timestamps().await {
         tracing::error!(?error, "signing timestamps not saved");
     }

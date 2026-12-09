@@ -8,6 +8,7 @@ mod links;
 mod missions;
 pub mod ops;
 pub mod platform;
+mod records;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -112,6 +113,13 @@ pub fn assemble(
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let sorties = ops_records::Sorties::new(
+        store.clone(),
+        Arc::new(records::AgentSorties {
+            registry: registry.clone(),
+            agent: agent.clone(),
+        }),
+    );
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
@@ -217,6 +225,7 @@ pub fn assemble(
         )
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
+        .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
