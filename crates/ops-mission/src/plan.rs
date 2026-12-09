@@ -355,23 +355,6 @@ fn slot_steps<'a>(slot: &SlotRef, steps: &'a [PlanStep]) -> Vec<(StepRef, &'a Pl
 }
 
 impl MissionItem {
-    /// The altitude an item flies at, for the items that have one.
-    pub fn altitude(&self) -> Option<PlanAltitude> {
-        match self {
-            Self::Takeoff { alt }
-            | Self::Waypoint { alt, .. }
-            | Self::LoiterTime { alt, .. }
-            | Self::LoiterTurns { alt, .. }
-            | Self::LoiterUnlimited { alt, .. }
-            | Self::LoiterToAlt { alt, .. }
-            | Self::SetRoi { alt, .. } => Some(*alt),
-            Self::Intent {
-                intent: MissionIntent::Survey(survey),
-            } => Some(survey.geometry.alt),
-            _ => None,
-        }
-    }
-
     /// Ends the mission: nothing may follow it.
     pub fn ends_mission(&self) -> bool {
         matches!(self, Self::Land | Self::Rtl | Self::LoiterUnlimited { .. })
