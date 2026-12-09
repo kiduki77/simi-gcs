@@ -450,7 +450,7 @@ struct EngineDecision { stage, tried: Vec<(EngineId, GateOutcome)>, chosen: Engi
 - **목적.** 센서용 메시(텍스처 포함)와 충돌용 메시를 따로 만든다.
 - **입력.** `SfmModel`, 사진, 타일 색인, DTM, 처리 모드.
 - **출력.** `Dsm`, `Dtm`, `SensorMesh`(텍스처 포함), `CollisionMesh`(타일마다 닫힌 메시, 단순화, 오차 상한 표기).
-- **의존.** S2-07, S2-22, S2-23.
+- **의존.** S2-07, S2-22.
 - **구현 범위.**
   - `containers/openmvs`. COLMAP 결과를 `InterfaceCOLMAP`으로 넘기고 `DensifyPointCloud` → `ReconstructMesh` → `RefineMesh` → `TextureMesh`를 타일마다 돈다. COLMAP PatchMatch+Poisson·Delaunay를 기준선 항목으로 둔다. 기본은 S2-33 기록으로 다시 본다.
   - 질감 없는 면과 겹침 낮은 곳은 DA3-Large(Standard)나 DA3-Giant(High Fidelity) 깊이를 사전 값으로 채울 수 있다. 깊이로 채운 면은 신뢰도 표시를 단다.

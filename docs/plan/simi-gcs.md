@@ -67,7 +67,7 @@ simi-gcs/
 | `record-api` | 소티 아카이브 파일 형식, 사진별 촬영 기록 `CaptureRecord`, 모델 검증 기록 파일 형식 | `simi-wire`, `simi-geo` | G5-22 |
 | `ops-link` | 링크 태스크, 링크 관리자 actor, 경로, ACK 상관, 비컨 | `ops-api`, `simi-mavlink`, `simi-store` | G2-07 |
 | `ops-vehicle` | 기체 actor, 디코드·병합·신선도·경보·펜스, 명령 검증·발행, 시퀀서 | `ops-api`, `simi-mavlink`, `simi-geo`, `simi-store`, `simi-http` | G2-11 |
-| `ops-records` | 사건 기록기, 소티 색인·회수·캐시·판정, 계보, 촬영 기록 붙이기, 현장 품질 분석 실행기 | `ops-api`, `record-api`, `world-api`, `capture-quality`, `simi-geo`, `simi-store`, `simi-http` | G2-12 |
+| `ops-records` | 사건 기록기, 소티 색인·회수·캐시·판정, 계보, 촬영 기록 붙이기, 현장 품질 분석 실행기 | `ops-api`, `record-api`, `world-api`, `capture-quality`, `catalog-api`, `cli-sandbox`, `simi-geo`, `simi-store`, `simi-http` | G2-12 |
 | `capture-quality` | 착륙 뒤 품질 지도와 재촬영 고르기. 순수 계산이고 GCS 현장 분석과 Studio 사무실 분석이 같이 쓴다 | `world-api`, `record-api`, `simi-geo` | G6-19 |
 | `ops-mission` | 계획 문서, 검사, 보관함, 계획기, 지형, 배경지도, 업로드 기록 | `ops-api`, `world-api`, `design-api`, `simi-geo`, `simi-mavlink`, `simi-store`, `simi-http` | G4-01 |
 | `ops-video` | MediaMTX 감독, 설정 생성, 인증 훅, 스트림 상태 | `ops-api`, `cli-sandbox`, `simi-http` | G6-13 |
@@ -285,7 +285,8 @@ type WorldPackageId = ContentHash;        // manifest 정규 JSON의 sha256
 // world-api/src/capture.rs (G4-06). 계획(G4-08)과 분석(G6-19)이 같은 촬영 목표를 읽는다
 struct CaptureTargets { gsd_m_per_px: f64, front_overlap: f64, side_overlap: f64, min_views: u8, stereo_angle_deg: (f64, f64) }
 
-// world-api/src/reshoot.rs (G4-34). 현장 GCS(G6-20)나 Studio(S2-31)가 만들고 G4-34만 임무로 바꾼다
+// world-api/src/reshoot.rs. id 타입은 G4-06, 요청 본체는 G4-34. 현장 GCS(G6-20)나 Studio(S2-31)가 만들고 G4-34만 임무로 바꾼다
+struct ReshootRequestId(Uuid);          // G4-06. 만든 쪽이 정한다
 struct ReshootRequest {
     id: ReshootRequestId, world: Option<WorldRef>, capture: CaptureSetId, round: u16, created_at: Stamp,
     source: RequestSource,                // GcsField { gcs, sorties } | Studio { studio } | InFlight { sysid }
@@ -1005,7 +1006,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **기능.** MIS-29
 - **의존.** G4-05
 - **만든다.**
-  - `crates/world-api/src/`. `manifest.rs`는 UWP 판 1(핵심 데이터 모양의 월드 엔진 형식)이다. `WorldPackageManifest`, `Artifact`(종류, 스키마 판, sha256, 크기, 저장 방식, 좌표 정보, 만든 단계와 엔진, 의존 산출물), `ArtifactKind`, `VerticalDatum`, `LicenseInfo`(정보. 거부 규칙 없음), `read_manifest`, `verify`. `capture.rs`는 `CaptureTargets`다. 재촬영 요청 형식(`reshoot.rs`)은 G4-34가 더한다.
+  - `crates/world-api/src/`. `manifest.rs`는 UWP 판 1(핵심 데이터 모양의 월드 엔진 형식)이다. `WorldPackageManifest`, `Artifact`(종류, 스키마 판, sha256, 크기, 저장 방식, 좌표 정보, 만든 단계와 엔진, 의존 산출물), `ArtifactKind`, `VerticalDatum`, `LicenseInfo`(정보. 거부 규칙 없음), `read_manifest`, `verify`. `capture.rs`는 `CaptureTargets`다. `reshoot.rs`에는 재촬영 요청 id 타입 `ReshootRequestId`만 둔다. 월드 캡처 프로필(G4-33)이 요청 본체보다 먼저 이 id를 쓰기 때문이다. 요청 본체 `ReshootRequest`와 `parse`는 G4-34가 같은 파일에 더한다.
   - `ops-mission/src/world_import.rs`. GCS는 프로필 `Gcs` 패키지를 들인다. 포함된 산출물은 전부 sha256을 확인하고, 하나라도 틀리면 아무것도 들이지 않는다. 외부 산출물은 해시만 기록한다. 모르는 종류는 무시한다. 지형 층은 EGM2008 정표고여야 한다(G4-05 계약). 아니면 `terrain_datum_unsupported`로 거부한다.
   - `POST /api/ops/v1/world-packages`(multipart), `GET`, `DELETE /{id}`.
 - **검증.** 안전·계약. `world_package_rejects_bad_checksum`, `world_package_all_or_nothing`, `unknown_artifact_kind_ignored`, `external_artifact_hash_recorded`, `gcs_terrain_must_be_egm2008`, `license_info_never_rejects`, 형식 시험 파일 `world-api/tests/fixtures/minimal.simiworld`(Studio가 같은 파일을 쓴다).
@@ -1022,7 +1023,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **기능.** MIS-34
 - **의존.** G4-03, G4-19, G4-09, G4-06
 - **만든다.**
-  - `ops-mission/src/survey/world_capture.rs`. `WorldCaptureIntent { site: Vec<PlanPoint>, profiles: Vec<CaptureProfile>, altitude: AltitudeMode, camera: SurveyCamera, trigger: CaptureTrigger, exposure: ExposureHint, targets: CaptureTargets, ground_checks: Vec<PlanPoint> }`. 이 PR의 `CaptureProfile`은 `Nadir(GridSpec)`와 `FiveDirOblique { grid, pitch_deg, headings: [f64; 4] }` 둘이다. 나머지 프로필과 조합은 G4-33이다. `CaptureTrigger { Distance { m }, Time { s } }`, `ExposureHint { shutter_max_s, iso_max }`. `CaptureTargets`는 `world-api`(G4-06)의 타입이다. 현장 분석(G6-19)이 같은 목표를 읽기 때문이다. 고도는 지형 기준이고 G4-19가 펼친다.
+  - `ops-mission/src/survey/world_capture.rs`. `WorldCaptureIntent { site: Vec<PlanPoint>, profiles: Vec<CaptureProfile>, altitude: AltitudeMode, camera: SurveyCamera, trigger: CaptureTrigger, exposure: ExposureHint, targets: CaptureTargets, ground_checks: Vec<PlanPoint> }`. 이 PR의 `CaptureProfile`은 `Nadir(GridSpec)`와 `FiveDirOblique { grid, pitch_deg, headings: [f64; 4] }` 둘이다. 나머지 프로필과 조합은 G4-33이다. `CaptureTrigger { Distance { m }, Time { s } }`, `ExposureHint { shutter_max_s, iso_max }`. `CaptureTargets`는 `world-api`(G4-06)의 타입이다. 현장 분석(G6-19)이 같은 목표를 읽기 때문이다. `AltitudeMode { Fixed, TerrainFollow(FollowConfig) }`는 이 PR이 정의한다(`FollowConfig`는 G4-19). 모든 프로필에 걸리는 조합 칸이고, 지형 기준이면 G4-19가 펼친다. G4-33은 이 타입을 그대로 쓴다.
   - `MissionIntent::WorldCapture`와 `PhotoTrigger::Time { s }`를 G4-01 `plan.rs`에 더한다. 시간 트리거는 `MAV_CMD_IMAGE_START_CAPTURE` 간격으로 펼치고 펌웨어 지원 표가 판정한다.
   - `src/survey/capture_quality.rs`. `CaptureQuality { surfaces: Vec<SurfaceStat>, gaps: Vec<Vec<PlanPoint>>, expected_photos, meets_targets }`, `SurfaceStat { kind: Ground | Roof | Facade, gsd_m_per_px: (min, median, max), front_overlap, side_overlap, min_views }`. 계획한 촬영점의 발자국을 지형 격자(G4-05)에 투영해 센다. `Roof`, `Facade`는 G4-23이 채운다.
   - `src/survey/capture_manifest.rs`. `CaptureManifest { intent_digest, camera, trigger, exposure, expected_photos, ground_checks, rtk_expected, quality }`. 업로드가 `MissionUploadRecord.capture`에 붙이고 소티 아카이브(G6-11)가 Studio로 옮긴다(S2-06). 사진마다 위치, RTK 상태, 짐벌 자세, 시각, 노출 값은 동반 컴퓨터 촬영 기록과 EXIF에서 소티에 실린다. 업로드 때 RTK 고정과 카메라·짐벌 능력은 경고만 한다.
@@ -1110,7 +1111,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **만든다.**
   - `ops-mission/src/terrain_follow.rs`. `HomeGround { position: PlanPoint, ground_amsl_m: f64, above_ground_m: f64, source: HomeSource }`, `HomeSource { VehicleHome { at: Stamp }, PlannedTakeoff }`, `FollowConfig { clearance_ratio: f64, max_spacing_m: f64 }`. `follow(&[ExpandedItem], &HomeGround, &impl TerrainSource, &FollowConfig) -> Result<Vec<ExpandedItem>, Vec<PlanIssue>>`.
   - 지형·AMSL 항목을 home 상대 고도로 바꾼다. 구간은 G4-05 경로 표본과 `ceiling`을 읽는다. 선형 보간한 고도가 ceiling 위 "요청 지면 위 고도 × (1 − `clearance_ratio`)"(기본 0.2) 아래로 가면 점을 더 넣는다. 점 간격이 격자 해상도에 닿으면 그 구간을 ceiling 위 요청 고도로 평평하게 올린다. 항목 상한을 넘으면 `TooManyItems`다.
-  - 측량, 회랑, 순찰, 월드 캡처의 경로 점도 같은 함수를 지난다. 지형 추종 측량은 촬영점마다 지면 위 고도가 같다. 월드 캡처에서는 `AltitudeMode::TerrainFollow(FollowConfig)`가 모든 프로필에 걸리는 조합 칸이다(G4-33).
+  - 측량, 회랑, 순찰, 월드 캡처의 경로 점도 같은 함수를 지난다. 지형 추종 측량은 촬영점마다 지면 위 고도가 같다. 월드 캡처에서는 `AltitudeMode::TerrainFollow(FollowConfig)`가 모든 프로필에 걸리는 조합 칸이다(정의 G4-08, 조합 G4-33).
   - 수직 datum. home 지면 표고는 지형과 같은 원천(GLO-30, EGM2008)에서 읽는다. 계획의 AMSL도 EGM2008로 읽는다. 기체 AMSL은 계산에 넣지 않고, home 지면 표고와 10 m 넘게 다르면 경고 `HomeAmslDisagrees`다.
   - `validate.rs`. `PlanIssue`에 `severity: Error | Warning`을 더한다. 코드 `TerrainUnknown { reason, point }`, `HomeUnknown`, `TerrainClearance { point, clearance_m }`(오류), `HomeAmslDisagrees`(경고). 지형·AMSL이 펼쳐지므로 `AltitudeFrameUnsupported`를 지운다.
   - `POST /api/ops/v1/missions/terrain-follow/preview`(`{ plan, lane_id, home? }` → 항목별 home 상대 고도, 구간별 최저 여유, 가정한 home). home을 주지 않으면 계획의 이륙점이다. 고도 그래프(G4-14, G4-28)가 쓴다.
@@ -1257,7 +1258,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **기능.** MIS-47
 - **의존.** G4-08, G4-19, G4-22, G4-23
 - **만든다.**
-  - `ops-mission/src/survey/profiles.rs`. `CaptureProfile`에 `CrossGrid(GridSpec)`, `QualityGuidedRevisit { request: ReshootRequestId }`를 더해 여섯 프로필(연직, 교차 격자, 다섯 방향 사선, 건물 고리, 지형 추종 조합 칸, 품질 유도 재방문)을 한 현장 계획에서 조합한다. `AltitudeMode { Fixed, TerrainFollow(FollowConfig) }`는 모든 프로필에 걸리는 조합 칸이다.
+  - `ops-mission/src/survey/profiles.rs`. `CaptureProfile`에 `CrossGrid(GridSpec)`, `QualityGuidedRevisit { request: ReshootRequestId }`(id 타입은 G4-06)를 더해 여섯 프로필(연직, 교차 격자, 다섯 방향 사선, 건물 고리, 지형 추종 조합 칸, 품질 유도 재방문)을 한 현장 계획에서 조합한다. G4-08의 `AltitudeMode`는 모든 프로필에 걸리는 조합 칸이다.
   - `compose(&[CaptureProfile], AltitudeMode) -> CapturePlan { segments: Vec<Segment { profile, items }>, sorties: Vec<SortieSplit>, quality: CaptureQuality }`. 순서는 연직 → 교차 → 사선 → 고리 → 재방문이다. 같은 자리(거리 허용 1 m, 짐벌 각 허용 5°)의 촬영점은 하나로 합친다. 배터리 어림(G4-22 `BatteryReserve`)을 넘으면 소티를 나눈다. 업로드 기록의 `CaptureManifest`에 프로필 표지가 붙는다.
   - 고도에 고정 상한을 두지 않는다. 프로필은 GSD 목표에서 고도를 계산하고, G4-22 고도 상한을 넘으면 계획 문제 `AboveAltitudeLimit`을 낸다. 승인 번호는 업로드 정책(G4-22)이 받는다.
   - 품질 보고는 프로필 합집합으로 센다. 면마다 어느 프로필이 시점을 보탰는지 적는다.
@@ -1270,9 +1271,10 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **기능.** MIS-48
 - **의존.** G4-06, G4-21, G4-22, G4-23, G4-33
 - **만든다.**
-  - `world-api/src/reshoot.rs`. `ReshootRequest`(핵심 데이터 모양)와 `parse`(크기 상한, 좌표 범위, 값 범위 검사). Studio와 같은 형식 시험 파일 `world-api/tests/fixtures/reshoot-minimal.json`.
+  - `world-api/src/reshoot.rs`. G4-06이 둔 `ReshootRequestId` 옆에 `ReshootRequest`(핵심 데이터 모양)와 `parse`(크기 상한, 좌표 범위, 값 범위 검사). Studio와 같은 형식 시험 파일 `world-api/tests/fixtures/reshoot-minimal.json`.
   - `ops-mission/src/reshoot.rs`. `intake(request) -> ReshootPlan { mission: MissionPlan, kept: Vec<TargetId>, dropped: Vec<(TargetId, DropReason)>, issues: Vec<PlanIssue> }`. 대상마다 시점은 경유점과 짐벌·yaw로, 띠는 짧은 평행 측선으로 바꾼다. 영역만 있는 대상은 국소 연직+4방향 격자를 만든다. 그다음 업로드와 같은 검사(G4-19 지형 추종, G4-21 공역, G2-16 펜스, G4-23 구조물 여유, G4-22 안전 설정과 고도 상한, 항목 상한)를 지난다. 지나지 못한 대상은 이유와 함께 뺀다(`TerrainUnknown`, `Airspace`, `Fence`, `Clearance`, `OverBudget`, `AltitudeOutOfRange`). 대상 하나를 빼느라 다른 대상의 검사를 건너뛰지 않는다.
   - 고도. 고정 상한은 없다. G4-22 기본 상한을 넘는 대상은 빼지 않고 `NeedsAltitudeApproval`로 표시한다. 운용자가 승인할 때 승인 번호를 넣어야 그 대상이 남고, 번호는 공역 차단 풀기와 같이 감사 기록에 남는다. `AltitudeOutOfRange`는 요청 예산의 고도 범위 밖일 때만 쓴다.
+  - 공역 비대칭은 의도다. 막는 공역에 걸린 대상은 재촬영 요청에서 빼고, 고도 상한과 달리 승인 번호로 되살리는 길을 두지 않는다. 분석기가 만든 제안에 공역 차단 풀기를 섞지 않기 위해서다. 그 자리를 꼭 찍어야 하면 운용자가 보통 계획을 만들어 G4-21 승인 번호로 올린다(G4-09 업로드 정책, 공역 승인 번호는 운용자 누구나 넣는다).
   - 들어오는 길은 셋이고 모두 같은 `intake`를 지난다. 현장 분석기(G6-20)는 조립 코드가 프로세스 안에서 부른다. 파일은 아래 API로, 짝지은 Studio는 8443 리스너(G5-19)로 들어온다.
   - 표 `reshoot_requests(id, world, round, received_at, source, body_json, status)`. 상태는 `Received → Planned → Approved | Rejected`이다. 승인 기록 `ReshootApproval { request, operator, at, accepted: Vec<TargetId>, altitude_permit: Option<Permit>, note }`. 승인은 운용자 권한이고 감사 기록에 sysid가 남는다. 승인된 임무는 보관함에 출처 `Reshoot { request }`로 들어간다. 업로드는 승인 기록이 있는 재촬영 임무만 받는다. 자동 업로드 경로는 없다.
   - `POST /api/ops/v1/reshoot-requests`(파일), `GET /reshoot-requests/{id}/plan`, `POST /reshoot-requests/{id}/approve`, `POST /reshoot-requests/{id}/reject`.
@@ -1427,7 +1429,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 
 #### G5-19 서비스 토큰과 Studio 짝짓기
 - **기능.** PLT-09
-- **의존.** G2-03, G1-05
+- **의존.** G2-03, G1-05, G4-34
 - **만든다.**
   - `accounts/src/service_token.rs`(표 `service_tokens(id, name, hash, scope, expires_at, created_by, revoked_at)`. 범위는 `sim_attach`와 `reshoot_request` 둘. 해시만 저장. 감사 주체는 "서비스: <이름>").
   - `apps/simi-gcs/src/assembly/studio_link.rs`. TLS 전용 리스너 8443(GCS 신원 인증서). 관리자가 `POST /api/platform/v1/studio-link/code`로 일회 코드(10분)를 띄운다. 코드는 기체 짝짓기와 같은 10자 Crockford base32(50비트, `simi-identity` `PairingCode`)다. 화면에는 `XXXXX-XXXXX` 두 묶음으로 보이고, 입력은 대소문자와 구분선을 가리지 않으며 O는 0, I와 L은 1로 읽는다. 가로챈 증명으로 코드를 오프라인에서 찾는 공격은 코드 공간 2^50과 추측마다 드는 scrypt가 막는다. mDNS `_simi-gcs._tcp`로 광고(지문 TXT). Studio가 `POST /api/studio-link/v1/pair`(코드, Studio 인증서)를 부르면 서로 지문을 고정하고 서비스 토큰을 준다. 신원은 IP가 아니라 지문으로 저장. mDNS가 막히면 주소 직접 입력.
@@ -1679,7 +1681,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **의존.** G6-02, G6-11, G5-01, G4-08
 - **만든다.**
   - `record-api/src/capture.rs`. `CaptureRecord`(핵심 데이터 모양). 카메라는 `part_id`와 `revision` 값만 싣는다. `record-api`는 `catalog-api`에 기대지 않는다. 위치 고도는 타원체고다.
-  - `ops-records/src/capture_join.rs`. 동반 컴퓨터 촬영 기록(G5 채널의 captures), EXIF, 텔레메트리(GLOBAL_POSITION_INT, GPS_RAW_INT의 fix, ATTITUDE, GIMBAL_DEVICE_ATTITUDE_STATUS, 있으면 CAMERA_FEEDBACK), 카탈로그 카메라 사양(G5-01)을 사진 시각에 보간해 붙인다. 시각 원천은 `GnssPps > CompanionNtp > SystemTimeAnchor > ExifClock` 순이다. SYSTEM_TIME 시계 기준을 맡은 단위가 없었다. 이 단위가 GCS 쪽 기준(`SystemTimeAnchor`, 왕복 지연의 절반을 오차로)을 만든다.
+  - `ops-records/src/capture_join.rs`. 동반 컴퓨터 촬영 기록(G5 채널의 captures), EXIF, 텔레메트리(GLOBAL_POSITION_INT, GPS_RAW_INT의 fix, ATTITUDE, GIMBAL_DEVICE_ATTITUDE_STATUS, 있으면 CAMERA_FEEDBACK), 카탈로그 카메라 사양(G5-01)을 사진 시각에 보간해 붙인다. 카메라 사양은 `catalog-api`의 부품 조회 trait로 읽는다. `catalog-api`는 형식과 trait만 가진 포트 crate라 따로 포트를 두지 않는다. 이 PR이 `parity/crate_graph.toml`의 `ops-records` 허용 의존에 `catalog-api`를 더한다. `record-api`는 여전히 `catalog-api`에 기대지 않는다. 시각 원천은 `GnssPps > CompanionNtp > SystemTimeAnchor > ExifClock` 순이다. SYSTEM_TIME 시계 기준을 맡은 단위가 없었다. 이 단위가 GCS 쪽 기준(`SystemTimeAnchor`, 왕복 지연의 절반을 오차로)을 만든다.
   - 신뢰도는 표로 정한다. 위치는 fix 종류와 sigma, 시각은 sigma_ms와 속도로 바꾼 위치 오차, 사진은 셔터·속도로 어림한 흐림 px와 노출이다. 표는 데이터 파일이고 바꾸면 형식 판이 오른다.
   - 아카이브(G6-11)에 소티마다 `captures.jsonl`과 `calibration/*.json`을 더하고 형식 판을 올린다.
 - **검증.** 안전·계약(아카이브 형식). `capture_join_interpolates_pose`, `time_source_priority`, `rtk_float_lowers_pose_confidence`, `blur_estimate_from_shutter_and_speed`, `captures_round_trip_in_archive`, 형식 시험 파일 `record-api/tests/fixtures/minimal.simisortie`의 `captures.jsonl`.
@@ -1701,10 +1703,10 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 
 #### G6-20 현장 GCS 착륙 뒤 분석 실행기
 - **기능.** REC-29
-- **의존.** G6-03, G6-19, G4-34, G4-05
+- **의존.** G6-03, G6-19, G4-34, G4-05, G6-13
 - **만든다.**
   - `ops-records/src/field_analysis.rs`. 자동 받기(G6-03)가 끝난 소티의 사진과 `CaptureRecord`, 업로드 기록의 `CaptureManifest`(촬영 목표), G4-05 지형, 기계 자원(CPU 코어, RAM, GPU와 VRAM)을 받는다. 작업 상태는 `Queued → Geometry → PreviewSfm → Predictor → Planned`이고, 단계를 건너뛰면 `Planned { stages }`에 실제로 돈 단계만 적는다. `Geometry` 결과는 늘 먼저 나온다. 결과 없이 멈추지 않는다. 분석 기록(단계, 걸린 시간, 최대 RAM·VRAM, 줄인 해상도)은 소티 색인에 남는다.
-  - Preview 정합. 판 고정한 COLMAP 4.x 실행 파일을 자식 프로세스(`cli-sandbox`)로 부른다(특징 추출, 촬영 위치로 이웃을 좁힌 spatial 매칭, global mapper). 설치본은 CUDA 판과 CPU 판을 둘 다 싣고 시작 때 GPU를 감지해 고른다.
+  - Preview 정합. 판 고정한 COLMAP 4.x 실행 파일을 자식 프로세스(`cli-sandbox`, G6-13이 만든다)로 부른다. 이 PR이 `parity/crate_graph.toml`의 `ops-records` 허용 의존에 `cli-sandbox`를 더한다(특징 추출, 촬영 위치로 이웃을 좁힌 spatial 매칭, global mapper). 설치본은 CUDA 판과 CPU 판을 둘 다 싣고 시작 때 GPU를 감지해 고른다.
   - 기준 기계는 현장 팀의 RTX 4060 노트북 GPU 8 GB, RAM 32 GB 노트북이다(사용자 2026-12-09). 이 기계에서 예측기(G6-21)가 켜진 채로 돌고 시간 예산을 잰다. 긴 변 1600 px. GPU 없는 기계는 예외 경로다. CPU 판 COLMAP, 긴 변 1000 px, 매칭 이웃 수를 줄이고 예측기를 건너뛴다. 설치 문서와 시스템 점검(`CheckCode`)에 이 표를 싣는다.
   - 시간 예산 기본값은 소티당 10분이다(배터리 교체 시간에 맞춘 제안 값, 설정 가능). 처음 20장으로 처리율을 재서 예산을 넘을 것 같으면 `Geometry`가 짚은 셀과 그 이웃의 사진만 정합한다. 그래도 넘으면 `Geometry`만으로 계획하고 그 사실을 기록과 API 응답에 적는다.
   - 자원 보호. 자동 실행은 `ArmedGuard(BackgroundDefer)`가 막는 동안 미룬다. 다른 기체가 날고 있을 때 운용자가 직접 시작하면 낮은 우선순위, 코어 절반, GPU 미사용으로 돌고 그 결정이 감사 기록에 남는다. `crates/ops-api/src/guard.rs`에 `FieldAnalysis`를 더한다(명세 부록 B).
@@ -1719,7 +1721,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **만든다.**
   - 덮기는 충분해 보여도 재구성이 나빠질 자리를 OpenFlyScan 예측기로 짚는다. 둘째 단계다. 기하 단계가 어느 기계에서나 몇십 초에 끝나고 가장 흔한 실패(트리거 누락, 겹침 부족)를 잡기 때문이다. GPU 기계에서만 기하 단계 뒤에 켜고, 없으면 건너뛴다.
   - 보조 실행 파일 `apps/simi-predictor`(Rust, ONNX Runtime). OpenFlyScan 예측기와 Pi3X 백본을 ONNX로 내보낸 모델을 읽어 돈다. 서버 프로세스 밖에서 돌아 크래시를 가둔다. 설치본에 Python이 없다는 결정(계획에서 정한 것 12, 30)을 지킨다.
-  - ONNX 내보내기가 이 단위의 첫 PR이다(위험을 앞에 둔다). Pi3X 연산이 ONNX로 내보내지지 않으면 같은 보조 프로세스 자리에 판 고정한 Python 런타임을 동봉하는 길로 바꾸고 판단 기록을 남긴다.
+  - ONNX 내보내기가 이 단위의 첫 PR이다(위험을 앞에 둔다). Pi3X 연산이 ONNX로 내보내지지 않으면 이 단위를 멈추고 결정 12, 30을 다시 여는 결정 변경을 기록한다(계획 PR). 그 결정이 나기 전에는 어떤 Python도 설치본에 싣지 않는다. 그동안 현장 분석은 기하와 Preview 단계만으로 돈다.
   - GPU 감지. VRAM이 모자라면 해상도를 줄이고, 그래도 안 되면 단계를 건너뛰고 기록한다. CPU에서는 돌리지 않는다. Pi3 계열 fp16 가중치는 약 2 GB로 어림한다(추정, 첫 PR에서 잰다).
   - Studio는 같은 ONNX 모델과 같은 보조 실행 파일을 컨테이너에서 쓴다(S2-31).
   - 라이선스(정보). OpenFlyScan 코드 Apache-2.0, Pi3X 가중치 CC BY-NC 4.0. 납품 전에 검토한다.
@@ -1820,7 +1822,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 
 #### G8-04 Windows 설치기와 설치 관문
 - **기능.** PLT-43
-- **의존.** G7-04, G6-13
+- **의존.** G7-04, G6-13, G6-20, G6-21
 - **만든다.** `deploy/windows/installer/`(MSI. `simi-gcs.exe` 서비스, 셸, MediaMTX 고정 판, 현장 분석용 COLMAP 4.x 실행 파일(CUDA 판과 CPU 판), ONNX Runtime, `simi-predictor.exe`와 예측기 ONNX 모델. Python은 넣지 않는다. 방화벽 규칙 MAVLink 14600~14849·비컨 14549·8000·8010·8443·MediaMTX, 설치 토큰 생성, 파일 락으로 두 번째 설치 거부), 서명, `release_manifest.json`.
 - **검증.** `windows-only` 작업 `install_clean_vm`.
 - **끝.** 깨끗한 VM에서 설치하고 첫 실행 마법사가 뜬다.

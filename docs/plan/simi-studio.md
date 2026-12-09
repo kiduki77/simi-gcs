@@ -76,7 +76,7 @@ simi-studio/
 │  ├─ gluemap/                GLUEMAP 대체 SfM
 │  ├─ citygs2/, gof/, geogs/, topogs/  Gaussian 표면 기하 후보
 │  ├─ predictor/              GCS와 같은 `simi-predictor`와 Pi3X ONNX 모델
-│  ├─ isaac/                  Isaac Sim + simi_isaac_ext. 배포 방식은 법무 결정 뒤
+│  ├─ isaac/                  Isaac Sim + simi_isaac_ext. 고객이 받은 Isaac Sim 이미지를 가리킨다
 │  └─ synth/                  합성 데이터 라벨 후처리와 COCO·YOLO 내보내기
 ├─ web/
 │  ├─ pnpm-workspace.yaml     apps/*, packages/*, ../vendor/simi-gcs/web/packages/{ui,map,scene3d,i18n,auth}
@@ -1238,7 +1238,7 @@ struct Job {
 #### S2-20 기하 엔진. OpenMVS 조밀·메시·텍스처, 센서 메시와 충돌 메시
 
 - **기능.** STU-24.
-- **의존.** S2-07, S2-22, S2-23.
+- **의존.** S2-07, S2-22.
 - **만든다.**
   - `containers/openmvs`. COLMAP 결과를 `InterfaceCOLMAP`으로 넘기고 `DensifyPointCloud` → `ReconstructMesh` → `RefineMesh` → `TextureMesh`를 타일마다 돈다. COLMAP PatchMatch+Poisson·Delaunay를 기준선 항목으로 두고, OpenMVS가 실패한 타일을 대체한다. 기본은 S2-33 기록으로 다시 본다.
   - 출력은 `Dsm`, `Dtm`, `SensorMesh`(텍스처 포함), `CollisionMesh`(타일마다 닫힌 메시, 단순화, 오차 상한 표기)다.
@@ -1822,8 +1822,8 @@ struct Job {
 ### 위험
 
 - PX4와 Isaac Sim을 잇는 브리지 후보(Pegasus Simulator, rs_isaac_uav_sim)는 지원 판이 Isaac Sim 판보다 늦게 따라온다. S6-01이 측정으로 고른다.
-- Isaac Sim 재배포는 NVIDIA AI Enterprise 라이선스가 걸린다. 설치본에 넣을지 고객이 직접 받게 할지 법무 결정 전에는 `containers/isaac`을 설치본에 넣지 않고, 시뮬 PC에서 고객이 받은 Isaac Sim 이미지를 가리키게 한다.
-- NuRec·Isaac 약관은 사용자가 법무 검토 없이 진행하기로 했다(2026-12-09). 기본 경로는 우리 출력기이고 NuRec은 선택 경로다.
+- Isaac Sim 재배포는 NVIDIA AI Enterprise 라이선스가 걸린다. 그래서 `containers/isaac`은 Isaac Sim 자체를 싣지 않고, 설치기는 시뮬 PC에서 고객이 받은 Isaac Sim 이미지를 가리킨다.
+- NuRec·Isaac 약관은 사용자가 법무 검토 없이 진행하기로 했다(2026-12-09). 법무 결정을 기다리는 관문은 없다. 기본 경로는 우리 출력기(3DGRUT USD)이고 NuRec은 선택 경로다.
 
 #### S6-01 Isaac Sim 브리지 측정과 결정
 
@@ -2083,7 +2083,7 @@ struct Job {
   4. 카탈로그 편집은 Studio의 `catalog-edit` crate다. 항목표와 부품 종류는 공용 `catalog`에 있으므로 그 변경은 simi-gcs PR로 낸다(S0-06).
   5. Studio 화면은 시뮬 PC 80번 `http://<시뮬 PC>/studio/`다. 슬롯은 16개(47100~47163)이고 슬롯마다 네 번째 포트(47103 + 4n)는 예약만 한다.
   6. OpenMVS가 조밀 재구성, 메시 다듬기, 텍스처의 첫 엔진이다. 우리 단계는 진정사영상만 만든다(S2-09, S2-20).
-  7. Isaac Sim은 법무 결정 전에는 설치본에 넣지 않는다. 고객이 NVIDIA에서 받은 이미지를 가리킨다(S6-02).
+  7. Isaac Sim은 설치본에 넣지 않는다. 설치기는 고객이 NVIDIA에서 받은 이미지를 가리킨다(S6-02). 사용자가 법무 검토 없이 진행하기로 했다(2026-12-09).
   8. 지상진실은 우리 C++ 플러그인과 고정 UDP 규약으로 낸다. Isaac Sim 확장도 같은 바이트를 낸다(S1-04, S6-02).
   9. `simi-aero`는 S1에서 만든다. S0의 조합 계산은 지금 상수 밀도를 쓰고, S1-05가 항력·지면 효과·간섭을, S3-01이 밀도를 `simi-aero`로 옮긴다. 기본 조건 결과는 그대로다.
   10. 바람 재생 경향의 문턱(풍속 상관 0.8, 평균 풍향 차 20°)은 시작 값이다. S3-08이 첫 실측 뒤 기준 파일로 고정한다.
@@ -2096,9 +2096,8 @@ struct Job {
   17. 재촬영 분석은 현장 GCS가 먼저다(G6-20). Studio 분석(S2-31)은 같은 `capture-quality`를 쓰는 보조 경로이고 비행할 수 있는 임무를 만들지 않는다.
 - 사용자가 정할 것.
   1. 기준 현장은 정했다(사용자 2026-12-09). 국내 기준은 공개 데이터셋 `kr_skku_library`이고, 정확도와 1 km² 규모는 항우연 첫 실제 촬영을 `reference_site_v1`로 지정해 잰다. 남은 일은 `reference_site_v1`이 될 촬영을 고르는 것이다.
-  2. Isaac Sim 배포 방식. S6-02 전에 법무와 정한다.
-  3. KNGeoid18 격자 파일을 설치본에 넣어도 되는지. S2-01 전에 국토지리정보원 약관을 확인한다.
-  4. 기상청 원자료 연동. 정해지기 전에는 파일 들여오기만 한다(S3-02).
+  2. KNGeoid18 격자 파일을 설치본에 넣어도 되는지. S2-01 전에 국토지리정보원 약관을 확인한다.
+  3. 기상청 원자료 연동. 정해지기 전에는 파일 들여오기만 한다(S3-02).
 
 ## GCS에 기대는 것
 

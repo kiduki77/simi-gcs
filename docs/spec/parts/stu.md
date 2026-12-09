@@ -354,7 +354,7 @@
   - 모든 층이 수평 CRS, 수직 datum, 고도 기준을 싣는 기존 좌표 계약을 따른다. 사진 고도(타원체고)와 DEM(정표고)을 섞지 않는다 (코드: `backend/contracts/geo.py`)
   - 엔진은 품질, 성능, 맞음새로 고른다. 기본은 COLMAP 4.x(SfM), OpenMVS(조밀·메시·텍스처), 3DGRUT(Gaussian, gsplat이 기준선)이다. 처리 모드(STU-58)와 엔진 레지스트리가 기본과 대체를 정한다. 라이선스는 엔진과 패키지 출처에 정보로 싣고 항우연 납품 전에 검토한다(사용자, 2026-12-09)
   - 재구성은 시뮬 PC 자원 스케줄러(STU-37)의 작업이다. 단계별 진행과 실패 코드를 낸다
-  - Gazebo 출력기는 메시 지형, 건물 메시, 충돌 형상, 정사영상 텍스처를 만든다. 원점은 `<spherical_coordinates>`로 넣어 공유 월드 규칙(STU-32)과 맞춘다. Isaac Sim 출력기는 USD로 Gaussian Splatting 시각 층(NuRec)과 충돌 메시를 함께 낸다(STU-38)
+  - Gazebo 출력기는 메시 지형, 건물 메시, 충돌 형상, 정사영상 텍스처를 만든다. 원점은 `<spherical_coordinates>`로 넣어 공유 월드 규칙(STU-32)과 맞춘다. Isaac Sim 출력기는 기본으로 3DGRUT 산출물을 USD로 싣고 충돌 메시와 함께 낸다. NuRec은 선택 경로다(STU-38)
   - 촬영 범위 밖은 공개 데이터 바탕(STU-53, VWorld 건물과 공개 DEM)으로 채운다
 
 #### STU-58 재구성 처리 모드
@@ -604,7 +604,7 @@
   - Isaac Sim을 다음에 더한다. Gaussian Splatting 월드(3DGRUT USD 산출물을 우리 출력기로 싣는다. NuRec은 선택 경로), 사실적 카메라, 합성 데이터 도구(Replicator)를 맡는다. Ubuntu 시뮬 PC에서 돈다
   - AirSim과 Project AirSim은 뒤의 대상이다. 지금은 출력기 인터페이스만 정한다. Gazebo Gaussian 카메라 렌더러는 별도 R&D 트랙이다
   - PX4와 Isaac Sim을 lockstep으로 잇는 브리지(Pegasus Simulator, rs_isaac_uav_sim 등)는 Isaac Sim 순서에서 근거로 정한다
-  - Isaac Sim 소스는 Apache 2.0이지만 Omniverse Kit를 제3자에게 재배포하면 NVIDIA AI Enterprise 라이선스가 필요하다. 설치본에 넣을지 고객이 직접 받게 할지 법무 확인 뒤 정한다
+  - Isaac Sim 소스는 Apache 2.0이지만 Omniverse Kit를 제3자에게 재배포하면 NVIDIA AI Enterprise 라이선스가 필요하다. 그래서 설치본은 Isaac Sim을 싣지 않고, 설치기는 고객이 받은 Isaac Sim 이미지를 가리킨다. 사용자가 법무 검토 없이 진행하기로 했다(2026-12-09)
   - 엔진 동등성 수용 기준을 상시 시험으로 둔다: 같은 VehicleDesign·월드·시나리오·seed에서 두 엔진의 표준 비행 점검 지표가 합격 기준 안, PX4 lockstep 유지, 시뮬 PC에서 기체 2대 이상 실시간 배수 0.95 이상, 시뮬 카메라 GSD 확인 통과. Isaac Sim 전에는 Gazebo 단독 기준으로 돈다 (STU-45)
   - 엔진이 바뀌어도 기체·월드 정의는 우리 데이터에 있다 (구조: 영역과 소유 데이터)
 

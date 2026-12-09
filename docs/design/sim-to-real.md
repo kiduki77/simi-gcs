@@ -309,7 +309,7 @@
   - AI 시뮬 검증의 사실적 영상(STU-54).
   - 합성 데이터(STU-55). Isaac Sim의 합성 데이터 도구(Replicator)를 쓴다.
 - PX4와 Isaac Sim을 lockstep으로 잇는 브리지는 Isaac Sim 순서에서 근거로 정한다. 후보는 Pegasus Simulator와 MAVLink HIL lockstep을 쓰는 rs_isaac_uav_sim이다. 둘 다 지원 판이 Isaac Sim 판보다 늦게 따라온다.
-- 라이선스. Isaac Sim 소스는 Apache 2.0이다. 그러나 함께 오는 Omniverse Kit SDK를 제3자에게 재배포하거나 서비스로 제공하면 NVIDIA AI Enterprise 라이선스가 필요하다. 시뮬 결과물만 파는 것은 해당하지 않는다. Studio가 Isaac Sim을 설치본에 넣을지, 고객이 NVIDIA에서 직접 받게 할지는 법무 확인 뒤 정한다.
+- 라이선스. Isaac Sim 소스는 Apache 2.0이다. 그러나 함께 오는 Omniverse Kit SDK를 제3자에게 재배포하거나 서비스로 제공하면 NVIDIA AI Enterprise 라이선스가 필요하다. 시뮬 결과물만 파는 것은 해당하지 않는다. 그래서 Studio 설치본은 Isaac Sim을 싣지 않고, 설치기는 고객이 NVIDIA에서 받은 이미지를 가리킨다. 사용자가 법무 검토 없이 진행하기로 했다(2026-12-09).
 
 ## 엔진 동등성 수용 기준
 
@@ -375,9 +375,8 @@
 ## 결정이 필요한 것
 
 1. 기준 현장은 정했다(사용자 2026-12-09, 아래 "벤치마크 데이터셋"). 남은 일은 항우연 첫 실제 촬영 가운데 `reference_site_v1`이 될 촬영을 고르는 것이다. 반복 실비행도 그 현장에서 한다.
-2. Isaac Sim 배포 방식. 설치본에 넣으면 NVIDIA AI Enterprise 라이선스가 필요하다. 고객이 직접 받게 할지 법무와 정한다.
-3. 기상청 원자료 연동. 약관과 키를 먼저 확인한다. 그 전에는 파일 들여오기만 한다.
-4. 학습 자체를 Studio에 넣을지. 지금은 데이터셋 내보내기까지다.
+2. 기상청 원자료 연동. 약관과 키를 먼저 확인한다. 그 전에는 파일 들여오기만 한다.
+3. 학습 자체를 Studio에 넣을지. 지금은 데이터셋 내보내기까지다.
 
 ## 확인한 출처
 
