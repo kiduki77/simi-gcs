@@ -205,55 +205,82 @@ impl Companions for Agents {
     }
 }
 
-/// The fleet as appendix B reads it.
-pub struct Vehicles(pub watch::Sender<FleetSnapshot>);
+/// The fleet as appendix B reads it. Every vehicle heartbeats twice a second, as over a live
+/// link, so its armed sample stays fresh however slow the machine running the test is.
+pub struct Vehicles {
+    fleet: watch::Sender<FleetSnapshot>,
+    armed: Mutex<BTreeMap<u8, Armed>>,
+}
 
 impl Vehicles {
-    pub fn set(&self, id: u8, armed: Armed) {
-        let now = Stamp::now();
-        let sysid = Sysid::new(id).unwrap();
-        let vehicle = VehicleSnapshot {
-            armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
-            ..VehicleSnapshot::unobserved(
-                sysid,
-                VehicleOrigin::Real,
-                LinkState::Alive {
-                    route: RouteSummary {
-                        link: LinkId::new(1),
-                        autopilot_component: 1,
-                        priority: Priority(10),
-                        signed: false,
-                    },
-                    last_heartbeat: now,
-                },
-                IdentityState::Ok,
-                Availabilities::from_fn(|_| Availability::Allowed),
-                now,
-            )
-        };
-        self.0.send_modify(|fleet| {
-            let mut next: BTreeMap<_, _> = (**fleet).clone();
-            next.insert(sysid, Arc::new(vehicle));
-            *fleet = Arc::new(next);
+    pub fn new() -> Arc<Vehicles> {
+        let vehicles = Arc::new(Vehicles {
+            fleet: watch::channel(FleetSnapshot::default()).0,
+            armed: Mutex::new(BTreeMap::new()),
         });
+        let heartbeat = Arc::downgrade(&vehicles);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let Some(vehicles) = heartbeat.upgrade() else {
+                    return;
+                };
+                vehicles.publish();
+            }
+        });
+        vehicles
+    }
+
+    pub fn set(&self, id: u8, armed: Armed) {
+        self.armed.lock().unwrap().insert(id, armed);
+        self.publish();
     }
 
     pub fn forget(&self, id: u8) {
-        self.0.send_modify(|fleet| {
-            let mut next: BTreeMap<_, _> = (**fleet).clone();
-            next.remove(&Sysid::new(id).unwrap());
-            *fleet = Arc::new(next);
-        });
+        self.armed.lock().unwrap().remove(&id);
+        self.publish();
+    }
+
+    fn publish(&self) {
+        let now = Stamp::now();
+        let armed = self.armed.lock().unwrap().clone();
+        let fleet: BTreeMap<_, _> = armed
+            .into_iter()
+            .map(|(id, armed)| {
+                let sysid = Sysid::new(id).unwrap();
+                let vehicle = VehicleSnapshot {
+                    armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
+                    ..VehicleSnapshot::unobserved(
+                        sysid,
+                        VehicleOrigin::Real,
+                        LinkState::Alive {
+                            route: RouteSummary {
+                                link: LinkId::new(1),
+                                autopilot_component: 1,
+                                priority: Priority(10),
+                                signed: false,
+                            },
+                            last_heartbeat: now,
+                        },
+                        IdentityState::Ok,
+                        Availabilities::from_fn(|_| Availability::Allowed),
+                        now,
+                    )
+                };
+                (sysid, Arc::new(vehicle))
+            })
+            .collect();
+        self.fleet.send_replace(Arc::new(fleet));
     }
 }
 
 impl VehicleStates for Vehicles {
     fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
-        self.0.borrow().get(&sysid).cloned()
+        self.fleet.borrow().get(&sysid).cloned()
     }
 
     fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
-        self.0.subscribe()
+        self.fleet.subscribe()
     }
 }
 
@@ -473,7 +500,7 @@ impl Gcs {
     /// Vehicles 1, 2 and 3 paired at one site, disarmed and fresh. Returns the site id.
     pub async fn with_site() -> (Gcs, Value) {
         let agents = Arc::new(Agents::default());
-        let vehicles = Arc::new(Vehicles(watch::channel(FleetSnapshot::default()).0));
+        let vehicles = Vehicles::new();
         for sysid in [1, 2, 3] {
             agents.pair(sysid);
             vehicles.set(sysid, Armed::Disarmed);
