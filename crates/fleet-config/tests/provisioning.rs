@@ -121,3 +121,55 @@ async fn what_the_agent_does_not_offer_is_left_out() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     assert_eq!(refused["code"], "invalid_sysid");
 }
+
+/// A forged answer to the start may come after the agent took the request. The step asks again
+/// under the same `request_id`, which the agent answers with the job it already runs, so the
+/// job runs once.
+#[tokio::test]
+async fn a_forged_start_answer_is_followed_up_under_the_same_request() {
+    let gcs = one_vehicle().await;
+    *gcs.provisioning.forged_starts.lock().unwrap() = 1;
+    let preview = run_preview(&gcs, order(&["link"])).await;
+    let (_, run) = gcs.start(&preview).await;
+    let run = gcs.ended(&run).await;
+    assert_eq!(outcomes(&run), [(1, "succeeded".to_owned())], "{run}");
+    assert_eq!(run["steps"][0]["job_id"], "job1");
+    let asked = gcs.provisioning.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0], asked[1]);
+    assert_eq!(gcs.provisioning.started.lock().unwrap().len(), 1);
+}
+
+/// Forged answers that keep coming leave the job's fate unknown, never failed: it may be
+/// running, and a failed step reads as safe to start again.
+#[tokio::test]
+async fn forged_start_answers_leave_the_step_unknown() {
+    let gcs = one_vehicle().await;
+    *gcs.provisioning.forged_starts.lock().unwrap() = u32::MAX;
+    let preview = run_preview(&gcs, order(&["link"])).await;
+    let (_, run) = gcs.start(&preview).await;
+    let run = gcs.ended(&run).await;
+    assert_eq!(
+        outcomes(&run),
+        [(1, "unknown:companion_unverified".to_owned())],
+        "{run}"
+    );
+    assert_eq!(gcs.provisioning.started.lock().unwrap().len(), 1);
+}
+
+/// A forged job status is not an unreachable agent: the step stops at the first one.
+#[tokio::test]
+async fn a_forged_job_status_stops_the_step_at_once() {
+    let gcs = one_vehicle().await;
+    *gcs.provisioning.forged_jobs.lock().unwrap() = true;
+    let preview = run_preview(&gcs, order(&["link"])).await;
+    let (_, run) = gcs.start(&preview).await;
+    let run = gcs.ended(&run).await;
+    assert_eq!(
+        outcomes(&run),
+        [(1, "unknown:companion_unverified".to_owned())],
+        "{run}"
+    );
+    assert_eq!(run["steps"][0]["job_id"], "job1");
+    assert_eq!(*gcs.provisioning.job_asks.lock().unwrap(), 1);
+}

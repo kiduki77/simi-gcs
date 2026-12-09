@@ -1324,7 +1324,7 @@ async fn wizard_link_fields_reach_the_vehicle_through_the_push() {
             ADMIN,
             "POST",
             "/vehicles/1/config/push",
-            Some(json!({ "token": preview["token"], "link": link })),
+            Some(json!({ "token": preview["token"], "link": link, "confirm_link_change": true })),
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{job}");
@@ -1364,4 +1364,81 @@ async fn a_link_the_vehicle_config_rejects_has_no_desired_document() {
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// A wrong `gcs.*` or `network.kind` cuts the GCS off, and appendix B then refuses every push
+/// that could undo it. The preview says so, and the push must confirm it in so many words.
+#[tokio::test]
+async fn link_change_requires_reconfirm() {
+    let gcs = gcs().await;
+    let link = json!({ "network_kind": "vpn", "gcs_mode": "manual", "gcs_host": "10.8.0.1" });
+    let (status, preview) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": link })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["warnings"],
+        json!(["link_change_may_disconnect"]),
+        "{preview}"
+    );
+
+    for confirm in [None, Some(false)] {
+        let mut body = json!({ "token": preview["token"], "link": link });
+        if let Some(confirm) = confirm {
+            body["confirm_link_change"] = json!(confirm);
+        }
+        let (status, refused) = gcs
+            .call(ADMIN, "POST", "/vehicles/1/config/push", Some(body))
+            .await;
+        assert_eq!(
+            (status, refused["code"].as_str()),
+            (StatusCode::CONFLICT, Some("link_change_unconfirmed")),
+            "{refused}"
+        );
+    }
+    assert!(gcs.agent.with(|state| state.received.is_empty()));
+
+    let (status, job) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/push",
+            Some(json!({ "token": preview["token"], "link": link, "confirm_link_change": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+
+    let after = gcs.preview(ADMIN).await;
+    assert_eq!(
+        after["warnings"],
+        json!([]),
+        "nothing of the link changes now"
+    );
+}
+
+/// The config preview takes `link` from any caller, not only the wizard, so it refuses an
+/// address that is the vehicle itself.
+#[tokio::test]
+async fn loopback_gcs_host_refused() {
+    let gcs = gcs().await;
+    for host in ["127.0.0.1", "localhost", "::1", "0.0.0.0"] {
+        let (status, preview) = gcs
+            .call(
+                ADMIN,
+                "POST",
+                "/vehicles/1/config/preview",
+                Some(json!({ "link": { "gcs_mode": "manual", "gcs_host": host } })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["state"], "no_desired", "{host}: {preview}");
+        assert_eq!(preview["field"], "gcs.host", "{host}: {preview}");
+        assert!(preview["token"].is_null());
+    }
 }

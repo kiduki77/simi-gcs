@@ -110,6 +110,51 @@ fn lte_over_a_vpn_dials_the_gcs_address() {
     assert!(keys(&plan, "warnings").contains(&"gcs_host_required".to_owned()));
 }
 
+/// A loopback or unspecified address makes the vehicle dial itself: once pushed, the link is
+/// gone and no corrective push can reach it. The wizard never proposes one.
+#[test]
+fn loopback_gcs_host_refused() {
+    let answers = [("bearer", "lte"), ("topology", "vpn")];
+    for host in [
+        "127.0.0.1",
+        "127.8.9.10",
+        "localhost",
+        "LocalHost.",
+        "::1",
+        "::ffff:127.0.0.1",
+        "0.0.0.0",
+        "::",
+    ] {
+        let plan = ask(&answers, Some(host));
+        assert_eq!(
+            plan["link"],
+            json!({"network_kind": "vpn", "gcs_mode": null, "gcs_host": null}),
+            "{host} is not proposed"
+        );
+        assert!(
+            keys(&plan, "warnings").contains(&"gcs_host_loopback".to_owned()),
+            "{host}: {plan}"
+        );
+    }
+
+    for host in ["169.254.10.1", "fe80::1"] {
+        let plan = ask(&answers, Some(host));
+        assert_eq!(
+            plan["link"]["gcs_host"], host,
+            "a link-local host may be right"
+        );
+        assert!(
+            keys(&plan, "warnings").contains(&"gcs_host_link_local".to_owned()),
+            "{host}: {plan}"
+        );
+    }
+
+    let plan = ask(&answers, Some("10.8.0.1"));
+    let warnings = keys(&plan, "warnings");
+    assert!(!warnings.contains(&"gcs_host_loopback".to_owned()));
+    assert!(!warnings.contains(&"gcs_host_link_local".to_owned()));
+}
+
 #[test]
 fn lte_on_a_plain_lan_warns_of_carrier_nat() {
     let plan = ask(&[("bearer", "lte"), ("topology", "same_lan")], None);

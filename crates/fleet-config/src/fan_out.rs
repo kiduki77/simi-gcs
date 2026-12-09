@@ -179,6 +179,7 @@ pub(crate) async fn push_and_wait(
         token,
         dry_run: false,
         link: None,
+        confirm_link_change: false,
     };
     let job = match configs.push(actor, sysid, request).await {
         Ok(job) => job,

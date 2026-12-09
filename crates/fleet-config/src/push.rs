@@ -252,6 +252,10 @@ pub struct PushRequest {
     /// The `link` of the preview being confirmed.
     #[serde(default)]
     pub link: Option<LinkSettings>,
+    /// Required `true` when the preview warns `link_change_may_disconnect`: the caller has seen
+    /// that a wrong link cuts the GCS off and only an on-site fix undoes it.
+    #[serde(default)]
+    pub confirm_link_change: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -503,13 +507,16 @@ impl VehicleConfigs {
         if *token != request.token {
             return Err(ConfigPushError::PreviewStale);
         }
+        let changed = inspection.changed_paths();
+        if !request.confirm_link_change && !desired::link_paths(&changed).is_empty() {
+            return Err(ConfigPushError::LinkChangeUnconfirmed);
+        }
         if !approval::is_admin(actor) {
             let saved = approval::load(&self.inner.store, sysid.get()).await?;
             if saved.is_none_or(|saved| saved.token != *token) {
                 return Err(ConfigPushError::ConfigApprovalRequired);
             }
         }
-        let changed = inspection.changed_paths();
         // A dry run too: the flag can be lost on the way to the vehicle's root.
         if let GuardDecision::Blocked(blockers) = self.check_guard(sysid, &changed) {
             return Err(ConfigPushError::VehicleArmed {
@@ -950,14 +957,22 @@ impl VehicleConfigs {
             signing: crate::signing::owned_signing(&self.inner.store, sysid).await?,
             link,
         };
-        let composed = match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {
-            Ok(composed) => composed,
-            Err(no) => {
-                inspection.state = ConfigState::NoDesired(no);
-                return Ok(inspection);
-            }
-        };
+        let mut composed =
+            match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {
+                Ok(composed) => composed,
+                Err(no) => {
+                    inspection.state = ConfigState::NoDesired(no);
+                    return Ok(inspection);
+                }
+            };
         inspection.changes = desired::changes(&actual, &composed.document);
+        let changed: Vec<String> = inspection.changes.iter().map(|c| c.path.clone()).collect();
+        let link_paths = desired::link_paths(&changed);
+        if !link_paths.is_empty() {
+            composed
+                .warnings
+                .push(ConfigWarning::LinkChangeMayDisconnect);
+        }
         let mut versions = Vec::new();
         let mut missing = Vec::new();
         for desired::ComposedSecret { path, reference } in composed.secrets.clone() {
@@ -1012,6 +1027,7 @@ impl VehicleConfigs {
                 companion: &inspection.companion,
                 digest: composed.digest,
                 secrets: &versions,
+                link_paths: &link_paths,
             }));
         }
         inspection.composed = Some(composed);

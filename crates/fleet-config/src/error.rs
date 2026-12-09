@@ -151,6 +151,8 @@ pub enum ConfigPushError {
         reason: crate::push::GuardReason,
     },
     PushInFlight,
+    /// The push changes how the vehicle reaches the GCS and does not say `confirm_link_change`.
+    LinkChangeUnconfirmed,
     Internal,
 }
 
@@ -173,6 +175,7 @@ impl DomainError for ConfigPushError {
             ConfigPushError::ApprovalStale => "approval_stale",
             ConfigPushError::VehicleArmed { .. } => "vehicle_armed",
             ConfigPushError::PushInFlight => "push_in_flight",
+            ConfigPushError::LinkChangeUnconfirmed => "link_change_unconfirmed",
             ConfigPushError::Internal => "internal_error",
         }
     }
@@ -195,7 +198,8 @@ impl DomainError for ConfigPushError {
             | ConfigPushError::PreviewStale
             | ConfigPushError::ApprovalStale
             | ConfigPushError::VehicleArmed { .. }
-            | ConfigPushError::PushInFlight => StatusCode::CONFLICT,
+            | ConfigPushError::PushInFlight
+            | ConfigPushError::LinkChangeUnconfirmed => StatusCode::CONFLICT,
             ConfigPushError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

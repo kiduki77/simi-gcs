@@ -682,12 +682,13 @@
         "type": "object"
       },
       "ConfigWarning": {
-        "description": "A part of the owned config the composition left as the vehicle has it.",
+        "description": "What the caller should know before a push: a part of the owned config the composition left\nas the vehicle has it, or a change that can cut the GCS off.",
         "enum": [
           "video_camera_missing",
           "video_camera_local",
           "video_record_unsupported",
-          "rtk_caster_missing"
+          "rtk_caster_missing",
+          "link_change_may_disconnect"
         ],
         "type": "string"
       },
@@ -2917,6 +2918,10 @@
       "PushRequest": {
         "additionalProperties": false,
         "properties": {
+          "confirm_link_change": {
+            "description": "Required `true` when the preview warns `link_change_may_disconnect`: the caller has seen\nthat a wrong link cuts the GCS off and only an on-site fix undoes it.",
+            "type": "boolean"
+          },
           "dry_run": {
             "type": "boolean"
           },
@@ -5056,7 +5061,9 @@
           "companion_required",
           "dds_discovery_over_wan",
           "rtk_companion_missing",
-          "gcs_host_required"
+          "gcs_host_required",
+          "gcs_host_loopback",
+          "gcs_host_link_local"
         ],
         "type": "string"
       }

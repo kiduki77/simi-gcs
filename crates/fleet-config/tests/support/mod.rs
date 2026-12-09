@@ -421,12 +421,20 @@ pub const FAST: Timing = Timing {
 };
 
 /// Companion provisioning as the agents do it: each offers `link` and `ntrip` and the
-/// `wifi_profile` `field-wifi`, and runs each job to `succeeded` unless told to fail it.
+/// `wifi_profile` `field-wifi`, runs one job per `request_id`, and runs each job to `succeeded`
+/// unless told to fail it.
 pub struct FakeProvisioning {
     agents: Arc<Agents>,
     /// `(sysid, request_id, order)` of every job started.
     pub started: Mutex<Vec<(u8, String, ProvisioningOrder)>>,
     pub fail_with: Mutex<Option<String>>,
+    /// The `request_id` of every start asked for, the repeated ones too.
+    pub asked: Mutex<Vec<String>>,
+    /// How many start answers to replace with a forgery after the job has started.
+    pub forged_starts: Mutex<u32>,
+    /// Every job status answer is a forgery.
+    pub forged_jobs: Mutex<bool>,
+    pub job_asks: Mutex<u32>,
 }
 
 impl FakeProvisioning {
@@ -486,13 +494,28 @@ impl Provisioners for FakeProvisioning {
         request_id: String,
         order: ProvisioningOrder,
     ) -> BoxFuture<'_, Result<String, ProvisioningFailure>> {
+        self.asked.lock().unwrap().push(request_id.clone());
         let answer = self
             .paired(sysid)
             .and_then(|()| Self::offers(&order))
             .map(|()| {
                 let mut started = self.started.lock().unwrap();
-                started.push((sysid.get(), request_id, order));
-                format!("job{}", started.len())
+                let index = match started.iter().position(|(_, id, _)| *id == request_id) {
+                    Some(index) => index,
+                    None => {
+                        started.push((sysid.get(), request_id, order));
+                        started.len() - 1
+                    }
+                };
+                format!("job{}", index + 1)
+            })
+            .and_then(|job| {
+                let mut forged = self.forged_starts.lock().unwrap();
+                if *forged > 0 {
+                    *forged -= 1;
+                    return Err(ProvisioningFailure::Unverified);
+                }
+                Ok(job)
             });
         Box::pin(async move { answer })
     }
@@ -502,6 +525,10 @@ impl Provisioners for FakeProvisioning {
         sysid: Sysid,
         _: String,
     ) -> BoxFuture<'_, Result<ProvisioningJobState, ProvisioningFailure>> {
+        *self.job_asks.lock().unwrap() += 1;
+        if *self.forged_jobs.lock().unwrap() {
+            return Box::pin(async { Err(ProvisioningFailure::Unverified) });
+        }
         let answer = self
             .paired(sysid)
             .map(|()| match self.fail_with.lock().unwrap().clone() {
@@ -552,6 +579,10 @@ impl Gcs {
             agents: agents.clone(),
             started: Mutex::new(Vec::new()),
             fail_with: Mutex::new(None),
+            asked: Mutex::new(Vec::new()),
+            forged_starts: Mutex::new(0),
+            forged_jobs: Mutex::new(false),
+            job_asks: Mutex::new(0),
         });
         let runs = Runs::open(
             store.clone(),

@@ -61,6 +61,14 @@ impl ProvisioningFailure {
         }
     }
 
+    /// The answer to a start says nothing of whether the agent took the request.
+    fn may_have_started(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable | Self::Unreadable | Self::Unverified
+        )
+    }
+
     fn exclusion(&self) -> Exclusion {
         match self {
             Self::DeviceNotPaired => Exclusion::DeviceNotPaired,
@@ -162,7 +170,10 @@ impl Provisioning {
         }
     }
 
-    /// Runs the order on the vehicle and follows the job to its end.
+    /// Runs the order on the vehicle and follows the job to its end. A start whose answer is
+    /// lost or forged may still have started the job, so the step asks again under the same
+    /// `request_id`, which the agent answers with the job it already runs. A forged answer to
+    /// any later ask stops the step: the agent is not who it should be.
     pub(crate) async fn step(
         &self,
         planned: &Planned,
@@ -173,41 +184,58 @@ impl Provisioning {
             let code = format!("vehicle_{}", crate::fan_out::reason_code(reason));
             return (StepOutcome::Failed { code }, None);
         }
+        let unknown = |failure: &ProvisioningFailure, job_id: Option<String>| {
+            let code = failure.code().to_owned();
+            (StepOutcome::Unknown { code }, job_id)
+        };
         let request_id = format!("simi-{}", random_hex());
-        let job_id = match self.agents.start(sysid, request_id, order.clone()).await {
-            Ok(job_id) => job_id,
-            // The request may have reached the agent and started a job nobody can name.
-            Err(ProvisioningFailure::Unreachable | ProvisioningFailure::Unreadable) => {
-                return (
-                    StepOutcome::Unknown {
-                        code: "companion_unreachable".to_owned(),
-                    },
-                    None,
-                );
-            }
-            Err(failure) => {
+        let deadline = tokio::time::Instant::now() + self.timing.follow_for;
+        let mut asked_again = false;
+        let job_id = loop {
+            let failure = match self
+                .agents
+                .start(sysid, request_id.clone(), order.clone())
+                .await
+            {
+                Ok(job_id) => break job_id,
+                Err(failure) => failure,
+            };
+            if !asked_again && !failure.may_have_started() {
                 let code = failure.code().to_owned();
                 return (StepOutcome::Failed { code }, None);
             }
+            let forged_again = asked_again && failure == ProvisioningFailure::Unverified;
+            if !failure.may_have_started()
+                || forged_again
+                || tokio::time::Instant::now() >= deadline
+            {
+                return unknown(&failure, None);
+            }
+            asked_again = true;
+            tokio::time::sleep(self.timing.poll_every).await;
+            // Asking again starts the job if the first ask never arrived.
+            if self.blocked(sysid).is_some() {
+                return unknown(&failure, None);
+            }
         };
-        let deadline = tokio::time::Instant::now() + self.timing.follow_for;
         loop {
-            let reached = match self.agents.job(sysid, job_id.clone()).await {
+            let failure = match self.agents.job(sysid, job_id.clone()).await {
                 Ok(ProvisioningJobState::Succeeded) => {
                     return (StepOutcome::Succeeded, Some(job_id));
                 }
                 Ok(ProvisioningJobState::Failed { code }) => {
                     return (StepOutcome::Failed { code }, Some(job_id));
                 }
-                Ok(ProvisioningJobState::Running) => true,
-                Err(_) => false,
+                Ok(ProvisioningJobState::Running) => None,
+                Err(ProvisioningFailure::Unverified) => {
+                    return unknown(&ProvisioningFailure::Unverified, Some(job_id));
+                }
+                Err(failure) => Some(failure),
             };
             if tokio::time::Instant::now() >= deadline {
-                let code = if reached {
-                    "job_timeout"
-                } else {
-                    "companion_unreachable"
-                };
+                let code = failure
+                    .as_ref()
+                    .map_or("job_timeout", ProvisioningFailure::code);
                 let outcome = StepOutcome::Unknown {
                     code: code.to_owned(),
                 };

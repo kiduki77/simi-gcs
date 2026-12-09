@@ -6,6 +6,7 @@
 //! (FLT-21) and the provisioning to the companion's provisioning run (FLT-26).
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -216,6 +217,12 @@ pub enum WizardWarning {
     RtkCompanionMissing,
     /// The vehicle must dial the GCS and no address was given, so `gcs.mode` stays as it is.
     GcsHostRequired,
+    /// The address given is the vehicle itself (loopback or unspecified). Pushed, it would cut
+    /// the GCS off with no push left to undo it, so `gcs.mode` stays as it is.
+    GcsHostLoopback,
+    /// The address given is link-local: it reaches the GCS only on one segment, never over a VPN
+    /// or a relay.
+    GcsHostLinkLocal,
 }
 
 /// `network.kind` as the vehicle config names it.
@@ -464,17 +471,48 @@ fn link(plan: &mut Plan, answers: &BTreeMap<String, String>, gcs_host: Option<&s
     match topology {
         // The beacon is a LAN broadcast and does not cross a VPN or a relay.
         Some("vpn" | "relay") => match gcs_host.map(str::trim).filter(|host| !host.is_empty()) {
+            None => plan.warn(WizardWarning::GcsHostRequired),
+            Some(host) if is_self(host) => plan.warn(WizardWarning::GcsHostLoopback),
             Some(host) => {
+                if is_link_local(host) {
+                    plan.warn(WizardWarning::GcsHostLinkLocal);
+                }
                 plan.link.gcs_mode = Some(WizardGcsMode::Manual);
                 plan.link.gcs_host = Some(host.to_owned());
             }
-            None => plan.warn(WizardWarning::GcsHostRequired),
         },
         Some("same_lan") if answer("bearer") != Some("lte") => {
             plan.link.gcs_mode = Some(WizardGcsMode::Discovered);
         }
         _ => {}
     }
+}
+
+/// An address that names the vehicle itself. Linux connects to the local host for an unspecified
+/// address too.
+fn is_self(host: &str) -> bool {
+    match ip(host) {
+        Some(ip) => ip.is_loopback() || ip.is_unspecified(),
+        None => host.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+    }
+}
+
+fn is_link_local(host: &str) -> bool {
+    match ip(host) {
+        Some(IpAddr::V4(ip)) => ip.is_link_local(),
+        Some(IpAddr::V6(ip)) => ip.is_unicast_link_local(),
+        None => false,
+    }
+}
+
+/// `host` as an IP address, with an IPv4-mapped IPv6 address read as the IPv4 one.
+fn ip(host: &str) -> Option<IpAddr> {
+    let ip: IpAddr = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()?;
+    Some(ip.to_canonical())
 }
 
 fn provisioning(plan: &mut Plan, answers: &BTreeMap<String, String>) {

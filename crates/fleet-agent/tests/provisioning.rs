@@ -10,7 +10,10 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
-use fleet_agent::provisioning::{CAPABILITIES_PATH, PREVIEW_PATH};
+use fleet_agent::provisioning::{
+    self as provisioning, CAPABILITIES_PATH, JOBS_PATH, PREVIEW_PATH, ProvisioningError,
+    ProvisioningRequest,
+};
 use fleet_agent::{FleetAgent, PairedAgent, PairedAgents, PairedDevice, RegistryUnavailable};
 use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
@@ -341,4 +344,45 @@ async fn failures_name_their_kind() {
         (status, body["code"].as_str()),
         (StatusCode::CONFLICT, Some("device_not_paired"))
     );
+}
+
+/// The agent took the job and its answer carries another key's signature. The answer is
+/// `CompanionUnverified`, and the request has reached the agent, so the caller cannot treat it
+/// as never sent.
+#[tokio::test]
+async fn a_forged_job_answer_comes_after_the_request_reached_the_agent() {
+    let keys = Keys::new(1);
+    let forger = Keys::new(9);
+    let (key, forged) = (keys.signing.clone(), forger.signing.clone());
+    let device_id = keys.device().device_id().to_owned();
+    let agent = serve(keys.tls(), move |request| {
+        if request.target == CAPABILITIES_PATH {
+            Reply::json(200, &capabilities()).signed(&key, &device_id, request)
+        } else {
+            let job = json!({ "job_id": "abc123", "status": "running" });
+            Reply::json(202, &job).signed(&forged, &device_id, request)
+        }
+    })
+    .await;
+    let dir = TempDir::new().unwrap();
+    let fleet = FleetAgent::open(
+        &dir.path().join("gcs-identity.key"),
+        Arc::new(Registry(HashMap::new())),
+    )
+    .unwrap();
+    let client = fleet.client(agent.paired(&keys));
+    let request = ProvisioningRequest {
+        profile_refs: BTreeMap::from([("wifi_profile".to_owned(), "field-wifi".to_owned())]),
+        services: vec!["link".to_owned()],
+    };
+
+    let started = provisioning::start(&client, SYSID, "simi-1", &request).await;
+    assert_eq!(started, Err(ProvisioningError::CompanionUnverified));
+    assert!(
+        agent.received().iter().any(|r| r.target == JOBS_PATH),
+        "the job request went out before the forged answer came back"
+    );
+
+    let polled = provisioning::job(&client, "abc123").await;
+    assert_eq!(polled, Err(ProvisioningError::CompanionUnverified));
 }

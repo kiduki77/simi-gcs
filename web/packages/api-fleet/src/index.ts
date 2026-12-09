@@ -946,10 +946,11 @@ export interface components {
             sysid: number;
         };
         /**
-         * @description A part of the owned config the composition left as the vehicle has it.
+         * @description What the caller should know before a push: a part of the owned config the composition left
+         *     as the vehicle has it, or a change that can cut the GCS off.
          * @enum {string}
          */
-        ConfigWarning: "video_camera_missing" | "video_camera_local" | "video_record_unsupported" | "rtk_caster_missing";
+        ConfigWarning: "video_camera_missing" | "video_camera_local" | "video_record_unsupported" | "rtk_caster_missing" | "link_change_may_disconnect";
         /**
          * @description How a vehicle gets its key.
          * @enum {string}
@@ -1625,6 +1626,11 @@ export interface components {
             services?: string[];
         };
         PushRequest: {
+            /**
+             * @description Required `true` when the preview warns `link_change_may_disconnect`: the caller has seen
+             *     that a wrong link cuts the GCS off and only an on-site fix undoes it.
+             */
+            confirm_link_change?: boolean;
             dry_run?: boolean;
             link?: components["schemas"]["LinkSettings"] | null;
             /** @description The token of the preview being confirmed. */
@@ -2247,7 +2253,7 @@ export interface components {
         /** @enum {string} */
         WizardStepKind: "automatic" | "companion" | "fc" | "rtk" | "verify";
         /** @enum {string} */
-        WizardWarning: "recovery_link_missing" | "lte_cgnat" | "lte_needs_overlay" | "autopilot_required_for_dds" | "companion_required" | "dds_discovery_over_wan" | "rtk_companion_missing" | "gcs_host_required";
+        WizardWarning: "recovery_link_missing" | "lte_cgnat" | "lte_needs_overlay" | "autopilot_required_for_dds" | "companion_required" | "dds_discovery_over_wan" | "rtk_companion_missing" | "gcs_host_required" | "gcs_host_loopback" | "gcs_host_link_local";
     };
     responses: never;
     parameters: never;
