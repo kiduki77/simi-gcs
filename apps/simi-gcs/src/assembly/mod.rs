@@ -110,6 +110,11 @@ pub fn assemble(
     let history = platform::audit::vehicle_history_routes(store.clone());
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
     let fleet_readiness = fleet_registry::readiness::spawn(ops.readiness.subscribe(), registry);
+    let params = fleet_setup::params::Params::spawn(
+        Arc::new(ops.manager.clone()),
+        Arc::clone(&vehicles),
+        ops.manager.subscribe_frames(),
+    );
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(AUTH_API, accounts.routes())
         .nest(CATALOG_API, catalog.routes())
@@ -128,6 +133,7 @@ pub fn assemble(
                     fleet_readiness,
                     config_jobs: configs.subscribe_jobs(),
                     runs: runs.subscribe(),
+                    param_fetches: params.subscribe(),
                 },
             ),
         )
@@ -158,6 +164,7 @@ pub fn assemble(
         .nest(FLEET_API, configs.routes())
         .nest(FLEET_API, runs.routes())
         .nest(FLEET_API, agent.fleet_routes())
+        .nest(FLEET_API, params.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
             OPS_API,
