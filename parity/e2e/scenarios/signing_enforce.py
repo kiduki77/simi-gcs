@@ -105,7 +105,10 @@ def _run(gcs: Gcs, action: str, site: str) -> dict:
     assert status == 200, preview
     included = [t["sysid"] for t in preview["targets"] if t["verdict"] == "included"]
     assert included == SYSIDS, preview
-    status, run = gcs.call("POST", f"{FLEET}/runs", {"plan_id": preview["plan_id"]})
+    # Spec A-16: a key may cross a network link in the clear only when the admin names the vehicle.
+    acknowledge = [t["sysid"] for t in preview["targets"] if t.get("needs_plaintext_ack")]
+    status, run = gcs.call("POST", f"{FLEET}/runs",
+                           {"plan_id": preview["plan_id"], "acknowledge_plaintext_key": acknowledge})
     assert status == 202, run
     ended: dict = {}
 

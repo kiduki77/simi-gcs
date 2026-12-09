@@ -548,6 +548,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_cable_or_this_machine_counts_as_a_direct_link() {
+        let port = NonZeroU16::new(5760).unwrap();
+        let tcp = |host: &str| LinkEndpoint::TcpClient {
+            host: Host::new(host).unwrap(),
+            port,
+        };
+        for host in ["127.0.0.1", "127.8.0.1", "::1", "[::1]", "localhost"] {
+            assert!(tcp(host).is_direct(), "{host}");
+        }
+        for host in ["10.0.0.5", "192.168.0.10", "drone-1.local", "0.0.0.0"] {
+            assert!(!tcp(host).is_direct(), "{host}");
+        }
+        let serial = LinkEndpoint::Serial {
+            device: SerialDevice::new("COM3").unwrap(),
+            baud: Baud::new(57_600).unwrap(),
+        };
+        assert!(serial.is_direct());
+        let listen = |bind: &str| LinkEndpoint::UdpListen {
+            bind: bind.parse().unwrap(),
+        };
+        assert!(listen("127.0.0.1:14550").is_direct());
+        assert!(
+            !listen("0.0.0.0:14550").is_direct(),
+            "every interface hears it"
+        );
+    }
+
+    #[test]
     fn param_name_is_mavlink_id() {
         assert!(ParamName::new("").is_none());
         assert!(ParamName::new("ABCDEFGHIJKLMNOPQ").is_none());
