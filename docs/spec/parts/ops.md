@@ -103,7 +103,7 @@
   - 요청을 verb별 판별 유니언으로 바꾼다. 예: `Goto { lat, lon, alt_m }`, `MotorTest { motor, throttle_pct, duration_s }`. 범위(스로틀 ≤ 30 %, 시간 ≤ 3 s 등)는 타입 생성자에서 검사하고 OpenAPI에 그대로 나타난다. 화면의 손 사본은 생성 타입으로 바꾼다(구조: 기술 스택 API 계약).
   - 오류는 영역의 닫힌 enum으로 OpenAPI에 나타낸다. 기체 결과는 `vehicle_rejected { result: temporarily_rejected | denied | unsupported | failed | cancelled }`로 나눠, 화면이 다시 시도 버튼을 낼지 정한다. 옛 `COMMAND_ERR_STATUS`의 상황은 하나도 빠지지 않게 오류 의미 표 시험으로 확인한다(구조: 동등성 확인).
   - 명령은 기체 actor로 보낸다. actor가 최신 스냅샷으로 검증·인코딩·전송·ACK 대기를 한 흐름으로 처리한다. 시동 ACK를 받으면 actor가 그 결과를 바로 상태에 반영해(`armed: true, basis: ack`) 다음 mission_start 판정에 쓴다. 텔레메트리가 다르게 말하면 텔레메트리가 이긴다.
-  - 모드 표와 verb 허용 표를 (펌웨어, 기체 종류) 표 하나로 둔다. 기체 종류를 모르면 펌웨어를 모를 때처럼 거부한다.
+  - 모드 표와 verb 허용 표는 펌웨어별 표 하나다. Simi는 멀티로터만 받는다(사용자, 2026-12-09). 고정익, VTOL, 헬리콥터처럼 멀티로터가 아닌 기체는 프로필이 `unsupported`이고 펌웨어를 모를 때처럼 모든 모드 verb와 임무·펜스 올리기를 거부한다. 사유는 `vehicle_unsupported`다.
   - 수락 응답은 지금 모양(조정 전후 좌표, 펜스 이름, 사람용 문장)을 유지한다.
   - 운용자 신원과 벽시계 시각을 명령 기록에 계속 싣는다.
   - 비상 정지용 강제 disarm(param2=21196)과 비행 종료 명령은 넣지 않는다(이슈 #69가 요청했지만 코드에 없음). A-1(비행 중 disarm 차단)을 우회하는 경로가 되기 때문이다. 고객이 요구하면 별도 안전 결정과 시험으로 다룬다.

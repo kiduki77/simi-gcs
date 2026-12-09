@@ -25,7 +25,7 @@
 
 ### 적용 위치
 
-- 지금 `guard.rs`(`:56-87`)에 `GuardSite` 30개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 34개가 된다. `OnboardFenceUpload`는 결정(2026-12-09)으로 G2-17이 더했다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
+- 지금 `guard.rs`(`:56-87`)에 `GuardSite` 30개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 34개가 된다. `OnboardFenceUpload`는 결정(2026-12-09)으로 G2-17이 더했다. `MissionSafetyPush`는 결정(2026-12-09 셋째)으로 G4-22가 더한다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
 - 옛 위치 칸은 그 작업의 옛 코드와 옛 판정이다. "검사 없음"이면 새 판이 처음 막는다.
 
 | `GuardSite` | 작업 | 정책 | 호출부 동작 | 옛 위치와 옛 판정 | 시험 | PR |
@@ -36,6 +36,7 @@
 | `LinkRemoveSoleRoute` | 시동 기체의 유일한 경로인 링크 지우기 | `Maintenance` | 판정을 읽기만 한다. 막히면 409 `confirm_required { vehicle_name }`, 기체 이름으로 재확인하면 지우고 감사 | 검사 없음 | `b_site_link_remove_sole_route` | G2-09 |
 | `OnboardFenceUpload` | 온보드 펜스 올리기 | `Maintenance` | 막히면 먼저 신선한 위치를 본다. 올릴 펜스 중 하나라도 바깥(keep-in) 또는 안(keep-out)이거나 경계에서 3 m 안이면 409 `vehicle_would_breach { fences, reason: wrong_side }`, 위치를 모르거나 stale이면 `reason: position_unknown`. 재확인으로도 풀리지 않고 기체에 아무것도 쓰지 않는다. 위치가 괜찮으면 409 `confirm_required { vehicle_name, reason }`, 기체 이름으로 재확인하면 올리고 감사. 쓰기마다 바로 전에 다시 판정 | `api/routers/vehicle_fences.py` 올리기 검사 없음 | `b_site_onboard_fence_upload` | G2-17 |
 | `OnboardFenceClear` | 온보드 펜스 지우기 | `Maintenance` | 판정을 읽기만 한다. 막히면 409 `confirm_required`, 재확인하면 지우고 감사 | `api/routers/vehicle_fences.py:164` 검사 없음 | `b_site_onboard_fence_clear` | G2-17 |
+| `MissionSafetyPush` | 임무 업로드의 안전 파라미터·집결점 쓰기 | `Maintenance` | 거부. 안전 설정이 있는 업로드 전체가 실패하고 임무를 보내지 않는다. 쓰기마다 바로 전에 다시 판정 | 옛 업로드는 안전 설정을 기체에 쓰지 않았다. 결정(2026-12-09 셋째)으로 새로 둔다 | `b_site_mission_safety_push` | G4-22 |
 | `Unpair` | 페어링 해제 | `Maintenance` | 시동(신선하든 stale이든)과 stale disarmed는 거부. 막은 사유가 모두 `LinkLost`나 `ArmedUnknown`이면 409 `confirm_required { vehicle_name, reason }`, 기체 이름으로 재확인하면 해제하고 재확인 사유와 함께 감사. 재확인도 트랜잭션 안 첫 쓰기 바로 전에 다시 판정(결정(2026-12-09 둘째) 1) | `api/routers/vehicle_enrollment.py:369` 검사 없음 | `b_site_unpair` | G5-07 |
 | `RegistryDelete` | 등록부에서 지우기 | `Maintenance` | `Unpair`와 같다. 막은 사유가 모두 `LinkLost`나 `ArmedUnknown`이면 409 `confirm_required`, 기체 이름으로 재확인하면 지우고 감사(결정(2026-12-09 둘째) 1) | `api/routers/vehicle_registry.py:200` 검사 없음 | `b_site_registry_delete` | G5-07 |
 | `ConfigPush` | 설정 Push | `AirborneKeys(ai., payload.camera.)` | 거부, 접두 예외 | `fleet/vehicle_config_push.py:275-291`(`_refuse_if_armed`), `:399-401`, `:439`, `:533`, `:563`. armed·모름 모두 `vehicle_armed`. 접두만 바뀌고 비밀이 맞으면 상태 무관 통과(`:186-188`, `fleet/vehicle_desired_config.py:420-422`, `contracts/vehicle_config.py:540`). 상태 없는 기체 통과(`armed_of`). `7fe09a7edd`, 접두 `600e2987` | `b_site_config_push` | G5-12 |
@@ -107,3 +108,11 @@
 3. `Armed`(신선하든 stale이든, 시동을 먼저 본다)와 `Stale`(링크는 살아 있고 disarmed 관측이 3 s를 넘었다)은 그대로 `maintenance_blocked`로 거부한다. 재확인으로 풀리지 않는다.
 4. 재확인 요청도 트랜잭션 안 첫 쓰기 바로 전에 다시 판정한다. 409와 재확인 사이에 시동한 기체는 거부된다.
 5. 해제 뒤 드론 에이전트 알림은 그대로다. 꺼진 기체는 `unreachable`로 답한다.
+
+### 결정(2026-12-09 셋째)
+
+- 사용자가 임무 안전 설정을 업로드와 함께 기체에 올리라고 정했다(2026-12-09). 조정자가 시동 판정을 이렇게 정했다.
+
+1. `GuardSite::MissionSafetyPush`(`Maintenance`)를 둔다. 안전 파라미터와 집결점 쓰기가 지난다.
+2. 비행 중 업로드는 원래대로 `vehicle_airborne`으로 거부한다(명세 README 결정 2). 이 위치는 시동만 걸린 지상 기체도 막는다. 페일세이프 값을 시동 중에 바꾸지 않기 때문이다.
+3. 안전 설정이 비어 있는 업로드는 이 위치를 지나지 않는다. 그 업로드는 시동만 걸린 지상 기체에도 지금처럼 올라간다.
