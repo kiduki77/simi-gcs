@@ -1,5 +1,5 @@
-//! The mission plan routes on the real binary: the firmware table, and a plan checked against the
-//! registered fences.
+//! The mission plan routes on the real binary: the firmware table, a plan checked against the
+//! registered fences, and the library refusing the second of two edits from one revision.
 
 mod common;
 
@@ -114,4 +114,60 @@ fn plans_are_checked_against_firmware_and_registered_fences() {
         &body.to_string(),
     );
     assert_eq!(refused.status, 401);
+}
+
+#[test]
+fn two_windows_editing_one_mission_get_a_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let server = start(root.path());
+    let cookie = first_admin(&server, root.path());
+    let alt = |m: f64| json!({ "m": m, "frame": "relative" });
+    let plan = |waypoint_alt: f64| {
+        json!({
+            "version": 1, "name": "patrol", "fences": [], "safety": {}, "lanes": [],
+            "head": [
+                { "id": "t", "item": { "kind": "takeoff", "alt": alt(20.0) } },
+                { "id": "w", "item": { "kind": "waypoint", "at": { "lat_deg": 36.351, "lon_deg": 127.381 },
+                                       "alt": alt(waypoint_alt), "hold_s": 0.0, "accept_radius_m": 0.0 } },
+            ],
+            "tail": [{ "id": "end", "item": { "kind": "rtl" } }],
+        })
+    };
+    let created = call(
+        &server,
+        "POST",
+        "/api/ops/v1/missions",
+        Some(&cookie),
+        &json!({ "folder": null, "plan": plan(30.0) }).to_string(),
+    );
+    assert_eq!(created.status, 200, "{}", created.body);
+    let path = format!(
+        "/api/ops/v1/missions/{}",
+        json(&created)["key"].as_str().unwrap()
+    );
+    let edit = |waypoint_alt: f64| {
+        call(
+            &server,
+            "PATCH",
+            &path,
+            Some(&cookie),
+            &json!({ "base_revision": 1, "plan": plan(waypoint_alt) }).to_string(),
+        )
+    };
+    let first = edit(40.0);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let second = edit(50.0);
+    assert_eq!(second.status, 409, "{}", second.body);
+    assert_eq!(json(&second)["code"], "revision_conflict");
+    assert_eq!(json(&second)["params"]["current_revision"], 2);
+
+    let qgc = call(
+        &server,
+        "GET",
+        &format!("{path}/export?format=qgc"),
+        Some(&cookie),
+        "",
+    );
+    assert_eq!(qgc.status, 200, "{}", qgc.body);
+    assert_eq!(json(&qgc)["mission"]["items"][1]["Altitude"], 40.0);
 }

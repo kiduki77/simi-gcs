@@ -97,6 +97,7 @@ pub fn assemble(
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let audit = platform::audit::routes(store.clone());
     let history = platform::audit::vehicle_history_routes(store.clone());
@@ -156,6 +157,10 @@ pub fn assemble(
             ops_vehicle::fence::onboard_http::routes(ops.onboard.clone()),
         )
         .nest(OPS_API, missions::routes(ops.fences.clone()))
+        .nest(
+            OPS_API,
+            missions::library_routes(ops.fences.clone(), library),
+        )
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),
