@@ -13,6 +13,8 @@
 //! once on connect and again whenever it moves. The newest V-World layer fetch job (spec MIS-36)
 //! goes out as `ops` `spatial_fetch` the same way, and the video stream list (spec OPS-21) as
 //! `ops` `video_streams`, which MediaMTX's supervisor changes only when a stream did.
+//! Each vehicle's parameter fetch (spec FLT-28) goes out as `ops` `param_fetch` whenever it
+//! moves, and every vehicle's once on connect.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -25,6 +27,7 @@ use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL}
 use fleet_config::{ConfigJob, ConfigJobs, Run};
 use fleet_registry::readiness::FleetReadiness;
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
+use fleet_setup::params::{self, ParamFetchView, Params};
 use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
@@ -67,6 +70,8 @@ pub enum OpsMessage {
     SpatialFetch(SpatialFetch),
     /// Every vehicle video stream, after one changed.
     VideoStreams(VideoStreams),
+    /// One vehicle's parameter fetch, after it moved.
+    ParamFetch(ParamFetchView),
 }
 
 /// Every vehicle's readiness, by sysid.
@@ -147,6 +152,7 @@ struct Frames {
     runs: watch::Receiver<Option<Run>>,
     spatial: watch::Receiver<Option<SpatialFetch>>,
     video: watch::Receiver<VideoStreams>,
+    param_fetches: watch::Receiver<params::Book>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -159,6 +165,7 @@ pub struct Feeds {
     pub runs: watch::Receiver<Option<Run>>,
     pub spatial: watch::Receiver<Option<SpatialFetch>>,
     pub video: watch::Receiver<VideoStreams>,
+    pub param_fetches: watch::Receiver<params::Book>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -187,6 +194,7 @@ pub fn routes(
         runs: feeds.runs,
         spatial: feeds.spatial,
         video: feeds.video,
+        param_fetches: feeds.param_fetches,
     };
     Routes::new()
         .route(
@@ -386,6 +394,29 @@ fn config_job_messages(jobs: watch::Receiver<ConfigJobs>) -> impl Stream<Item = 
     Box::pin(batches.flatten())
 }
 
+/// Each vehicle's fetch that differs from the one this connection last sent for it.
+fn param_fetch_messages(
+    fetches: watch::Receiver<params::Book>,
+) -> impl Stream<Item = Message> + Unpin {
+    let sent: BTreeMap<u8, ParamFetchView> = BTreeMap::new();
+    let batches = stream::unfold((fetches, sent), |(mut fetches, mut sent)| async move {
+        fetches.changed().await.ok()?;
+        let views = Params::fetch_views(&fetches.borrow_and_update());
+        let mut batch = Vec::new();
+        for view in views {
+            if sent.get(&view.sysid) != Some(&view) {
+                sent.insert(view.sysid, view.clone());
+                let text =
+                    serde_json::to_string(&GcsStreamMessage::Ops(OpsMessage::ParamFetch(view)))
+                        .expect("a parameter fetch serializes");
+                batch.push(Message::Text(text.into()));
+            }
+        }
+        Some((stream::iter(batch), (fetches, sent)))
+    });
+    Box::pin(batches.flatten())
+}
+
 /// The newest run on connect and after each move.
 fn run_messages(runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
     latest_messages(runs, |run| {
@@ -475,6 +506,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         runs,
         spatial,
         video,
+        mut param_fetches,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -482,6 +514,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
     candidates.mark_changed();
     fleet_readiness.mark_changed();
     config_jobs.mark_changed();
+    param_fetches.mark_changed();
     let snapshots = stream::unfold(snapshot, |mut snapshot| async move {
         snapshot.changed().await.ok()?;
         let text = snapshot.borrow_and_update().clone();
@@ -521,7 +554,13 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                             config_job_messages(config_jobs),
                             stream::select(
                                 run_messages(runs),
-                                stream::select(spatial_messages(spatial), video_messages(video)),
+                                stream::select(
+                                    spatial_messages(spatial),
+                                    stream::select(
+                                        param_fetch_messages(param_fetches),
+                                        video_messages(video),
+                                    ),
+                                ),
                             ),
                         ),
                     ),
@@ -678,6 +717,8 @@ mod tests {
         std::mem::forget(spatial_tx);
         let (video_tx, video) = watch::channel(VideoStreams::off());
         std::mem::forget(video_tx);
+        let (fetches_tx, param_fetches) = watch::channel(params::Book::default());
+        std::mem::forget(fetches_tx);
         Frames {
             snapshot,
             fences,
@@ -688,6 +729,7 @@ mod tests {
             runs,
             spatial,
             video,
+            param_fetches,
         }
     }
 

@@ -704,6 +704,11 @@ export interface components {
             data: components["schemas"]["VideoStreams"];
             /** @enum {string} */
             type: "video_streams";
+        } | {
+            /** @description One vehicle's parameter fetch, after it moved. */
+            data: components["schemas"]["ParamFetchView"];
+            /** @enum {string} */
+            type: "param_fetch";
         };
         /** @description `unknown` is never a pass. */
         OutcomeView: {
@@ -738,6 +743,82 @@ export interface components {
         };
         /** @enum {string} */
         PadPhase: "climb" | "landing";
+        /** @description Why a fetch ended without a list. */
+        ParamFetchFailure: {
+            /** @enum {string} */
+            code: "link_down";
+        } | {
+            /** @enum {string} */
+            code: "vehicle_identity_conflict";
+        } | {
+            /** @enum {string} */
+            code: "vehicle_identity_restricted";
+        } | {
+            /** @enum {string} */
+            code: "link_signing_pending";
+        } | {
+            /** @enum {string} */
+            code: "link_congested";
+        } | {
+            /** @enum {string} */
+            code: "param_list_busy";
+        } | {
+            /** @enum {string} */
+            code: "profile_unresolved";
+        } | {
+            /** @enum {string} */
+            code: "vehicle_unsupported";
+            /** Format: int32 */
+            mav_type: number;
+        } | {
+            /** @enum {string} */
+            code: "param_list_timeout";
+        } | {
+            /** @enum {string} */
+            code: "param_list_incomplete";
+            /** Format: int32 */
+            count: number;
+            /** Format: int32 */
+            received: number;
+        };
+        ParamFetchState: {
+            /** @enum {string} */
+            state: "not_fetched";
+        } | {
+            /**
+             * Format: int32
+             * @description Unknown until the vehicle sends its first parameter.
+             */
+            count?: number | null;
+            /** Format: int32 */
+            received: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            /** @enum {string} */
+            state: "fetching";
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** Format: int32 */
+            count: number;
+            /** @enum {string} */
+            state: "fetched";
+        } | {
+            /** Format: int64 */
+            at: number;
+            reason: components["schemas"]["ParamFetchFailure"];
+            /** @enum {string} */
+            state: "failed";
+        };
+        /** @description One vehicle's fetch, after it moved. */
+        ParamFetchView: {
+            fetch: components["schemas"]["ParamFetchState"];
+            /** Format: int32 */
+            sysid: number;
+        };
         Pending: {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;

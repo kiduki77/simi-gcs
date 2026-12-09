@@ -146,14 +146,21 @@
   - 모드 verb(set_mode, pause, continue)는 autopilot을 모르면 `profile_unresolved`, 알지만 지원하지 않으면 `unsupported_firmware`다.
   - 고도 프레임이 필요한 verb(takeoff, goto, land_here, change_altitude). ArduPilot은 `GLOBAL_RELATIVE_ALT_INT`에 요청 고도를 싣는다. PX4는 `GLOBAL_INT`에 홈 AMSL + 요청 고도를 싣는다. PX4에서 홈 AMSL이 없거나 유한하지 않으면 `home_unknown`이다. 그 밖의 펌웨어나 모름은 `profile_unresolved`다.
   - 기수 verb는 A-9, 모터 verb는 A-10이 정한다.
-  - arm, disarm, land, rtl, change_speed, mission_start, set_current, capture, gimbal은 펌웨어를 보지 않는다.
+  - 비상 verb(land, rtl, change_speed)와 disarm만 펌웨어와 기체 종류를 보지 않는다. 나머지 verb는 멀티로터이고 펌웨어를 알아야 한다(아래 2026-12-09 결정).
 - 이유: ArduPilot 모드 번호를 PX4에 보내면 ACK는 성공인데 다른 모드로 바뀐다(`44a3f26cc4`, 2026-07-29, W-018, PR #46). PX4가 takeoff를 ACK하고 0.13 m만 올랐다(`ad03f0722b`, 2026-08-19, W-032, PR #141). PX4 v1.17은 상대 고도 프레임을 무시해서 상대 고도 goto가 기체를 땅으로 보낸 관측이 있다(ISS-131, `dispatch.py:298` 주석).
 - 출처: `dispatch.py:111-114`(`_UNRESOLVED_FIRMWARE`), `:285-305`(`_home_relative_frame`), `:629-652`, `:690-695`.
 - 옛 시험: `test_commands.py`의 `test_set_mode_without_heartbeat_is_rejected_not_guessed`, `test_takeoff_with_unknown_firmware_refuses_to_guess_altitude_datum`, `test_px4_takeoff_without_home_altitude_refuses_to_guess`, `test_px4_goto_refuses_without_home_altitude`, `test_px4_goto_sends_amsl_because_px4_ignores_the_relative_frame`.
-- Rust: `crates/ops-vehicle/src/command/validate.rs`의 `Reading::profile`, `mode_change`, `altitude_frame`.
-- 시험: `a07_profile_unresolved_rejects_all_mode_verbs`, `a07_px4_goto_requires_home_amsl`
-- PR: G2-14
+- Rust: `crates/ops-vehicle/src/command/validate.rs`의 `known_multirotor`, `mode_change`, `altitude_frame`.
+- 시험: `a07_profile_unresolved_rejects_all_mode_verbs`, `a07_only_emergency_verbs_reach_a_vehicle_that_is_not_a_known_multirotor`, `a07_px4_goto_requires_home_amsl`
+- PR: G2-14, G4-18
 - 참고: 구조 문서는 `home_unknown`을 PX4 goto·takeoff만 적었다. 옛 코드는 PX4 land_here와 change_altitude에도 적용한다. `a07_*`은 모드 verb 셋과 고도 프레임 verb 넷을 모두 덮는다.
+- **결정(2026-12-09, G4-18 멀티로터만)**: GCS는 멀티로터만 받는다. 고정익, VTOL, 헬리콥터는 `Profile::Unsupported`다. 지도와 목록에는 보이지만 명령과 올리기는 거부한다.
+  - `Unsupported`와 `Unresolved`인 기체에 가는 verb는 land, rtl, change_speed, disarm뿐이다. 운용자가 뜻밖의 기체를 늘 내릴 수 있어야 해서다. 네 verb는 펌웨어와 상관없는 명령 번호로 나간다.
+  - 나머지 verb(arm, takeoff, set_mode, pause, continue, mission_start, set_current, goto, land_here, change_altitude, set_yaw, hold_yaw, capture, gimbal, 추적 verb 셋, motor_test, motor_stop)는 거부한다. `Unsupported`는 `vehicle_unsupported { mav_type }`다. `Unresolved`는 `profile_unresolved`이고, 모터 verb만 A-10대로 `unsupported_firmware`다. 모름은 통과가 아니다.
+  - 이 판정은 verb의 다른 검사보다 먼저 돈다. 미리보기(`availability`)와 발행이 같은 `verdict`를 쓴다.
+  - 임무와 펜스의 올리기, 받기, 지우기는 링크 관리자에서 `MissionCodec::for_vehicle`이 막는다(`crates/ops-link/src/mission_tx.rs`). 파라미터 읽기와 쓰기는 `ParamError::VehicleUnsupported`다.
+  - 첫 하트비트 뒤에 기체 종류가 바뀌면 다음 하트비트부터 새 종류로 판정한다.
+  - 준비 상태의 온보드 펜스 검사는 `Unsupported`에 `onboard_fence_unsupported`, `Unresolved`에 `profile_unresolved`로 모름을 보인다. 전에 검증한 기록이 있어도 통과로 보이지 않는다.
 
 ### A-8 이륙(takeoff)
 
@@ -282,6 +289,7 @@
   - 링크 관리자는 set_mode를 여전히 비상 명령으로 본다. 검증이 먼저 거부하므로 운용자 명령으로는 나가지 않는다.
   - 비행 중 disarm도 거부한다. 다른 보드가 보고한 고도로는 기체가 땅에 있는지 알 수 없다.
   - 가능 여부 미리보기도 같은 판정을 보여 준다. 시험은 `crates/ops-vehicle/tests/availability.rs`의 `untrusted_identity_allows_only_emergency_verbs`와 `crates/ops-vehicle/tests/appendix_a.rs`의 `untrusted_identity_refuses_all_but_emergency_verbs`다.
+- **결정(2026-12-09, G4-18 멀티로터만)**: 명령 검증의 비상 verb는 land, rtl, change_speed 셋이다. 신원을 믿을 수 없는 동안에도 이 셋은 통과한다(위 G2-14 결정). 기체 종류 판정(A-7 2026-12-09 결정)은 이 셋에 disarm을 더한 넷을 `Unsupported`와 `Unresolved`인 기체에도 통과시킨다. disarm은 신원 판정에서는 비상 verb가 아니다. 충돌 중에는 다른 보드가 보고한 착지를 믿을 수 없어서다.
 
 ### A-16 서명 링크는 FC 시각을 알기 전 거부
 
