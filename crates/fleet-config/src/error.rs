@@ -252,3 +252,102 @@ impl IntoResponse for ConfigPushError {
         ApiError::from(self).into_response()
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// No preview with this `plan_id`, or it is older than ten minutes.
+    PlanExpired,
+    /// The vehicles the run would include are not the ones the preview showed.
+    PlanStale {
+        added: Vec<u8>,
+        removed: Vec<u8>,
+    },
+    /// The preview includes no vehicle.
+    NothingToRun,
+    /// Another run is under way. One runs at a time.
+    RunInProgress,
+    RunNotFound,
+    /// The run already ended.
+    RunFinished,
+    SiteProfileNotFound,
+    RtkProfileNotFound,
+    Internal,
+}
+
+impl DomainError for RunError {
+    fn code(&self) -> &'static str {
+        match self {
+            RunError::PlanExpired => "plan_expired",
+            RunError::PlanStale { .. } => "plan_stale",
+            RunError::NothingToRun => "nothing_to_run",
+            RunError::RunInProgress => "run_in_progress",
+            RunError::RunNotFound => "unknown_run",
+            RunError::RunFinished => "run_finished",
+            RunError::SiteProfileNotFound => "site_profile_not_found",
+            RunError::RtkProfileNotFound => "rtk_profile_not_found",
+            RunError::Internal => "internal_error",
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            RunError::RunNotFound
+            | RunError::SiteProfileNotFound
+            | RunError::RtkProfileNotFound => StatusCode::NOT_FOUND,
+            RunError::PlanExpired
+            | RunError::PlanStale { .. }
+            | RunError::NothingToRun
+            | RunError::RunInProgress
+            | RunError::RunFinished => StatusCode::CONFLICT,
+            RunError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn params(&self) -> Params {
+        match self {
+            RunError::PlanStale { added, removed } => {
+                let mut params = Params::new();
+                params.insert("added".to_owned(), json!(added));
+                params.insert("removed".to_owned(), json!(removed));
+                params
+            }
+            _ => Params::new(),
+        }
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[
+            "vehicle_config_plan_expired",
+            "vehicle_config_plan_stale",
+            "vehicle_config_run_finished",
+            "vehicle_config_unknown_run",
+        ]
+    }
+}
+
+impl From<StoreError> for RunError {
+    fn from(error: StoreError) -> Self {
+        tracing::error!(%error, "run store failed");
+        RunError::Internal
+    }
+}
+
+impl From<simi_store::rusqlite::Error> for RunError {
+    fn from(error: simi_store::rusqlite::Error) -> Self {
+        RunError::from(StoreError::from(error))
+    }
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for RunError {}
+
+impl IntoResponse for RunError {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}

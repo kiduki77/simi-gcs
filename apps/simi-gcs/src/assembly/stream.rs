@@ -8,8 +8,8 @@
 //! `readiness_changed`, and the enrollment candidates (spec FLT-01) whole as `fleet`: each once
 //! after the first snapshot and again whenever it changes. A client that missed a change still
 //! gets the newest one. Standing alerts ride in each snapshot (spec OPS-01). Each vehicle's latest
-//! config push job (spec FLT-21) goes out as `fleet` `config_job` once on connect and again
-//! whenever it moves.
+//! config push job (spec FLT-21) goes out as `fleet` `config_job`, and the newest run over many
+//! vehicles (spec FLT-20) as `fleet` `run`, once on connect and again whenever it moves.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -19,7 +19,7 @@ use axum::extract::State;
 use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
 use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL};
-use fleet_config::{ConfigJob, ConfigJobs};
+use fleet_config::{ConfigJob, ConfigJobs, Run};
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
 use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
@@ -65,6 +65,8 @@ pub enum FleetMessage {
     Candidates(CandidateList),
     /// One vehicle's latest config push job, after it moved.
     ConfigJob(ConfigJob),
+    /// The newest run over many vehicles, after it moved.
+    Run(Run),
 }
 
 /// Devices whose signed beacons were heard, for an admin to enroll.
@@ -122,6 +124,7 @@ struct Frames {
     readiness: watch::Receiver<ReadinessBook>,
     candidates: watch::Receiver<Utf8Bytes>,
     config_jobs: watch::Receiver<ConfigJobs>,
+    runs: watch::Receiver<Option<Run>>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -130,6 +133,7 @@ pub struct Feeds {
     pub alerts: watch::Receiver<AlertList>,
     pub readiness: watch::Receiver<ReadinessBook>,
     pub config_jobs: watch::Receiver<ConfigJobs>,
+    pub runs: watch::Receiver<Option<Run>>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -154,6 +158,7 @@ pub fn routes(
             registry.subscribe_hidden_candidates(),
         ),
         config_jobs: feeds.config_jobs,
+        runs: feeds.runs,
     };
     Routes::new()
         .route(
@@ -353,6 +358,23 @@ fn config_job_messages(jobs: watch::Receiver<ConfigJobs>) -> impl Stream<Item = 
     Box::pin(batches.flatten())
 }
 
+/// The newest run on connect and after each move.
+fn run_messages(mut runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
+    runs.mark_changed();
+    Box::pin(stream::unfold(runs, |mut runs| async move {
+        loop {
+            runs.changed().await.ok()?;
+            let text = runs.borrow_and_update().as_ref().map(|run| {
+                serde_json::to_string(&GcsStreamMessage::Fleet(FleetMessage::Run(run.clone())))
+                    .expect("a run serializes")
+            });
+            if let Some(text) = text {
+                return Some((Message::Text(text.into()), runs));
+            }
+        }
+    }))
+}
+
 fn fence_text(fences: &Fences) -> Utf8Bytes {
     serde_json::to_string(&GcsStreamMessage::FenceChanged(FenceRegistryView::from(
         fences,
@@ -380,6 +402,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut readiness,
         mut candidates,
         mut config_jobs,
+        runs,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -412,7 +435,10 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
             fences,
             stream::select(
                 readiness,
-                stream::select(candidates, config_job_messages(config_jobs)),
+                stream::select(
+                    candidates,
+                    stream::select(config_job_messages(config_jobs), run_messages(runs)),
+                ),
             ),
         ),
         |_: &mut ()| PollNext::Left,
@@ -557,12 +583,15 @@ mod tests {
         std::mem::forget(readiness_tx);
         let (jobs_tx, config_jobs) = watch::channel(ConfigJobs::new());
         std::mem::forget(jobs_tx);
+        let (runs_tx, runs) = watch::channel(None);
+        std::mem::forget(runs_tx);
         Frames {
             snapshot,
             fences,
             readiness,
             candidates,
             config_jobs,
+            runs,
         }
     }
 
@@ -947,6 +976,9 @@ mod tests {
         )
         .await
         .unwrap();
+        let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone())
+            .await
+            .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -955,6 +987,7 @@ mod tests {
                 models: &models,
                 profiles: &profiles,
                 configs: &configs,
+                runs: &runs,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),
