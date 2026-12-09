@@ -9,7 +9,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ops_api::{LinkUnavailable, Sysid};
 use serde::Serialize;
-use simi_http::{ApiError, AssistantClass, Audit, Auth, DomainError, Role, RouteSpec, Routes};
+use simi_http::{
+    ApiError, AssistantClass, Audit, Auth, DomainError, Params as ErrorParams, Role, RouteSpec,
+    Routes,
+};
 use simi_mavlink::{Firmware, IntType, ParamType, ParamValue};
 use utoipa::ToSchema;
 
@@ -94,6 +97,9 @@ pub enum ParamFetchFailure {
     LinkCongested,
     ParamListBusy,
     ProfileUnresolved,
+    VehicleUnsupported {
+        mav_type: u8,
+    },
     /// The vehicle stopped answering before it said how many parameters it has.
     ParamListTimeout,
     /// The vehicle stopped answering with indexes missing.
@@ -119,6 +125,9 @@ impl From<FetchFailure> for ParamFetchFailure {
             FetchFailure::Link(LinkUnavailable::Congested) => ParamFetchFailure::LinkCongested,
             FetchFailure::Busy => ParamFetchFailure::ParamListBusy,
             FetchFailure::ProfileUnresolved => ParamFetchFailure::ProfileUnresolved,
+            FetchFailure::VehicleUnsupported { mav_type } => {
+                ParamFetchFailure::VehicleUnsupported { mav_type }
+            }
             FetchFailure::NoResponse => ParamFetchFailure::ParamListTimeout,
             FetchFailure::Incomplete { received, count } => {
                 ParamFetchFailure::ParamListIncomplete { received, count }
@@ -347,6 +356,10 @@ pub enum ParamsError {
     InvalidSysid,
     UnknownVehicle,
     ProfileUnresolved,
+    /// Not a multirotor.
+    VehicleUnsupported {
+        mav_type: u8,
+    },
     LinkDown,
     IdentityUnverified,
     ParamListBusy,
@@ -358,6 +371,9 @@ impl From<FetchRefusal> for ParamsError {
         match refusal {
             FetchRefusal::UnknownVehicle => ParamsError::UnknownVehicle,
             FetchRefusal::ProfileUnresolved => ParamsError::ProfileUnresolved,
+            FetchRefusal::VehicleUnsupported { mav_type } => {
+                ParamsError::VehicleUnsupported { mav_type }
+            }
             FetchRefusal::LinkDown => ParamsError::LinkDown,
             FetchRefusal::IdentityUnverified => ParamsError::IdentityUnverified,
             FetchRefusal::Busy => ParamsError::ParamListBusy,
@@ -371,6 +387,7 @@ impl DomainError for ParamsError {
             ParamsError::InvalidSysid => "invalid_sysid",
             ParamsError::UnknownVehicle => "unknown_vehicle",
             ParamsError::ProfileUnresolved => "profile_unresolved",
+            ParamsError::VehicleUnsupported { .. } => "vehicle_unsupported",
             ParamsError::LinkDown => "link_down",
             ParamsError::IdentityUnverified => "identity_unverified",
             ParamsError::ParamListBusy => "param_list_busy",
@@ -383,10 +400,19 @@ impl DomainError for ParamsError {
             ParamsError::InvalidSysid => StatusCode::UNPROCESSABLE_ENTITY,
             ParamsError::UnknownVehicle | ParamsError::MetadataUnavailable => StatusCode::NOT_FOUND,
             ParamsError::ProfileUnresolved
+            | ParamsError::VehicleUnsupported { .. }
             | ParamsError::IdentityUnverified
             | ParamsError::ParamListBusy => StatusCode::CONFLICT,
             ParamsError::LinkDown => StatusCode::SERVICE_UNAVAILABLE,
         }
+    }
+
+    fn params(&self) -> ErrorParams {
+        let mut params = ErrorParams::new();
+        if let ParamsError::VehicleUnsupported { mav_type } = self {
+            params.insert("mav_type".to_owned(), (*mav_type).into());
+        }
+        params
     }
 
     /// A fetch's timeout now ends the fetch on the stream instead of an HTTP answer, and a list

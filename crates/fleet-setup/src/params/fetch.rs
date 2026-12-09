@@ -77,6 +77,10 @@ pub enum FetchFailure {
     /// Another full fetch of this vehicle is still running in the link manager.
     Busy,
     ProfileUnresolved,
+    /// Not a multirotor. Simi shows such a vehicle and never works on it.
+    VehicleUnsupported {
+        mav_type: u8,
+    },
     NoResponse,
     Incomplete {
         received: u16,
@@ -90,6 +94,9 @@ impl FetchFailure {
             ParamError::LinkUnavailable(unavailable) => FetchFailure::Link(*unavailable),
             ParamError::RequestInFlight => FetchFailure::Busy,
             ParamError::ProfileUnresolved => FetchFailure::ProfileUnresolved,
+            ParamError::VehicleUnsupported { mav_type } => FetchFailure::VehicleUnsupported {
+                mav_type: *mav_type,
+            },
             ParamError::Incomplete { received, count } => FetchFailure::Incomplete {
                 received: *received,
                 count: *count,
@@ -142,6 +149,7 @@ enum Trigger {
 pub enum FetchRefusal {
     UnknownVehicle,
     ProfileUnresolved,
+    VehicleUnsupported { mav_type: u8 },
     LinkDown,
     IdentityUnverified,
     Busy,
@@ -201,8 +209,12 @@ impl Book {
 
 /// The vehicle's firmware, when a fetch can start now.
 fn fetchable(vehicle: &VehicleSnapshot) -> Result<Firmware, FetchRefusal> {
-    let Profile::Resolved { firmware, .. } = vehicle.profile else {
-        return Err(FetchRefusal::ProfileUnresolved);
+    let firmware = match vehicle.profile {
+        Profile::Resolved { firmware } => firmware,
+        Profile::Unsupported { mav_type } => {
+            return Err(FetchRefusal::VehicleUnsupported { mav_type });
+        }
+        Profile::Unresolved => return Err(FetchRefusal::ProfileUnresolved),
     };
     if !matches!(vehicle.link, LinkState::Alive { .. }) {
         return Err(FetchRefusal::LinkDown);

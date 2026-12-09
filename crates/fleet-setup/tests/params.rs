@@ -20,7 +20,7 @@ use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     AUTOPILOT_VERSION_DATA, MavMessage, MavParamType, PARAM_VALUE_DATA,
 };
-use simi_mavlink::{Firmware, IntType, MavCommand, ParamType, ParamValue, Profile, VehicleClass};
+use simi_mavlink::{Firmware, IntType, MavCommand, ParamType, ParamValue, Profile};
 use simi_store::Store;
 use tempfile::TempDir;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
@@ -129,7 +129,7 @@ impl VehicleStates for FakeFleet {
 /// What a fake vehicle looks like to the fleet.
 #[derive(Clone, Copy)]
 struct Shape {
-    firmware: Option<Firmware>,
+    profile: Profile,
     alive: bool,
     trusted: bool,
     epoch: LinkEpoch,
@@ -138,7 +138,7 @@ struct Shape {
 impl Shape {
     fn connected(firmware: Firmware) -> Shape {
         Shape {
-            firmware: Some(firmware),
+            profile: Profile::Resolved { firmware },
             alive: true,
             trusted: true,
             epoch: LinkEpoch::fresh(),
@@ -180,12 +180,7 @@ fn snapshot(sysid: Sysid, shape: Shape) -> VehicleSnapshot {
         Stamp::now(),
     );
     snapshot.link_epoch = shape.epoch;
-    if let Some(firmware) = shape.firmware {
-        snapshot.profile = Profile::Resolved {
-            firmware,
-            class: VehicleClass::Multicopter,
-        };
-    }
+    snapshot.profile = shape.profile;
     snapshot
 }
 
@@ -386,7 +381,9 @@ async fn operators_read_the_list_an_admin_fetched_with_progress_and_sections() {
     server.put(
         one,
         Shape {
-            firmware: Some(Firmware::ArduPilot),
+            profile: Profile::Resolved {
+                firmware: Firmware::ArduPilot,
+            },
             alive: false,
             trusted: true,
             epoch: LinkEpoch::fresh(),
@@ -526,7 +523,7 @@ async fn fetch_refusals_say_why() {
     server.put(
         sysid(2),
         Shape {
-            firmware: None,
+            profile: Profile::Unresolved,
             ..Shape::connected(Firmware::Px4)
         },
     );
@@ -554,6 +551,27 @@ async fn fetch_refusals_say_why() {
     assert_eq!(
         (status, body["code"].as_str()),
         (StatusCode::CONFLICT, Some("identity_unverified")),
+        "{body}"
+    );
+
+    server.put(
+        sysid(4),
+        Shape {
+            profile: Profile::Unsupported { mav_type: 1 },
+            ..Shape::connected(Firmware::ArduPilot)
+        },
+    );
+    server
+        .until(sysid(4), "known", |b| state(b) == "not_fetched")
+        .await;
+    let (status, body) = server.fetch(sysid(4)).await;
+    assert_eq!(
+        (
+            status,
+            body["code"].as_str(),
+            body["params"]["mav_type"].as_u64()
+        ),
+        (StatusCode::CONFLICT, Some("vehicle_unsupported"), Some(1)),
         "{body}"
     );
     assert!(

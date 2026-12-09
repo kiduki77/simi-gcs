@@ -23,7 +23,7 @@ pub use mission_codec::{CodecError, MissionCodec, MissionKind, WireItem};
 pub use modes::{FlightMode, Mode, ModeCategory, ModeTable, SettableMode, mode_table};
 pub use param::{IntType, ParamConvention, ParamEncodeError, ParamType, ParamValue};
 pub use profile::{
-    Firmware, FirmwareVersion, PX4_VERIFIED_RELEASES, Profile, VehicleClass, px4_release_verified,
+    Firmware, FirmwareVersion, PX4_VERIFIED_RELEASES, Profile, px4_release_verified,
 };
 
 /// The GCS identity on every link. Gimbal manager commands carry these values as parameters, and

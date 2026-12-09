@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ops_api::{
-    Armed, Firmware, GimbalPointing, IdentityState, LinkControl, PadOrderId, Profile, RejectReason,
+    Armed, Firmware, GimbalPointing, IdentityState, LinkControl, PadOrderId, RejectReason,
     SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
 use simi_mavlink::{
@@ -25,7 +25,7 @@ use crate::actor::{Input, now};
 use crate::command::arm_yield::{self, Latest, LogYield};
 use crate::command::gimbal;
 use crate::command::types::{Clamp, Command, YawTarget};
-use crate::command::validate::{Validated, validate};
+use crate::command::validate::{self, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
@@ -350,10 +350,7 @@ impl Expected {
 }
 
 fn expected_mode(vehicle: &VehicleSnapshot, command: &Command) -> Option<Expected> {
-    let table = || match vehicle.profile {
-        Profile::Resolved { firmware, class } => Some(simi_mavlink::mode_table(firmware, class)),
-        Profile::Unresolved => None,
-    };
+    let table = || vehicle.profile.mode_table();
     let mode =
         |settable: Option<simi_mavlink::SettableMode>| settable.map(|m| Expected::Mode(m.mode()));
     match command {
@@ -378,17 +375,11 @@ fn fenced_point(validated: &Validated) -> ops_api::Position {
 }
 
 fn firmware(vehicle: &VehicleSnapshot) -> Result<Firmware, RejectReason> {
-    match vehicle.profile {
-        Profile::Resolved { firmware, .. } => Ok(firmware),
-        Profile::Unresolved => Err(RejectReason::ProfileUnresolved),
-    }
+    validate::firmware(vehicle.profile)
 }
 
 fn mode_table(vehicle: &VehicleSnapshot) -> Result<&'static simi_mavlink::ModeTable, RejectReason> {
-    match vehicle.profile {
-        Profile::Resolved { firmware, class } => Ok(simi_mavlink::mode_table(firmware, class)),
-        Profile::Unresolved => Err(RejectReason::ProfileUnresolved),
-    }
+    firmware(vehicle).map(simi_mavlink::mode_table)
 }
 
 fn altitude(vehicle: &VehicleSnapshot, alt_m: f64) -> Result<CommandAltitude, RejectReason> {

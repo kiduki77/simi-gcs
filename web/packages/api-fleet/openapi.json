@@ -70,9 +70,7 @@
         "enum": [
           "quad",
           "hexa",
-          "octo",
-          "fixed_wing",
-          "vtol"
+          "octo"
         ],
         "type": "string"
       },
@@ -2022,6 +2020,26 @@
               }
             },
             "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "vehicle_unsupported"
+                ],
+                "type": "string"
+              },
+              "mav_type": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mav_type",
               "code"
             ],
             "type": "object"

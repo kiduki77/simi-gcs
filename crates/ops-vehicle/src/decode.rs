@@ -179,7 +179,7 @@ fn sensor_health(status: &SYS_STATUS_DATA) -> SensorHealth {
 /// vehicle's HEARTBEAT has told the firmware, and for a name the firmware's table lacks.
 pub fn companion_mode(name: &str, profile: Profile) -> Mode {
     const UNKNOWN: Mode = Mode::Unknown { custom_mode: None };
-    let (Profile::Resolved { firmware, .. }, Some(table)) = (profile, profile.mode_table()) else {
+    let (Profile::Resolved { firmware }, Some(table)) = (profile, profile.mode_table()) else {
         return UNKNOWN;
     };
     if name == "unknown" {
@@ -223,15 +223,12 @@ pub fn companion_mode(name: &str, profile: Profile) -> Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use simi_mavlink::VehicleClass;
 
     const COPTER: Profile = Profile::Resolved {
         firmware: Firmware::ArduPilot,
-        class: VehicleClass::Multicopter,
     };
     const PX4_COPTER: Profile = Profile::Resolved {
         firmware: Firmware::Px4,
-        class: VehicleClass::Multicopter,
     };
 
     #[test]

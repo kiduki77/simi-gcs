@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use ops_api::link::BoxFuture;
 use ops_api::{
-    Clock, FixType, Hdop, LinkControl, LinkState, Profile, SensorState, Sysid, VehicleClass,
-    VehicleSnapshot, VehicleStates,
+    Clock, FixType, Hdop, LinkControl, LinkState, Profile, SensorState, Sysid, VehicleSnapshot,
+    VehicleStates,
 };
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
@@ -423,10 +423,7 @@ impl ReadinessJudge {
             Fences::NotLoaded => return FenceStanding::RegistryUnread,
             Fences::Loaded(set) => set.applying_to(vehicle.sysid).next().is_none(),
         };
-        let supported = match vehicle.profile {
-            Profile::Resolved { class, .. } => class == VehicleClass::Multicopter,
-            Profile::Unresolved => true,
-        };
+        let supported = !matches!(vehicle.profile, Profile::Unsupported { .. });
         match (none_apply, supported) {
             (true, _) => FenceStanding::NoneApply,
             (false, false) => FenceStanding::Unsupported,

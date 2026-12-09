@@ -9,11 +9,10 @@ use ops_vehicle::readiness::failsafe::{self, FailsafeReading};
 use ops_vehicle::readiness::{Facts, FenceStanding, built_in_checks, summarize};
 use ops_vehicle::{Check, Outcome, Readiness, ReadinessStatus, Thresholds, UnknownCause};
 use proptest::prelude::*;
-use simi_mavlink::{Firmware, VehicleClass};
+use simi_mavlink::Firmware;
 
 const COPTER: Profile = Profile::Resolved {
     firmware: Firmware::ArduPilot,
-    class: VehicleClass::Multicopter,
 };
 
 fn route() -> RouteSummary {

@@ -86,6 +86,8 @@ impl WireItem {
 pub enum CodecError {
     /// The vehicle's firmware or vehicle type is not known (`profile_unresolved`).
     ProfileUnresolved,
+    /// The vehicle is not a multirotor (`vehicle_unsupported`).
+    VehicleUnsupported { mav_type: u8 },
     /// A PX4 release whose round trip no SITL scenario verified, or an unknown release.
     Unverified { version: Option<FirmwareVersion> },
     /// The DO_JUMP at logical index `at` targets an item outside the mission.
@@ -108,6 +110,7 @@ impl CodecError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::ProfileUnresolved => "profile_unresolved",
+            Self::VehicleUnsupported { .. } => "vehicle_unsupported",
             Self::Unverified { .. } => "codec_unverified",
             Self::BadJump { .. } => "codec_bad_jump",
             Self::BadWireSeq => "codec_bad_wire_seq",
@@ -137,13 +140,12 @@ impl MissionCodec {
     ) -> Result<Self, CodecError> {
         match profile {
             Profile::Unresolved => Err(CodecError::ProfileUnresolved),
+            Profile::Unsupported { mav_type } => Err(CodecError::VehicleUnsupported { mav_type }),
             Profile::Resolved {
                 firmware: Firmware::ArduPilot,
-                ..
             } => Ok(Self::ArduPilot),
             Profile::Resolved {
                 firmware: Firmware::Px4,
-                ..
             } => match version {
                 Some(version) if px4_release_verified(version) => Ok(Self::Px4),
                 _ => Err(CodecError::Unverified { version }),
@@ -269,15 +271,12 @@ fn px4_canonical(item: &WireItem) -> WireItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::VehicleClass;
 
     const PX4: Profile = Profile::Resolved {
         firmware: Firmware::Px4,
-        class: VehicleClass::Multicopter,
     };
     const ARDUCOPTER: Profile = Profile::Resolved {
         firmware: Firmware::ArduPilot,
-        class: VehicleClass::Multicopter,
     };
 
     fn version(major: u8, minor: u8, patch: u8) -> Option<FirmwareVersion> {

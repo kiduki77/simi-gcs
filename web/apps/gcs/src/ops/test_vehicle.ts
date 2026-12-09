@@ -14,7 +14,7 @@ export function liveVehicle(sysid: number, atMs: number, overrides: Partial<Vehi
     status: 'landed',
     origin: { kind: 'real' },
     identity: { state: 'ok' },
-    profile: { state: 'resolved', firmware: 'ardupilot', class: 'multicopter' },
+    profile: { state: 'resolved', firmware: 'ardupilot' },
     link: { state: 'alive', route, last_heartbeat: at },
     source: { current: 'mavlink' },
     position: { state: 'fresh', at, value: { lat_deg: 37.5 + sysid / 1_000, lon_deg: 127 } },

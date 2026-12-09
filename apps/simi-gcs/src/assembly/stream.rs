@@ -10,8 +10,10 @@
 //! changes. A client that missed a change still gets the newest one. Standing alerts ride in each
 //! snapshot (spec OPS-01). Each vehicle's latest config push job (spec FLT-21) goes out as
 //! `fleet` `config_job`, and the newest run over many vehicles (spec FLT-20) as `fleet` `run`,
-//! once on connect and again whenever it moves. Each vehicle's parameter fetch (spec FLT-28)
-//! goes out as `ops` `param_fetch` the same way.
+//! once on connect and again whenever it moves. The newest V-World layer fetch job (spec MIS-36)
+//! goes out as `ops` `spatial_fetch` the same way.
+//! Each vehicle's parameter fetch (spec FLT-28) goes out as `ops` `param_fetch` whenever it
+//! moves, and every vehicle's once on connect.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -28,6 +30,7 @@ use fleet_setup::params::{self, ParamFetchView, Params};
 use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
+use ops_mission::vworld::SpatialFetch;
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
 use ops_vehicle::alerts::http::AlertView;
@@ -57,11 +60,13 @@ pub enum GcsStreamMessage {
     Ops(OpsMessage),
 }
 
-/// Operations work in progress, sent when it moves and once when a client connects.
+/// Operations jobs, sent when they move and once when a client connects.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum OpsMessage {
-    /// One vehicle's parameter fetch.
+    /// The newest V-World layer fetch job, after it moved.
+    SpatialFetch(SpatialFetch),
+    /// One vehicle's parameter fetch, after it moved.
     ParamFetch(ParamFetchView),
 }
 
@@ -141,6 +146,7 @@ struct Frames {
     fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     config_jobs: watch::Receiver<ConfigJobs>,
     runs: watch::Receiver<Option<Run>>,
+    spatial: watch::Receiver<Option<SpatialFetch>>,
     param_fetches: watch::Receiver<params::Book>,
 }
 
@@ -152,6 +158,7 @@ pub struct Feeds {
     pub fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     pub config_jobs: watch::Receiver<ConfigJobs>,
     pub runs: watch::Receiver<Option<Run>>,
+    pub spatial: watch::Receiver<Option<SpatialFetch>>,
     pub param_fetches: watch::Receiver<params::Book>,
 }
 
@@ -179,6 +186,7 @@ pub fn routes(
         fleet_readiness: feeds.fleet_readiness,
         config_jobs: feeds.config_jobs,
         runs: feeds.runs,
+        spatial: feeds.spatial,
         param_fetches: feeds.param_fetches,
     };
     Routes::new()
@@ -403,17 +411,35 @@ fn param_fetch_messages(
 }
 
 /// The newest run on connect and after each move.
-fn run_messages(mut runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
-    runs.mark_changed();
-    Box::pin(stream::unfold(runs, |mut runs| async move {
+fn run_messages(runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
+    latest_messages(runs, |run| {
+        GcsStreamMessage::Fleet(FleetMessage::Run(run.clone()))
+    })
+}
+
+/// The newest spatial fetch job on connect and after each move.
+fn spatial_messages(
+    jobs: watch::Receiver<Option<SpatialFetch>>,
+) -> impl Stream<Item = Message> + Unpin {
+    latest_messages(jobs, |job| {
+        GcsStreamMessage::Ops(OpsMessage::SpatialFetch(job.clone()))
+    })
+}
+
+/// The value on connect and after each change, while there is one.
+fn latest_messages<T: Send + Sync + 'static>(
+    mut latest: watch::Receiver<Option<T>>,
+    message: fn(&T) -> GcsStreamMessage,
+) -> impl Stream<Item = Message> + Unpin {
+    latest.mark_changed();
+    Box::pin(stream::unfold(latest, move |mut latest| async move {
         loop {
-            runs.changed().await.ok()?;
-            let text = runs.borrow_and_update().as_ref().map(|run| {
-                serde_json::to_string(&GcsStreamMessage::Fleet(FleetMessage::Run(run.clone())))
-                    .expect("a run serializes")
+            latest.changed().await.ok()?;
+            let text = latest.borrow_and_update().as_ref().map(|value| {
+                serde_json::to_string(&message(value)).expect("a stream message serializes")
             });
             if let Some(text) = text {
-                return Some((Message::Text(text.into()), runs));
+                return Some((Message::Text(text.into()), latest));
             }
         }
     }))
@@ -456,6 +482,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut fleet_readiness,
         mut config_jobs,
         runs,
+        spatial,
         mut param_fetches,
     } = frames;
     snapshot.mark_changed();
@@ -502,7 +529,13 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                         fleet_readiness,
                         stream::select(
                             config_job_messages(config_jobs),
-                            stream::select(run_messages(runs), param_fetch_messages(param_fetches)),
+                            stream::select(
+                                run_messages(runs),
+                                stream::select(
+                                    spatial_messages(spatial),
+                                    param_fetch_messages(param_fetches),
+                                ),
+                            ),
                         ),
                     ),
                 ),
@@ -654,6 +687,8 @@ mod tests {
         std::mem::forget(jobs_tx);
         let (runs_tx, runs) = watch::channel(None);
         std::mem::forget(runs_tx);
+        let (spatial_tx, spatial) = watch::channel(None);
+        std::mem::forget(spatial_tx);
         let (fetches_tx, param_fetches) = watch::channel(params::Book::default());
         std::mem::forget(fetches_tx);
         Frames {
@@ -664,6 +699,7 @@ mod tests {
             fleet_readiness,
             config_jobs,
             runs,
+            spatial,
             param_fetches,
         }
     }
@@ -893,6 +929,45 @@ mod tests {
             changed["data"],
             serde_json::json!({ "state": "loaded", "fences": [] })
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_spatial_fetch_job_goes_out_as_ops_on_connect_and_each_move() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let job = |boxes_done| SpatialFetch {
+            job: 1,
+            region_id: 7,
+            started_at: 0,
+            ended: None,
+            layers: vec![ops_mission::vworld::LayerProgress {
+                layer: "LT_C_AISCTRC",
+                kind: ops_mission::vworld::layers::LayerKind::AirspaceBlocking,
+                run: ops_mission::vworld::LayerRun::Fetching {
+                    boxes_done,
+                    boxes_total: 2,
+                    features: 0,
+                },
+            }],
+        };
+        let (jobs, jobs_rx) = watch::channel(Some(job(0)));
+        let mut connection = connection(Frames {
+            spatial: jobs_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_of(&mut connection, "ops").await;
+        assert_eq!(first["data"]["type"], "spatial_fetch");
+        assert_eq!(first["data"]["data"]["region_id"], 7);
+        assert_eq!(first["data"]["data"]["layers"][0]["state"], "fetching");
+
+        jobs.send_replace(Some(job(1)));
+        let moved = next_of(&mut connection, "ops").await;
+        assert_eq!(moved["data"]["data"]["layers"][0]["boxes_done"], 1);
     }
 
     #[tokio::test]

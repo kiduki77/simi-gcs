@@ -11,6 +11,8 @@
 //! - [`file`] and [`qgc`]: mission files, Simi JSON v1 and QGroundControl `.plan`.
 //! - [`http`] and [`library_http`]: the routes under `/api/ops/v1/missions`.
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
+//! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
+//!   `/api/ops/v1/spatial`.
 
 pub mod expand;
 pub mod file;
@@ -24,6 +26,7 @@ pub mod support;
 pub mod survey;
 pub mod terrain;
 pub mod validate;
+pub mod vworld;
 
 pub use expand::{Expanded, OrderedMission, expand};
 pub use library::{Library, MIGRATIONS};

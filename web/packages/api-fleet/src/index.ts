@@ -738,7 +738,7 @@ export interface components {
             layout: components["schemas"]["MultirotorLayout"];
         };
         /** @enum {string} */
-        AirframeKind: "quad" | "hexa" | "octo" | "fixed_wing" | "vtol";
+        AirframeKind: "quad" | "hexa" | "octo";
         /** @description The approval the caller sees beside a preview. */
         ApprovalView: {
             /** @description An admin approved the document this preview shows. */
@@ -1296,6 +1296,11 @@ export interface components {
         } | {
             /** @enum {string} */
             code: "profile_unresolved";
+        } | {
+            /** @enum {string} */
+            code: "vehicle_unsupported";
+            /** Format: int32 */
+            mav_type: number;
         } | {
             /** @enum {string} */
             code: "param_list_timeout";

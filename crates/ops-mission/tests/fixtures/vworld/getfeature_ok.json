@@ -1,0 +1,27 @@
+{
+  "response": {
+    "service": {"name": "data", "version": "2.0", "operation": "GetFeature", "time": "12(ms)"},
+    "status": "OK",
+    "record": {"total": "2", "current": "2"},
+    "page": {"total": "1", "current": "1", "size": "1000"},
+    "result": {
+      "featureCollection": {
+        "type": "FeatureCollection",
+        "bbox": [127.0, 37.0, 127.02, 37.02],
+        "features": [
+          {
+            "type": "Feature",
+            "geometry": {"type": "MultiPolygon", "coordinates": [[[[127.0, 37.0], [127.01, 37.0], [127.01, 37.01], [127.0, 37.01], [127.0, 37.0]]]]},
+            "properties": {"fixture_name": "zone A"},
+            "id": "LT_C_AISPRHC.1"
+          },
+          {
+            "type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [[[127.01, 37.01], [127.02, 37.01], [127.02, 37.02], [127.01, 37.02], [127.01, 37.01]]]},
+            "properties": {"fixture_name": "zone B"}
+          }
+        ]
+      }
+    }
+  }
+}

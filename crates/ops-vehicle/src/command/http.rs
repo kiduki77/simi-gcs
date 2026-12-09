@@ -278,6 +278,9 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
         RejectReason::InvalidParam(ParamFault::MotorRequired) => {
             params.insert("field".to_owned(), "motor".into());
         }
+        RejectReason::VehicleUnsupported { mav_type } => {
+            params.insert("mav_type".to_owned(), (*mav_type).into());
+        }
         RejectReason::PadOrderHeld {
             waiting_for: Some(peer),
         } => {
@@ -300,6 +303,7 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::Stale(_) => "observation_stale",
         RejectReason::IdentityUnverified => "identity_unverified",
         RejectReason::ProfileUnresolved => "profile_unresolved",
+        RejectReason::VehicleUnsupported { .. } => "vehicle_unsupported",
         RejectReason::FirmwareUnsupported => "unsupported_firmware",
         RejectReason::HomeUnknown => "home_unknown",
         RejectReason::ModeNotGuided => "mode_not_guided",
