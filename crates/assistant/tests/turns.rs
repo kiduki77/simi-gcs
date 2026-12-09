@@ -269,7 +269,7 @@ async fn a_turn_returns_with_its_evidence_rows() {
     assert_eq!(reply["withheld"], Value::Null);
     assert_eq!(
         reply["answered_by"],
-        json!({ "provider": "claude_code", "model": "fake-model" })
+        json!({ "by": "provider", "provider": "claude_code", "model": "fake-model" })
     );
     assert_eq!(reply["task"], "lookup");
     assert_eq!(

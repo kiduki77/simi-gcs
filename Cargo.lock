@@ -84,6 +84,7 @@ dependencies = [
  "axum",
  "getrandom 0.4.4",
  "hex",
+ "percent-encoding",
  "regex",
  "serde",
  "serde_json",

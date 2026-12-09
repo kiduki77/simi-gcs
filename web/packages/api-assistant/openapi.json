@@ -10,20 +10,46 @@
         "type": "string"
       },
       "AnsweredBy": {
-        "properties": {
-          "model": {
-            "description": "As the provider names it.",
-            "type": "string"
+        "oneOf": [
+          {
+            "description": "A rule answered before any model, such as refusing a vehicle command.",
+            "properties": {
+              "by": {
+                "enum": [
+                  "fast_path"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "by"
+            ],
+            "type": "object"
           },
-          "provider": {
-            "$ref": "#/components/schemas/ProviderId"
+          {
+            "properties": {
+              "by": {
+                "enum": [
+                  "provider"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "description": "As the provider names it.",
+                "type": "string"
+              },
+              "provider": {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            },
+            "required": [
+              "provider",
+              "model",
+              "by"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "provider",
-          "model"
-        ],
-        "type": "object"
+        ]
       },
       "AssistantSettings": {
         "additionalProperties": false,
@@ -389,6 +415,35 @@
           }
         ]
       },
+      "Refusal": {
+        "description": "Why a turn was answered without a model.",
+        "oneOf": [
+          {
+            "description": "The operator asked the assistant to command a vehicle. The screen points them to the\nvehicle's own controls. `sysids` are the vehicles the request named by number.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "vehicle_command"
+                ],
+                "type": "string"
+              },
+              "sysids": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sysids",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ScreenContext": {
         "additionalProperties": false,
         "description": "Where the operator was when they asked.",
@@ -544,6 +599,17 @@
             },
             "type": "array"
           },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Refusal",
+                "description": "Set when the turn was refused without asking a model."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reply": {
             "description": "Absent when the model wrote none or the check hid it.",
             "type": [
@@ -667,6 +733,57 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/assistant/v1/mcp": {
+      "post": {
+        "operationId": "post_mcp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "A JSON-RPC reply"
+          },
+          "202": {
+            "description": "A notification, no reply"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "The tool server a provider's CLI on this PC calls during a turn (MCP over JSON-RPC 2.0).\nLoopback only, never from a browser, and only with the running turn's bearer credential."
       }
     },
     "/api/assistant/v1/providers": {

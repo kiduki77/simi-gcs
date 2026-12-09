@@ -234,7 +234,9 @@ pub fn assemble(
         .nest(PLATFORM_API, platform::health::routes(health.clone()))
         .nest(PLATFORM_API, audit)
         .static_files(APP, app_files(web_dir));
+    let routes: Vec<_> = api.routes().collect();
     let (router, mut openapi) = api.into_parts();
+    let tools = ::assistant::ToolRegistry::new(routes, &openapi);
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
     let json = serde_json::to_value(&openapi).expect("an OpenAPI document serializes");
     document
@@ -247,6 +249,8 @@ pub fn assemble(
     // A layer on the whole router, so the check runs before the gate, the
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
+    // The assistant's tools go through this same router, Host check and gate included.
+    assistant.connect_tools(tools, router.clone());
     (router, openapi)
 }
 

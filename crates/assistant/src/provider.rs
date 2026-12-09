@@ -1,6 +1,7 @@
 //! The port to a model provider. The CLI adapters arrive with the desktop shell (G7-04); tests use
-//! a fake. An adapter sees only what [`ProviderRequest`] carries, never a route or a session, so a
-//! model cannot reach any API through it.
+//! a fake. An adapter sees only what [`ProviderRequest`] carries, never a route or a session. Its
+//! only way into the API is the turn's MCP credential, which reaches the `Read` tools and dies
+//! with the turn.
 
 use std::pin::Pin;
 
@@ -55,12 +56,20 @@ pub struct ProviderRequest {
     pub task: TaskKind,
     /// `None`: the provider's own default.
     pub model: Option<ModelName>,
-    pub tools: bool,
+    /// Absent when the task's route turns tools off.
+    pub tools: Option<ToolAccess>,
     /// Earlier messages of the conversation, oldest first.
     pub history: Vec<Message>,
     pub utterance: String,
     /// Every row the answer may cite. A fact or number not found here is dropped.
     pub evidence: Vec<EvidenceRow>,
+}
+
+/// How the provider's CLI reaches the tools during this turn: a bearer credential for
+/// [`MCP_PATH`](crate::MCP_PATH) on this server, valid until the turn ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolAccess {
+    pub credential: Secret,
 }
 
 /// A model's answer before the evidence check.

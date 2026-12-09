@@ -20,6 +20,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant/v1/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The tool server a provider's CLI on this PC calls during a turn (MCP over JSON-RPC 2.0).
+         *     Loopback only, never from a browser, and only with the running turn's bearer credential.
+         */
+        post: operations["post_mcp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant/v1/providers": {
         parameters: {
             query?: never;
@@ -95,6 +115,11 @@ export interface components {
         /** @enum {string} */
         AnswerPart: "fact" | "guess" | "next_check";
         AnsweredBy: {
+            /** @enum {string} */
+            by: "fast_path";
+        } | {
+            /** @enum {string} */
+            by: "provider";
             /** @description As the provider names it. */
             model: string;
             provider: components["schemas"]["ProviderId"];
@@ -193,6 +218,12 @@ export interface components {
             /** @enum {string} */
             state: "unreachable";
         };
+        /** @description Why a turn was answered without a model. */
+        Refusal: {
+            /** @enum {string} */
+            kind: "vehicle_command";
+            sysids: number[];
+        };
         /** @description Where the operator was when they asked. */
         ScreenContext: {
             route: string;
@@ -244,6 +275,7 @@ export interface components {
             facts: components["schemas"]["EvidenceFact"][];
             guesses: components["schemas"]["EvidenceGuess"][];
             next_checks: string[];
+            refusal?: components["schemas"]["Refusal"] | null;
             /** @description Absent when the model wrote none or the check hid it. */
             reply?: string | null;
             task: components["schemas"]["TaskKind"];
@@ -281,6 +313,55 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_mcp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, unknown>;
+            };
+        };
+        responses: {
+            /** @description A JSON-RPC reply */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description A notification, no reply */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

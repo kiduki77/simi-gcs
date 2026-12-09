@@ -1,0 +1,600 @@
+//! The tool registry and the MCP endpoint, with a scripted provider that calls tools the way a
+//! provider's CLI would: JSON-RPC over HTTP into the same router the server serves.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
+
+use assistant::{
+    Assistant, BoxFuture, MAX_CALLS_PER_TURN, MCP_PATH, Provider, ProviderAnswer, ProviderFailure,
+    ProviderRequest, ProviderStatus, Providers, RawAnswer, ToolKind, ToolRegistry,
+};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use serde_json::{Value, json};
+use simi_http::{
+    Actor, Api, ApiContext, ApiError, AssistantClass, Audit, Auth, Authenticator, EventKind, Role,
+    RouteSpec, Routes, Scope,
+};
+use simi_secrets::{Secret, Secrets};
+use simi_store::Store;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PREFIX: &str = "/api/assistant/v1";
+const OPS: &str = "/api/ops/v1";
+const NOW_S: u64 = 1_793_163_780;
+
+/// `Cookie: simi_session=operator` or `admin` is that user. `once` is an operator whose session
+/// ends right after its first request. Any other session has ended.
+struct CookieAuth;
+
+static ONCE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Authenticator for CookieAuth {
+    fn identify<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> simi_http::BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let name = headers
+            .get(header::COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("simi_session="))
+            .map(str::to_owned);
+        let actor = match name.as_deref() {
+            Some("once") if ONCE_USED.swap(true, std::sync::atomic::Ordering::SeqCst) => None,
+            Some("operator" | "once") => Some(Actor::User {
+                id: 2,
+                username: "operator".to_owned(),
+                role: Role::Operator,
+            }),
+            Some("admin") => Some(Actor::User {
+                id: 1,
+                username: "admin".to_owned(),
+                role: Role::Admin,
+            }),
+            _ => None,
+        };
+        Box::pin(async move { Ok(actor) })
+    }
+
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> simi_http::BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Requests the stand-in domain's handlers saw: `(username, path)`.
+type Seen = Arc<Mutex<Vec<(String, String)>>>;
+
+fn who(actor: &Actor) -> String {
+    match actor {
+        Actor::User { username, .. } => username.clone(),
+        Actor::Service { name, .. } => name.clone(),
+    }
+}
+
+/// The vehicle's state.
+#[utoipa::path(get, path = "/vehicles/{sysid}", params(("sysid" = u8, Path)),
+    responses((status = 200, body = Object)))]
+async fn get_vehicle(
+    actor: Actor,
+    State(seen): State<Seen>,
+    Path(sysid): Path<u8>,
+) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push((who(&actor), format!("/vehicles/{sysid}")));
+    axum::Json(json!({ "sysid": sysid, "battery_pct": 81.5, "alt_m": 120, "name": "KARI-7" }))
+}
+
+/// Saved missions.
+#[utoipa::path(get, path = "/missions", responses((status = 200, body = Object)))]
+async fn list_missions(actor: Actor, State(seen): State<Seen>) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push((who(&actor), "/missions".to_owned()));
+    axum::Json(json!({ "missions": [
+        { "key": "survey-a", "legs": 12 }, { "key": "patrol", "legs": 9 },
+    ] }))
+}
+
+#[utoipa::path(get, path = "/admin-report", responses((status = 200, body = Object)))]
+async fn admin_report(actor: Actor, State(seen): State<Seen>) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push((who(&actor), "/admin-report".to_owned()));
+    axum::Json(json!({}))
+}
+
+#[utoipa::path(get, path = "/signing-keys", responses((status = 200, body = Object)))]
+async fn list_signing_keys(actor: Actor, State(seen): State<Seen>) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push((who(&actor), "/signing-keys".to_owned()));
+    axum::Json(json!({ "keys": [] }))
+}
+
+#[utoipa::path(get, path = "/sim-only", responses((status = 200, body = Object)))]
+async fn sim_only(State(seen): State<Seen>) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push(("service".to_owned(), "/sim-only".to_owned()));
+    axum::Json(json!({}))
+}
+
+#[utoipa::path(put, path = "/params/{name}", params(("name" = String, Path)),
+    responses((status = 200, body = Object)))]
+async fn put_param(
+    actor: Actor,
+    State(seen): State<Seen>,
+    Path(name): Path<String>,
+) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push((who(&actor), format!("/params/{name}")));
+    axum::Json(json!({}))
+}
+
+fn domain(seen: Seen) -> Routes {
+    let spec = |auth, assistant| RouteSpec {
+        auth,
+        audit: Audit::NotAudited("read only"),
+        assistant,
+    };
+    Routes::new()
+        .route(
+            simi_http::handler!(get_vehicle),
+            spec(Auth::Session(Role::Operator), AssistantClass::Read),
+        )
+        .route(
+            simi_http::handler!(list_missions),
+            spec(Auth::Session(Role::Operator), AssistantClass::Read),
+        )
+        .route(
+            simi_http::handler!(admin_report),
+            spec(Auth::Session(Role::Admin), AssistantClass::Read),
+        )
+        .route(
+            simi_http::handler!(list_signing_keys),
+            spec(Auth::Session(Role::Operator), AssistantClass::Forbidden),
+        )
+        .route(
+            simi_http::handler!(sim_only),
+            spec(Auth::ServiceToken(Scope::SimAttach), AssistantClass::Read),
+        )
+        .route(
+            simi_http::handler!(put_param),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::Audited(EventKind::setting("test.param.write")),
+                assistant: AssistantClass::Proposal,
+            },
+        )
+        .with_state(seen)
+}
+
+/// Makes these MCP calls during its answer, keeps the replies, and answers `answer`.
+struct ScriptedProvider {
+    router: OnceLock<Router>,
+    script: Mutex<Vec<Value>>,
+    replies: Mutex<Vec<Value>>,
+    answer: Mutex<Value>,
+    seen: Mutex<Vec<ProviderRequest>>,
+}
+
+impl ScriptedProvider {
+    fn mcp_replies(&self) -> Vec<Value> {
+        self.replies.lock().unwrap().clone()
+    }
+
+    fn credential(&self) -> Secret {
+        self.seen
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .tools
+            .clone()
+            .unwrap()
+            .credential
+    }
+}
+
+impl Provider for ScriptedProvider {
+    fn status<'a>(&'a self, _: Option<&'a Secret>) -> BoxFuture<'a, ProviderStatus> {
+        Box::pin(async { ProviderStatus::Ready })
+    }
+
+    fn answer<'a>(
+        &'a self,
+        request: ProviderRequest,
+        _: Option<Secret>,
+    ) -> BoxFuture<'a, Result<ProviderAnswer, ProviderFailure>> {
+        self.seen.lock().unwrap().push(request.clone());
+        Box::pin(async move {
+            let script = self.script.lock().unwrap().clone();
+            if let Some(access) = &request.tools {
+                for message in script {
+                    let router = self.router.get().unwrap().clone();
+                    let (_, reply) = mcp(router, Some(access.credential.expose()), &message).await;
+                    self.replies.lock().unwrap().push(reply);
+                }
+            }
+            let answer: RawAnswer =
+                serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap();
+            Ok(ProviderAnswer {
+                model: "fake-model".to_owned(),
+                answer,
+            })
+        })
+    }
+}
+
+fn mcp_request(credential: Option<&str>, body: String) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(MCP_PATH)
+        .header(header::HOST, "127.0.0.1:8000")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(credential) = credential {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {credential}"));
+    }
+    let mut request = request.body(Body::from(body)).unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
+    request
+}
+
+async fn send(router: Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = router.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, json)
+}
+
+async fn mcp(router: Router, credential: Option<&str>, message: &Value) -> (StatusCode, Value) {
+    send(router, mcp_request(credential, message.to_string())).await
+}
+
+fn call(id: u64, name: &str, arguments: &Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments } })
+}
+
+/// The tool result's JSON payload.
+fn payload(reply: &Value) -> Value {
+    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+struct Server {
+    router: Router,
+    provider: Arc<ScriptedProvider>,
+    seen: Seen,
+    registry: ToolRegistry,
+    assistant: Assistant,
+    _dir: TempDir,
+}
+
+impl Server {
+    fn script(&self, messages: Vec<Value>, answer: Value) {
+        *self.provider.script.lock().unwrap() = messages;
+        *self.provider.answer.lock().unwrap() = answer;
+    }
+
+    async fn turn(&self, session: &str, utterance: &str) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{PREFIX}/turns"))
+            .header(header::COOKIE, format!("simi_session={session}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "utterance": utterance,
+                    "conversation_id": null,
+                    "utc_offset_minutes": 540,
+                    "context": { "route": "/gcs/ops", "sysid": null, "sortie": null },
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        send(self.router.clone(), request).await
+    }
+}
+
+async fn server() -> Server {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store
+        .migrate(&[simi_http::MIGRATIONS, assistant::MIGRATIONS])
+        .await
+        .unwrap();
+    let secrets = Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+    let provider = Arc::new(ScriptedProvider {
+        router: OnceLock::new(),
+        script: Mutex::new(Vec::new()),
+        replies: Mutex::new(Vec::new()),
+        answer: Mutex::new(json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] })),
+        seen: Mutex::new(Vec::new()),
+    });
+    let assistant = Assistant::new(
+        store.clone(),
+        secrets,
+        Providers {
+            claude_code: provider.clone(),
+            codex: provider.clone(),
+        },
+        Arc::new(|| SystemTime::UNIX_EPOCH + Duration::from_secs(NOW_S)),
+    );
+    let mut settings = assistant.settings().await.unwrap();
+    settings.enabled.claude_code = true;
+    settings.routes.lookup.tools = true;
+    assistant.replace_settings(settings).await.unwrap();
+    let seen = Seen::default();
+    let api = Api::new(ApiContext::new(store, Arc::new(CookieAuth)))
+        .nest(PREFIX, assistant.routes())
+        .nest(OPS, domain(seen.clone()));
+    let routes: Vec<_> = api.routes().collect();
+    let (router, openapi) = api.into_parts();
+    let registry = ToolRegistry::new(routes, &openapi);
+    assistant.connect_tools(registry.clone(), router.clone());
+    provider.router.set(router.clone()).ok().unwrap();
+    Server {
+        router,
+        provider,
+        seen,
+        registry,
+        assistant,
+        _dir: dir,
+    }
+}
+
+#[tokio::test]
+async fn forbidden_routes_absent() {
+    let server = server().await;
+    let names: Vec<(&str, ToolKind)> = server
+        .registry
+        .iter()
+        .map(|tool| (tool.name.as_str(), tool.kind))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("assistant_get_settings", ToolKind::Read),
+            ("assistant_list_providers", ToolKind::Read),
+            ("ops_admin_report", ToolKind::Read),
+            ("ops_get_vehicle", ToolKind::Read),
+            ("ops_list_missions", ToolKind::Read),
+            ("ops_put_param", ToolKind::Proposal),
+        ],
+        "Forbidden routes and service-token routes are not tools"
+    );
+    let vehicle = server.registry.get("ops_get_vehicle").unwrap();
+    assert_eq!(
+        vehicle.input_schema["required"],
+        json!(["sysid"]),
+        "{}",
+        vehicle.input_schema
+    );
+    assert!(vehicle.description.starts_with("The vehicle's state."));
+
+    server.script(
+        vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            call(2, "ops_list_signing_keys", &json!({})),
+            call(3, "ops_sim_only", &json!({})),
+            call(4, "ops_put_param", &json!({ "name": "FS_THR_ENABLE" })),
+        ],
+        json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] }),
+    );
+    let (status, reply) = server.turn("operator", "도구 보여").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let replies = server.provider.mcp_replies();
+    let listed: Vec<&str> = replies[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "assistant_get_settings",
+            "assistant_list_providers",
+            "ops_admin_report",
+            "ops_get_vehicle",
+            "ops_list_missions",
+        ],
+        "a Proposal is never offered as a call"
+    );
+    assert_eq!(payload(&replies[1]), json!({ "error": "unknown_tool" }));
+    assert_eq!(payload(&replies[2]), json!({ "error": "unknown_tool" }));
+    assert_eq!(
+        payload(&replies[3]),
+        json!({ "error": "needs_approval_card" })
+    );
+    assert!(
+        server.seen.lock().unwrap().is_empty(),
+        "no forbidden, service, or proposal route ran"
+    );
+}
+
+#[tokio::test]
+async fn tool_calls_go_through_http_stack() {
+    let server = server().await;
+    server.script(
+        vec![
+            call(1, "ops_get_vehicle", &json!({ "sysid": 3 })),
+            call(2, "ops_list_missions", &json!({})),
+            call(3, "ops_admin_report", &json!({})),
+            call(4, "ops_get_vehicle", &json!({ "sysid": "x" })),
+        ],
+        json!({
+            "reply": "3번 기체 KARI-7은 고도 120m, 배터리 81.5%입니다. 저장된 임무 2개 중 survey-a는 구간 12개입니다.",
+            "facts": [
+                { "source_id": "ops_get_vehicle#1", "field": "battery_pct", "value": 81.5 },
+                { "source_id": "ops_list_missions#2/missions/0", "field": "legs", "value": 12 },
+            ],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+
+    let (status, reply) = server
+        .turn("operator", "3번 기체 상태랑 임무 목록 알려줘")
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["withheld"], Value::Null, "{reply}");
+    assert!(reply["reply"].as_str().unwrap().contains("임무 2개"));
+    assert_eq!(reply["facts"].as_array().unwrap().len(), 2, "{reply}");
+    assert!(
+        reply["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["source_id"] == "ops_list_missions#2/missions/1"),
+        "tool results are evidence rows"
+    );
+    assert_eq!(
+        *server.seen.lock().unwrap(),
+        [
+            ("operator".to_owned(), "/vehicles/3".to_owned()),
+            ("operator".to_owned(), "/missions".to_owned()),
+        ],
+        "each call ran as the operator, and the admin route refused them"
+    );
+    let replies = server.provider.mcp_replies();
+    assert_eq!(payload(&replies[2]), json!({ "error": "forbidden" }));
+    assert_eq!(
+        payload(&replies[3]),
+        json!({ "error": "bad_request" }),
+        "the route's own extractor judged the argument"
+    );
+
+    let after = server.provider.credential();
+    let (status, _) = mcp(
+        server.router.clone(),
+        Some(after.expose()),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the credential ended with the turn"
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_after_the_session_ended_is_refused() {
+    let server = server().await;
+    server.script(
+        vec![call(1, "ops_get_vehicle", &json!({ "sysid": 3 }))],
+        json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] }),
+    );
+    let (status, reply) = server.turn("once", "3번 기체").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        payload(&server.provider.mcp_replies()[0]),
+        json!({ "error": "unauthorized" })
+    );
+    assert!(server.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_makes_a_bounded_number_of_tool_calls() {
+    let server = server().await;
+    let calls = (1..=MAX_CALLS_PER_TURN as u64 + 1)
+        .map(|id| call(id, "ops_get_vehicle", &json!({ "sysid": 3 })))
+        .collect();
+    server.script(
+        calls,
+        json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] }),
+    );
+    let (status, _) = server.turn("operator", "계속 읽어").await;
+    assert_eq!(status, StatusCode::OK);
+    let replies = server.provider.mcp_replies();
+    assert_eq!(
+        payload(replies.last().unwrap()),
+        json!({ "error": "tool_call_limit" })
+    );
+    assert_eq!(server.seen.lock().unwrap().len(), MAX_CALLS_PER_TURN);
+}
+
+#[tokio::test]
+async fn the_mcp_endpoint_answers_only_a_local_cli_with_a_running_turn() {
+    let server = server().await;
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+
+    let (status, _) = send(server.router.clone(), mcp_request(None, list.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send(
+        server.router.clone(),
+        mcp_request(Some("made-up"), list.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let mut remote = mcp_request(Some("made-up"), list.clone());
+    remote
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 168, 0, 9], 50_000))));
+    let (status, error) = send(server.router.clone(), remote).await;
+    assert_eq!(
+        (status, error["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("local_only"))
+    );
+
+    let mut browser = mcp_request(Some("made-up"), list.clone());
+    browser
+        .headers_mut()
+        .insert("sec-fetch-site", "same-origin".parse().unwrap());
+    let (status, error) = send(server.router.clone(), browser).await;
+    assert_eq!(
+        (status, error["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("browser_refused"))
+    );
+
+    let mut no_peer = mcp_request(Some("made-up"), list);
+    no_peer.extensions_mut().remove::<ConnectInfo<SocketAddr>>();
+    let (status, _) = send(server.router.clone(), no_peer).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "an unknown peer is not local"
+    );
+}
+
+#[tokio::test]
+async fn a_vehicle_command_is_refused_without_any_provider() {
+    let server = server().await;
+    let mut settings = server.assistant.settings().await.unwrap();
+    settings.enabled.claude_code = false;
+    server.assistant.replace_settings(settings).await.unwrap();
+    let (status, _) = server.turn("operator", "3번 기체 상태").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "no provider is on");
+
+    let (status, reply) = server.turn("operator", "3번 기체 이륙시켜").await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["answered_by"], json!({ "by": "fast_path" }));
+    assert_eq!(
+        reply["refusal"],
+        json!({ "kind": "vehicle_command", "sysids": [3] })
+    );
+    assert_eq!(reply["reply"], Value::Null);
+    assert!(
+        server.provider.seen.lock().unwrap().is_empty(),
+        "no model saw it"
+    );
+}

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::evidence::{DroppedPart, EvidenceFact, EvidenceGuess, EvidenceProblem, EvidenceRow};
+use crate::fast_path::Refusal;
 use crate::provider::{Message, ProviderStatus, Speaker};
 use crate::settings::{AssistantSettings, ModelName, ProviderId, TaskKind};
 
@@ -151,10 +152,15 @@ impl TurnRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct AnsweredBy {
-    pub provider: ProviderId,
-    /// As the provider names it.
-    pub model: String,
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum AnsweredBy {
+    /// A rule answered before any model, such as refusing a vehicle command.
+    FastPath,
+    Provider {
+        provider: ProviderId,
+        /// As the provider names it.
+        model: String,
+    },
 }
 
 /// A checked answer and the rows it was checked against.
@@ -163,6 +169,8 @@ pub struct TurnReply {
     pub conversation_id: String,
     pub task: TaskKind,
     pub answered_by: AnsweredBy,
+    /// Set when the turn was refused without asking a model.
+    pub refusal: Option<Refusal>,
     /// Absent when the model wrote none or the check hid it.
     pub reply: Option<String>,
     /// Why the check hid the reply. The screen says so and offers to ask again.
@@ -365,7 +373,7 @@ pub(crate) fn remembered(reply: Option<&str>, facts: &[EvidenceFact]) -> Option<
     })
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS has randomness");
     hex::encode(bytes)

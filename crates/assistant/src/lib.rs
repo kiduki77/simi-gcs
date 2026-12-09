@@ -1,21 +1,25 @@
 //! The assistant: one turn at a time, answers checked against the turn's evidence, the provider
 //! each kind of task goes to, and the providers' state on this PC.
 //!
-//! The assistant reaches nothing on its own. In this unit it has no tools at all: a provider gets
-//! only the question, the conversation so far, and the evidence rows. Read tools over the HTTP
-//! routes arrive with G7-02 and approval cards with G7-03.
+//! The assistant reaches nothing on its own. A provider gets the question, the conversation so
+//! far, the turn's evidence rows, and for the length of the turn an MCP credential for the `Read`
+//! tools. Every tool call is a request through the server's own router as the operator, and its
+//! result becomes evidence rows. Approval cards arrive with G7-03.
 
 mod error;
 mod evidence;
+mod fast_path;
+mod mcp;
 mod period;
 mod provider;
 mod routes;
 mod settings;
+mod tools;
 mod turn;
 mod unit;
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
@@ -28,13 +32,15 @@ pub use error::AssistantError;
 pub use evidence::{
     AnswerPart, DroppedPart, EvidenceFact, EvidenceGuess, EvidenceProblem, EvidenceRow,
 };
+pub use fast_path::Refusal;
 pub use provider::{
     BoxFuture, Message, Provider, ProviderAnswer, ProviderFailure, ProviderRequest, ProviderStatus,
-    RawAnswer, RawFact, RawGuess, Speaker,
+    RawAnswer, RawFact, RawGuess, Speaker, ToolAccess,
 };
 pub use settings::{
     AssistantSettings, EnabledProviders, ModelName, ProviderId, TaskKind, TaskRoute, TaskRoutes,
 };
+pub use tools::{MAX_CALLS_PER_TURN, Tool, ToolKind, ToolRegistry};
 pub use turn::{
     AnsweredBy, MAX_CONVERSATIONS_PER_USER, OpenSortie, ScreenContext, TurnReply, TurnRequest,
 };
@@ -47,6 +53,8 @@ pub const TURN_TIMEOUT: Duration = Duration::from_secs(60);
 /// A provider that does not report its state within this long is unreachable.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_KEY_CHARS: usize = 4096;
+/// Where a provider's CLI reaches the tools, under the assistant's prefix.
+pub const MCP_PATH: &str = "/api/assistant/v1/mcp";
 
 /// One adapter per provider.
 #[derive(Clone)]
@@ -92,6 +100,27 @@ struct Inner {
     providers: Providers,
     clock: Clock,
     conversations: Mutex<turn::Conversations>,
+    /// Set once the whole router exists, since the tools are called through it.
+    toolbox: OnceLock<tools::Toolbox>,
+    /// Running turns that may call tools, by their MCP credential.
+    grants: Mutex<HashMap<String, Arc<tools::Grant>>>,
+}
+
+/// Removes a turn's grant when the turn ends, however it ends.
+struct GrantGuard<'a> {
+    assistant: &'a Assistant,
+    credential: String,
+}
+
+impl Drop for GrantGuard<'_> {
+    fn drop(&mut self) {
+        self.assistant
+            .inner
+            .grants
+            .lock()
+            .expect("grants lock")
+            .remove(&self.credential);
+    }
 }
 
 fn now_ms(at: SystemTime) -> i64 {
@@ -110,12 +139,59 @@ impl Assistant {
                 providers,
                 clock,
                 conversations: Mutex::new(turn::Conversations::default()),
+                toolbox: OnceLock::new(),
+                grants: Mutex::new(HashMap::new()),
             }),
         }
     }
 
     pub fn routes(&self) -> simi_http::Routes {
         routes::routes(self.clone())
+    }
+
+    /// Gives the assistant its tools: `registry`, called through `router`, which must be the
+    /// router the server serves (Host check and gate included). Until this is called a turn has
+    /// no tools.
+    ///
+    /// # Panics
+    ///
+    /// When called twice.
+    pub fn connect_tools(&self, registry: ToolRegistry, router: axum::Router) {
+        assert!(
+            self.inner
+                .toolbox
+                .set(tools::Toolbox::new(registry, router))
+                .is_ok(),
+            "the assistant's tools are connected once"
+        );
+    }
+
+    /// The grant a running turn's MCP credential names.
+    pub(crate) fn grant(&self, credential: &str) -> Option<Arc<tools::Grant>> {
+        self.inner
+            .grants
+            .lock()
+            .expect("grants lock")
+            .get(credential)
+            .cloned()
+    }
+
+    fn open_grant(&self, session: Secret) -> (GrantGuard<'_>, Arc<tools::Grant>, ToolAccess) {
+        let credential = turn::new_id();
+        let grant = Arc::new(tools::Grant::new(session));
+        self.inner
+            .grants
+            .lock()
+            .expect("grants lock")
+            .insert(credential.clone(), Arc::clone(&grant));
+        let access = ToolAccess {
+            credential: Secret::new(credential.clone()),
+        };
+        let guard = GrantGuard {
+            assistant: self,
+            credential,
+        };
+        (guard, grant, access)
     }
 
     pub async fn settings(&self) -> Result<AssistantSettings, AssistantError> {
@@ -215,20 +291,14 @@ impl Assistant {
         }
     }
 
+    /// One turn for `user_id`. `session` is the operator's session cookie; tool calls carry it.
     pub async fn turn(
         &self,
         user_id: i64,
+        session: Option<Secret>,
         request: TurnRequest,
     ) -> Result<TurnReply, AssistantError> {
         let task = turn::classify(request.utterance());
-        let settings = self.settings().await?;
-        let mut statuses = BTreeMap::new();
-        for provider in ProviderId::ALL {
-            statuses.insert(provider, self.status(provider).await);
-        }
-        let (provider, model, tools) =
-            turn::route_for(task, &settings, |provider| statuses[&provider])
-                .ok_or(AssistantError::NoProvider)?;
         let history = match request.conversation_id.as_deref() {
             Some(id) => self
                 .inner
@@ -243,17 +313,41 @@ impl Assistant {
             UtcOffset::from_whole_seconds(i32::from(request.utc_offset_minutes.get()) * 60)
                 .expect("offsets are bounded to ±14 h");
         let now = OffsetDateTime::from((self.inner.clock)()).to_offset(offset);
-        let evidence = evidence::Evidence::new(
-            period::turn_rows(now, request.utterance(), &request.context),
-            now,
-        );
+        let turn_rows = period::turn_rows(now, request.utterance(), &request.context);
+        if let Some(refusal) = fast_path::vehicle_command(request.utterance()) {
+            let conversation_id = self.remember(user_id, &request, None, &[]);
+            return Ok(TurnReply {
+                conversation_id,
+                task,
+                answered_by: AnsweredBy::FastPath,
+                refusal: Some(refusal),
+                reply: None,
+                withheld: None,
+                facts: Vec::new(),
+                guesses: Vec::new(),
+                next_checks: Vec::new(),
+                dropped: Vec::new(),
+                evidence: turn_rows,
+            });
+        }
+        let settings = self.settings().await?;
+        let mut statuses = BTreeMap::new();
+        for provider in ProviderId::ALL {
+            statuses.insert(provider, self.status(provider).await);
+        }
+        let (provider, model, tools) =
+            turn::route_for(task, &settings, |provider| statuses[&provider])
+                .ok_or(AssistantError::NoProvider)?;
+        let grant = session
+            .filter(|_| tools && self.inner.toolbox.get().is_some())
+            .map(|session| self.open_grant(session));
         let provider_request = ProviderRequest {
             task,
             model,
-            tools,
+            tools: grant.as_ref().map(|(_, _, access)| access.clone()),
             history,
             utterance: request.utterance().to_owned(),
-            evidence: evidence.rows().to_vec(),
+            evidence: turn_rows.clone(),
         };
         let key = self.key(provider).await;
         let answer = tokio::time::timeout(
@@ -270,9 +364,51 @@ impl Assistant {
             ProviderFailure::RateLimited => AssistantError::RateLimited(provider),
             ProviderFailure::BadAnswer => AssistantError::OutputRejected(provider),
         })?;
+        let results = match grant {
+            Some((guard, grant, _)) => {
+                drop(guard);
+                grant.results()
+            }
+            None => Vec::new(),
+        };
+        let mut rows = turn_rows;
+        let mut counts = Vec::new();
+        for result in results {
+            rows.extend(result.rows);
+            counts.extend(result.counts);
+        }
+        let mut evidence = evidence::Evidence::new(rows, now);
+        evidence.allow_bare(evidence::pointed_numbers(request.utterance()));
+        evidence.allow_bare(counts.into_iter().map(|count| count as f64));
         let checked = evidence.check(answer.answer);
-        let conversation_id = self
-            .inner
+        let conversation_id =
+            self.remember(user_id, &request, checked.reply.as_deref(), &checked.facts);
+        Ok(TurnReply {
+            conversation_id,
+            task,
+            answered_by: AnsweredBy::Provider {
+                provider,
+                model: answer.model,
+            },
+            refusal: None,
+            reply: checked.reply,
+            withheld: checked.withheld,
+            facts: checked.facts,
+            guesses: checked.guesses,
+            next_checks: checked.next_checks,
+            dropped: checked.dropped,
+            evidence: evidence.into_rows(),
+        })
+    }
+
+    fn remember(
+        &self,
+        user_id: i64,
+        request: &TurnRequest,
+        reply: Option<&str>,
+        facts: &[EvidenceFact],
+    ) -> String {
+        self.inner
             .conversations
             .lock()
             .expect("conversations lock")
@@ -283,23 +419,8 @@ impl Assistant {
                     speaker: Speaker::Operator,
                     text: request.utterance().to_owned(),
                 },
-                turn::remembered(checked.reply.as_deref(), &checked.facts),
+                turn::remembered(reply, facts),
                 Instant::now(),
-            );
-        Ok(TurnReply {
-            conversation_id,
-            task,
-            answered_by: AnsweredBy {
-                provider,
-                model: answer.model,
-            },
-            reply: checked.reply,
-            withheld: checked.withheld,
-            facts: checked.facts,
-            guesses: checked.guesses,
-            next_checks: checked.next_checks,
-            dropped: checked.dropped,
-            evidence: evidence.into_rows(),
-        })
+            )
     }
 }

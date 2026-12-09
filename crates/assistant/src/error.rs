@@ -21,6 +21,10 @@ pub enum AssistantError {
     /// An API key that is empty or too long.
     InvalidProviderKey,
     UnknownProvider,
+    /// The MCP endpoint answers only this PC.
+    LocalOnly,
+    /// The MCP endpoint never answers a browser page.
+    BrowserRefused,
     Storage,
 }
 
@@ -47,6 +51,8 @@ impl DomainError for AssistantError {
             AssistantError::TurnTimeout(_) => "assistant_turn_timeout",
             AssistantError::InvalidProviderKey => "invalid_provider_key",
             AssistantError::UnknownProvider => "unknown_assistant_provider",
+            AssistantError::LocalOnly => "local_only",
+            AssistantError::BrowserRefused => "browser_refused",
             AssistantError::Storage => "internal_error",
         }
     }
@@ -63,6 +69,7 @@ impl DomainError for AssistantError {
             AssistantError::OutputRejected(_) => StatusCode::BAD_GATEWAY,
             AssistantError::TurnTimeout(_) => StatusCode::GATEWAY_TIMEOUT,
             AssistantError::InvalidProviderKey => StatusCode::UNPROCESSABLE_ENTITY,
+            AssistantError::LocalOnly | AssistantError::BrowserRefused => StatusCode::FORBIDDEN,
             AssistantError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

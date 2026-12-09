@@ -10,6 +10,10 @@
 //! identifiers such as `KARI-7` in string values pass by their own rule. Dates and clock times
 //! must match a timestamp in a row: "10월 19일~25일" passes because the turn's own period row
 //! holds 2026-10-19 and 2026-10-25 when the question named that week.
+//!
+//! Two kinds of bare number pass too, but only with no unit after them: a number the operator
+//! pointed with ("3번", "2호기", "sysid 3", "ARMING_CHECK 0"), and the length of a list a tool
+//! returned ("점검 5개"). A number the operator merely said ("80%") is never evidence.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -123,6 +127,14 @@ static CLOCK_COLON: LazyLock<Regex> =
 static CLOCK_KOREAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?(?:\s*([0-9]{1,2})초)?").expect("valid regex")
 });
+/// A number the operator pointed with: "3번", "2호기", "vehicle 3", "sysid 3", and the value
+/// after a parameter name, "ARMING_CHECK 0".
+static POINTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"([0-9]+)\s*(?:번|호기)|(?:[Vv]ehicle|[Dd]rone|sysid|SYSID|기체)\s*#?([0-9]+)|\b[A-Z][A-Z0-9_]{2,}\s*(?:=|를|을)?\s*([0-9]+)",
+    )
+    .expect("valid regex")
+});
 static IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z]+-[0-9]+").expect("valid regex"));
 
@@ -142,12 +154,20 @@ enum Verdict {
     Unknown,
 }
 
-/// A number value a row holds, in the unit its field name carries.
+/// How a known number may be written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// With the unit its field name carries, or none.
+    InUnit(Option<Unit>),
+    /// Seconds read as minutes. A reply must say "분" to use it, so "2대" never matches 120 s.
+    AsMinutes,
+    /// With no unit at all: a pointer or a count.
+    Bare,
+}
+
 struct KnownNumber {
     value: f64,
-    unit: Option<Unit>,
-    /// Seconds read as minutes. A reply must say "분" to use it, so "2대" never matches 120 s.
-    as_minutes: bool,
+    written: Written,
 }
 
 /// What the rows say, read once per turn.
@@ -187,8 +207,13 @@ impl Evidence {
         evidence
     }
 
-    pub fn rows(&self) -> &[EvidenceRow] {
-        &self.rows
+    /// Numbers a reply may write with no unit after them.
+    pub fn allow_bare(&mut self, values: impl IntoIterator<Item = f64>) {
+        self.numbers
+            .extend(values.into_iter().map(|value| KnownNumber {
+                value,
+                written: Written::Bare,
+            }));
     }
 
     pub fn into_rows(self) -> Vec<EvidenceRow> {
@@ -205,14 +230,12 @@ impl Evidence {
                 let unit = unit::of_field(field);
                 self.numbers.push(KnownNumber {
                     value,
-                    unit,
-                    as_minutes: false,
+                    written: Written::InUnit(unit),
                 });
                 if unit == Some(Unit::Seconds) {
                     self.numbers.push(KnownNumber {
                         value: value / 60.0,
-                        unit: Some(Unit::Minutes),
-                        as_minutes: true,
+                        written: Written::AsMinutes,
                     });
                 }
             }
@@ -278,10 +301,12 @@ impl Evidence {
         let tolerance = 0.5 * 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX)) + 1e-9;
         let said = unit::after_number(rest);
         self.numbers.iter().any(|known| {
-            let unit_fits = match (said, known.unit) {
-                (None, _) => !known.as_minutes,
-                (Some(_), None) => true,
-                (Some(said), Some(unit)) => said == unit,
+            let unit_fits = match (said, known.written) {
+                (None, Written::AsMinutes) => false,
+                (None, _) | (Some(_), Written::InUnit(None)) => true,
+                (Some(said), Written::InUnit(Some(unit))) => said == unit,
+                (Some(said), Written::AsMinutes) => said == Unit::Minutes,
+                (Some(_), Written::Bare) => false,
             };
             unit_fits && (value - known.value).abs() <= tolerance
         })
@@ -541,6 +566,15 @@ impl Evidence {
     }
 }
 
+/// The numbers `utterance` points with, such as the 3 of "3번 기체".
+pub fn pointed_numbers(utterance: &str) -> Vec<f64> {
+    POINTED
+        .captures_iter(utterance)
+        .filter_map(|caps| (1..=3).find_map(|i| caps.get(i)))
+        .filter_map(|number| number.as_str().parse().ok())
+        .collect()
+}
+
 fn known(ok: bool) -> Verdict {
     if ok { Verdict::Known } else { Verdict::Unknown }
 }
@@ -719,6 +753,25 @@ mod tests {
         assert!(typed.text_problem("KARI-8").is_some());
         assert!(typed.text_problem("KARI-9").is_some());
         assert!(typed.text_problem("10월 1일").is_some());
+    }
+
+    #[test]
+    fn pointed_numbers_and_counts_pass_only_bare() {
+        let mut evidence = evidence(json!([
+            { "source_id": "vehicle/3", "fields": { "battery": 81.5 } },
+        ]));
+        let pointed =
+            pointed_numbers("3번 기체랑 2호기, sysid 7, ARMING_CHECK 0 보여 줘. 80% 이상?");
+        assert_eq!(pointed, [3.0, 2.0, 7.0, 0.0]);
+        evidence.allow_bare(pointed);
+        evidence.allow_bare([5.0]);
+        assert_eq!(
+            evidence.text_problem("3번과 2호기, 7번 기체, ARMING_CHECK 0, 점검 5개"),
+            None
+        );
+        assert_eq!(numbers(evidence.text_problem("고도 3m")), ["3"]);
+        assert_eq!(numbers(evidence.text_problem("배터리 80%")), ["80"]);
+        assert_eq!(numbers(evidence.text_problem("5분")), ["5"]);
     }
 
     #[test]
