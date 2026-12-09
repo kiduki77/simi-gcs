@@ -167,6 +167,7 @@ pub enum RejectReason {
     Airborne, NotAirborne, Stale(FieldGroup), ProfileUnresolved, HomeUnknown, ModeNotGuided,
     Disarmed, ArmedForMotorTest, GeofenceBlocked { fence: FenceName }, GeofenceUnknown,
     PadOrderHeld, NoTrackingComponent, InvalidParam(ParamFault), FirmwareUnsupported,
+    AltitudeAboveLimit { limit_m: f64 },    // 설정 상한을 넘고 승인 번호가 없다(G4-22)
 }
 
 // ops-api: 시동 상태 차단 한 벌
@@ -315,7 +316,7 @@ pub enum GcsStreamMessage {
 | `ShellQuit`, `Upgrade` | 확인 받기, 거부 | G8-05, G8-06 |
 
 - `SetupWizardReset`은 맞는 명세 기능이 없어 G3-07이 `guard.rs`에서 지운다. G3-07이 맞는 기능을 찾으면 지우지 않고 명세 부록 B에 그 기능을 적는다. 그때는 G5-18이 끝점과 `b_site_setup_wizard_reset`을 만든다(명세 부록 B 결정 2).
-- 명세 부록 C는 `apps/simi-gcs/tests/appendix_c.rs`에 둔다. `c1_survey_camera_mismatch`, `c2_capture_unsupported`, `c3_capture_trigger_unreadable`, `c4_capture_trigger_unconfigured`, `c5_camera_unknown_does_not_block`(G5-30). C-6~C-9는 `c6_airspace_prohibited_refused`, `c6_airspace_permit_recorded`, `c6_airspace_unverified_needs_ack`, `c6_airspace_advisory_recorded`, `c7_terrain_unknown_refuses_never_zero`, `c7_home_unknown_refuses`, `c7_clearance_below_ceiling_refuses`, `c8_safety_readback_mismatch_fails_upload`, `c8_safety_push_skips_equal_values`, `c8_mission_not_sent_after_safety_failure`, `c8_link_loss_values_read_back`, `c9_altitude_above_limit_refused`, `c9_altitude_permit_recorded`(G4-09).
+- 명세 부록 C는 `apps/simi-gcs/tests/appendix_c.rs`에 둔다. `c1_survey_camera_mismatch`, `c2_capture_unsupported`, `c3_capture_trigger_unreadable`, `c4_capture_trigger_unconfigured`, `c5_camera_unknown_does_not_block`(G5-30). C-6~C-9는 `c6_airspace_prohibited_refused`, `c6_airspace_permit_recorded`, `c6_airspace_unverified_needs_ack`, `c6_airspace_advisory_recorded`, `c7_terrain_unknown_refuses_never_zero`, `c7_home_unknown_refuses`, `c7_clearance_below_ceiling_refuses`, `c8_safety_readback_mismatch_fails_upload`, `c8_safety_push_skips_equal_values`, `c8_mission_not_sent_after_safety_failure`, `c8_link_loss_values_read_back`, `c9_altitude_above_limit_refused`, `c9_altitude_permit_recorded`, `c9_terrain_unknown_refuses_never_zero`(G4-09).
 
 ### 드론 계약 벡터
 
@@ -1037,6 +1038,7 @@ pub enum GcsStreamMessage {
     - 건물. `LT_C_SPBD` 도로명주소 건물, `LT_C_BLDGINFO` 건축물정보. 도로. `LT_C_UPISUQ151`, `LT_L_MOCTLINK`.
   - 표 `spatial_regions(id, name, bbox, created_by, created_at)`, `spatial_layer_fetches(region_id, layer, fetched_at, source_updated_at, feature_count, status)`, `spatial_features(region_id, layer, feature_id, geometry, properties_json)`. 지역 하나는 100 km² 이하다. 받기는 지역을 2 km² 이하 상자로 나눠 상자·쪽마다 받는다. 같은 `feature_id`는 한 번만 둔다. 받기 작업은 한 번에 하나이고 진행은 스트림 `Ops(SpatialFetch)`다. 취소한 층은 `partial`이다.
   - 신선도. `fetched_at`이 설정 `map.airspace.max_age_days`(기본 28)를 넘으면 `stale`이다. `source_updated_at`은 응답에서 얻을 수 있을 때만 채운다.
+  - 이 설정은 G3-04 지도 절(`MapSettings`)의 칸이다. G4-20이 칸을 더하고 지도 절 주인 단위 목록에 G4-20을 올린다. 값은 관리자만 바꾸고(G3-04 `PUT`은 관리자 전용) 바꾼 일은 감사에 남는다.
   - 속성은 받은 그대로 `properties_json`에 둔다. 공역 고도 한계와 건물 높이·층수의 속성 이름은 이 PR이 실제 키로 받은 응답을 보고 `layers.rs`에 적는다. 확인하지 못한 칸은 비우고 PR 본문에 적는다.
   - `POST /api/ops/v1/spatial/regions`(관리자, 감사), `GET /spatial/regions`(층별 받은 시각과 상태), `POST /spatial/regions/{id}/refresh`, `DELETE /spatial/regions/{id}`, `GET /spatial/features?kind=&bbox=`(운용자).
 - **검증.** `fetch_splits_box_under_2km2`, `paging_stops_at_total`, `dedupe_by_feature_id`, `stale_after_max_age`, `key_never_logged`, `offline_answers_from_store_with_date`(127.0.0.1 가짜 V-World). 실제 V-World 호출은 CI에서 하지 않는다.
@@ -1048,14 +1050,14 @@ pub enum GcsStreamMessage {
 - **만든다.**
   - `ops-mission/src/airspace.rs`. `AirspaceVerdict { hits: Vec<ZoneHit>, coverage: Coverage }`, `ZoneHit { layer, kind, zone_name, feature_id, step: StepRef, point_index }`, `Coverage { Verified { oldest_fetch }, Unverified { reason: NoData | MissingLayer { layer } | Stale { layer, fetched_at } | Partial { layer } } }`. `judge(&ExpandedPath, &SpatialStore, now) -> AirspaceVerdict`. 판정은 UTM-K로 투영한 수평 교차(점이 안에 있음, 구간이 지남)다. 층 속성의 고도 한계는 G4-20이 확정하기 전까지 쓰지 않는다.
   - `validate.rs` 코드 `AirspaceProhibited`(오류), `AirspaceAdvisory`(경고), `AirspaceUnverified`(오류).
-  - 업로드 정책 `AirspacePolicy::decide(verdict, permit, ack) -> Result<AirspaceRecord, AirspaceRefusal>`. 요청 칸은 `airspace_permit: Option<Permit>`, `airspace_unverified_ack: bool`이다. `Permit { number, note }`는 고도 상한 승인(G4-22)과 같은 타입이다. 막는 층에 걸리면 승인 번호가 있어야, 확인 못 함이면 ack가 있어야 지난다. `AirspaceRecord`(걸린 구역, 승인 번호, ack, 자료 날짜, 행위자)는 업로드 기록과 감사로 간다. 업로드에 꽂는 일은 G4-09다.
+  - 업로드 정책 `AirspacePolicy::decide(verdict, permit, ack) -> Result<AirspaceRecord, AirspaceRefusal>`. 요청 칸은 `airspace_permit: Option<Permit>`, `airspace_unverified_ack: bool`이다. `Permit { number, note }`는 이 PR이 `crates/ops-api/src/permit.rs`에 정의한다. 고도 상한 승인(G4-22)과 운용 명령 고도 승인도 이 타입을 쓴다. 막는 층에 걸리면 승인 번호가 있어야, 확인 못 함이면 ack가 있어야 지난다. `AirspaceRecord`(걸린 구역, 승인 번호, ack, 자료 날짜, 행위자)는 업로드 기록과 감사로 간다. 업로드에 꽂는 일은 G4-09다.
   - 승인 번호와 ack는 운용자 누구나 넣는다(사용자 결정 2026-12-09). 관리자 권한을 요구하지 않는다. 대신 감사 기록에 행위자, 번호, 걸린 구역, 기체 sysid가 남는다.
 - **검증.** 안전·계약. `prohibited_point_and_crossing_leg_found`, `advisory_does_not_block`, `missing_layer_is_unverified_never_clear`, `stale_layer_is_unverified`, `permit_and_ack_pass_with_record`, `operator_permit_accepted_and_audited`(관리자가 아닌 운용자의 승인 번호가 지나고 감사 행에 행위자와 sysid가 있다).
 - **끝.** 관제권을 지나는 경로는 승인 번호 없이 정책을 지나지 못하고, 자료 없는 지역은 확인 없이 지나지 못한다.
 
 #### G4-22 임무 안전 설정과 올리기
 - **기능.** MIS-38
-- **의존.** G4-01, G4-05, G2-17, G5-16
+- **의존.** G4-01, G4-05, G2-17, G5-16, G4-21, G2-14
 - **만든다.**
   - `ops-mission/src/plan.rs`의 `SafetyProfile { rtl_alt_m: Option<f64>, rally: Vec<RallyPoint>, link_loss: Option<LinkLoss>, battery: Option<BatteryReserve>, fence_action: Option<FenceAction> }`. `LinkLoss { gcs_timeout_s }`, `BatteryReserve { min_percent, action: Rtl | Land }`. 판 1 문서의 빈 `{}`는 모든 칸을 비운 것으로 읽는다. 새 계획은 `link_loss`를 기본 기한으로 채운다.
   - 링크 손실 동작은 고르지 않는다(사용자 결정 2026-12-09). GCS 링크만 끊기면 임무를 계속한다. RC가 끊기면, 혼자든 GCS 링크와 함께든, RTL이다. `LinkLoss`는 GCS 링크 기한만 싣는다.
@@ -1063,11 +1065,14 @@ pub enum GcsStreamMessage {
     - ArduPilot. `RTL_ALT`(cm) 또는 `RTL_ALT_M`(판에 있는 쪽), `BATT_FS_LOW_ACT`·`BATT_LOW_MAH`(`BATT_CAPACITY`로 환산, 0이면 `battery_capacity_unknown`). 링크 손실은 `FS_GCS_ENABLE` 켬(1)과 `FS_GCS_TIMEOUT`, `FS_OPTIONS`의 bit1(GCS 페일세이프에서 Auto 계속) 켬과 bit0(RC 페일세이프에서 Auto 계속) 끔, `FS_THR_ENABLE`=1(RTL)이다.
     - PX4. `RTL_RETURN_ALT`, `COM_LOW_BAT_ACT`·`BAT_LOW_THR`(`BAT_CRIT_THR`보다 커야 한다). 링크 손실은 `COM_DLL_EXCEPT`의 mission 비트 켬, `NAV_DLL_ACT`=2(Return. 임무 밖에서는 ArduPilot `FS_GCS_ENABLE`=1과 같게 RTL)와 `COM_DL_LOSS_T`, `NAV_RCL_ACT`=2(Return), `COM_RCL_EXCEPT`의 mission 비트 끔이다.
     - 표에는 SITL에서 읽어 확인한 이름과 값만 둔다. 다시 읽어 대조할 때 링크 손실 값 전부(비트 마스크는 정한 비트)를 본다.
-  - 고도 상한(사용자 결정 2026-12-09). 고정 상한은 코드에 없다. 상한은 설정 `mission.altitude.default_max_agl_m`(기본 150, 관리자가 바꾸고 감사)이다. 항우연처럼 고고도 비행 승인을 받는 고객이 있기 때문이다. 검사 `AboveAltitudeLimit { point, agl_m, limit_m }`(오류)는 펼친 경로의 점과 구간 표본마다 지면 위 고도(G4-05 지형 기준)를 본다. 업로드 정책 `AltitudePolicy::decide(issues, permit) -> Result<AltitudeRecord, AltitudeRefusal>`은 공역(G4-21)과 같은 모양이다. 요청 칸 `altitude_permit: Option<Permit>`가 있으면 지난다. 승인 번호는 운용자 누구나 넣고, `AltitudeRecord`(최고 지면 위 고도, 그때의 상한, 승인 번호, 행위자)는 업로드 기록과 감사로 간다. 월드 캡처 프로필과 재촬영 계획도 이 상한을 읽기만 한다.
+  - 고도 상한(사용자 결정 2026-12-09). 고정 상한은 코드에 없다. 항우연처럼 고고도 비행 승인을 받는 고객이 있기 때문이다. 상한은 설정 `map.altitude.default_max_agl_m`(기본 150)이다. 이 칸은 G3-04 지도 절(`MapSettings`)에 있고, G4-20의 `map.airspace.max_age_days`와 같게 이 PR이 칸을 더하고 지도 절 주인 단위 목록에 G4-22를 올린다. 기본값은 관리자만 바꾼다(G3-04 `PUT`은 관리자 전용). 바꾼 일은 감사에 남는다.
+  - 검사 `AboveAltitudeLimit { point, agl_m, limit_m }`(오류)는 펼친 경로의 점과 구간 표본마다 지면 위 고도(G4-05 지형 기준)를 본다. home 상대 임무라도 표본의 지형을 모르면 409 `terrain_unknown { reason, point }`로 거부한다. 모르는 표고를 0 m로 채우지 않는다(C-7과 같은 규칙).
+  - 업로드 정책 `AltitudePolicy::decide(issues, permit) -> Result<AltitudeRecord, AltitudeRefusal>`은 공역(G4-21)과 같은 모양이다. 요청 칸 `altitude_permit: Option<Permit>`(G4-21이 정의한 타입)가 있으면 지난다. 승인 번호는 운용자 누구나 넣고, `AltitudeRecord`(최고 지면 위 고도, 그때의 상한, 승인 번호, 행위자)는 업로드 기록과 감사로 간다. 월드 캡처 프로필과 재촬영 계획도 이 상한을 읽기만 한다.
+  - 운용 명령의 고도 상한. 고도를 정하는 verb(takeoff, goto, change_altitude)의 `alt_m`(home 상대)이 설정 상한을 넘으면 `RejectReason::AltitudeAboveLimit { limit_m }`로 거부한다. 요청에 `altitude_permit: Option<Permit>`가 있으면 보내고 번호를 감사에 남긴다. 판정은 `ops-vehicle` 명령 검증(G2-14)이 하고, 상한 값은 조립 코드가 `ops-api` 포트 `AltitudeLimit`로 꽂는다. 명세 OPS-09의 옛 고정 범위(1~150 m)는 없다.
   - `src/safety/push.rs`. `push_safety(sysid, &SafetyProfile, plan_fences) -> Result<SafetyApplied, SafetyError>`. 순서는 파라미터(G5-16 쓰기 함수) → 집결점(`MAV_MISSION_TYPE_RALLY`. G2-10 트랜잭션에 집결점 코덱을 더한다) → 온보드 펜스(G2-17 올리기, `fence_action`) → 모두 다시 읽어 대조다. 같은 값은 쓰지 않는다. 쓰기마다 바로 전에 `ArmedGuard(MissionSafetyPush)`를 다시 판정한다. `crates/ops-api/src/guard.rs`에 `MissionSafetyPush`를 더한다(명세 부록 B 결정(2026-12-09 셋째)). `SafetyApplied`는 칸마다 적용한 값과 원래 값이고, 비운 칸은 그때 읽은 기체 값이다.
   - 검사 `RtlBelowTerrain`. 경유점과 집결점에서 home으로 가는 직선을 G4-05 경로 표본으로 보고, 복귀 고도가 ceiling 위 여유를 못 지키면 오류다. 복귀 고도를 비웠으면 업로드 때 읽은 기체 값으로 본다.
   - 업로드에 꽂는 일은 G4-09다.
-- **검증.** 안전·계약. `b_site_mission_safety_push`, `safety_readback_mismatch_is_error`, `equal_values_not_written`, `rtl_below_ridge_found`, `link_loss_maps_gcs_continue_rc_rtl`(두 펌웨어 표), `bitmask_write_keeps_other_bits`(`FS_OPTIONS`, `COM_DLL_EXCEPT`, `COM_RCL_EXCEPT`), `altitude_above_limit_needs_permit`, `raised_limit_passes_without_permit`(상한을 400 m로 올리면 300 m 계획이 승인 번호 없이 지난다), `altitude_permit_audited`, 운용 시나리오 `mission_safety_push.py`(ArduPilot·PX4. 관찰자가 읽은 파라미터, 링크 손실 값, 집결점이 프로필과 같다).
+- **검증.** 안전·계약. `b_site_mission_safety_push`, `safety_readback_mismatch_is_error`, `equal_values_not_written`, `rtl_below_ridge_found`, `link_loss_maps_gcs_continue_rc_rtl`(두 펌웨어 표), `bitmask_write_keeps_other_bits`(`FS_OPTIONS`, `COM_DLL_EXCEPT`, `COM_RCL_EXCEPT`), `altitude_above_limit_needs_permit`, `raised_limit_passes_without_permit`(상한을 400 m로 올리면 300 m 계획이 승인 번호 없이 지난다), `altitude_permit_audited`, `altitude_terrain_unknown_refuses_never_zero`, `command_altitude_above_limit_needs_permit`(goto 고도가 상한을 넘으면 승인 번호 없이 거부되고, 번호가 있으면 감사 행에 남는다), 운용 시나리오 `mission_safety_push.py`(ArduPilot·PX4. 관찰자가 읽은 파라미터, 링크 손실 값, 집결점이 프로필과 같다).
 - **끝.** 두 펌웨어 SITL에서 안전 설정과 링크 손실 값이 쓰이고 관찰자 값으로 확인된다. 같은 설정을 다시 올리면 아무것도 쓰지 않는다. 기본 상한을 넘는 계획은 승인 번호 없이 정책을 지나지 못한다.
 
 #### G4-23 월드 캡처 구조물 고리와 벽면 패스
