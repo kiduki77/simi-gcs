@@ -20,6 +20,8 @@ pub struct PermitError {
     /// `number` or `note`.
     pub field: &'static str,
     /// `empty`, `too_long` or `control_characters`. A note is never `empty`: a blank note is none.
+    /// Format characters such as a right-to-left override or a zero-width space count as control
+    /// characters: they make an audited number read as something else.
     pub reason: &'static str,
 }
 
@@ -64,12 +66,39 @@ fn checked(
         return Ok(None);
     } else if text.chars().count() > max_chars {
         "too_long"
-    } else if text.chars().any(char::is_control) {
+    } else if text.chars().any(|c| c.is_control() || is_format(c)) {
         "control_characters"
     } else {
         return Ok(Some(text.to_owned()));
     };
     Err(PermitError { field, reason })
+}
+
+/// Unicode general category Cf, as of Unicode 15.0.
+fn is_format(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xAD | 0x600..=0x605
+            | 0x61C
+            | 0x6DD
+            | 0x70F
+            | 0x890..=0x891
+            | 0x8E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 
 #[cfg(test)]
@@ -97,6 +126,20 @@ mod tests {
         assert_eq!(
             Permit::new("12\n34", None).unwrap_err().reason,
             "control_characters"
+        );
+        for hidden in ["12\u{202E}43", "12\u{200B}34", "\u{FEFF}1234"] {
+            assert_eq!(
+                Permit::new(hidden, None).unwrap_err().reason,
+                "control_characters",
+                "{hidden:?}"
+            );
+        }
+        assert_eq!(
+            Permit::new("1234", Some("협의\u{2066}완료")).unwrap_err(),
+            PermitError {
+                field: "note",
+                reason: "control_characters"
+            }
         );
         let note = "가".repeat(MAX_NOTE_CHARS + 1);
         assert_eq!(
