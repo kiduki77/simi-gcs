@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/simi-gcs",
     "crates/accounts",
+    "crates/assistant",
     "crates/catalog",
     "crates/catalog-api",
     "crates/design-api",

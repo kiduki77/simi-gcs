@@ -58,6 +58,7 @@ guard_sites! {
     FirstRunReset => GuardPolicy::Maintenance,
     FixedEndpointRemove => GuardPolicy::Maintenance,
     ListenerLostHold => GuardPolicy::Maintenance,
+    BackgroundDefer => GuardPolicy::Maintenance,
     LinkRemoveSoleRoute => GuardPolicy::Maintenance,
     OnboardFenceUpload => GuardPolicy::Maintenance,
     OnboardFenceClear => GuardPolicy::Maintenance,
