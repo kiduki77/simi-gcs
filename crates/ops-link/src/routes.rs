@@ -94,6 +94,18 @@ impl RouteTable {
         }
     }
 
+    /// Drops a vehicle no link hears. False while one still does.
+    pub fn forget(&mut self, sysid: Sysid) -> bool {
+        let unheard = self
+            .vehicles
+            .get(&sysid)
+            .is_none_or(|vehicle| vehicle.candidates.is_empty());
+        if unheard {
+            self.vehicles.remove(&sysid);
+        }
+        unheard
+    }
+
     /// Every vehicle the link heard loses it.
     pub fn link_gone(&mut self, link: LinkId, at: Stamp) -> Vec<Sysid> {
         let affected: Vec<Sysid> = self

@@ -20,6 +20,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 | `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |
+| `fleet/fleet_readiness.json` | `backend.api.vehicle_readiness.ReadinessProbe.fleet_readiness`, `backend.fleet.vehicle_teams.VehicleTeamService.list_teams` | 플릿 준비 상태와 팀 구성원 83건 | G5-06 |
 
 ## 돌리기
 
@@ -207,6 +208,17 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - `kind: "sensors"`는 SYS_STATUS의 present, enabled, health 비트마스크를 옛 `_sensor_health_of`에 넣은 결과다. 센서 8개마다 `ok`, `fail`, `absent`, `disabled` 중 하나다. 사례는 센서마다 세 비트의 8가지 조합과 seed 1912의 난수 마스크 100개다.
 - `kind: "failsafe_rule"`은 옛 설정 마법사 표의 통신 두절·저전압 페일세이프 줄이다. Rust 시험은 파라미터 이름이 같은지, 끔(`disabled`, `no_action`, `warning_only`) 값만 실패로 판정하는지 본다.
 - 준비 상태의 통과 기준(배터리 90%, 위성 12개, HDOP 1.2)은 옛 코드에 없고 옛 `docs/references/preflight_safety_checklist.md`의 값이다.
+
+## fleet 묶음
+
+### `fleet_readiness.json`
+
+- 사례 하나는 등록한 sysid(`registered`), GCS가 듣는 기체와 그 상태(`heard`), 팀(`teams`)이다. 팀 구성원에는 등록하지 않은 sysid도 있다. 옛 DB에서 지운 기체의 행이 그랬다.
+- 들리는 기체의 상태는 넷이다. `ready`는 링크와 하트비트가 살아 있고 에이전트가 답하고 설정이 `in_sync`다. `unknown`은 설정이 `pending`이라 판정할 수 없다. `failed`는 설정이 `drifted`다. `offline`은 링크가 끊기고 마지막 표본이 낡았다. 등록했지만 들리지 않는 기체는 텔레메트리 상태가 없다.
+- 덤프는 이 사실을 가짜 컨테이너에 담아 옛 `fleet_readiness`를 부른다. `vehicles`는 그 결과다. sysid 순이고 기체마다 옛 상태와 실패한 검사 id(`failed`), 판정하지 못한 검사 id(`unknown`)가 있다. `team_members`는 옛 `list_teams`가 팀마다 낸 sysid다.
+- Rust 시험은 각 기체의 새 준비 상태를 옛 답이 아니라 사례의 상태로 만든다. 옛 상태는 이렇게 옮겨 비교한다. `ready`는 준비됨, `disconnected`는 모름, `error`는 준비 안 됨, `degraded`는 실패한 검사가 있으면 준비 안 됨이고 없으면 모름이다.
+- 팀 하나의 상태는 옛 코드에 없다. 새 규칙(구성원이 있고 모두 준비됨일 때만 준비됨)은 `crates/fleet-registry/src/readiness.rs`의 시험이 고정한다.
+- 이 덤프는 `backend.fleet` 꾸러미를 import하므로 `sqlalchemy`, `httpx`와 그 의존이 필요하다.
 
 ## 새 묶음 더하기
 

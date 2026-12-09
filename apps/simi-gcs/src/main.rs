@@ -19,7 +19,7 @@ use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
 
-use crate::assembly::agents::{ConfigCompanions, RegistryAgents};
+use crate::assembly::agents::{AgentPairing, ConfigCompanions, RegistryAgents};
 use crate::assembly::ops::{ManagerSigning, Ops};
 use crate::assembly::platform::Host;
 use crate::assembly::platform::first_run::{
@@ -28,6 +28,7 @@ use crate::assembly::platform::first_run::{
 use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
+use crate::assembly::sim_host::{SimHost, SimHostParts, SimMedia};
 use crate::assembly::studio_link::{self, StudioLink};
 use crate::assembly::{AllowedHosts, Domains};
 use crate::config::GcsConfig;
@@ -133,6 +134,11 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
     let registry = Registry::open(store.clone()).await?;
+    // No Studio is attached to a GCS that starts.
+    let forgotten = registry.forget_sim_vehicles().await?;
+    if forgotten > 0 {
+        tracing::info!(forgotten, "sim vehicles of the last run forgotten");
+    }
     let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
     let ops = Ops::start(store.clone(), config.mavlink_ports, namer(&registry)).await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
@@ -235,10 +241,19 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let (listener, listener_lost) = WatchedListener::new(listener, listener::MAX_CONNECTIONS);
     let (stop, stopped) = watch::channel(false);
     let closing = store.clone();
+    let sim_host = SimHost::new(SimHostParts {
+        registry: registry.clone(),
+        manager: ops.manager.clone(),
+        fleet: ops.fleet.clone(),
+        vehicles: Arc::clone(&ops.vehicles),
+        pairing: Arc::new(AgentPairing(agent.clone())),
+        media: SimMedia::unbuilt(),
+        reserved_udp: reserved_udp(&config),
+    });
     let link_task = serve_studio_link(
         &config,
         &link,
-        assembly::studio_link_router(store, &accounts, &link),
+        assembly::studio_link_router(store, &accounts, &link, &sim_host),
         stopped.clone(),
     )
     .await;
@@ -411,6 +426,14 @@ fn watched_ports(config: &GcsConfig) -> Vec<WatchedPort> {
             last: config.mavlink_ports.last(),
             inbound: true,
         },
+    ]
+}
+
+/// UDP ports this GCS binds itself, which no sim slot may take.
+fn reserved_udp(config: &GcsConfig) -> Vec<config::PortRange> {
+    vec![
+        config.mavlink_ports,
+        config::PortRange::single(config.beacon_port),
     ]
 }
 

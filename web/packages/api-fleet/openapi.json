@@ -779,6 +779,10 @@
               "null"
             ]
           },
+          "sim": {
+            "description": "A sim companion a Studio attached. It leaves only with its attachment.",
+            "type": "boolean"
+          },
           "sysid": {
             "format": "int32",
             "maximum": 250,
@@ -793,7 +797,8 @@
           "sysid",
           "encryption_key",
           "encryption_key_epoch",
-          "paired_at"
+          "paired_at",
+          "sim"
         ],
         "type": "object"
       },
@@ -960,6 +965,30 @@
           "not_enforced"
         ],
         "type": "string"
+      },
+      "FleetReadiness": {
+        "description": "Every registered vehicle once: in its team, or in `unassigned`.",
+        "properties": {
+          "teams": {
+            "description": "By name, ignoring case.",
+            "items": {
+              "$ref": "#/components/schemas/TeamReadiness"
+            },
+            "type": "array"
+          },
+          "unassigned": {
+            "description": "Registered vehicles in no team, by sysid.",
+            "items": {
+              "$ref": "#/components/schemas/VehicleReadiness"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "teams",
+          "unassigned"
+        ],
+        "type": "object"
       },
       "GuardReason": {
         "enum": [
@@ -1209,6 +1238,14 @@
         "maximum": 255,
         "minimum": 1,
         "type": "integer"
+      },
+      "MemberStatus": {
+        "enum": [
+          "ready",
+          "not_ready",
+          "unknown"
+        ],
+        "type": "string"
       },
       "Metadata": {
         "description": "What the list shows from inside the file. Formats the GCS does not read\nhave none.",
@@ -2194,6 +2231,49 @@
         ],
         "type": "object"
       },
+      "RegistryOrigin": {
+        "description": "Whether a vehicle flies or is simulated. Every screen marks a sim vehicle (spec OPS-28).",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "real"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A Studio attached it (spec FLT-07). It lives while the Studio keeps it attached.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "sim"
+                ],
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "studio": {
+                "description": "The Studio's name, as its service token is named.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "studio",
+              "run_id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "RegistryPatch": {
         "additionalProperties": false,
         "description": "A change to one vehicle. Absent fields stay as they are. A sysid with no row is registered,\nand then `name` is required and `color` defaults to the first free one.",
@@ -2267,6 +2347,9 @@
           "notes": {
             "type": "string"
           },
+          "origin": {
+            "$ref": "#/components/schemas/RegistryOrigin"
+          },
           "registered_at": {
             "description": "Unix milliseconds.",
             "format": "int64",
@@ -2296,7 +2379,8 @@
           "notes",
           "hardware",
           "registered_at",
-          "updated_at"
+          "updated_at",
+          "origin"
         ],
         "type": "object"
       },
@@ -3278,6 +3362,141 @@
         ],
         "description": "One vehicle a preview considered."
       },
+      "Team": {
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor",
+            "description": "From the same palette as vehicle colors."
+          },
+          "created_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/TeamId"
+          },
+          "members": {
+            "description": "Registered sysids, ascending.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "color",
+          "members",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TeamId": {
+        "description": "A random lowercase UUID, never reused.",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "TeamInput": {
+        "additionalProperties": false,
+        "description": "A whole team as an admin saves it.",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor"
+          },
+          "members": {
+            "description": "Registered sysids, each once. A vehicle in another team moves to this one.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Trimmed, 1 to 100 characters, no control characters. Unique ignoring case.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "color",
+          "members"
+        ],
+        "type": "object"
+      },
+      "TeamList": {
+        "properties": {
+          "can_edit": {
+            "description": "The caller may change teams. Screens lock their edit controls when false.",
+            "type": "boolean"
+          },
+          "teams": {
+            "description": "By name, ignoring case.",
+            "items": {
+              "$ref": "#/components/schemas/Team"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "teams",
+          "can_edit"
+        ],
+        "type": "object"
+      },
+      "TeamReadiness": {
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TeamStatus"
+          },
+          "team": {
+            "$ref": "#/components/schemas/TeamId"
+          },
+          "vehicles": {
+            "description": "By sysid.",
+            "items": {
+              "$ref": "#/components/schemas/VehicleReadiness"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "team",
+          "name",
+          "color",
+          "status",
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "TeamStatus": {
+        "enum": [
+          "ready",
+          "not_ready",
+          "unknown",
+          "empty"
+        ],
+        "type": "string"
+      },
       "TensorInfo": {
         "properties": {
           "elem_type": {
@@ -3471,6 +3690,17 @@
               "null"
             ]
           },
+          "team": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TeamId",
+                "description": "The team the vehicle left."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "vehicle": {
             "$ref": "#/components/schemas/RegistryVehicle",
             "description": "The vehicle as it was registered."
@@ -3552,6 +3782,54 @@
       "VehicleName": {
         "description": "What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is\nthe drone config's `vehicle.name` limit.",
         "type": "string"
+      },
+      "VehicleReadiness": {
+        "description": "One registered vehicle's row.",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor"
+          },
+          "failed": {
+            "description": "The ids of the checks that failed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "judged": {
+            "description": "False when the fleet has not heard the vehicle since the server started, so no check was\njudged.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemberStatus"
+          },
+          "sysid": {
+            "format": "int32",
+            "maximum": 250,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "unknown": {
+            "description": "The ids of the checks that could not be judged.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sysid",
+          "name",
+          "color",
+          "status",
+          "judged",
+          "failed",
+          "unknown"
+        ],
+        "type": "object"
       },
       "VehicleSite": {
         "properties": {
@@ -4353,6 +4631,62 @@
           }
         ],
         "summary": "Asks whatever answers at an address whether it is a drone agent, before pairing. A failed probe\nis a result, not an error: its kind says what to fix."
+      }
+    },
+    "/api/fleet/v1/readiness": {
+      "get": {
+        "operationId": "fleet_readiness",
+        "parameters": [
+          {
+            "description": "Only this team.",
+            "in": "query",
+            "name": "team",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetReadiness"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`team_not_found`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every registered vehicle's readiness, by team, with one status per team. The same result the\napp stream sends as `fleet` `readiness` when it changes. A team is ready only when it has\nmembers and every one is ready; a vehicle that cannot be judged is `unknown`, never ready."
       }
     },
     "/api/fleet/v1/rtk-profiles": {
@@ -5180,6 +5514,227 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/fleet/v1/teams": {
+      "get": {
+        "operationId": "list_teams",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create_team",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Team"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`team_name_taken`"
+          },
+          "422": {
+            "description": "`invalid_team_name`; `team_member_not_registered` with      `params.sysids`; `duplicate_team_member` with `params.sysid`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Creates a team with its name, color and members in one transaction. A vehicle in another\nteam moves to this one."
+      }
+    },
+    "/api/fleet/v1/teams/{id}": {
+      "delete": {
+        "operationId": "delete_team",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Team"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`team_not_found`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes a team and answers it as it was. Its vehicles stay registered, in no team."
+      },
+      "put": {
+        "operationId": "update_team",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Team"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`team_not_found`"
+          },
+          "409": {
+            "description": "`team_name_taken`"
+          },
+          "422": {
+            "description": "`invalid_team_name`; `team_member_not_registered` with      `params.sysids`; `duplicate_team_member` with `params.sysid`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Replaces a team's name, color and members in one transaction. A vehicle in another team\nmoves to this one; a vehicle left out leaves it."
       }
     },
     "/api/fleet/v1/vehicles": {

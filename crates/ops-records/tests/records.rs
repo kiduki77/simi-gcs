@@ -8,7 +8,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use ops_api::{Armed, Stamp, Sysid, VehicleStatus};
 use ops_records::{
-    EventKind, EventKindName, EventPage, GcsEvent, MessagePage, Recorder, Severity, StatusText,
+    EventKind, EventKindName, EventPage, GcsEvent, MessagePage, RecordOrigin, Recorder, Severity,
+    StatusText,
 };
 use serde::de::DeserializeOwned;
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
@@ -123,6 +124,7 @@ fn armed(vehicle: u8, at: Stamp) -> GcsEvent {
     GcsEvent {
         at,
         sysid: Some(sysid(vehicle)),
+        origin: RecordOrigin::Real,
         kind: EventKind::ArmedChanged(Armed::Armed),
     }
 }
@@ -263,6 +265,7 @@ async fn events_filter_by_time_kind_and_vehicle() {
     gcs.recorder.record(GcsEvent {
         at: at_unix_s(300),
         sysid: Some(sysid(1)),
+        origin: RecordOrigin::Sim,
         kind: EventKind::StatusChanged {
             from: VehicleStatus::Ready,
             to: VehicleStatus::Flying,
@@ -282,6 +285,12 @@ async fn events_filter_by_time_kind_and_vehicle() {
     assert_eq!(all.events[0].params["from"], "ready");
     assert_eq!(all.events[0].params["to"], "flying");
     assert_eq!(all.events[0].at_wall, 300_000);
+    let origins: Vec<_> = all.events.iter().map(|e| e.origin).collect();
+    assert_eq!(
+        origins,
+        [RecordOrigin::Sim, RecordOrigin::Real, RecordOrigin::Real],
+        "a sim vehicle's events are recorded as sim"
+    );
 
     let window: EventPage = gcs.get("/events?from=100000&to=300000").await;
     let walls: Vec<_> = window.events.iter().map(|e| e.at_wall).collect();

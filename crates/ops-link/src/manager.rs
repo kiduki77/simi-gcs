@@ -89,6 +89,9 @@ pub struct VehicleLink {
     pub identity: IdentityState,
     /// The flight controller boards heard as this sysid; two during a conflict.
     pub boards: Vec<BoardId>,
+    /// Only sim links ever heard it: a vehicle a Studio simulates. False from the moment any
+    /// other link hears the sysid, for good.
+    pub sim: bool,
 }
 
 pub type VehicleLinks = Arc<BTreeMap<Sysid, VehicleLink>>;
@@ -200,11 +203,11 @@ async fn run_store(store: Arc<dyn SigningTimestampStore>, mut ops: mpsc::Receive
 type Reply<T> = oneshot::Sender<T>;
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a mission frame is sent as it is; boxing would allocate once per frame"
-)]
 enum Request {
+    ForgetVehicle {
+        sysid: Sysid,
+        reply: Reply<bool>,
+    },
     AddLink {
         spec: LinkSpec,
         timestamps: SigningTimestamps,
@@ -325,6 +328,7 @@ impl LinkManager {
             observed_changed: false,
             observations_due: None,
             observations: observations_tx,
+            heard_real: BTreeSet::new(),
             frames: frames.clone(),
             statuses: statuses_tx,
             vehicles: vehicles_tx,
@@ -364,6 +368,15 @@ impl LinkManager {
     /// it, so a key change does not hold its commands again (spec A-16).
     pub async fn set_signing(&self, table: SigningTable) -> Result<(), LinkAdminError> {
         self.ask(|reply| Request::SetSigning { table, reply })
+            .await
+            .ok_or(LinkAdminError::ManagerStopped)
+    }
+
+    /// Forgets the sim vehicle `sysid`, which no link hears any more: its route, identity record
+    /// and profile, so it leaves the vehicle list. False, changing nothing, while a link still
+    /// hears it or when a link other than a sim link ever did: that vehicle is real.
+    pub async fn forget_vehicle(&self, sysid: Sysid) -> Result<bool, LinkAdminError> {
+        self.ask(|reply| Request::ForgetVehicle { sysid, reply })
             .await
             .ok_or(LinkAdminError::ManagerStopped)
     }
@@ -580,6 +593,8 @@ struct LinkEntry {
     /// AUTOPILOT_VERSION firmware version.
     profiles: BTreeMap<Sysid, Profile>,
     versions: BTreeMap<Sysid, FirmwareVersion>,
+    /// The mute list last handed to the link task.
+    muted: Arc<BTreeSet<Sysid>>,
 }
 
 impl LinkEntry {
@@ -659,6 +674,9 @@ struct Actor<F> {
     /// When the links' observations are next merged; `None` while no vehicle is signed.
     observations_due: Option<Instant>,
     observations: watch::Sender<SigningObservations>,
+    /// The sysids a link other than a sim link has heard. A sim link never speaks for one of
+    /// them again, and its vehicle is never forgotten for a sim's.
+    heard_real: BTreeSet<Sysid>,
     frames: broadcast::Sender<MavlinkFrame>,
     statuses: watch::Sender<Vec<LinkStatus>>,
     vehicles: watch::Sender<VehicleLinks>,
@@ -923,6 +941,15 @@ where
                 };
                 let _ = reply.send(result);
             }
+            Request::ForgetVehicle { sysid, reply } => {
+                let forgotten = !self.heard_real.contains(&sysid) && self.routes.forget(sysid);
+                if forgotten {
+                    self.identities.forget(sysid);
+                    self.profiles.remove(&sysid);
+                    self.publish();
+                }
+                let _ = reply.send(forgotten);
+            }
             Request::RemoveLink { link, reply } => match self.remove_link(link, at) {
                 Some(handle) => {
                     // Closing waits for the task to drop its socket; the actor does not wait.
@@ -1085,6 +1112,10 @@ where
             stream_rate: self.stream_rates.for_endpoint(&spec.endpoint),
             signing: self.signing.clone(),
             timestamps,
+            accept_from: match spec.origin {
+                LinkOrigin::Sim { peer, .. } => peer,
+                _ => None,
+            },
         };
         let handle = spawn_link(
             id,
@@ -1094,6 +1125,7 @@ where
         );
         handle.set_muted(self.muted.clone());
         handle.retire_signing_keys(self.retired.clone());
+        let muted = self.muted.clone();
         self.links.insert(
             id,
             LinkEntry {
@@ -1106,6 +1138,7 @@ where
                 radio: None,
                 profiles: BTreeMap::new(),
                 versions: BTreeMap::new(),
+                muted,
             },
         );
         self.publish();
@@ -1388,23 +1421,63 @@ where
     }
 
     /// Whether the link may speak for `sysid`. A discovered link speaks only for the sysids that
-    /// beaconed for it and that no configured link ever heard.
+    /// beaconed for it and that no configured link ever heard. A sim link speaks only for its own
+    /// sysid, and only until another link hears it.
     fn admits(&self, link: LinkId, sysid: Sysid) -> bool {
-        self.links.get(&link).is_some_and(|entry| {
-            entry.spec.origin != LinkOrigin::Discovered
-                || (self.discoveries.bound(link, sysid) && !self.routes.known_elsewhere(sysid))
-        })
+        self.links
+            .get(&link)
+            .is_some_and(|entry| match entry.spec.origin {
+                LinkOrigin::Discovered => {
+                    self.discoveries.bound(link, sysid) && !self.routes.known_elsewhere(sysid)
+                }
+                LinkOrigin::Sim { sysid: own, .. } => {
+                    own == sysid && !self.heard_real.contains(&sysid)
+                }
+                LinkOrigin::Fixed | LinkOrigin::Manual | LinkOrigin::Registry => true,
+            })
     }
 
     fn heard(&mut self, sysid: Sysid, route: Route) {
         if route.rank != Rank::Discovered {
             self.release_discovered(sysid, route.last_heartbeat);
         }
+        if !self.is_sim(route.link) {
+            self.heard_real.insert(sysid);
+            self.release_sim(sysid, route.last_heartbeat);
+        }
         self.routes.heard(sysid, route);
         if self.routes.signed(sysid) {
             self.identities.signed_route(sysid);
         }
         self.publish();
+    }
+
+    fn is_sim(&self, link: LinkId) -> bool {
+        self.links
+            .get(&link)
+            .is_some_and(|entry| matches!(entry.spec.origin, LinkOrigin::Sim { .. }))
+    }
+
+    /// Another link hears `sysid`: a sim link that did gives the vehicle up, so commands for it
+    /// never go to the simulator.
+    fn release_sim(&mut self, sysid: Sysid, at: Stamp) {
+        let sims: Vec<LinkId> = self
+            .routes
+            .candidates(sysid)
+            .iter()
+            .map(|route| route.link)
+            .filter(|link| self.is_sim(*link))
+            .collect();
+        for link in sims {
+            tracing::error!(
+                sysid = sysid.get(),
+                link = link.get(),
+                "a sim link's sysid is heard on another link; the sim link gives it up"
+            );
+            self.end_missions(|open| open.sysid == sysid && open.link == link);
+            self.routes.lost(sysid, link, at);
+            self.identities.link_lost(sysid, link);
+        }
     }
 
     /// Acts on a frame. False when the frame must not reach anyone: a discovered link sent it
@@ -1685,11 +1758,20 @@ where
             .map(|sysid| (sysid, self.identities.gate(sysid)))
             .collect();
         self.close_refused_exchanges(&gates);
-        let muted = Arc::new(self.identities.conflicted());
-        if muted != self.muted {
-            self.muted = muted;
-            for entry in self.links.values() {
-                entry.handle.set_muted(self.muted.clone());
+        self.muted = Arc::new(self.identities.conflicted());
+        for entry in self.links.values_mut() {
+            let wanted = match entry.spec.origin {
+                // A displaced sim link asks the simulator for nothing more.
+                LinkOrigin::Sim { sysid, .. } if self.heard_real.contains(&sysid) => {
+                    let mut muted = (*self.muted).clone();
+                    muted.insert(sysid);
+                    Arc::new(muted)
+                }
+                _ => self.muted.clone(),
+            };
+            if wanted != entry.muted {
+                entry.handle.set_muted(wanted.clone());
+                entry.muted = wanted;
             }
         }
         let statuses: Vec<LinkStatus> = self
@@ -1744,6 +1826,7 @@ where
                     link: self.routes.state(sysid, |link| gate.allows(link)),
                     identity: self.identities.state(sysid),
                     boards: self.identities.boards(sysid),
+                    sim: !self.heard_real.contains(&sysid),
                 };
                 (sysid, link)
             })

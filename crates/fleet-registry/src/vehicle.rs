@@ -189,6 +189,20 @@ pub struct RegistryVehicle {
     pub updated_at: i64,
     /// The design linked to the vehicle. Its stations are where payloads mount.
     pub design: Option<VehicleDesignRef>,
+    pub origin: RegistryOrigin,
+}
+
+/// Whether a vehicle flies or is simulated. Every screen marks a sim vehicle (spec OPS-28).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RegistryOrigin {
+    Real,
+    /// A Studio attached it (spec FLT-07). It lives while the Studio keeps it attached.
+    Sim {
+        /// The Studio's name, as its service token is named.
+        studio: String,
+        run_id: String,
+    },
 }
 
 fn sysid_number<S: Serializer>(sysid: &Sysid, serializer: S) -> Result<S::Ok, S::Error> {

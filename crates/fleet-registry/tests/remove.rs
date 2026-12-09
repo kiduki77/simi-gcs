@@ -290,7 +290,7 @@ impl Server {
         self.call(method, path, ADMIN, body).await
     }
 
-    /// Registers sysid 3 with a camera on its primary station and a site.
+    /// Registers sysid 3 with a camera on its primary station, a site, and a team.
     async fn equipped(&self) -> String {
         let (status, _) = self
             .admin("PATCH", "/vehicles/3", Some(json!({ "name": "Alpha" })))
@@ -312,6 +312,14 @@ impl Server {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{mounted}");
+        let (status, team) = self
+            .admin(
+                "POST",
+                "/teams",
+                Some(json!({ "name": "Pier crew", "color": "red", "members": [3] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{team}");
         // Audit times have millisecond steps; a later delete must not share the mount's.
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         self.store
@@ -404,9 +412,18 @@ impl Server {
             1,
             "the other domain's row stays"
         );
+        assert_eq!(team_members(&reopened), [3], "it stays in its team");
+        assert_eq!(team_members(&self.registry), [3]);
         assert!(self.audited("fleet.registry.delete").await.is_empty());
         assert!(self.told().is_empty(), "the drone was not told");
     }
+}
+
+/// The members of the only team.
+fn team_members(registry: &Registry) -> Vec<u8> {
+    let teams = registry.teams();
+    let team = teams.values().next().expect("a team");
+    team.members.iter().map(|sysid| sysid.get()).collect()
 }
 
 #[tokio::test]
@@ -506,6 +523,7 @@ async fn b_site_unpair() {
 async fn b_site_registry_delete() {
     let server = server().await;
     let mount = server.equipped().await;
+    let team = server.registry.teams().keys().next().unwrap().clone();
 
     server.vehicles.set(3, Armed::Armed);
     server.blocked("/vehicles/3", "armed").await;
@@ -526,6 +544,7 @@ async fn b_site_registry_delete() {
     assert_eq!(deleted["device"]["device_id"], DEVICE);
     assert_eq!(deleted["agent"], "forgotten");
     assert_eq!(deleted["site_profile"], "pier");
+    assert_eq!(deleted["team"], team.as_str());
     let closed = &deleted["closed_mounts"][0];
     assert_eq!(closed["id"], mount.as_str());
     let audit = server.audited("fleet.registry.delete").await;
@@ -537,6 +556,7 @@ async fn b_site_registry_delete() {
             "device_id": DEVICE,
             "mounts": [mount],
             "site_profile": "pier",
+            "team": team.as_str(),
             "confirmed": false,
         })]
     );
@@ -575,6 +595,10 @@ async fn b_site_registry_delete() {
         "nothing comes back on restart"
     );
     assert_eq!(reopened.paired_device(Sysid::new(3).unwrap()), None);
+    assert!(
+        team_members(&reopened).is_empty() && team_members(&server.registry).is_empty(),
+        "it left its team, which stays"
+    );
 
     let (_, now) = server
         .call("GET", "/vehicles/3/mounts", OPERATOR, None)
@@ -666,4 +690,80 @@ async fn delete_is_atomic() {
         StatusCode::OK,
         "the same delete goes through once nothing breaks: {deleted}"
     );
+}
+
+const SIM_DEVICE: &str = "dx-SIM00000000000000001";
+
+/// A sim companion that takes any claim.
+struct SimCompanion;
+
+impl fleet_registry::DevicePairing for SimCompanion {
+    fn code_digest(&self, _: &str) -> Option<[u8; 32]> {
+        Some([7; 32])
+    }
+
+    fn pair<'a>(
+        &'a self,
+        _: std::net::SocketAddr,
+        _: &'a str,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<fleet_registry::ClaimedDevice, fleet_registry::RegistryError>> {
+        Box::pin(async {
+            Ok(fleet_registry::ClaimedDevice {
+                public_key: "pub-sim".to_owned(),
+                encryption_key: "enc-sim".to_owned(),
+                encryption_key_epoch: 1,
+                declared_sysid: None,
+            })
+        })
+    }
+
+    fn paired_with_us<'a>(&'a self, _: std::net::SocketAddr, _: &'a Device) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+}
+
+#[tokio::test]
+async fn a_sim_vehicle_leaves_only_by_detach() {
+    let server = server().await;
+    let request = fleet_registry::EnrollRequest {
+        device_id: SIM_DEVICE.to_owned(),
+        address: "127.0.0.1:47101".to_owned(),
+        pairing_code: "ABCDE-FGHJK".to_owned(),
+        sysid: Some(250),
+        name: Some("sim 250".to_owned()),
+        hardware: None,
+    };
+    let studio = Actor::Service {
+        name: "lab studio".to_owned(),
+        scope: simi_http::Scope::SimAttach,
+    };
+    server
+        .registry
+        .enroll_sim(
+            request,
+            "lab studio".to_owned(),
+            "run-1".to_owned(),
+            &SimCompanion,
+            studio,
+        )
+        .await
+        .unwrap();
+    server.vehicles.set(250, Armed::Disarmed);
+
+    for path in [
+        format!("/devices/{SIM_DEVICE}/pairing?confirm=sim%20250"),
+        "/vehicles/250?confirm=sim%20250".to_owned(),
+    ] {
+        let (status, error) = server.admin("DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {error}");
+        assert_eq!(error["code"], "sim_vehicle_use_detach", "{path}: {error}");
+    }
+    let sim = Sysid::new(250).unwrap();
+    assert!(server.registry.vehicles().contains_key(&sim), "row kept");
+    let device = &server.registry.devices()[SIM_DEVICE];
+    assert_eq!(device.released_at, None, "device still paired");
+    assert!(server.told().is_empty(), "no agent told");
+    assert!(server.audited("fleet.device.unpair").await.is_empty());
+    assert!(server.audited("fleet.registry.delete").await.is_empty());
 }

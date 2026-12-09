@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{pending, ready};
 use std::io;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -88,6 +89,8 @@ pub struct LinkConfig {
     /// The newest signing timestamp of every stream this link accepted before. A known stream
     /// must move past it; a new one may be at most a minute behind the newest.
     pub timestamps: SigningTimestamps,
+    /// Takes datagrams from this address alone when set; others are dropped unread.
+    pub accept_from: Option<IpAddr>,
 }
 
 /// What a link task reports to its manager, in the order it happened.
@@ -323,6 +326,7 @@ pub fn spawn_link<C: Connect>(
     let start = now();
     let task = LinkTask {
         id,
+        accept_from: config.accept_from.map(|ip| ip.to_canonical()),
         connector,
         events,
         backlog: VecDeque::new(),
@@ -400,6 +404,7 @@ enum Wake<T> {
 
 struct LinkTask<C: Connect> {
     id: LinkId,
+    accept_from: Option<IpAddr>,
     connector: C,
     events: mpsc::Sender<LinkEvent>,
     /// Phase, route and signing events waiting for room in `events`, oldest first. Frames never
@@ -698,6 +703,14 @@ impl<C: Connect> LinkTask<C> {
     async fn on_inbound(&mut self, inbound: Inbound, at: Stamp) -> Result<(), ManagerGone> {
         let (parsed, from) = match inbound {
             Inbound::Stream(bytes) => (self.parser.push(&bytes), None),
+            Inbound::Datagram { from, .. }
+                if self
+                    .accept_from
+                    .is_some_and(|accepted| from.ip().to_canonical() != accepted) =>
+            {
+                tracing::trace!(link = self.id.get(), %from, "datagram from a stranger dropped");
+                return Ok(());
+            }
             Inbound::Datagram { bytes, from } => (FrameParser::new().push(&bytes), Some(from)),
         };
         for frame in parsed {

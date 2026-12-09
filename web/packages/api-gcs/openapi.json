@@ -509,6 +509,26 @@
             "type": "object"
           },
           {
+            "description": "Every registered vehicle's readiness by team, after it changed.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/FleetReadiness",
+                "description": "Every registered vehicle's readiness by team, after it changed."
+              },
+              "type": {
+                "enum": [
+                  "readiness"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "description": "One vehicle's latest config push job, after it moved.",
             "properties": {
               "data": {
@@ -549,6 +569,30 @@
             "type": "object"
           }
         ]
+      },
+      "FleetReadiness": {
+        "description": "Every registered vehicle once: in its team, or in `unassigned`.",
+        "properties": {
+          "teams": {
+            "description": "By name, ignoring case.",
+            "items": {
+              "$ref": "#/components/schemas/TeamReadiness"
+            },
+            "type": "array"
+          },
+          "unassigned": {
+            "description": "Registered vehicles in no team, by sysid.",
+            "items": {
+              "$ref": "#/components/schemas/VehicleReadiness"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "teams",
+          "unassigned"
+        ],
+        "type": "object"
       },
       "FrameVehicle": {
         "allOf": [
@@ -928,6 +972,14 @@
           "signed"
         ],
         "type": "object"
+      },
+      "MemberStatus": {
+        "enum": [
+          "ready",
+          "not_ready",
+          "unknown"
+        ],
+        "type": "string"
       },
       "ModeCategory": {
         "enum": [
@@ -2543,6 +2595,51 @@
         ],
         "type": "string"
       },
+      "TeamId": {
+        "description": "A random lowercase UUID, never reused.",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "TeamReadiness": {
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TeamStatus"
+          },
+          "team": {
+            "$ref": "#/components/schemas/TeamId"
+          },
+          "vehicles": {
+            "description": "By sysid.",
+            "items": {
+              "$ref": "#/components/schemas/VehicleReadiness"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "team",
+          "name",
+          "color",
+          "status",
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "TeamStatus": {
+        "enum": [
+          "ready",
+          "not_ready",
+          "unknown",
+          "empty"
+        ],
+        "type": "string"
+      },
       "TelemetrySource": {
         "properties": {
           "current": {
@@ -2955,6 +3052,54 @@
             "type": "object"
           }
         ]
+      },
+      "VehicleReadiness": {
+        "description": "One registered vehicle's row.",
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/VehicleColor"
+          },
+          "failed": {
+            "description": "The ids of the checks that failed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "judged": {
+            "description": "False when the fleet has not heard the vehicle since the server started, so no check was\njudged.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemberStatus"
+          },
+          "sysid": {
+            "format": "int32",
+            "maximum": 250,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "unknown": {
+            "description": "The ids of the checks that could not be judged.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sysid",
+          "name",
+          "color",
+          "status",
+          "judged",
+          "failed",
+          "unknown"
+        ],
+        "type": "object"
       },
       "VehicleStatus": {
         "enum": [

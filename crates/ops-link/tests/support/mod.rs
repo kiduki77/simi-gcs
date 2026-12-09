@@ -210,6 +210,7 @@ pub fn config() -> LinkConfig {
         stream_rate: rate(10),
         signing: Default::default(),
         timestamps: Default::default(),
+        accept_from: None,
     }
 }
 

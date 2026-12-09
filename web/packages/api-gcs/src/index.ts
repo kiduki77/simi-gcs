@@ -195,6 +195,11 @@ export interface components {
             /** @enum {string} */
             type: "candidates";
         } | {
+            /** @description Every registered vehicle's readiness by team, after it changed. */
+            data: components["schemas"]["FleetReadiness"];
+            /** @enum {string} */
+            type: "readiness";
+        } | {
             /** @description One vehicle's latest config push job, after it moved. */
             data: components["schemas"]["ConfigJob"];
             /** @enum {string} */
@@ -204,6 +209,13 @@ export interface components {
             data: components["schemas"]["Run"];
             /** @enum {string} */
             type: "run";
+        };
+        /** @description Every registered vehicle once: in its team, or in `unassigned`. */
+        FleetReadiness: {
+            /** @description By name, ignoring case. */
+            teams: components["schemas"]["TeamReadiness"][];
+            /** @description Registered vehicles in no team, by sysid. */
+            unassigned: components["schemas"]["VehicleReadiness"][];
         };
         /** @description One vehicle's state and what the registry calls it. */
         FrameVehicle: components["schemas"]["Vehicle"] & {
@@ -309,6 +321,8 @@ export interface components {
             priority: number;
             signed: boolean;
         };
+        /** @enum {string} */
+        MemberStatus: "ready" | "not_ready" | "unknown";
         /** @enum {string} */
         ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
         /** @description One instant on both server clocks. */
@@ -743,6 +757,18 @@ export interface components {
         };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
+        /** @description A random lowercase UUID, never reused. */
+        TeamId: string;
+        TeamReadiness: {
+            color: components["schemas"]["VehicleColor"];
+            name: string;
+            status: components["schemas"]["TeamStatus"];
+            team: components["schemas"]["TeamId"];
+            /** @description By sysid. */
+            vehicles: components["schemas"]["VehicleReadiness"][];
+        };
+        /** @enum {string} */
+        TeamStatus: "ready" | "not_ready" | "unknown" | "empty";
         TelemetrySource: {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
@@ -857,6 +883,23 @@ export interface components {
             firmware: components["schemas"]["Firmware"];
             /** @enum {string} */
             state: "resolved";
+        };
+        /** @description One registered vehicle's row. */
+        VehicleReadiness: {
+            color: components["schemas"]["VehicleColor"];
+            /** @description The ids of the checks that failed. */
+            failed: string[];
+            /**
+             * @description False when the fleet has not heard the vehicle since the server started, so no check was
+             *     judged.
+             */
+            judged: boolean;
+            name: string;
+            status: components["schemas"]["MemberStatus"];
+            /** Format: int32 */
+            sysid: number;
+            /** @description The ids of the checks that could not be judged. */
+            unknown: string[];
         };
         /** @enum {string} */
         VehicleStatus: "unknown" | "offline" | "landed" | "ready" | "flying" | "returning";

@@ -206,7 +206,7 @@ impl From<LinkOrigin> for LinkOriginName {
             LinkOrigin::Manual => LinkOriginName::Manual,
             LinkOrigin::Discovered => LinkOriginName::Discovered,
             LinkOrigin::Registry => LinkOriginName::Registry,
-            LinkOrigin::Sim => LinkOriginName::Sim,
+            LinkOrigin::Sim { .. } => LinkOriginName::Sim,
         }
     }
 }
