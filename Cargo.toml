@@ -13,6 +13,7 @@ members = [
     "crates/fleet-setup",
     "crates/ops-api",
     "crates/ops-link",
+    "crates/ops-mission",
     "crates/ops-records",
     "crates/ops-vehicle",
     "crates/simi-geo",

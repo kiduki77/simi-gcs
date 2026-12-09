@@ -1,0 +1,23 @@
+[package]
+name = "ops-mission"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["json", "tokio"] }
+ops-api = { path = "../ops-api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+simi-geo = { path = "../simi-geo" }
+simi-http = { path = "../simi-http" }
+simi-mavlink = { path = "../simi-mavlink" }
+tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
+utoipa = "6.0.0"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

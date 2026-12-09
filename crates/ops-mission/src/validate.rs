@@ -1,0 +1,633 @@
+//! The plan check (spec MIS-04): one server function the screen, the library and upload all call.
+//! Each lane is checked as the vehicle flies it (head, lane, tail); an issue a step has in several
+//! lanes is reported once.
+//!
+//! Rules come from the old screen's check (`mission_command_validation.ts`), its upload gate
+//! (`plan_upload.ts`), the old backend's check and fence check, and #649: a mission starts with a
+//! takeoff and ends with a return, a landing or an unlimited loiter.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ops_api::{FenceKind, FenceName};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use simi_geo::polygon::TOUCH_M;
+use simi_geo::{LonLat, Utmk, ValidPolygon, in_area, to_utmk};
+use simi_mavlink::Firmware;
+use utoipa::ToSchema;
+
+use crate::expand::expand_order;
+use crate::plan::{
+    AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanLane, PlanPoint,
+    PlanStep, SlotRef, StepRef,
+};
+use crate::support;
+
+/// Items one mission may hold, as the old GCS allowed (MAVLink counts plus a safety margin).
+pub const MAX_MISSION_ITEMS: usize = 750;
+
+/// Why a plan cannot fly as it is. Closed: a new check adds a code here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanIssueCode {
+    /// Two steps share an id. `params.id`.
+    DuplicateStepId,
+    /// Two lanes share an id. `params.id`.
+    DuplicateLaneId,
+    /// Expansion named a lane the plan does not have, or no lane of a plan that has lanes.
+    UnknownLane,
+    /// A lane, or the plan without lanes, expands to no items.
+    EmptyMission,
+    /// `params.count` items, over `params.max`.
+    TooManyItems,
+    /// The step follows the step that ends the mission, `params.end`.
+    AfterEnd,
+    /// The mission has no step that ends it (#649).
+    EndMissing,
+    /// No takeoff before the first step that flies somewhere.
+    TakeoffMissing,
+    /// A takeoff exists but another flying step comes first.
+    TakeoffNotFirst,
+    NeedsPosition,
+    /// A latitude outside ±90 or a longitude outside ±180.
+    InvalidPosition,
+    /// `params.field` is `params.value`, outside `params.min`..=`params.max`.
+    ValueOutOfRange,
+    /// A landing with no positioned step before it, so no place to land.
+    LandNeedsPosition,
+    /// The jump's target is not in this lane's flight. `params.target`.
+    JumpTargetMissing,
+    JumpSelf,
+    /// The jump goes past the step that ends the mission.
+    JumpAfterEnd,
+    /// The survey's path is missing or was planned for other geometry.
+    SurveyNotPlanned,
+    /// Distance photos need a distance above 0.
+    SurveyPhotoDistance,
+    /// `params.frame` altitudes cannot be flown yet.
+    AltitudeFrameUnsupported,
+    /// `params.firmware` does not accept MAV_CMD `params.command`.
+    FirmwareUnsupported,
+    /// The plan names a fence that is not registered. `params.fence`.
+    FenceUnknown,
+    /// The fence registry is not read yet, so fences were not judged.
+    FencesUnknown,
+    /// A point outside the area fences are judged in (UTM-K around Korea).
+    OutsideFenceArea,
+    /// `params.fence`. `params.point` numbers the survey waypoint.
+    OutsideKeepIn,
+    InsideKeepOut,
+    /// The straight path from this point to the next leaves the keep-in zone.
+    PathLeavesKeepIn,
+    /// The straight path from this point to the next crosses the keep-out zone.
+    PathCrossesKeepOut,
+}
+
+/// One issue. `slot` and `step_index` place it; an issue of a whole lane has a slot and no index,
+/// one of the whole plan neither.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct PlanIssue {
+    pub code: PlanIssueCode,
+    pub slot: Option<SlotRef>,
+    pub step_index: Option<usize>,
+    #[schema(value_type = Object)]
+    pub params: Map<String, Value>,
+}
+
+/// A registered fence as the check sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanFence {
+    pub name: FenceName,
+    pub kind: FenceKind,
+    pub polygon: ValidPolygon,
+    /// Applies to every vehicle, so to every plan, named or not.
+    pub for_all_vehicles: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlanFences {
+    NotLoaded,
+    Loaded(Vec<PlanFence>),
+}
+
+/// What the check may judge beyond the plan itself. A check whose input is absent does not run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Checks<'a> {
+    pub firmware: Option<Firmware>,
+    /// Where the vehicle takes off. Fences judge the path from there.
+    pub launch: Option<PlanPoint>,
+    pub fences: Option<&'a PlanFences>,
+}
+
+/// Every issue of the plan, each lane as it flies.
+pub fn validate(plan: &MissionPlan, checks: &Checks<'_>) -> Vec<PlanIssue> {
+    let mut issues = Issues::default();
+    plan_issues(plan, checks, &mut issues);
+    let fences = applicable_fences(plan, checks.fences);
+    if plan.lanes.is_empty() {
+        lane_issues(plan, None, checks, &fences, &mut issues);
+    } else {
+        for lane in &plan.lanes {
+            lane_issues(plan, Some(lane), checks, &fences, &mut issues);
+        }
+    }
+    issues.into_vec()
+}
+
+/// The issues that stop `lane` from expanding: the plan's own and that lane's.
+pub(crate) fn for_lane(
+    plan: &MissionPlan,
+    lane: Option<&str>,
+    checks: &Checks<'_>,
+) -> Vec<PlanIssue> {
+    let mut issues = Issues::default();
+    plan_issues(plan, checks, &mut issues);
+    let fences = applicable_fences(plan, checks.fences);
+    match (lane, plan.lanes.is_empty()) {
+        (None, true) => lane_issues(plan, None, checks, &fences, &mut issues),
+        (Some(id), false) if plan.lane(id).is_some() => {
+            lane_issues(plan, plan.lane(id), checks, &fences, &mut issues);
+        }
+        _ => issues.push(
+            PlanIssueCode::UnknownLane,
+            None,
+            None,
+            json!({ "lane": lane }),
+        ),
+    }
+    issues.into_vec()
+}
+
+/// Issues in report order, each (place, code, params) once.
+#[derive(Default)]
+struct Issues {
+    seen: BTreeSet<(Option<SlotRef>, Option<usize>, PlanIssueCode, String)>,
+    list: Vec<PlanIssue>,
+}
+
+impl Issues {
+    fn push(
+        &mut self,
+        code: PlanIssueCode,
+        slot: Option<SlotRef>,
+        step_index: Option<usize>,
+        params: Value,
+    ) {
+        let params = match params {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let key = (
+            slot.clone(),
+            step_index,
+            code,
+            Value::Object(params.clone()).to_string(),
+        );
+        if self.seen.insert(key) {
+            self.list.push(PlanIssue {
+                code,
+                slot,
+                step_index,
+                params,
+            });
+        }
+    }
+
+    fn at(&mut self, code: PlanIssueCode, step: &StepRef, params: Value) {
+        self.push(code, Some(step.slot.clone()), Some(step.index), params);
+    }
+
+    fn into_vec(self) -> Vec<PlanIssue> {
+        self.list
+    }
+}
+
+fn plan_issues(plan: &MissionPlan, checks: &Checks<'_>, issues: &mut Issues) {
+    let mut ids = BTreeSet::new();
+    for (slot, steps) in plan.slots() {
+        for (index, step) in steps.iter().enumerate() {
+            if !ids.insert(step.id.as_str()) {
+                let at = StepRef {
+                    slot: slot.clone(),
+                    index,
+                };
+                issues.at(
+                    PlanIssueCode::DuplicateStepId,
+                    &at,
+                    json!({ "id": step.id }),
+                );
+            }
+        }
+    }
+    let mut lanes = BTreeSet::new();
+    for lane in &plan.lanes {
+        if !lanes.insert(lane.id.as_str()) {
+            let slot = SlotRef::Lane {
+                lane: lane.id.clone(),
+            };
+            issues.push(
+                PlanIssueCode::DuplicateLaneId,
+                Some(slot),
+                None,
+                json!({ "id": lane.id }),
+            );
+        }
+    }
+    match checks.fences {
+        None => {}
+        Some(PlanFences::NotLoaded) => {
+            issues.push(PlanIssueCode::FencesUnknown, None, None, json!({}));
+        }
+        Some(PlanFences::Loaded(registered)) => {
+            for name in &plan.fences {
+                if !registered.iter().any(|fence| fence.name.as_str() == name) {
+                    issues.push(
+                        PlanIssueCode::FenceUnknown,
+                        None,
+                        None,
+                        json!({ "fence": name }),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn applicable_fences<'a>(plan: &MissionPlan, fences: Option<&'a PlanFences>) -> Vec<&'a PlanFence> {
+    match fences {
+        Some(PlanFences::Loaded(registered)) => registered
+            .iter()
+            .filter(|fence| {
+                fence.for_all_vehicles || plan.fences.iter().any(|name| name == fence.name.as_str())
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Inclusive bounds of one numeric field, as the old command catalog had them.
+struct Range {
+    field: &'static str,
+    min: f64,
+    max: f64,
+}
+
+const fn range(field: &'static str, min: f64, max: f64) -> Range {
+    Range { field, min, max }
+}
+
+const ALT: Range = range("alt", 1.0, 500.0);
+
+fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
+    match item {
+        MissionItem::Takeoff { alt }
+        | MissionItem::LoiterUnlimited { alt, .. }
+        | MissionItem::LoiterToAlt { alt, .. } => {
+            vec![(ALT, alt.m)]
+        }
+        MissionItem::Waypoint {
+            alt,
+            hold_s,
+            accept_radius_m,
+            ..
+        } => vec![
+            (ALT, alt.m),
+            (range("hold_s", 0.0, 3600.0), *hold_s),
+            (range("accept_radius_m", 0.0, 1000.0), *accept_radius_m),
+        ],
+        MissionItem::LoiterTime { alt, time_s, .. } => {
+            vec![(ALT, alt.m), (range("time_s", 1.0, 3600.0), *time_s)]
+        }
+        MissionItem::LoiterTurns {
+            alt,
+            turns,
+            radius_m,
+            ..
+        } => vec![
+            (ALT, alt.m),
+            (range("turns", 0.1, 100.0), *turns),
+            (range("radius_m", 1.0, 1000.0), *radius_m),
+        ],
+        MissionItem::Delay { delay_s } => vec![(range("delay_s", 1.0, 3600.0), *delay_s)],
+        MissionItem::ChangeSpeed { speed_mps, .. } => {
+            vec![(range("speed_mps", 0.1, 50.0), *speed_mps)]
+        }
+        MissionItem::ConditionYaw {
+            angle_deg,
+            rate_deg_s,
+            ..
+        } => vec![
+            (range("angle_deg", 0.0, 359.9), *angle_deg),
+            (range("rate_deg_s", 0.0, 180.0), *rate_deg_s),
+        ],
+        MissionItem::SetRoi { alt, .. } => vec![(range("alt", 0.0, 500.0), alt.m)],
+        MissionItem::Jump { repeat, .. } => vec![(range("repeat", 1.0, 999.0), f64::from(*repeat))],
+        MissionItem::Gimbal { pitch_deg, yaw_deg } => vec![
+            (range("pitch_deg", -90.0, 45.0), *pitch_deg),
+            (range("yaw_deg", -180.0, 180.0), *yaw_deg),
+        ],
+        MissionItem::Intent {
+            intent: MissionIntent::Survey(survey),
+        } => vec![(ALT, survey.geometry.alt.m)],
+        MissionItem::Land | MissionItem::Rtl | MissionItem::ClearRoi => Vec::new(),
+    }
+}
+
+fn position_of(item: &MissionItem) -> Option<Option<PlanPoint>> {
+    match item {
+        MissionItem::Waypoint { at, .. }
+        | MissionItem::LoiterTime { at, .. }
+        | MissionItem::LoiterTurns { at, .. }
+        | MissionItem::LoiterUnlimited { at, .. }
+        | MissionItem::LoiterToAlt { at, .. }
+        | MissionItem::SetRoi { at, .. } => Some(*at),
+        _ => None,
+    }
+}
+
+fn valid_point(p: PlanPoint) -> bool {
+    (-90.0..=90.0).contains(&p.lat_deg) && (-180.0..=180.0).contains(&p.lon_deg)
+}
+
+fn lane_issues(
+    plan: &MissionPlan,
+    lane: Option<&PlanLane>,
+    checks: &Checks<'_>,
+    fences: &[&PlanFence],
+    issues: &mut Issues,
+) {
+    let order = plan.flight_order(lane);
+    let lane_slot = lane.map(|lane| SlotRef::Lane {
+        lane: lane.id.clone(),
+    });
+    let expanded = expand_order(&order, checks.launch);
+    if expanded.is_empty() {
+        issues.push(
+            PlanIssueCode::EmptyMission,
+            lane_slot.clone(),
+            None,
+            json!({}),
+        );
+    }
+    if expanded.len() > MAX_MISSION_ITEMS {
+        issues.push(
+            PlanIssueCode::TooManyItems,
+            lane_slot,
+            None,
+            json!({ "count": expanded.len(), "max": MAX_MISSION_ITEMS }),
+        );
+    }
+
+    let mut end: Option<usize> = None;
+    let mut positioned_before = false;
+    for (index, (at, step)) in order.iter().enumerate() {
+        let item = &step.item;
+        if let Some(end) = end {
+            issues.at(
+                PlanIssueCode::AfterEnd,
+                at,
+                json!({ "end": order[end].1.id }),
+            );
+        }
+        if item.ends_mission() && end.is_none() {
+            end = Some(index);
+        }
+        match position_of(item) {
+            Some(None) => issues.at(PlanIssueCode::NeedsPosition, at, json!({})),
+            Some(Some(p)) if !valid_point(p) => {
+                issues.at(PlanIssueCode::InvalidPosition, at, json!({}));
+            }
+            _ => {}
+        }
+        for (bounds, value) in ranged_values(item) {
+            if !(bounds.min..=bounds.max).contains(&value) {
+                issues.at(
+                    PlanIssueCode::ValueOutOfRange,
+                    at,
+                    json!({ "field": bounds.field, "min": bounds.min, "max": bounds.max, "value": value }),
+                );
+            }
+        }
+        if let Some(alt) = item.altitude()
+            && alt.frame != AltitudeFrame::Relative
+        {
+            issues.at(
+                PlanIssueCode::AltitudeFrameUnsupported,
+                at,
+                json!({ "frame": alt.frame }),
+            );
+        }
+        match item {
+            MissionItem::Land if !positioned_before => {
+                issues.at(PlanIssueCode::LandNeedsPosition, at, json!({}));
+            }
+            MissionItem::Jump { target, .. } => jump_issues(&order, index, target, end, issues),
+            MissionItem::Intent {
+                intent: MissionIntent::Survey(survey),
+            } => {
+                if survey.current_path().is_none() {
+                    issues.at(PlanIssueCode::SurveyNotPlanned, at, json!({}));
+                } else if survey
+                    .current_path()
+                    .is_some_and(|path| !path.iter().all(|p| valid_point(*p)))
+                {
+                    issues.at(PlanIssueCode::InvalidPosition, at, json!({}));
+                }
+                if let PhotoTrigger::Distance { m } = survey.capture.photo
+                    && m <= 0.0
+                {
+                    issues.at(PlanIssueCode::SurveyPhotoDistance, at, json!({}));
+                }
+            }
+            _ => {}
+        }
+        if item.is_positioned_nav() {
+            positioned_before = true;
+        }
+    }
+    takeoff_issues(&order, issues);
+    if end.is_none()
+        && order.iter().any(|(_, step)| step.item.is_positioned_nav())
+        && let Some((last, _)) = order.last()
+    {
+        issues.at(PlanIssueCode::EndMissing, last, json!({}));
+    }
+    if let Some(firmware) = checks.firmware {
+        for expanded in &expanded {
+            if !support::supports(firmware, expanded.item.command) {
+                issues.at(
+                    PlanIssueCode::FirmwareUnsupported,
+                    &expanded.from,
+                    json!({ "firmware": firmware_name(firmware), "command": expanded.item.command as u32 }),
+                );
+            }
+        }
+    }
+    if !fences.is_empty() {
+        fence_issues(&order, checks.launch, fences, issues);
+    }
+}
+
+pub(crate) fn firmware_name(firmware: Firmware) -> &'static str {
+    match firmware {
+        Firmware::ArduPilot => "ardupilot",
+        Firmware::Px4 => "px4",
+    }
+}
+
+fn jump_issues(
+    order: &[(StepRef, &PlanStep)],
+    index: usize,
+    target: &str,
+    end: Option<usize>,
+    issues: &mut Issues,
+) {
+    let at = &order[index].0;
+    match order.iter().position(|(_, step)| step.id == target) {
+        None => issues.at(
+            PlanIssueCode::JumpTargetMissing,
+            at,
+            json!({ "target": target }),
+        ),
+        Some(to) => {
+            if to == index {
+                issues.at(PlanIssueCode::JumpSelf, at, json!({}));
+            }
+            if end.is_some_and(|end| to > end) {
+                issues.at(PlanIssueCode::JumpAfterEnd, at, json!({ "target": target }));
+            }
+        }
+    }
+}
+
+/// A mission starts on the ground, so its first flying step is a takeoff. Settings (speed, gimbal)
+/// may come before it.
+fn takeoff_issues(order: &[(StepRef, &PlanStep)], issues: &mut Issues) {
+    let flying = |item: &MissionItem| {
+        item.is_positioned_nav() || matches!(item, MissionItem::Land | MissionItem::Rtl)
+    };
+    let Some((first, step)) = order.iter().find(|(_, step)| flying(&step.item)) else {
+        return;
+    };
+    if matches!(step.item, MissionItem::Takeoff { .. }) {
+        return;
+    }
+    match order
+        .iter()
+        .find(|(_, step)| matches!(step.item, MissionItem::Takeoff { .. }))
+    {
+        None => issues.at(PlanIssueCode::TakeoffMissing, first, json!({})),
+        Some((takeoff, _)) => issues.at(PlanIssueCode::TakeoffNotFirst, takeoff, json!({})),
+    }
+}
+
+/// One point of the flown path: the step it belongs to, and for a survey which waypoint.
+struct PathPoint<'a> {
+    step: &'a StepRef,
+    survey_point: Option<usize>,
+    at: Utmk,
+}
+
+/// Judges every point of the path and every straight stretch between two points against the
+/// fences, as the old backend's fence check did: a point on a keep-in boundary is inside, a
+/// stretch touching a keep-out zone at one point does not cross it.
+fn fence_issues(
+    order: &[(StepRef, &PlanStep)],
+    launch: Option<PlanPoint>,
+    fences: &[&PlanFence],
+    issues: &mut Issues,
+) {
+    let mut path = Vec::new();
+    for (step, plan_step) in order {
+        let points: Vec<(Option<usize>, PlanPoint)> = match &plan_step.item {
+            MissionItem::Takeoff { .. } => launch.map(|p| (None, p)).into_iter().collect(),
+            MissionItem::Intent {
+                intent: MissionIntent::Survey(survey),
+            } => survey
+                .current_path()
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .map(|(n, p)| (Some(n), *p))
+                .collect(),
+            item if item.is_positioned_nav() => position_of(item)
+                .flatten()
+                .map(|p| (None, p))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (survey_point, p) in points {
+            let lonlat = LonLat {
+                lon: p.lon_deg,
+                lat: p.lat_deg,
+            };
+            if !valid_point(p) || !in_area(lonlat) {
+                issues.at(
+                    PlanIssueCode::OutsideFenceArea,
+                    step,
+                    point_params(survey_point, None),
+                );
+                continue;
+            }
+            path.push(PathPoint {
+                step,
+                survey_point,
+                at: to_utmk(lonlat),
+            });
+        }
+    }
+    for fence in fences {
+        let name = fence.name.as_str();
+        for p in &path {
+            let inside = fence.polygon.covers(p.at);
+            let code = match fence.kind {
+                FenceKind::KeepOut if inside => PlanIssueCode::InsideKeepOut,
+                FenceKind::KeepIn if !inside => PlanIssueCode::OutsideKeepIn,
+                _ => continue,
+            };
+            issues.at(code, p.step, point_params(p.survey_point, Some(name)));
+        }
+        for pair in path.windows(2) {
+            let [a, b] = pair else { continue };
+            let code = match fence.kind {
+                FenceKind::KeepOut if crosses(&fence.polygon, a.at, b.at) => {
+                    PlanIssueCode::PathCrossesKeepOut
+                }
+                FenceKind::KeepIn if leaves(&fence.polygon, a.at, b.at) => {
+                    PlanIssueCode::PathLeavesKeepIn
+                }
+                _ => continue,
+            };
+            issues.at(code, a.step, point_params(a.survey_point, Some(name)));
+        }
+    }
+}
+
+fn point_params(survey_point: Option<usize>, fence: Option<&str>) -> Value {
+    let mut params = BTreeMap::new();
+    if let Some(fence) = fence {
+        params.insert("fence", json!(fence));
+    }
+    if let Some(n) = survey_point {
+        params.insert("point", json!(n));
+    }
+    json!(params)
+}
+
+/// Runs inside or along the zone for some length; touching it at one point is not crossing.
+fn crosses(polygon: &ValidPolygon, a: Utmk, b: Utmk) -> bool {
+    a != b && !polygon.inside_spans(a, b).is_empty()
+}
+
+fn leaves(polygon: &ValidPolygon, a: Utmk, b: Utmk) -> bool {
+    let len = (b.x - a.x).hypot(b.y - a.y);
+    if len == 0.0 {
+        return !polygon.covers(a);
+    }
+    !polygon
+        .inside_spans(a, b)
+        .complement()
+        .without_shorter_than(TOUCH_M / len)
+        .is_empty()
+}

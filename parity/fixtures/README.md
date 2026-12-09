@@ -15,6 +15,8 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `mavlink/commands.json` | `backend.commands.dispatch._encode`, `_encode_point_gimbal_at` | 명령 인코딩 111건 | G2-05 |
 | `mavlink/params.json` | `backend.contracts.mavlink_parameter_codec.encode_parameter_value`, `decode_parameter_value` | 파라미터 wire 값 272건 | G2-05 |
 | `mavlink/mission_codec.json` | `backend.comms.mission_protocol.mavlink_mission_codec.ArduPilotMissionCodec`, `PX4MissionCodec`, `backend.missions.mission_serialization.fence_mission_item_serializer.fence_polygons_to_items` | 임무 코덱 170건, 펜스 항목 32건 | G2-10 |
+| `mission/plan_expand.json` | 옛 화면 `plan_upload.ts`의 `buildOrderedMission`, `uploadBlockReason`, 옛 백엔드 `validate_ordered_mission`, `steps_to_mission_items` | 레인별 계획 펼침 244건 | G4-01 |
+| `mission/plan_validate.json` | 옛 화면 `mission_command_validation.ts`의 `planCommandIssues`, `plan_segments.ts`의 `commandIndexOfNumber`, 옛 백엔드 `check_fence_safety` | 계획 검사 201건 | G4-01 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 | `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |
@@ -148,6 +150,30 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - ArduPilot 인코딩 사례는 범위 안 DO_JUMP 34건과 범위 밖일 수 있는 DO_JUMP 15건이다. 목표의 10%는 `.5`를 붙여 반올림 규칙(짝수 쪽)을 고정한다.
 - ArduPilot 디코딩 사례는 온전한 목록 21건과 깨뜨린 목록 29건이다. 깨는 방법은 seq 빈틈, 중복, 순서 바꿈, 1부터 시작, 홈 명령, 홈 좌표 기준, 범위 밖 DO_JUMP다.
 - `fn: "fence"`는 펜스 다각형 목록(`inclusion`, 꼭짓점 `x`, `y`)을 옛 직렬화기에 넣은 결과다. 옛 코드가 `ValueError`로 거절하면 `fence_invalid_polygon`이다.
+
+## mission 묶음
+
+계획 펼침과 검사는 옛 화면(TypeScript)에 있었다. 덤프는 옛 화면 코드를 고치지 않고 Node 24로 그 자리에서 돌린다. `old_frontend.mjs`가 계획을 받아 옛 함수를 부르고, `old_frontend_hooks.mjs`가 `@/` 경로와 `.ts` 확장자를 풀고 `zustand`와 번역 모듈을 빈 모듈로 바꾼다. 옛 `node_modules`는 필요 없다. 옛 화면이 만든 단계는 다시 옛 백엔드의 검사, 직렬화기, 펜스 검사에 넣는다.
+
+- 사례마다 옛 계획 `old_plan`과 새 v1 계획 `plan`이 함께 있다. `plan`은 덤프가 옛 계획을 옮긴 것이다. 옛 화면이 채우던 기본값(선회 반경 50 m, 머무름 0 s 등)을 그대로 적는다.
+- 점프 목표는 옛 계획에서 표시 번호였고 새 계획에서는 단계 id다. 덤프는 옛 `commandIndexOfNumber`로 번호를 id로 바꾼다. 없는 번호는 없는 id(`missing-N`)가 된다.
+- `old_frontend.mjs`는 단계마다 그 단계를 낸 명령 id(`origins`)를 돌려준다. Rust 시험은 이것으로 옛 단계 번호를 새 단계 위치로 옮긴다.
+- 덤프 PC에 Node 24 이상이 있어야 한다. 타입 지우기로 `.ts`를 바로 읽는다.
+
+### `plan_expand.json`
+
+- 사례 하나는 계획 하나와 레인 하나다. `block`은 옛 `uploadBlockReason`의 키다. `rejected`는 옛 펼침이 거절한 키다. 둘 다 없으면 `steps`, `origins`, `survey`와 펌웨어별 `wire`가 있다.
+- `wire.ardupilot`과 `wire.px4`는 옛 백엔드 검사와 직렬화기의 결과다. `items`(홈 없는 논리 항목), 아니면 `issues`(옛 검사 오류를 `code`, `step`, `command`로 푼 것), 아니면 `error`다. 항목 칸은 `frame`, `command`, `current`, `autocontinue`, `params`, `x`, `y`, `z`이고 NaN은 `null`이다.
+- 절반은 두 펌웨어가 모두 지원하는 명령만 써서 두 펌웨어 모두 직렬화기까지 간다. 나머지는 펌웨어 지원 거절을 덮는다.
+- Rust는 옛 업로드가 받은 계획을 받아야 하고 항목의 비트가 같아야 한다. 옛 업로드가 거절한 계획은 거절해야 하고, 옛 펌웨어 거절은 같은 단계의 `firmware_unsupported`여야 한다.
+
+### `plan_validate.json`
+
+- `issues`는 옛 `planCommandIssues`의 결과(`commandId`, `key`, `params`)다. `fences`는 사례에 쓴 펜스(허용 구역 `work-area`, 금지 구역 `no-fly-N`)다.
+- `lanes`는 레인별로 옛 펼침이 거절한 키(`rejected`), 아니면 `origins`, `step_kinds`, `fence_issues`다. `fence_issues`는 옛 `check_fence_safety` 오류를 `code`, `step`, `fence`로 푼 것이다.
+- Rust는 옛 키에 맞는 코드를 같은 단계에 내야 한다. 펜스는 모든 레인이 펼쳐진 사례에서만 비교한다.
+- 새 검사가 더 보는 것이 있다. 측량 경로가 계획되지 않았거나 지금 영역과 맞지 않으면 `survey_not_planned`, 사진 간격이 0이면 `survey_photo_distance`다. 옛 화면은 이를 업로드 때만 막았다. 시험은 이 코드가 옛 계획에서도 그 상태인 측량에만 붙는지 본다.
+- 덤프는 측량 고도를 범위 밖으로 바꾸지 않는다. 옛 화면은 측량 고도를 검사하지 않았고 새 검사는 1~500 m로 본다.
 
 ## accounts 묶음
 
