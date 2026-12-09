@@ -5,6 +5,8 @@
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
 //! - [`validate`]: every issue of a plan, as data.
 //! - [`support`]: which mission commands each firmware accepts.
+//! - [`survey`]: the area and split survey planners.
+//! - [`separation`]: how close the legs of plans come.
 //! - [`library`]: saved plans and their revisions.
 //! - [`file`] and [`qgc`]: mission files, Simi JSON v1 and QGroundControl `.plan`.
 //! - [`http`] and [`library_http`]: the routes under `/api/ops/v1/missions`.
@@ -17,7 +19,9 @@ pub mod library;
 pub mod library_http;
 pub mod plan;
 pub mod qgc;
+pub mod separation;
 pub mod support;
+pub mod survey;
 pub mod terrain;
 pub mod validate;
 

@@ -228,6 +228,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/separation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** How close every pair of legs of the plans comes, and which pairs are in conflict. */
+        post: operations["leg_separation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/area": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plans an area survey: its lines, photo points, and the plan step that flies them. */
+        post: operations["survey_area"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Splits an area survey into pieces of equal area and plans each. All pieces or none. */
+        post: operations["survey_split"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/validate": {
         parameters: {
             query?: never;
@@ -824,6 +875,27 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        /** @description An area survey request: `POST /missions/survey/area`. */
+        AreaSurvey: {
+            /**
+             * Format: double
+             * @description Line heading, degrees clockwise from true north.
+             */
+            angle_deg: number;
+            /** @description The polygon ring as drawn, not closed. */
+            area: components["schemas"]["PlanPoint"][];
+            pattern: components["schemas"]["SurveyPattern"];
+            /** @description Names the survey in the plan's basis. */
+            survey_id: string;
+        };
+        AreaSurveyResult: (components["schemas"]["PlannedSurvey"] & {
+            /** @enum {string} */
+            outcome: "planned";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
          * @enum {string}
@@ -1264,6 +1336,15 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        /** @description What the camera sees from the survey altitude. */
+        Footprint: {
+            /** Format: double */
+            across_m: number;
+            /** Format: double */
+            along_m: number;
+            /** Format: double */
+            gsd_m_per_px: number;
+        };
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
@@ -1387,6 +1468,42 @@ export interface components {
         LandHereWait: {
             deadline: components["schemas"]["Moment"];
             target: components["schemas"]["Position"];
+        };
+        /**
+         * @description Where two legs come closest. When some segments of the pair break the minimum, the closest of
+         *     those is reported instead: the closest pair overall may be split by altitude, and showing it
+         *     would hide the conflict.
+         */
+        LegApproach: {
+            a: components["schemas"]["LegRef"];
+            /** @description Halfway between the two closest points. */
+            at: components["schemas"]["PlanPoint"];
+            b: components["schemas"]["LegRef"];
+            conflict: boolean;
+            /** Format: double */
+            horizontal_m: number;
+            /** Format: double */
+            vertical_m: number;
+        };
+        /**
+         * @description Which leg: plan `plan` (its index in the request), lane `lane`, or the plan's head and tail when
+         *     it has no lanes.
+         */
+        LegRef: {
+            lane?: string | null;
+            /** @description The lane's name, or the plan's when it has no lanes. */
+            name: string;
+            plan: number;
+        };
+        /** @description One stretch of a sweep line, flown from `from` to `to`. */
+        LineSegment: {
+            from: components["schemas"]["PlanPoint"];
+            /**
+             * Format: int32
+             * @description The sweep line, from 1. A concave area cuts one line into several segments.
+             */
+            line: number;
+            to: components["schemas"]["PlanPoint"];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -2001,6 +2118,13 @@ export interface components {
             outcome: "unknown";
             reason_code: string;
         };
+        /** @description Forward and side overlap of neighbouring photos, each in `0..1`. */
+        Overlap: {
+            /** Format: double */
+            front: number;
+            /** Format: double */
+            side: number;
+        };
         PadBlocker: {
             reason: components["schemas"]["WaitReason"];
             /** Format: int32 */
@@ -2111,7 +2235,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "altitude_frame_unsupported" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "altitude_frame_unsupported" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
         PlanLane: {
             id: string;
             name: string;
@@ -2132,6 +2256,12 @@ export interface components {
         PlanValidation: {
             checked: components["schemas"]["PlanCheck"][];
             issues: components["schemas"]["PlanIssue"][];
+        };
+        /** @description A planned area survey and the plan step that flies it. */
+        PlannedSurvey: {
+            /** @description Ready to put in a plan as `MissionIntent::Survey`. */
+            intent: components["schemas"]["SurveyIntent"];
+            lines: components["schemas"]["SurveyLines"];
         };
         /** @description WGS84 degrees. */
         Position: {
@@ -2332,6 +2462,31 @@ export interface components {
          *     as fields, so a version 1 document reads as "nothing set".
          */
         SafetyProfile: Record<string, unknown>;
+        /** @description Below both of these, two legs are in conflict. */
+        SeparationMinimum: {
+            /** Format: double */
+            horizontal_m: number;
+            /** Format: double */
+            vertical_m: number;
+        };
+        SeparationReport: {
+            /** @description Every pair of legs with points, in leg order. */
+            approaches: components["schemas"]["LegApproach"][];
+            minimum: components["schemas"]["SeparationMinimum"];
+        };
+        SeparationRequest: {
+            minimum?: components["schemas"]["SeparationMinimum"] | null;
+            /** @description Every lane of every plan is a leg; a plan without lanes is one. */
+            plans: components["schemas"]["MissionPlan"][];
+        };
+        SeparationResult: (components["schemas"]["SeparationReport"] & {
+            /** @enum {string} */
+            outcome: "measured";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         SerialPortView: {
             description?: string | null;
             device: string;
@@ -2372,6 +2527,30 @@ export interface components {
         };
         /** @enum {string} */
         SpeedType: "airspeed" | "groundspeed";
+        /**
+         * @description How the area is cut. `columns` cuts across the sweep heading's x axis, `rows` along it, and
+         *     `grid` into rows times columns, both at least 2.
+         * @enum {string}
+         */
+        SplitShape: "columns" | "rows" | "grid";
+        SplitSurvey: {
+            /**
+             * Format: int32
+             * @description Vehicles to split between, 1 to 16.
+             */
+            count: number;
+            shape: components["schemas"]["SplitShape"];
+            survey: components["schemas"]["AreaSurvey"];
+        };
+        SplitSurveyResult: {
+            /** @enum {string} */
+            outcome: "planned";
+            shares: components["schemas"]["SurveyShare"][];
+        } | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
         StreamRatesBody: {
             /**
@@ -2457,6 +2636,25 @@ export interface components {
             /** Format: double */
             line_spacing_m: number;
         };
+        /**
+         * @description How high the survey flies: an altitude above home, or the altitude where the camera sees the
+         *     ground at `m_per_px`, which must fall inside `min_alt_m..=max_alt_m`.
+         */
+        SurveyHeight: {
+            /** Format: double */
+            alt_m: number;
+            /** @enum {string} */
+            kind: "altitude";
+        } | {
+            /** @enum {string} */
+            kind: "gsd";
+            /** Format: double */
+            m_per_px: number;
+            /** Format: double */
+            max_alt_m: number;
+            /** Format: double */
+            min_alt_m: number;
+        };
         /** @description An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says. */
         SurveyIntent: {
             basis?: components["schemas"]["SurveyBasis"] | null;
@@ -2464,10 +2662,61 @@ export interface components {
             geometry: components["schemas"]["SurveyGeometry"];
             path?: components["schemas"]["SurveyPath"] | null;
         };
+        /** @description A planned survey: its segments in flight order and where the photos fall. */
+        SurveyLines: {
+            alt: components["schemas"]["PlanAltitude"];
+            footprint?: components["schemas"]["Footprint"] | null;
+            /** Format: double */
+            line_spacing_m: number;
+            /**
+             * Format: int32
+             * @description Sweep lines that cross the area.
+             */
+            line_total: number;
+            /**
+             * Format: double
+             * @description `null` when the survey takes no photos.
+             */
+            photo_distance_m?: number | null;
+            /**
+             * @description Where the vehicle triggers, one photo distance apart along the whole path from the first
+             *     waypoint, turns included.
+             */
+            photos: components["schemas"]["PlanPoint"][];
+            segments: components["schemas"]["LineSegment"][];
+        };
         SurveyPath: {
             /** @description The geometry the planner was given. */
             planned_for: components["schemas"]["SurveyGeometry"];
             waypoints: components["schemas"]["PlanPoint"][];
+        };
+        /** @description What decides the line spacing and the photo distance. */
+        SurveyPattern: {
+            /** Format: double */
+            alt_m: number;
+            /** @enum {string} */
+            kind: "spacing";
+            /** Format: double */
+            line_spacing_m: number;
+            /** Format: double */
+            photo_distance_m?: number | null;
+        } | {
+            camera: components["schemas"]["SurveyCamera"];
+            height: components["schemas"]["SurveyHeight"];
+            /** @enum {string} */
+            kind: "camera";
+            overlap: components["schemas"]["Overlap"];
+        };
+        /** @description One vehicle's piece and its survey. */
+        SurveyShare: {
+            area: components["schemas"]["PlanPoint"][];
+            /** Format: double */
+            area_m2: number;
+            /** @description From 0, in cutting order. */
+            index: number;
+            /** @description Without a basis: each piece is planned alone, so its line numbers are not the survey's. */
+            intent: components["schemas"]["SurveyIntent"];
+            lines: components["schemas"]["SurveyLines"];
         };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
@@ -3321,6 +3570,129 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    leg_separation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeparationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeparationResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_area: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AreaSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AreaSurveyResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_split: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SplitSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitSurveyResult"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

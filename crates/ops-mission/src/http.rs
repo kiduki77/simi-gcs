@@ -1,6 +1,8 @@
-//! `/api/ops/v1/missions/firmware-support` and `/api/ops/v1/missions/validate`.
+//! `/api/ops/v1/missions/firmware-support`, `/missions/validate`, `/missions/survey/area`,
+//! `/missions/survey/split` and `/missions/separation`.
 //!
 //! The screen draws the check's result and blocks its buttons on it; it keeps no check of its own.
+//! A planner refusal is data too: the response says `rejected` with its issues.
 
 use std::sync::Arc;
 
@@ -12,7 +14,11 @@ use simi_mavlink::Firmware;
 use utoipa::ToSchema;
 
 use crate::plan::{MissionPlan, PlanPoint};
+use crate::separation::{SeparationMinimum, SeparationReport, separation};
 use crate::support;
+use crate::survey::{
+    AreaSurvey, PlannedSurvey, SplitShape, SurveyShare, plan_area_survey, split_survey,
+};
 use crate::validate::{Checks, PlanFences, PlanIssue, validate};
 
 /// The registered fences, as the check reads them. The assembly reads the fence registry.
@@ -107,7 +113,136 @@ pub fn routes(fences: Arc<dyn FenceSource>) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(survey_area),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: a POST only to carry the area"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(survey_split),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: a POST only to carry the area"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(leg_separation),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: a POST only to carry the plans"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
         .with_state(MissionApi { fences })
+}
+
+/// Runs geometry off the async threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AreaSurveyResult {
+    Planned(Box<PlannedSurvey>),
+    Rejected { issues: Vec<PlanIssue> },
+}
+
+/// Plans an area survey: its lines, photo points, and the plan step that flies them.
+#[utoipa::path(
+    post,
+    path = "/missions/survey/area",
+    request_body = AreaSurvey,
+    responses((status = 200, body = AreaSurveyResult))
+)]
+async fn survey_area(Json(body): Json<AreaSurvey>) -> Json<AreaSurveyResult> {
+    Json(
+        blocking(move || match plan_area_survey(&body) {
+            Ok(planned) => AreaSurveyResult::Planned(Box::new(planned)),
+            Err(issue) => AreaSurveyResult::Rejected {
+                issues: vec![issue],
+            },
+        })
+        .await,
+    )
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitSurvey {
+    pub survey: AreaSurvey,
+    /// Vehicles to split between, 1 to 16.
+    pub count: u32,
+    pub shape: SplitShape,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SplitSurveyResult {
+    Planned { shares: Vec<SurveyShare> },
+    Rejected { issues: Vec<PlanIssue> },
+}
+
+/// Splits an area survey into pieces of equal area and plans each. All pieces or none.
+#[utoipa::path(
+    post,
+    path = "/missions/survey/split",
+    request_body = SplitSurvey,
+    responses((status = 200, body = SplitSurveyResult))
+)]
+async fn survey_split(Json(body): Json<SplitSurvey>) -> Json<SplitSurveyResult> {
+    Json(
+        blocking(
+            move || match split_survey(&body.survey, body.count, body.shape) {
+                Ok(shares) => SplitSurveyResult::Planned { shares },
+                Err(issue) => SplitSurveyResult::Rejected {
+                    issues: vec![issue],
+                },
+            },
+        )
+        .await,
+    )
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SeparationRequest {
+    /// Every lane of every plan is a leg; a plan without lanes is one.
+    pub plans: Vec<MissionPlan>,
+    /// Left out, 30 m horizontal and 15 m vertical.
+    pub minimum: Option<SeparationMinimum>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SeparationResult {
+    Measured(SeparationReport),
+    Rejected { issues: Vec<PlanIssue> },
+}
+
+/// How close every pair of legs of the plans comes, and which pairs are in conflict.
+#[utoipa::path(
+    post,
+    path = "/missions/separation",
+    request_body = SeparationRequest,
+    responses((status = 200, body = SeparationResult))
+)]
+async fn leg_separation(Json(body): Json<SeparationRequest>) -> Json<SeparationResult> {
+    Json(
+        blocking(
+            move || match separation(&body.plans, body.minimum.unwrap_or_default()) {
+                Ok(report) => SeparationResult::Measured(report),
+                Err(issues) => SeparationResult::Rejected { issues },
+            },
+        )
+        .await,
+    )
 }
 
 /// Which mission commands each firmware accepts. Fixed for this GCS build.
@@ -146,7 +281,7 @@ async fn validate_plan(
 ) -> Json<PlanValidation> {
     let fences = api.fences.plan_fences();
     // Fence spans are exact geometry over every stretch, so a long plan runs off the async threads.
-    let result = tokio::task::spawn_blocking(move || {
+    let result = blocking(move || {
         let checks = Checks {
             firmware: body.firmware.map(Firmware::from),
             launch: body.launch,
@@ -164,7 +299,6 @@ async fn validate_plan(
             checked,
         }
     })
-    .await
-    .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+    .await;
     Json(result)
 }
