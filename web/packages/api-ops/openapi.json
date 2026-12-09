@@ -2462,6 +2462,41 @@
         ],
         "type": "object"
       },
+      "ImportedShape": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ShapeKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "properties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The feature's attributes as text: KML extended data, shapefile fields, GeoJSON properties.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "points",
+          "properties"
+        ],
+        "type": "object"
+      },
       "IssueSeverity": {
         "description": "Whether an issue stops the plan. Each code has one severity.",
         "enum": [
@@ -6464,6 +6499,61 @@
         ],
         "type": "string"
       },
+      "ShapeImport": {
+        "properties": {
+          "crs": {
+            "description": "The EPSG code of the CRS the file was read in.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dropped_z": {
+            "description": "Some coordinate carried a height other than 0, which the shapes leave out.",
+            "type": "boolean"
+          },
+          "shapes": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedShape"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "shapes",
+          "dropped_z",
+          "crs"
+        ],
+        "type": "object"
+      },
+      "ShapeImportForm": {
+        "description": "The multipart form of an import. Only `file` is required.",
+        "properties": {
+          "crs": {
+            "description": "`5186` or `EPSG:5186`: the CRS of a DXF or of a shapefile without `.prj`. One of 4326, 5179\nand 5185 to 5188. A file that names its own CRS is read in that one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "description": "`.kml`, `.kmz`, `.zip` (shapefiles), `.geojson`, `.json` or `.dxf`, at most 20 MiB.",
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "ShapeKind": {
+        "enum": [
+          "polygon",
+          "polyline",
+          "point"
+        ],
+        "type": "string"
+      },
       "SlotRef": {
         "description": "Where a step sits in the plan.",
         "oneOf": [
@@ -9905,6 +9995,58 @@
           }
         ],
         "summary": "Ends a pad order. A vehicle it holds stays held until the operator commands it."
+      }
+    },
+    "/api/ops/v1/shapes/import": {
+      "post": {
+        "operationId": "import_shapes",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ShapeImportForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShapeImport"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Reads a boundary or line file into WGS84 shapes. A refusal is one of the `ImportRefusal`\ncodes, with `index` or `crs` in its params."
       }
     },
     "/api/ops/v1/spatial/features": {

@@ -1,5 +1,5 @@
 //! `/api/ops/v1/missions/firmware-support`, `/missions/validate`, `/missions/survey/area`,
-//! `/missions/survey/split` and `/missions/separation`.
+//! `/missions/survey/split`, `/missions/separation` and `/shapes/import`.
 //!
 //! The screen draws the check's result and blocks its buttons on it; it keeps no check of its own.
 //! A planner refusal is data too: the response says `rejected` with its issues.
@@ -137,11 +137,19 @@ pub fn routes(fences: Arc<dyn FenceSource>) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(crate::shapes::http::import_shapes),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("stores nothing: a POST only to carry the file"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
         .with_state(MissionApi { fences })
 }
 
 /// Runs geometry off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
