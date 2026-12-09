@@ -126,8 +126,13 @@ static CLOCK_KOREAN: LazyLock<Regex> = LazyLock::new(|| {
 static IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z]+-[0-9]+").expect("valid regex"));
 
-/// Fields that hold the operator's own text, not a fact. They feed no check.
-const OPERATOR_TEXT: &[(&str, &str)] = &[("turn/screen", "route")];
+/// Fields that hold the operator's own text, not a fact. They feed no prose check, so a reply
+/// cannot borrow a number, date, or identifier the operator typed. A fact may still cite them.
+const OPERATOR_TEXT: &[(&str, &str)] = &[
+    ("turn/screen", "route"),
+    ("turn/screen", "device_id"),
+    ("turn/screen", "sortie_id"),
+];
 
 /// How a span of the text fared against the rows.
 enum Verdict {
@@ -697,14 +702,23 @@ mod tests {
     }
 
     #[test]
-    fn non_ascii_digits_and_far_years_never_panic() {
-        let evidence = evidence(json!([
+    fn operator_text_is_never_evidence_and_never_panics() {
+        let odd = evidence(json!([
             { "source_id": "turn/screen", "fields": { "route": "/m/１２", "device_id": "٣٢", "sortie_id": "s-١" } },
             { "source_id": "log/1", "fields": { "at": "9999-12-31T23:59:59Z" } },
         ]));
-        assert!(evidence.text_problem("１２번 기체").is_some());
-        assert!(evidence.text_problem("٣٢").is_some());
-        assert_eq!(evidence.text_problem("9999-12-31에 기록됐습니다."), None);
+        assert!(odd.text_problem("１２번 기체").is_some());
+        assert!(odd.text_problem("٣٢").is_some());
+        assert_eq!(odd.text_problem("9999-12-31에 기록됐습니다."), None);
+
+        let typed = evidence(json!([
+            { "source_id": "turn/screen", "fields": {
+                "route": "/m/KARI-9", "device_id": "KARI-8", "sortie_id": "2026-10-01-a",
+            } },
+        ]));
+        assert!(typed.text_problem("KARI-8").is_some());
+        assert!(typed.text_problem("KARI-9").is_some());
+        assert!(typed.text_problem("10월 1일").is_some());
     }
 
     #[test]
