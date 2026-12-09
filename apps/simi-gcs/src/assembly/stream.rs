@@ -1386,11 +1386,20 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{team}");
         let team = team["id"].as_str().unwrap().to_owned();
-        let fleet_path = format!("/api/fleet/v1/readiness?team={team}");
-        let by_team = until(&served.router, &cookie, &fleet_path, |body| {
-            body["teams"][0]["status"] == "not_ready"
-        })
+        let (status, _, by_team) = call(
+            &served.router,
+            "GET",
+            &format!("/api/fleet/v1/readiness?team={team}"),
+            Some(&cookie),
+            None,
+        )
         .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a team is judged once its write returns: {by_team}"
+        );
+        assert_eq!(by_team["teams"][0]["status"], "not_ready");
         assert_eq!(by_team["teams"][0]["vehicles"][0]["failed"][0], "battery");
 
         let mut client = open_stream(&served, &cookie).await;

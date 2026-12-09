@@ -121,7 +121,7 @@ pub fn assemble(
                     fences: ops.fences.subscribe(),
                     alerts: ops.alerts.subscribe(),
                     readiness: ops.readiness.subscribe(),
-                    fleet_readiness: fleet_readiness.clone(),
+                    fleet_readiness,
                     config_jobs: configs.subscribe_jobs(),
                 },
             ),
@@ -130,7 +130,7 @@ pub fn assemble(
         .nest(FLEET_API, registry.routes())
         .nest(
             FLEET_API,
-            fleet_registry::Registry::readiness_routes(fleet_readiness),
+            registry.readiness_routes(ops.readiness.subscribe()),
         )
         .nest(FLEET_API, payloads.routes())
         .nest(FLEET_API, history)
