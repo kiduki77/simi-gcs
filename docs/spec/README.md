@@ -41,7 +41,7 @@
 - 안전 불변식 부록은 기능 블록이 아니라 규칙 목록이다. 규칙마다 옛 출처, 시험 이름, 만드는 PR이 있다. 안전 PR의 검토는 이 부록으로 판정한다.
   - [`parts/appendix-a.md`](parts/appendix-a.md): 부록 A 명령 안전 불변식 A-1~A-26
   - [`parts/appendix-b.md`](parts/appendix-b.md): 부록 B 시동 상태 차단(`ArmedGuard`와 `GuardSite` 위치 표)
-  - [`parts/appendix-c.md`](parts/appendix-c.md): 부록 C 임무 업로드 관문 C-1~C-8
+  - [`parts/appendix-c.md`](parts/appendix-c.md): 부록 C 임무 업로드 관문 C-1~C-9
 
 ## 제품 화면 구성
 
