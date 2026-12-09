@@ -1,9 +1,11 @@
-//! Vehicle parameters: the fetched list and its descriptions (spec FLT-28, FLT-29).
+//! Vehicle parameters: the fetched list, its descriptions, and writes (spec FLT-28 to FLT-30).
 
 mod fetch;
 mod http;
 pub mod metadata;
 pub mod sections;
+pub(crate) mod write;
+mod write_http;
 
 pub use fetch::{
     AUTO_RETRY_AFTER, Book, FetchFailure, FetchRefusal, FetchState, PROGRESS_EVERY, Param,
@@ -12,4 +14,13 @@ pub use fetch::{
 pub use http::{
     ParamFetchFailure, ParamFetchState, ParamFetchView, ParamFirmware, ParamListView,
     ParamMetadataChoice, ParamRow, ParamTypeName, ParamsError, VehicleParamsView,
+};
+pub use write::{
+    Batch, BatchRow, Change, InvalidValue, Landed, MAX_BATCH_ROWS, ParamWrites, Plan, PlanRow,
+    RangeCheck, RevertRow, Reverted, RowOutcome, WriteError, Written,
+};
+pub use write_http::{
+    EscCalibrationBody, EscCalibrationSet, ParamBatchBody, ParamBatchReverted, ParamBatchRow,
+    ParamBatchView, ParamChange, ParamPlanRow, ParamRange, ParamRevertRow, ParamRowOutcome,
+    ParamWriteBody, ParamWritten,
 };
