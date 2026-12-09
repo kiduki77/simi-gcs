@@ -25,9 +25,10 @@ use utoipa::ToSchema;
 
 use crate::approval::actor_name;
 use crate::error::RunError;
-use crate::fan_out::FanOut;
+use crate::fan_out::{FanOut, PushTarget};
 use crate::push::{now_ms, random_hex};
-use crate::{Profiles, RtkProfileId, SiteProfileId, VehicleConfigs};
+use crate::signing::{Delivery, SigningAction, SigningTarget};
+use crate::{Profiles, RtkProfileId, SiteProfileId, VehicleConfigs, VehicleSignings};
 
 /// How long a preview's `plan_id` can be started.
 pub const PLAN_TTL: Duration = Duration::from_secs(10 * 60);
@@ -51,6 +52,35 @@ pub enum RunKind {
     SiteProfilePush { site_profile: SiteProfileId },
     /// Pushes each vehicle at a site using the RTK profile.
     RtkProfilePush { rtk_profile: RtkProfileId },
+    /// Changes the MAVLink signing of every vehicle at the site (FLT-24).
+    SiteSigning {
+        action: SigningAction,
+        site_profile: SiteProfileId,
+    },
+    /// Changes one vehicle's MAVLink signing (FLT-23).
+    VehicleSigning { action: SigningAction, sysid: u8 },
+}
+
+/// What a run does to each vehicle.
+enum Work<'a> {
+    Push(PushTarget<'a>),
+    Signing(SigningAction, SigningTarget<'a>),
+}
+
+impl RunKind {
+    fn work(&self) -> Work<'_> {
+        match self {
+            RunKind::SiteProfilePush { site_profile } => Work::Push(PushTarget::Site(site_profile)),
+            RunKind::RtkProfilePush { rtk_profile } => Work::Push(PushTarget::Rtk(rtk_profile)),
+            RunKind::SiteSigning {
+                action,
+                site_profile,
+            } => Work::Signing(*action, SigningTarget::Site(site_profile)),
+            RunKind::VehicleSigning { action, sysid } => {
+                Work::Signing(*action, SigningTarget::Vehicle(*sysid))
+            }
+        }
+    }
 }
 
 /// One vehicle a preview considered.
@@ -63,6 +93,13 @@ pub struct Target {
     pub verdict: Verdict,
     /// The config paths a push would change.
     pub changed: Vec<String>,
+    /// How a signing run gives the vehicle its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
+    /// The key would cross a network link in the clear: starting the run needs this sysid in
+    /// `acknowledge_plaintext_key` (spec A-16).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_plaintext_ack: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -96,6 +133,14 @@ pub enum Exclusion {
     DesiredInvalid,
     ContainerUnsupported,
     SecretMissing,
+    /// Its autopilot already signs with its newest key.
+    AlreadySigning,
+    AlreadyEnforced,
+    /// Its autopilot does not sign with its newest key yet.
+    StageNotReady,
+    /// Its autopilot has not moved to the key a rotation gave it yet.
+    RotationInProgress,
+    NotEnforced,
 }
 
 /// What a preview found.
@@ -115,6 +160,10 @@ pub struct RunPreview {
 #[serde(deny_unknown_fields)]
 pub struct StartRun {
     pub plan_id: String,
+    /// Sysids whose key an admin lets cross a network link in the clear, for this run only.
+    /// Each vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.
+    #[serde(default)]
+    pub acknowledge_plaintext_key: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -242,6 +291,7 @@ pub struct Runs {
 struct Inner {
     store: Store,
     fan_out: FanOut,
+    signings: VehicleSignings,
     plans: Mutex<BTreeMap<String, Plan>>,
     active: Mutex<Option<Active>>,
     latest: watch::Sender<Option<Run>>,
@@ -254,6 +304,7 @@ impl Runs {
         store: Store,
         configs: VehicleConfigs,
         profiles: Profiles,
+        signings: VehicleSignings,
     ) -> Result<Runs, RunError> {
         interrupt_unfinished(&store).await?;
         let latest = load_runs(&store, 1).await?.into_iter().next();
@@ -261,6 +312,7 @@ impl Runs {
             inner: Arc::new(Inner {
                 store,
                 fan_out: FanOut::new(configs, profiles),
+                signings,
                 plans: Mutex::new(BTreeMap::new()),
                 active: Mutex::new(None),
                 latest: watch::Sender::new(latest),
@@ -319,19 +371,51 @@ impl Runs {
                 .ok_or(RunError::PlanExpired)?;
             (plan.kind.clone(), plan.steps.clone())
         };
-        let (_, fresh) = self.survey(&kind).await?;
+        let (targets, fresh) = self.survey(&kind).await?;
         let sysids =
             |steps: &[Planned]| -> Vec<u8> { steps.iter().map(|s| s.sysid.get()).collect() };
-        if sysids(&fresh) != sysids(&seen) {
+        // A push step carries its preview token to the push, which fails that vehicle alone when
+        // its document moved. A signing step has nothing to carry it, so a moved stage or key
+        // delivery stops the whole start here.
+        let changed: Vec<u8> = match kind.work() {
+            Work::Signing(..) => seen
+                .iter()
+                .filter(|before| {
+                    fresh
+                        .iter()
+                        .any(|now| now.sysid == before.sysid && now.token != before.token)
+                })
+                .map(|planned| planned.sysid.get())
+                .collect(),
+            Work::Push(_) => Vec::new(),
+        };
+        if sysids(&fresh) != sysids(&seen) || !changed.is_empty() {
             let (want, have) = (sysids(&seen), sysids(&fresh));
             return Err(RunError::PlanStale {
                 added: have.iter().copied().filter(|s| !want.contains(s)).collect(),
                 removed: want.iter().copied().filter(|s| !have.contains(s)).collect(),
+                changed,
             });
         }
         if seen.is_empty() {
             return Err(RunError::NothingToRun);
         }
+        let unacknowledged: Vec<u8> = targets
+            .iter()
+            .filter(|target| target.needs_plaintext_ack)
+            .map(|target| target.sysid)
+            .filter(|sysid| !request.acknowledge_plaintext_key.contains(sysid))
+            .collect();
+        if !unacknowledged.is_empty() {
+            return Err(RunError::PlaintextKeyNotAcknowledged {
+                sysids: unacknowledged,
+            });
+        }
+        let acknowledged: Vec<u8> = targets
+            .iter()
+            .filter(|target| target.needs_plaintext_ack)
+            .map(|target| target.sysid)
+            .collect();
         let stop = Arc::new(AtomicBool::new(false));
         let run_id = random_hex();
         {
@@ -366,14 +450,16 @@ impl Runs {
                 })
                 .collect(),
         };
-        insert_run(&self.inner.store, actor, &run).await?;
+        insert_run(&self.inner.store, actor, &run, &acknowledged).await?;
         self.inner.latest.send_replace(Some(run.clone()));
         let runner = self.clone();
         let actor = actor.clone();
         let started = run.clone();
         tokio::spawn(async move {
             let _release = release;
-            runner.execute(started, seen, &actor, &stop).await;
+            runner
+                .execute(started, seen, &acknowledged, &actor, &stop)
+                .await;
         });
         Ok(run)
     }
@@ -433,10 +519,9 @@ impl Runs {
 
     /// Every vehicle the kind names, and the included ones as a plan.
     async fn survey(&self, kind: &RunKind) -> Result<(Vec<Target>, Vec<Planned>), RunError> {
-        let surveyed = match kind {
-            RunKind::SiteProfilePush { .. } | RunKind::RtkProfilePush { .. } => {
-                self.inner.fan_out.survey(kind).await?
-            }
+        let surveyed = match kind.work() {
+            Work::Push(target) => self.inner.fan_out.survey(target).await?,
+            Work::Signing(action, target) => self.inner.signings.survey(action, target).await?,
         };
         if surveyed.len() > MAX_STEPS {
             return Err(RunError::Internal);
@@ -456,7 +541,14 @@ impl Runs {
         ))
     }
 
-    async fn execute(&self, mut run: Run, steps: Vec<Planned>, actor: &Actor, stop: &AtomicBool) {
+    async fn execute(
+        &self,
+        mut run: Run,
+        steps: Vec<Planned>,
+        acknowledged: &[u8],
+        actor: &Actor,
+        stop: &AtomicBool,
+    ) {
         for (index, planned) in steps.iter().enumerate() {
             if stop.load(Ordering::SeqCst) {
                 run.state = RunState::Stopped;
@@ -464,9 +556,15 @@ impl Runs {
             }
             self.settle_step(&mut run, index, StepOutcome::Running, None)
                 .await;
-            let (outcome, job_id) = match &run.kind {
-                RunKind::SiteProfilePush { .. } | RunKind::RtkProfilePush { .. } => {
-                    self.inner.fan_out.step(actor, planned).await
+            let (outcome, job_id) = match run.kind.work() {
+                Work::Push(_) => self.inner.fan_out.step(actor, planned).await,
+                Work::Signing(action, _) => {
+                    let acknowledged = acknowledged.contains(&planned.sysid.get());
+                    let step = self
+                        .inner
+                        .signings
+                        .step(actor, action, planned, acknowledged);
+                    (step.await, None)
                 }
             };
             let succeeded = outcome == StepOutcome::Succeeded;
@@ -564,9 +662,15 @@ impl Drop for ActiveRelease {
     }
 }
 
-async fn insert_run(store: &Store, actor: &Actor, run: &Run) -> Result<(), RunError> {
+async fn insert_run(
+    store: &Store,
+    actor: &Actor,
+    run: &Run,
+    acknowledged: &[u8],
+) -> Result<(), RunError> {
     let saved = run.clone();
     let actor = actor.clone();
+    let acknowledged = acknowledged.to_vec();
     store
         .write(Durability::Critical, move |tx| {
             tx.execute(
@@ -609,6 +713,7 @@ async fn insert_run(store: &Store, actor: &Actor, run: &Run) -> Result<(), RunEr
                     "run_id": saved.run_id,
                     "kind": saved.kind,
                     "sysids": saved.sysids(),
+                    "acknowledge_plaintext_key": acknowledged,
                 }),
             )?;
             Ok::<_, RunError>(())

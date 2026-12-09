@@ -220,15 +220,14 @@ enum LinkPhaseView {
     Dead { age_ms: u64 },
 }
 
-/// The signing keys a signed link uses, by version.
+/// The signed vehicles a link hears. Keys belong to vehicles, not to links.
 #[derive(Debug, Serialize, ToSchema)]
 struct LinkSigningView {
-    current: u32,
-    pending: Option<u32>,
-    retired: Option<u32>,
-    /// Vehicles heard lately that still sign with an older key than the newest. A key change
-    /// waits for them.
-    behind: Vec<u8>,
+    /// Their frames pass the signature check on this link.
+    verified: Vec<u8>,
+    /// Their frames arrive unsigned, badly signed or replayed, and the vehicle does not enforce
+    /// signing.
+    unverified: Vec<u8>,
 }
 
 /// The last RADIO_STATUS of a telemetry radio on the link, in the radio's units. `null` where
@@ -255,7 +254,7 @@ struct LinkView {
     /// Vehicles in `vehicles` that get only emergency commands (RTL, LAND, mode and speed
     /// changes) on this link, because of their identity state (spec A-15).
     restricted: Vec<u8>,
-    /// `null` on an unsigned link.
+    /// `null` while the link hears no signed vehicle.
     signing: Option<LinkSigningView>,
     /// `null` until a radio on the link reports.
     radio: Option<LinkRadioView>,
@@ -341,11 +340,9 @@ fn link_view(status: LinkStatus, now: Instant) -> LinkView {
         },
         vehicles: sysids(&status.vehicles),
         restricted: sysids(&status.restricted),
-        signing: status.signing.map(|keys| LinkSigningView {
-            current: keys.current,
-            pending: keys.pending,
-            retired: keys.retired,
-            behind: sysids(&keys.behind),
+        signing: status.signing.map(|signing| LinkSigningView {
+            verified: sysids(&signing.verified),
+            unverified: sysids(&signing.unverified),
         }),
         radio: status.radio.map(|radio| LinkRadioView {
             rssi: radio.rssi,
@@ -581,16 +578,17 @@ async fn put_stream_rates(
     Ok(Json(rates.into()))
 }
 
-/// Stops accepting and using the link's retired signing key if its version is `version` or
-/// older. Retire it once `signing.behind` is empty.
-#[utoipa::path(post, path = "/links/{id}/signing/retire/{version}", params(("id" = u32, Path), ("version" = u32, Path)), responses((status = 204)))]
+/// Every link stops accepting and using the vehicle's retired signing key if its version is
+/// `version` or older. Nothing happens when the vehicle has no such key.
+#[utoipa::path(post, path = "/links/signing/{sysid}/retire/{version}", params(("sysid" = u8, Path), ("version" = u32, Path)), responses((status = 204)))]
 async fn retire_signing_key(
     State(state): State<LinksState>,
-    Path((id, version)): Path<(u32, u32)>,
+    Path((sysid, version)): Path<(u8, u32)>,
 ) -> Result<StatusCode, ApiError> {
+    let sysid = Sysid::new(sysid).ok_or(LinksError::InvalidSysid)?;
     state
         .manager
-        .retire_signing_key(LinkId::new(id), version)
+        .retire_signing_key(sysid, version)
         .await
         .map_err(LinksError::from)?;
     Ok(StatusCode::NO_CONTENT)
@@ -645,7 +643,6 @@ pub(crate) enum LinksError {
     InvalidBoard,
     /// No link that hears the sysid reported this board.
     UnknownBoard,
-    DiscoveredLink,
     LinkManagerStopped,
     StoreUnavailable,
     SerialPortsUnavailable,
@@ -658,7 +655,6 @@ impl From<LinkAdminError> for LinksError {
             LinkAdminError::EndpointInUse { existing } => LinksError::DuplicateLink { existing },
             LinkAdminError::ManagerStopped => LinksError::LinkManagerStopped,
             LinkAdminError::UnknownBoard => LinksError::UnknownBoard,
-            LinkAdminError::DiscoveredLink(_) => LinksError::DiscoveredLink,
         }
     }
 }
@@ -693,7 +689,6 @@ impl DomainError for LinksError {
             LinksError::InvalidSysid => "invalid_sysid",
             LinksError::InvalidBoard => "invalid_board",
             LinksError::UnknownBoard => "unknown_board",
-            LinksError::DiscoveredLink => "discovered_link",
             LinksError::LinkManagerStopped => "link_manager_stopped",
             LinksError::StoreUnavailable => "store_unavailable",
             LinksError::SerialPortsUnavailable => "serial_ports_unavailable",
@@ -709,8 +704,7 @@ impl DomainError for LinksError {
             LinksError::DuplicateLink { .. }
             | LinksError::ConfirmRequired { .. }
             | LinksError::Blocked(_)
-            | LinksError::UnknownBoard
-            | LinksError::DiscoveredLink => StatusCode::CONFLICT,
+            | LinksError::UnknownBoard => StatusCode::CONFLICT,
             LinksError::UnknownLink => StatusCode::NOT_FOUND,
             LinksError::UnmanagedLink { .. } => StatusCode::FORBIDDEN,
             LinksError::LinkManagerStopped

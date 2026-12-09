@@ -88,6 +88,8 @@ async fn start(dir: &std::path::Path, net: &FakeNet, vehicles: Arc<Vehicles>) ->
         ManagerConfig {
             stream_rates: links.stream_rates().await.unwrap(),
             discovery: None,
+            signing: Default::default(),
+            signing_floors: links.load_signing_floors().await.unwrap(),
             signing_timestamps: Arc::new(links.clone()),
         },
         move |endpoint: &LinkEndpoint| connect.link(endpoint),
@@ -422,12 +424,12 @@ async fn a_link_with_no_sole_vehicle_needs_no_confirmation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn signing_timestamps_persist_per_stream_and_never_move_back() {
-    use ops_api::{SigningStream, SigningTimestampStore, SigningTimestamps};
+async fn signing_floors_persist_per_vehicle_and_never_move_back() {
+    use std::collections::BTreeMap;
+
+    use ops_api::{SigningFloors, SigningSave, SigningStream, SigningTimestampStore};
 
     let dir = tempfile::tempdir().unwrap();
-    let at = endpoint("10.0.0.1", 14550);
-    let elsewhere = endpoint("10.0.0.2", 14550);
     let vehicle = SigningStream {
         link_id: 0,
         system: 11,
@@ -439,32 +441,44 @@ async fn signing_timestamps_persist_per_stream_and_never_move_back() {
     };
     let store = open_store(dir.path()).await;
     let links = LinkStore::new(store.clone());
-    let (written, other) = {
-        let (at, elsewhere) = (at.clone(), elsewhere.clone());
+    let expected = SigningFloors {
+        streams: BTreeMap::from([(vehicle, 1_000), (companion, 5)]),
+        beacons: BTreeMap::from([(sysid(11), 70)]),
+    };
+    let links = {
+        let first = expected.clone();
         tokio::task::spawn_blocking(move || {
-            links.save(
-                &at,
-                &SigningTimestamps::from([(vehicle, 1_000), (companion, 5)]),
-            );
-            links.save(&at, &SigningTimestamps::from([(vehicle, 900)]));
-            (links.load(&at), links.load(&elsewhere))
+            links.save(&first, SigningSave::Durable);
+            let older = SigningFloors {
+                streams: BTreeMap::from([(vehicle, 900)]),
+                beacons: BTreeMap::from([(sysid(11), 60)]),
+            };
+            links.save(&older, SigningSave::Periodic);
+            links
         })
         .await
         .unwrap()
     };
-    let expected = SigningTimestamps::from([(vehicle, 1_000), (companion, 5)]);
     assert_eq!(
-        written, expected,
-        "an older save does not move a stream back"
+        links.load_signing_floors().await,
+        Ok(expected.clone()),
+        "an older save does not move a floor back"
     );
-    assert!(other.is_empty(), "timestamps belong to their endpoint");
     store.close().await.unwrap();
 
-    let links = LinkStore::new(open_store(dir.path()).await);
-    let reloaded = tokio::task::spawn_blocking(move || links.load(&at))
-        .await
-        .unwrap();
-    assert_eq!(reloaded, expected, "kept across a restart");
+    let store = open_store(dir.path()).await;
+    let links = LinkStore::new(store.clone());
+    assert_eq!(
+        links.load_signing_floors().await,
+        Ok(expected),
+        "kept across a restart"
+    );
+    store.close().await.unwrap();
+    assert_eq!(
+        links.load_signing_floors().await,
+        Err(ops_api::SigningTimestampsUnreadable),
+        "a load that fails says so instead of reading as no floors"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

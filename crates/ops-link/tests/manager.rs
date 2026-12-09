@@ -19,7 +19,7 @@ async fn one_vehicle() -> (FakeNet, ops_link::LinkManager, FakeLink) {
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -116,7 +116,7 @@ async fn removed_link_takes_its_routes_and_frees_its_endpoint() {
     let link = statuses[0].id;
     assert_eq!(statuses[0].vehicles, [sysid(11)]);
     let endpoint = statuses[0].endpoint.clone();
-    let again = spec(endpoint.clone(), LinkRole::Secondary, None);
+    let again = spec(endpoint.clone(), LinkRole::Secondary);
     assert_eq!(
         manager.add_link(again.clone()).await,
         Err(LinkAdminError::EndpointInUse { existing: link })

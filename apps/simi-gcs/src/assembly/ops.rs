@@ -2,18 +2,23 @@
 //! their frames into vehicle state, the recorder that keeps the fleet's events, and the alerts and
 //! readiness judged from the fleet.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use ops_api::{ArmedGuard, SystemClock, VehicleOrigin, VehicleStates};
+use ops_api::{
+    ArmedGuard, LinkId, SigningFloors, SigningObservations, SigningTable, Sysid, SystemClock,
+    VehicleOrigin, VehicleStates, VersionedKey,
+};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::readiness::Sources;
 use ops_vehicle::{
-    Alerts, Commander, Delivery, FenceRegistry, Fleet, LinkView, LinkViews, ReadinessJudge,
-    Thresholds, VehicleEvent, VehicleEventKind,
+    AlertKind, AlertPort, Alerts, Commander, Condition, Delivery, FenceRegistry, Fleet, LinkView,
+    LinkViews, ReadinessJudge, Thresholds, VehicleEvent, VehicleEventKind,
 };
+use simi_http::BoxFuture;
 use simi_store::Store;
+use tokio::sync::watch;
 
 use crate::config::PortRange;
 
@@ -42,6 +47,16 @@ pub struct Ops {
     pub readiness: ReadinessJudge,
     /// UDP ports a listening link may bind: the ones the installer opens in the firewall.
     pub udp_ports: PortRange,
+    /// Signing's standing alerts join the list once `fleet-config` opens its signing.
+    pub signings: Arc<OnceLock<fleet_config::VehicleSignings>>,
+}
+
+/// What signing the links start under, read before any link opens so none runs unenforced.
+#[derive(Debug, Default)]
+pub struct SigningStart {
+    pub table: SigningTable,
+    /// Read with [`LinkStore::load_signing_floors`].
+    pub floors: SigningFloors,
 }
 
 impl Ops {
@@ -52,6 +67,7 @@ impl Ops {
         store: Store,
         udp_ports: PortRange,
         names: VehicleNamer,
+        signing: SigningStart,
     ) -> Result<Ops, ops_link::BookError> {
         let recorder = Recorder::spawn(store.clone());
         let fences = FenceRegistry::open(store.clone());
@@ -60,6 +76,8 @@ impl Ops {
             stream_rates: links.stream_rates().await?,
             // Off by default (spec A-25); a setting turns it on later.
             discovery: None,
+            signing: signing.table,
+            signing_floors: signing.floors,
             signing_timestamps: Arc::new(links.clone()),
         });
         let fleet = Fleet::spawn(
@@ -88,8 +106,16 @@ impl Ops {
             store,
             Arc::clone(&names),
         );
-        // Other areas' alert and readiness ports join here; none is wired yet.
-        let alerts = Alerts::spawn(vehicles.as_ref(), Vec::new(), Arc::new(SystemClock));
+        let signings = Arc::new(OnceLock::new());
+        let signing_alerts = SigningAlerts {
+            manager: manager.clone(),
+            signings: Arc::clone(&signings),
+        };
+        let alerts = Alerts::spawn(
+            vehicles.as_ref(),
+            vec![Arc::new(signing_alerts)],
+            Arc::new(SystemClock),
+        );
         let readiness = ReadinessJudge::spawn(Sources {
             states: Arc::clone(&vehicles),
             link: Arc::new(manager.clone()),
@@ -113,6 +139,7 @@ impl Ops {
             alerts,
             readiness,
             udp_ports,
+            signings,
         })
     }
 }
@@ -172,5 +199,100 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
             },
             kind,
         });
+    }
+}
+
+/// Signing conditions an admin must see: a vehicle's own from `fleet-config` first, then our
+/// signing clock's. One per vehicle, as alerts are kept by vehicle and kind.
+struct SigningAlerts {
+    manager: LinkManager,
+    signings: Arc<OnceLock<fleet_config::VehicleSignings>>,
+}
+
+impl AlertPort for SigningAlerts {
+    fn conditions(&self) -> Vec<Condition> {
+        let standing = self
+            .signings
+            .get()
+            .map(fleet_config::VehicleSignings::standing_alerts)
+            .unwrap_or_default();
+        let troubles = self.manager.signing_troubles();
+        let troubles = troubles
+            .iter()
+            .map(|(sysid, trouble)| (*sysid, trouble.as_str()));
+        let mut conditions: Vec<Condition> = Vec::new();
+        for (sysid, code) in standing.into_iter().chain(troubles) {
+            if conditions.iter().all(|held| held.sysid != sysid) {
+                conditions.push(Condition {
+                    sysid,
+                    kind: AlertKind::Signing,
+                    detail_code: code,
+                    params: Vec::new(),
+                });
+            }
+        }
+        conditions
+    }
+}
+
+/// MAVLink signing per vehicle as `fleet-config` drives it, over the link manager.
+pub struct ManagerSigning(pub LinkManager);
+
+impl fleet_config::SigningLinks for ManagerSigning {
+    fn set_signing(
+        &self,
+        table: SigningTable,
+    ) -> BoxFuture<'_, Result<(), fleet_config::LinkRefused>> {
+        Box::pin(async move {
+            self.0.set_signing(table).await.map_err(|error| {
+                tracing::error!(?error, "link manager refused the signing table");
+                fleet_config::LinkRefused
+            })
+        })
+    }
+
+    fn observations(&self) -> watch::Receiver<SigningObservations> {
+        self.0.signing_observations()
+    }
+
+    fn route(&self, sysid: Sysid) -> BoxFuture<'_, Option<fleet_config::SigningRoute>> {
+        Box::pin(async move {
+            let (link, endpoint) = self.0.signing_route(sysid).await?;
+            Some(fleet_config::SigningRoute { link, endpoint })
+        })
+    }
+
+    fn setup_signing(
+        &self,
+        sysid: Sysid,
+        key: VersionedKey,
+        via: LinkId,
+    ) -> BoxFuture<'_, Result<(), fleet_config::LinkRefused>> {
+        Box::pin(async move {
+            self.0
+                .setup_signing(sysid, key, via)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(?error, sysid = sysid.get(), "SETUP_SIGNING not sent");
+                    fleet_config::LinkRefused
+                })
+        })
+    }
+
+    fn retire(
+        &self,
+        sysid: Sysid,
+        version: u32,
+    ) -> BoxFuture<'_, Result<(), fleet_config::LinkRefused>> {
+        use ops_api::LinkAdmin;
+        Box::pin(async move {
+            self.0
+                .retire_signing_key(sysid, version)
+                .await
+                .map_err(|error| {
+                    tracing::error!(?error, sysid = sysid.get(), "signing key not retired");
+                    fleet_config::LinkRefused
+                })
+        })
     }
 }

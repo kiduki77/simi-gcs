@@ -19,7 +19,7 @@ fn sim(at: ops_api::LinkEndpoint, own: u8) -> LinkSpec {
             sysid: sysid(own),
             peer: None,
         },
-        ..spec(at, LinkRole::Primary, None)
+        ..spec(at, LinkRole::Primary)
     }
 }
 
@@ -59,7 +59,7 @@ async fn a_real_link_takes_the_sysid_and_the_sim_never_gets_it_back() {
     assert_eq!(route_link(&manager, sysid(200)), Some(sim_link));
 
     let real_at = endpoint("10.0.0.1", 14550);
-    let real_link = add(&manager, spec(real_at.clone(), LinkRole::Recovery, None)).await;
+    let real_link = add(&manager, spec(real_at.clone(), LinkRole::Recovery)).await;
     net.link(&real_at).deliver(autopilot_heartbeat(200));
     settle_all().await;
     assert_eq!(
@@ -86,7 +86,7 @@ async fn a_sim_link_opened_on_a_heard_sysid_never_speaks_for_it() {
     let net = FakeNet::default();
     let manager = net.manager();
     let real_at = endpoint("10.0.0.1", 14550);
-    let real_link = add(&manager, spec(real_at.clone(), LinkRole::Recovery, None)).await;
+    let real_link = add(&manager, spec(real_at.clone(), LinkRole::Recovery)).await;
     net.link(&real_at).deliver(autopilot_heartbeat(9));
     settle_all().await;
 
@@ -141,7 +141,7 @@ async fn a_displaced_sim_vehicle_is_real_and_never_forgotten_as_a_sim() {
     );
 
     let real_at = endpoint("10.0.0.1", 14550);
-    let real_link = add(&manager, spec(real_at.clone(), LinkRole::Primary, None)).await;
+    let real_link = add(&manager, spec(real_at.clone(), LinkRole::Primary)).await;
     net.link(&real_at).deliver(autopilot_heartbeat(200));
     net.link(&real_at).deliver(autopilot_version(200, 0xBEEF));
     settle_all().await;
@@ -173,7 +173,7 @@ async fn a_displaced_sim_link_asks_the_simulator_for_no_more_streams() {
     settle_all().await;
 
     let real_at = endpoint("10.0.0.1", 14550);
-    add(&manager, spec(real_at.clone(), LinkRole::Primary, None)).await;
+    add(&manager, spec(real_at.clone(), LinkRole::Primary)).await;
     net.link(&real_at).deliver(autopilot_heartbeat(200));
     settle_all().await;
     let released = tokio::time::Instant::now().into_std();
@@ -205,7 +205,7 @@ async fn a_sim_link_with_a_peer_takes_datagrams_from_it_alone() {
             sysid: sysid(200),
             peer: Some("192.168.1.20".parse().unwrap()),
         },
-        ..spec(at.clone(), LinkRole::Primary, None)
+        ..spec(at.clone(), LinkRole::Primary)
     };
     add(&manager, spec).await;
     let fake = net.link(&at);

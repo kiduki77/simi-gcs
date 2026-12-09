@@ -8,8 +8,8 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ops_api::{
-    IdentityState, LinkControl, LinkOrigin, LinkRole, LinkSigning, LinkUnavailable, ParamName,
-    SendError, SigningKey, TargetComponent, VersionedKey,
+    IdentityState, LinkControl, LinkOrigin, LinkRole, LinkUnavailable, ParamName, SendError,
+    TargetComponent,
 };
 use ops_link::{
     ACK_QUARANTINE, ACK_TIMEOUT, AGREEING_BEACONS, Beacon, DISCOVERED_EXPIRY, DiscoveryInput,
@@ -43,17 +43,6 @@ fn hb() -> MavMessage {
     )
 }
 
-fn signing() -> LinkSigning {
-    LinkSigning {
-        current: VersionedKey {
-            key: SigningKey(KEY),
-            version: 1,
-        },
-        pending: None,
-        enforce_inbound: true,
-    }
-}
-
 fn accepted_ack(vehicle: u8) -> Vec<u8> {
     command_ack(vehicle, 1, ARM, MavResult::MAV_RESULT_ACCEPTED, (255, 0))
 }
@@ -75,10 +64,7 @@ async fn two_links(roles: [LinkRole; 2]) -> (FakeNet, LinkManager, [FakeLink; 2]
     let manager = net.manager();
     let eps = [endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550)];
     for (at, role) in eps.iter().zip(roles) {
-        manager
-            .add_link(spec(at.clone(), role, None))
-            .await
-            .unwrap();
+        manager.add_link(spec(at.clone(), role)).await.unwrap();
     }
     settle_all().await;
     let fakes = [net.link(&eps[0]), net.link(&eps[1])];
@@ -99,6 +85,7 @@ async fn beacon_run(beacons: &mpsc::Sender<Beacon>, vehicle: u8, host: [u8; 4]) 
     let beacon = Beacon {
         sysid: sysid(vehicle),
         host: IpAddr::from(host),
+        signed: None,
     };
     for _ in 0..AGREEING_BEACONS {
         beacons.send(beacon).await.unwrap();
@@ -177,12 +164,13 @@ async fn unsigned_link_cannot_put_a_signed_vehicle_in_conflict() {
     let net = FakeNet::default();
     let manager = net.manager();
     let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.66", 14550));
+    sign_vehicles(&manager, &[(11, vehicle_keys(KEY, None, false))]).await;
     let real_id = manager
-        .add_link(spec(a.clone(), LinkRole::Primary, Some(signing())))
+        .add_link(spec(a.clone(), LinkRole::Primary))
         .await
         .unwrap();
     manager
-        .add_link(spec(b.clone(), LinkRole::Recovery, None))
+        .add_link(spec(b.clone(), LinkRole::Recovery))
         .await
         .unwrap();
     settle_all().await;
@@ -305,8 +293,9 @@ async fn signing_floor_survives_a_restart_and_stops_old_replays() {
     let late = early + 120 * UNITS_PER_S;
     {
         let manager = net.manager();
+        sign_vehicles(&manager, &[(11, vehicle_keys(KEY, None, true))]).await;
         manager
-            .add_link(spec(a.clone(), LinkRole::Primary, Some(signing())))
+            .add_link(spec(a.clone(), LinkRole::Primary))
             .await
             .unwrap();
         settle_all().await;
@@ -319,8 +308,9 @@ async fn signing_floor_survives_a_restart_and_stops_old_replays() {
     store_settled().await;
 
     let manager = net.manager();
+    sign_vehicles(&manager, &[(11, vehicle_keys(KEY, None, true))]).await;
     manager
-        .add_link(spec(a.clone(), LinkRole::Primary, Some(signing())))
+        .add_link(spec(a.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -333,6 +323,14 @@ async fn signing_floor_survives_a_restart_and_stops_old_replays() {
         "a frame recorded two minutes before the newest one stays a replay after a restart"
     );
     link.deliver(signed(11, 1, &hb(), KEY, late + 1));
+    settle_all().await;
+    assert_eq!(
+        route_link(&manager, sysid(11)),
+        None,
+        "just past the saved floor may have been accepted before a crash and not saved"
+    );
+    let margin = simi_mavlink::keyring::units(ops_link::LOAD_MARGIN);
+    link.deliver(signed(11, 1, &hb(), KEY, late + margin + 1));
     settle_all().await;
     assert!(route_link(&manager, sysid(11)).is_some());
     let arm = send(&manager, 11, CommandLong::arm());
@@ -355,7 +353,7 @@ async fn discovered_link_cannot_take_a_route_from_a_configured_link() {
     let (manager, beacons) = with_discovery(&net);
     let real_at = endpoint("10.0.0.1", 14551);
     let real_id = manager
-        .add_link(spec(real_at.clone(), LinkRole::Secondary, None))
+        .add_link(spec(real_at.clone(), LinkRole::Secondary))
         .await
         .unwrap();
     settle_all().await;
@@ -404,7 +402,7 @@ async fn beacons_never_remove_or_own_a_configured_link() {
     let (manager, beacons) = with_discovery(&net);
     let manual_at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(manual_at.clone(), LinkRole::Primary, None))
+        .add_link(spec(manual_at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -415,6 +413,7 @@ async fn beacons_never_remove_or_own_a_configured_link() {
     let flood = Beacon {
         sysid: sysid(11),
         host: IpAddr::from([10, 0, 0, 66]),
+        signed: None,
     };
     for _ in 0..10 {
         beacons.send(flood).await.unwrap();
@@ -491,7 +490,7 @@ async fn dropped_fetch_frees_its_key() {
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -521,7 +520,7 @@ async fn fetch_copy_of_the_old_value_does_not_fail_a_write() {
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -567,7 +566,7 @@ async fn param_count_zero_does_not_finish_a_fetch() {
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;

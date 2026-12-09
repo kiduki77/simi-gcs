@@ -257,10 +257,17 @@ impl IntoResponse for ConfigPushError {
 pub enum RunError {
     /// No preview with this `plan_id`, or it is older than ten minutes.
     PlanExpired,
-    /// The vehicles the run would include are not the ones the preview showed.
+    /// The vehicles the run would include, or what it would do to them, are not what the
+    /// preview showed. `changed` are vehicles still included whose stage or key delivery moved.
     PlanStale {
         added: Vec<u8>,
         removed: Vec<u8>,
+        changed: Vec<u8>,
+    },
+    /// These vehicles would get their key in the clear over a network link and the start did
+    /// not acknowledge it (spec A-16).
+    PlaintextKeyNotAcknowledged {
+        sysids: Vec<u8>,
     },
     /// The preview includes no vehicle.
     NothingToRun,
@@ -271,6 +278,8 @@ pub enum RunError {
     RunFinished,
     SiteProfileNotFound,
     RtkProfileNotFound,
+    /// A sysid outside 1..=250.
+    InvalidSysid,
     Internal,
 }
 
@@ -279,12 +288,14 @@ impl DomainError for RunError {
         match self {
             RunError::PlanExpired => "plan_expired",
             RunError::PlanStale { .. } => "plan_stale",
+            RunError::PlaintextKeyNotAcknowledged { .. } => "plaintext_key_not_acknowledged",
             RunError::NothingToRun => "nothing_to_run",
             RunError::RunInProgress => "run_in_progress",
             RunError::RunNotFound => "unknown_run",
             RunError::RunFinished => "run_finished",
             RunError::SiteProfileNotFound => "site_profile_not_found",
             RunError::RtkProfileNotFound => "rtk_profile_not_found",
+            RunError::InvalidSysid => "invalid_sysid",
             RunError::Internal => "internal_error",
         }
     }
@@ -299,16 +310,29 @@ impl DomainError for RunError {
             | RunError::NothingToRun
             | RunError::RunInProgress
             | RunError::RunFinished => StatusCode::CONFLICT,
+            RunError::InvalidSysid | RunError::PlaintextKeyNotAcknowledged { .. } => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             RunError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     fn params(&self) -> Params {
         match self {
-            RunError::PlanStale { added, removed } => {
+            RunError::PlanStale {
+                added,
+                removed,
+                changed,
+            } => {
                 let mut params = Params::new();
                 params.insert("added".to_owned(), json!(added));
                 params.insert("removed".to_owned(), json!(removed));
+                params.insert("changed".to_owned(), json!(changed));
+                params
+            }
+            RunError::PlaintextKeyNotAcknowledged { sysids } => {
+                let mut params = Params::new();
+                params.insert("sysids".to_owned(), json!(sysids));
                 params
             }
             _ => Params::new(),

@@ -22,7 +22,7 @@ pub mod transport;
 pub use ack::{ACK_QUARANTINE, ACK_TIMEOUT};
 pub use beacon::{
     AGREEING_BEACONS, BEACON_MIN_GAP, BEACON_PORT, Beacon, DISCOVERED_EXPIRY, MAX_DISCOVERED_LINKS,
-    MAX_SYSIDS_PER_DISCOVERED_LINK, REPLACE_AFTER_SILENCE, listen_beacons,
+    MAX_SYSIDS_PER_DISCOVERED_LINK, REPLACE_AFTER_SILENCE, SignedBeacon, listen_beacons,
 };
 pub use book::{BookError, LinkBook, VehicleNamer};
 pub use identity::{ANSWER_WINDOW, PROBE_EVERY};
@@ -32,15 +32,15 @@ pub use link_task::{
     spawn_link,
 };
 pub use manager::{
-    DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, SIGNING_SAVE_EVERY,
+    DiscoveryInput, LinkManager, ManagerConfig, MissionTransaction, SIGNING_OBSERVATIONS_EVERY,
     VehicleLink, VehicleLinks,
 };
 pub use mission_tx::{MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT};
 pub use params::PARAM_TIMEOUT;
 pub use saved::{LinkStore, MIGRATIONS, SavedLink, SavedLinkId};
 pub use signing::{
-    MemorySigningTimestamps, PROMOTE_AFTER_SILENCE, PROMOTE_DEADLINE, RETIRED_KEY_TTL,
-    SIGNING_PENDING, SigningPhase,
+    KEY_IN_USE, LOAD_MARGIN, MemorySigningTimestamps, RETIRED_KEY_TTL, SIGNING_PENDING,
+    SIGNING_SAVE_EVERY, SharedSigning, SigningPhase, SigningTrouble,
 };
 pub use stream::{StreamGroup, StreamRate, StreamRates};
 pub use transport::{

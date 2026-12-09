@@ -86,7 +86,6 @@ impl LinkBook {
                 endpoint: link.endpoint,
                 role: link.role,
                 origin: link.origin,
-                signing: None,
             };
             match manager.add_link(spec).await {
                 Ok(id) => {
@@ -125,7 +124,6 @@ impl LinkBook {
             endpoint: endpoint.clone(),
             role,
             origin: LinkOrigin::Manual,
-            signing: None,
         };
         let link = self.manager.add_link(spec).await?;
         match self
@@ -289,7 +287,6 @@ impl LinkBook {
             endpoint: endpoint.clone(),
             role: LinkRole::Primary,
             origin,
-            signing: None,
         };
         let link = self.manager.add_link(spec).await?;
         match self

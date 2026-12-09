@@ -11,7 +11,7 @@ use simi_mavlink::mavlink::{
     MAVLinkMessageRaw, MAVLinkV2MessageRaw, MavHeader, MavlinkReader, Message,
 };
 
-use crate::signing::Signing;
+use crate::signing::SharedSigning;
 
 /// One CRC-valid frame in the dialect, with its raw bytes for the signature check.
 pub(crate) struct Parsed {
@@ -65,15 +65,15 @@ impl FrameParser {
 pub(crate) fn encode(
     header: MavHeader,
     message: &MavMessage,
-    signing: Option<(&mut Signing, &SigningKey)>,
+    signing: Option<(&SharedSigning, Sysid, &SigningKey)>,
     wall: SystemTime,
     now: Instant,
 ) -> Vec<u8> {
     let mut raw = MAVLinkV2MessageRaw::new();
     match signing {
-        Some((signing, key)) => {
+        Some((signing, sysid, key)) => {
             raw.serialize_message_for_signing(header, message);
-            signing.sign(&mut raw, key, wall, now);
+            signing.sign(&mut raw, sysid, key, wall, now);
         }
         None => raw.serialize_message(header, message),
     }

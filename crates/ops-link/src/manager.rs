@@ -1,6 +1,9 @@
 //! The link manager: one actor that owns every link task and the `sysid -> Route` table, and
 //! through them every frame the GCS sends to a vehicle.
 //!
+//! The manager also holds the signing table (spec FLT-23): the keys of every signed vehicle, which
+//! every link verifies and signs with, current links and links added later alike.
+//!
 //! A send passes, in order, the route (A-21), the identity gate (A-15), the signing hold (A-16)
 //! and single flight (A-17), then waits for the reply that matches it exactly (A-18). An A-26
 //! emergency command goes to every link that hears the sysid while the identity gate refuses any
@@ -22,9 +25,10 @@ use std::time::{Duration, Instant};
 use ops_api::link::BoxFuture;
 use ops_api::{
     BoardId, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId,
-    LinkOrigin, LinkPhase, LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable,
-    MavlinkFrame, ParamError, ParamName, ParamReading, RadioStatus, SendError, SigningKeys,
-    SigningTimestampStore, SigningTimestamps, Stamp, Sysid, TargetComponent,
+    LinkOrigin, LinkPhase, LinkRole, LinkSigningStatus, LinkSpec, LinkState, LinkStatus,
+    LinkUnavailable, MavlinkFrame, ParamError, ParamName, ParamReading, RadioStatus, SendError,
+    SigningFloors, SigningObservations, SigningSave, SigningTable, SigningTimestampStore, Stamp,
+    Sysid, TargetComponent, VersionedKey,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavMessage, PARAM_SET_DATA, RADIO_STATUS_DATA,
@@ -45,7 +49,7 @@ use crate::link_task::{
 };
 use crate::params::{PARAM_TIMEOUT, ParamOp, ParamWaits, request_list, request_read};
 use crate::routes::{Rank, Route, RouteTable};
-use crate::signing::SigningPhase;
+use crate::signing::{SIGNING_SAVE_EVERY, SharedSigning, SigningPhase, merge_observation};
 use crate::stream::StreamRates;
 use crate::transport::{Connect, EndpointConnector};
 
@@ -53,10 +57,8 @@ const EVENT_QUEUE: usize = 4_096;
 const REQUEST_QUEUE: usize = 256;
 const FRAME_BROADCAST: usize = 4_096;
 const STORE_QUEUE: usize = 256;
-/// How often signing timestamps that advanced go to the store, at most. The MAVLink signing spec
-/// asks for at least once a minute; a frame accepted since the last save is replayable after a
-/// crash, so the gap stays short.
-pub const SIGNING_SAVE_EVERY: Duration = Duration::from_secs(1);
+/// How often [`LinkManager::signing_observations`] changes, at most.
+pub const SIGNING_OBSERVATIONS_EVERY: Duration = Duration::from_millis(250);
 const CONFLICT: LinkUnavailable = LinkUnavailable::IdentityConflict;
 
 /// How the manager starts.
@@ -64,7 +66,11 @@ pub struct ManagerConfig {
     pub stream_rates: StreamRates,
     /// Beacons from [`crate::listen_beacons`], when discovery runs.
     pub discovery: Option<DiscoveryInput>,
-    /// Where signed links keep their replay floor across restarts.
+    /// The signing table links start with, so no link ever runs before enforcement applies.
+    pub signing: SigningTable,
+    /// The replay floors loaded from `signing_timestamps` before the manager starts.
+    pub signing_floors: SigningFloors,
+    /// Where the replay floors are kept across restarts.
     pub signing_timestamps: Arc<dyn SigningTimestampStore>,
 }
 
@@ -128,7 +134,7 @@ impl MissionTransaction {
         let request = Request::MissionSend {
             sysid: self.sysid,
             link: self.link,
-            message,
+            message: Box::new(message),
             reply,
         };
         if self.requests.send(request).await.is_err() {
@@ -152,34 +158,31 @@ pub struct LinkManager {
     statuses: watch::Receiver<Vec<LinkStatus>>,
     vehicles: watch::Receiver<VehicleLinks>,
     frames: broadcast::Sender<MavlinkFrame>,
+    observations: watch::Receiver<SigningObservations>,
     store: mpsc::Sender<StoreOp>,
+    shared: SharedSigning,
 }
 
 #[derive(Debug)]
 enum StoreOp {
-    Load {
-        endpoint: LinkEndpoint,
-        reply: Reply<SigningTimestamps>,
-    },
     Save {
-        endpoint: LinkEndpoint,
-        timestamps: SigningTimestamps,
+        floors: SigningFloors,
+        how: SigningSave,
     },
+    /// Answers once every operation asked before it is done.
+    Flush { reply: Reply<()> },
 }
 
-/// Runs store reads and writes on the blocking pool, one at a time and in order, so a link added
-/// again reads what its removal wrote. Ends when the manager and every handle are gone.
+/// Runs store writes on the blocking pool, one at a time and in order. Ends when the manager and
+/// every handle are gone.
 async fn run_store(store: Arc<dyn SigningTimestampStore>, mut ops: mpsc::Receiver<StoreOp>) {
     while let Some(op) = ops.recv().await {
         let store = store.clone();
         let _ = tokio::task::spawn_blocking(move || match op {
-            StoreOp::Load { endpoint, reply } => {
-                let _ = reply.send(store.load(&endpoint));
+            StoreOp::Save { floors, how } => store.save(&floors, how),
+            StoreOp::Flush { reply } => {
+                let _ = reply.send(());
             }
-            StoreOp::Save {
-                endpoint,
-                timestamps,
-            } => store.save(&endpoint, &timestamps),
         })
         .await;
     }
@@ -195,11 +198,10 @@ enum Request {
     },
     AddLink {
         spec: LinkSpec,
-        timestamps: SigningTimestamps,
         reply: Reply<Result<LinkId, LinkAdminError>>,
     },
     RetireKey {
-        link: LinkId,
+        sysid: Sysid,
         version: u32,
         reply: Reply<Result<(), LinkAdminError>>,
     },
@@ -217,9 +219,18 @@ enum Request {
         reply: Reply<()>,
     },
     SetSigning {
-        link: LinkId,
-        signing: Option<LinkSigning>,
-        reply: Reply<Result<(), LinkAdminError>>,
+        table: SigningTable,
+        reply: Reply<()>,
+    },
+    SetupSigning {
+        sysid: Sysid,
+        key: VersionedKey,
+        via: LinkId,
+        reply: Reply<Result<(), SendError>>,
+    },
+    SigningRoute {
+        sysid: Sysid,
+        reply: Reply<Option<(LinkId, LinkEndpoint)>>,
     },
     Command {
         sysid: Sysid,
@@ -250,7 +261,7 @@ enum Request {
     MissionSend {
         sysid: Sysid,
         link: LinkId,
-        message: MavMessage,
+        message: Box<MavMessage>,
         reply: Reply<Result<(), SendError>>,
     },
 }
@@ -273,8 +284,11 @@ impl LinkManager {
         let (statuses_tx, statuses) = watch::channel(Vec::new());
         let (vehicles_tx, vehicles) = watch::channel(VehicleLinks::default());
         let (frames, _) = broadcast::channel(FRAME_BROADCAST);
+        let (observations_tx, observations) = watch::channel(SigningObservations::new());
         let (store, store_ops) = mpsc::channel(STORE_QUEUE);
         tokio::spawn(run_store(config.signing_timestamps, store_ops));
+        let shared = SharedSigning::new(&config.signing, &config.signing_floors);
+        let observed_table = !config.signing.is_empty();
         let (beacons, link_port) = match config.discovery {
             Some(input) => (Some(input.beacons), Some(input.link_port)),
             None => (None, None),
@@ -298,6 +312,12 @@ impl LinkManager {
             discoveries: Discoveries::default(),
             link_port,
             muted: Arc::default(),
+            signing: Arc::new(config.signing),
+            shared: shared.clone(),
+            observed: SigningObservations::new(),
+            observed_changed: observed_table,
+            observations_due: observed_table.then(|| clock() + SIGNING_OBSERVATIONS_EVERY),
+            observations: observations_tx,
             heard_real: BTreeSet::new(),
             frames: frames.clone(),
             statuses: statuses_tx,
@@ -309,7 +329,9 @@ impl LinkManager {
             statuses,
             vehicles,
             frames,
+            observations,
             store,
+            shared,
         }
     }
 
@@ -331,6 +353,16 @@ impl LinkManager {
             .ok_or(LinkAdminError::ManagerStopped)
     }
 
+    /// Replaces the signing table on every link, and links added later start with it. A sysid in
+    /// the table is verified with its own keys on every link and gets its frames signed; a sysid
+    /// outside it is unsigned. A vehicle that stays in the table keeps what each link knows of
+    /// it, so a key change does not hold its commands again (spec A-16).
+    pub async fn set_signing(&self, table: SigningTable) -> Result<(), LinkAdminError> {
+        self.ask(|reply| Request::SetSigning { table, reply })
+            .await
+            .ok_or(LinkAdminError::ManagerStopped)
+    }
+
     /// Forgets the sim vehicle `sysid`, which no link hears any more: its route, identity record
     /// and profile, so it leaves the vehicle list. False, changing nothing, while a link still
     /// hears it or when a link other than a sim link ever did: that vehicle is real.
@@ -338,6 +370,67 @@ impl LinkManager {
         self.ask(|reply| Request::ForgetVehicle { sysid, reply })
             .await
             .ok_or(LinkAdminError::ManagerStopped)
+    }
+
+    /// What the links saw of each vehicle in the signing table, all links together. Changes at
+    /// most every [`SIGNING_OBSERVATIONS_EVERY`].
+    pub fn signing_observations(&self) -> watch::Receiver<SigningObservations> {
+        self.observations.clone()
+    }
+
+    /// The link the vehicle's route runs on now and its endpoint: where a SETUP_SIGNING would go.
+    pub async fn signing_route(&self, sysid: Sysid) -> Option<(LinkId, LinkEndpoint)> {
+        self.ask(|reply| Request::SigningRoute { sysid, reply })
+            .await
+            .flatten()
+    }
+
+    /// Sends SETUP_SIGNING with `key` to the vehicle's autopilot over its route, which must run
+    /// on `via` (from [`Self::signing_route`]), starting from our signing clock toward the
+    /// vehicle, signed with its current key when it is in the signing table. The key crosses
+    /// that link in the clear. The vehicle keeps the key and signs with it from then on. MAVLink
+    /// has no answer to SETUP_SIGNING, so this resolves once the frame is queued on the link; the
+    /// vehicle's next frames, seen in [`Self::signing_observations`], are the evidence.
+    pub async fn setup_signing(
+        &self,
+        sysid: Sysid,
+        key: VersionedKey,
+        via: LinkId,
+    ) -> Result<(), SendError> {
+        self.ask(|reply| Request::SetupSigning {
+            sysid,
+            key,
+            via,
+            reply,
+        })
+        .await
+        .unwrap_or(Err(STOPPED))
+    }
+
+    /// Each signed vehicle's signing trouble an operator must see.
+    pub fn signing_troubles(&self) -> Vec<(Sysid, crate::signing::SigningTrouble)> {
+        self.shared.troubles()
+    }
+
+    /// Writes every vehicle's signing floors to the store durably and waits until they are
+    /// written. Call it before closing the store at shutdown.
+    pub async fn save_signing_timestamps(&self) -> Result<(), LinkAdminError> {
+        if let Some(floors) = self.shared.floors_to_save(SigningSave::Durable) {
+            let save = StoreOp::Save {
+                floors,
+                how: SigningSave::Durable,
+            };
+            self.store
+                .send(save)
+                .await
+                .map_err(|_| LinkAdminError::ManagerStopped)?;
+        }
+        let (reply, done) = oneshot::channel();
+        self.store
+            .send(StoreOp::Flush { reply })
+            .await
+            .map_err(|_| LinkAdminError::ManagerStopped)?;
+        done.await.map_err(|_| LinkAdminError::ManagerStopped)
     }
 
     /// Claims the vehicle's mission slot (spec A-17) on its current route.
@@ -360,12 +453,12 @@ const PARAM_STOPPED: ParamError = ParamError::LinkUnavailable(LinkUnavailable::N
 impl LinkAdmin for LinkManager {
     fn retire_signing_key(
         &self,
-        link: LinkId,
+        sysid: Sysid,
         version: u32,
     ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
         Box::pin(async move {
             self.ask(|reply| Request::RetireKey {
-                link,
+                sysid,
                 version,
                 reply,
             })
@@ -394,22 +487,9 @@ impl LinkAdmin for LinkManager {
 impl LinkControl for LinkManager {
     fn add_link(&self, spec: LinkSpec) -> BoxFuture<'_, Result<LinkId, LinkAdminError>> {
         Box::pin(async move {
-            let (reply, loaded) = oneshot::channel();
-            let load = StoreOp::Load {
-                endpoint: spec.endpoint.clone(),
-                reply,
-            };
-            if self.store.send(load).await.is_err() {
-                return Err(LinkAdminError::ManagerStopped);
-            }
-            let timestamps = loaded.await.unwrap_or_default();
-            self.ask(|reply| Request::AddLink {
-                spec,
-                timestamps,
-                reply,
-            })
-            .await
-            .unwrap_or(Err(LinkAdminError::ManagerStopped))
+            self.ask(|reply| Request::AddLink { spec, reply })
+                .await
+                .unwrap_or(Err(LinkAdminError::ManagerStopped))
         })
     }
 
@@ -423,22 +503,6 @@ impl LinkControl for LinkManager {
 
     fn link_statuses(&self) -> Vec<LinkStatus> {
         self.statuses.borrow().clone()
-    }
-
-    fn set_link_signing(
-        &self,
-        link: LinkId,
-        signing: Option<LinkSigning>,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
-        Box::pin(async move {
-            self.ask(|reply| Request::SetSigning {
-                link,
-                signing,
-                reply,
-            })
-            .await
-            .unwrap_or(Err(LinkAdminError::ManagerStopped))
-        })
     }
 
     fn send_command(
@@ -505,10 +569,9 @@ struct LinkEntry {
     spec: LinkSpec,
     created: Stamp,
     phase: LinkPhase,
-    /// `None` on an unsigned link.
-    signing: Option<SigningPhase>,
-    /// The key versions the link task last reported.
-    keys: Option<SigningKeys>,
+    /// Where the link stands with each signed vehicle it heard, as its task last reported. Only
+    /// the task changes an entry: it alone knows whether it kept a vehicle through a table change.
+    signing: BTreeMap<Sysid, SigningPhase>,
     /// When each vehicle's autopilot HEARTBEAT was last heard on this link.
     last_heard: BTreeMap<Sysid, Instant>,
     radio: Option<RadioStatus>,
@@ -525,26 +588,6 @@ impl LinkEntry {
         match self.spec.origin {
             LinkOrigin::Discovered => Rank::Discovered,
             _ => Rank::Configured(self.spec.role),
-        }
-    }
-
-    /// Hands the link's signing timestamps to the writer when they advanced since the last time,
-    /// or always when `last`.
-    fn save_timestamps(&mut self, store: &mpsc::Sender<StoreOp>, last: bool) {
-        let advanced = self.handle.timestamps_advanced();
-        if self.spec.signing.is_none() || !(advanced || last) {
-            return;
-        }
-        let save = StoreOp::Save {
-            endpoint: self.spec.endpoint.clone(),
-            timestamps: self.handle.signing_timestamps(),
-        };
-        if store.try_send(save).is_err() {
-            tracing::warn!(
-                link = self.handle.id().get(),
-                "signing timestamp save dropped"
-            );
-            self.handle.mark_timestamps_advanced();
         }
     }
 
@@ -580,6 +623,16 @@ struct Actor<F> {
     discoveries: Discoveries,
     link_port: Option<NonZeroU16>,
     muted: Arc<BTreeSet<Sysid>>,
+    /// The keys of every signed vehicle, as every link has them.
+    signing: Arc<SigningTable>,
+    /// Keys, replay floors and our clocks, shared with every link.
+    shared: SharedSigning,
+    /// What links that are gone saw of each signed vehicle, and the beacons refused here.
+    observed: SigningObservations,
+    observed_changed: bool,
+    /// When the links' observations are next merged; `None` while no vehicle is signed.
+    observations_due: Option<Instant>,
+    observations: watch::Sender<SigningObservations>,
     /// The sysids a link other than a sim link has heard. A sim link never speaks for one of
     /// them again, and its vehicle is never forgotten for a sim's.
     heard_real: BTreeSet<Sysid>,
@@ -602,6 +655,13 @@ struct SentCommand {
     sent: Sent,
     links: Vec<LinkId>,
     clean: Vec<LinkId>,
+}
+
+fn queue_error(error: QueueError) -> SendError {
+    SendError::LinkUnavailable(match error {
+        QueueError::Full => LinkUnavailable::Congested,
+        QueueError::Closed => LinkUnavailable::NoRoute,
+    })
 }
 
 fn to_param_error(error: SendError) -> ParamError {
@@ -632,6 +692,7 @@ where
                 self.params.next_deadline(),
                 self.discoveries.next_sweep(),
                 self.identities.next_probe(),
+                self.observations_due,
                 Some(self.save_due),
             ]
             .into_iter()
@@ -649,9 +710,7 @@ where
                 Wake::Timer => self.on_timers(clock()),
                 Wake::Request(Some(request)) => self.on_request(request),
                 Wake::Request(None) => {
-                    for entry in self.links.values_mut() {
-                        entry.save_timestamps(&self.store, true);
-                    }
+                    self.save_floors(SigningSave::Durable);
                     return;
                 }
                 Wake::Event(event) => self.on_event(event),
@@ -683,10 +742,127 @@ where
         }
         if self.save_due <= now {
             self.save_due = now + SIGNING_SAVE_EVERY;
-            for entry in self.links.values_mut() {
-                entry.save_timestamps(&self.store, false);
+            self.save_floors(SigningSave::Periodic);
+        }
+        if self.observations_due.is_some_and(|due| due <= now) {
+            self.observations_due = Some(now + SIGNING_OBSERVATIONS_EVERY);
+            self.publish_observations();
+        }
+    }
+
+    /// Publishes what every link saw of each signed vehicle, when any of it changed.
+    fn publish_observations(&mut self) {
+        let mut changed = std::mem::take(&mut self.observed_changed);
+        for entry in self.links.values_mut() {
+            changed |= entry.handle.observations_changed();
+        }
+        if !changed {
+            return;
+        }
+        let mut merged: SigningObservations = self
+            .signing
+            .keys()
+            .map(|sysid| {
+                (
+                    *sysid,
+                    self.observed.get(sysid).copied().unwrap_or_default(),
+                )
+            })
+            .collect();
+        for entry in self.links.values() {
+            for (sysid, seen) in entry.handle.signing_observations() {
+                if let Some(total) = merged.get_mut(&sysid) {
+                    merge_observation(total, &seen);
+                }
             }
         }
+        self.observations.send_if_modified(|current| {
+            let changed = *current != merged;
+            if changed {
+                *current = merged;
+            }
+            changed
+        });
+    }
+
+    /// Hands the floors to the writer: a periodic save when they advanced since the last time,
+    /// a durable one always.
+    fn save_floors(&mut self, how: SigningSave) {
+        let Some(floors) = self.shared.floors_to_save(how) else {
+            return;
+        };
+        if self.store.try_send(StoreOp::Save { floors, how }).is_err() {
+            tracing::warn!("signing floor save dropped");
+            self.shared.save_failed();
+        }
+    }
+
+    fn set_signing(&mut self, table: SigningTable, at: Stamp) {
+        self.shared.set_table(&table, at.mono);
+        let table = Arc::new(table);
+        self.signing = table.clone();
+        // A route heard only unsigned from a vehicle whose unsigned frames are now dropped
+        // carries nothing from here on; its link opens it again on a verified HEARTBEAT.
+        let refused: Vec<(Sysid, LinkId)> = table
+            .iter()
+            .filter(|(_, entry)| entry.enforced())
+            .flat_map(|(sysid, _)| {
+                self.routes
+                    .candidates(*sysid)
+                    .into_iter()
+                    .filter(|route| !route.signed)
+                    .map(|route| (*sysid, route.link))
+            })
+            .collect();
+        for (sysid, link) in refused {
+            self.vehicle_gone(link, sysid, at);
+        }
+        for entry in self.links.values() {
+            entry.handle.signing_changed();
+        }
+        // A key change: what was accepted under the old keys must stay a replay.
+        self.save_floors(SigningSave::Durable);
+        self.observed.retain(|sysid, _| table.contains_key(sysid));
+        self.observed_changed = true;
+        self.observations_due = (!table.is_empty()).then(|| clock() + SIGNING_OBSERVATIONS_EVERY);
+        self.publish_observations();
+        self.publish();
+    }
+
+    /// Spec FLT-23: every link stops accepting the vehicle's retired key through `version`.
+    fn retire_key(&mut self, sysid: Sysid, version: u32) {
+        self.shared.retire(sysid, version);
+    }
+
+    fn setup_signing(
+        &mut self,
+        sysid: Sysid,
+        key: VersionedKey,
+        via: LinkId,
+        now: Instant,
+    ) -> Result<(), SendError> {
+        let route = self.ready_route(sysid, now)?;
+        if route.link != via {
+            tracing::warn!(
+                sysid = sysid.get(),
+                link = route.link.get(),
+                expected = via.get(),
+                "signing key not sent: the route moved to another link"
+            );
+            return Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute));
+        }
+        let entry = self.links.get(&route.link).ok_or(STOPPED)?;
+        entry
+            .handle
+            .setup_signing(sysid, route.autopilot_component, key.key)
+            .map_err(queue_error)?;
+        tracing::info!(
+            sysid = sysid.get(),
+            link = route.link.get(),
+            version = key.version,
+            "signing key sent to the vehicle"
+        );
+        Ok(())
     }
 
     /// Asks every sysid still in conflict for AUTOPILOT_VERSION on each configured link that
@@ -713,26 +889,16 @@ where
         let at = now();
         let now = at.mono;
         match request {
-            Request::AddLink {
-                spec,
-                timestamps,
-                reply,
-            } => {
-                let _ = reply.send(self.add_link(spec, timestamps, at));
+            Request::AddLink { spec, reply } => {
+                let _ = reply.send(self.add_link(spec, at));
             }
             Request::RetireKey {
-                link,
+                sysid,
                 version,
                 reply,
             } => {
-                let result = match self.links.get(&link) {
-                    Some(entry) => {
-                        entry.handle.retire_signing_key(version);
-                        Ok(())
-                    }
-                    None => Err(LinkAdminError::UnknownLink(link)),
-                };
-                let _ = reply.send(result);
+                self.retire_key(sysid, version);
+                let _ = reply.send(Ok(()));
             }
             Request::AcknowledgeIdentity {
                 sysid,
@@ -778,12 +944,24 @@ where
                 }
                 let _ = reply.send(());
             }
-            Request::SetSigning {
-                link,
-                signing,
+            Request::SetSigning { table, reply } => {
+                self.set_signing(table, at);
+                let _ = reply.send(());
+            }
+            Request::SetupSigning {
+                sysid,
+                key,
+                via,
                 reply,
             } => {
-                let _ = reply.send(self.set_signing(link, signing));
+                let _ = reply.send(self.setup_signing(sysid, key, via, now));
+            }
+            Request::SigningRoute { sysid, reply } => {
+                let route = self.ready_route(sysid, now).ok().and_then(|route| {
+                    let entry = self.links.get(&route.link)?;
+                    Some((route.link, entry.spec.endpoint.clone()))
+                });
+                let _ = reply.send(route);
             }
             Request::Command {
                 sysid,
@@ -884,19 +1062,14 @@ where
                 let result = match open.map(|open| *open.end.borrow()) {
                     None => Err(STOPPED),
                     Some(Some(ended)) => Err(ended),
-                    Some(None) => self.send(link, message),
+                    Some(None) => self.send(link, *message),
                 };
                 let _ = reply.send(result);
             }
         }
     }
 
-    fn add_link(
-        &mut self,
-        spec: LinkSpec,
-        timestamps: SigningTimestamps,
-        at: Stamp,
-    ) -> Result<LinkId, LinkAdminError> {
+    fn add_link(&mut self, spec: LinkSpec, at: Stamp) -> Result<LinkId, LinkAdminError> {
         if let Some((existing, _)) = self
             .links
             .iter()
@@ -910,8 +1083,7 @@ where
         self.next_link += 1;
         let config = LinkConfig {
             stream_rate: self.stream_rates.for_endpoint(&spec.endpoint),
-            signing: spec.signing.clone(),
-            timestamps,
+            signing: self.shared.clone(),
             accept_from: match spec.origin {
                 LinkOrigin::Sim { peer, .. } => peer,
                 _ => None,
@@ -925,10 +1097,6 @@ where
         );
         handle.set_muted(self.muted.clone());
         let muted = self.muted.clone();
-        let signing = spec
-            .signing
-            .as_ref()
-            .map(|_| SigningPhase::Listening { opened: None });
         self.links.insert(
             id,
             LinkEntry {
@@ -936,8 +1104,7 @@ where
                 spec,
                 created: at,
                 phase: LinkPhase::Opening { since: at },
-                signing,
-                keys: None,
+                signing: BTreeMap::new(),
                 last_heard: BTreeMap::new(),
                 radio: None,
                 profiles: BTreeMap::new(),
@@ -950,12 +1117,31 @@ where
     }
 
     fn remove_link(&mut self, link: LinkId, at: Stamp) -> Option<LinkHandle> {
-        let mut entry = self.links.remove(&link)?;
-        entry.save_timestamps(&self.store, true);
+        let entry = self.links.remove(&link)?;
+        for (sysid, seen) in entry.handle.signing_observations() {
+            if self.signing.contains_key(&sysid) {
+                merge_observation(self.observed.entry(sysid).or_default(), &seen);
+                self.observed_changed = true;
+            }
+        }
         self.discoveries.link_removed(link);
         self.link_gone(link, at);
         self.publish();
         Some(entry.handle)
+    }
+
+    /// The link no longer carries the vehicle.
+    fn vehicle_gone(&mut self, link: LinkId, sysid: Sysid, since: Stamp) {
+        let Some(entry) = self.links.get_mut(&link) else {
+            return;
+        };
+        entry.profiles.remove(&sysid);
+        entry.versions.remove(&sysid);
+        self.end_missions(|open| open.sysid == sysid && open.link == link);
+        self.routes.lost(sysid, link, since);
+        self.identities.link_lost(sysid, link);
+        self.forget_unheard();
+        self.publish();
     }
 
     /// Every vehicle the link heard loses it, and the identity evidence it carried.
@@ -965,28 +1151,6 @@ where
             self.identities.link_lost(sysid, link);
         }
         self.forget_unheard();
-    }
-
-    fn set_signing(
-        &mut self,
-        link: LinkId,
-        signing: Option<LinkSigning>,
-    ) -> Result<(), LinkAdminError> {
-        let entry = self
-            .links
-            .get_mut(&link)
-            .ok_or(LinkAdminError::UnknownLink(link))?;
-        if signing.is_some() && entry.spec.origin == LinkOrigin::Discovered {
-            return Err(LinkAdminError::DiscoveredLink(link));
-        }
-        entry.handle.set_signing(signing.clone());
-        entry.signing = match (&signing, entry.signing) {
-            (None, _) => None,
-            (Some(_), Some(phase)) => Some(phase),
-            (Some(_), None) => Some(SigningPhase::Listening { opened: None }),
-        };
-        entry.spec.signing = signing;
-        Ok(())
     }
 
     /// The route a send to `sysid` may use now, or why there is none.
@@ -1002,18 +1166,22 @@ where
         let Some(route) = self.routes.route_within(sysid, |link| gate.allows(link)) else {
             return unavailable(LinkUnavailable::IdentityRestricted);
         };
-        if self.held(route.link, now) {
+        if self.held(route.link, sysid, now) {
             return unavailable(LinkUnavailable::SigningPending);
         }
         Ok(route)
     }
 
-    /// Spec A-16: the signed link does not know the FC clock yet.
-    fn held(&self, link: LinkId, now: Instant) -> bool {
-        self.links
-            .get(&link)
-            .and_then(|entry| entry.signing)
-            .is_some_and(|phase| phase.holds_commands(now))
+    /// Spec A-16: the vehicle is signed and the link does not know its FC clock yet.
+    fn held(&self, link: LinkId, sysid: Sysid, now: Instant) -> bool {
+        if !self.signing.contains_key(&sysid) {
+            return false;
+        }
+        let unheard = SigningPhase::Listening { opened: None };
+        self.links.get(&link).is_some_and(|entry| {
+            let phase = entry.signing.get(&sysid).copied().unwrap_or(unheard);
+            phase.holds_commands(now)
+        })
     }
 
     fn send(&self, link: LinkId, message: MavMessage) -> Result<(), SendError> {
@@ -1033,12 +1201,7 @@ where
         } else {
             entry.handle.send(message)
         };
-        queued.map_err(|error| {
-            SendError::LinkUnavailable(match error {
-                QueueError::Full => LinkUnavailable::Congested,
-                QueueError::Closed => LinkUnavailable::NoRoute,
-            })
-        })
+        queued.map_err(queue_error)
     }
 
     /// Sends a command on its route. An emergency command goes on every link that hears the sysid
@@ -1058,7 +1221,7 @@ where
         let routes = if fan_out {
             let routes: Vec<Route> = candidates
                 .into_iter()
-                .filter(|route| !self.held(route.link, now))
+                .filter(|route| !self.held(route.link, sysid, now))
                 .collect();
             if routes.is_empty() {
                 return Err(SendError::LinkUnavailable(LinkUnavailable::NoRoute));
@@ -1216,33 +1379,16 @@ where
                 sysid,
                 last_heartbeat,
             } => {
-                if !self.links.contains_key(&link) {
-                    return;
-                }
                 let since = Stamp {
                     wall: last_heartbeat.wall + HEARTBEAT_TIMEOUT,
                     mono: last_heartbeat.mono + HEARTBEAT_TIMEOUT,
                 };
-                if let Some(entry) = self.links.get_mut(&link) {
-                    entry.profiles.remove(&sysid);
-                    entry.versions.remove(&sysid);
-                }
-                self.end_missions(|open| open.sysid == sysid && open.link == link);
-                self.routes.lost(sysid, link, since);
-                self.identities.link_lost(sysid, link);
-                self.forget_unheard();
-                self.publish();
+                self.vehicle_gone(link, sysid, since);
             }
-            LinkEvent::Signing { link, phase } => {
+            LinkEvent::VehicleRefused { link, sysid, at } => self.vehicle_gone(link, sysid, at),
+            LinkEvent::Signing { link, sysid, phase } => {
                 if let Some(entry) = self.links.get_mut(&link) {
-                    entry.signing = Some(phase);
-                }
-            }
-            LinkEvent::Keys { link, keys } => {
-                if let Some(entry) = self.links.get_mut(&link) {
-                    tracing::info!(link = link.get(), ?keys, "signing keys");
-                    entry.keys = Some(keys);
-                    self.publish();
+                    entry.signing.insert(sysid, phase);
                 }
             }
         }
@@ -1401,10 +1547,17 @@ where
         let Some(link_port) = self.link_port else {
             return;
         };
+        let at = now();
+        if let Some(Err(rejection)) = self.shared.check_beacon(&beacon) {
+            let seen = self.observed.entry(beacon.sysid).or_default();
+            seen.beacon_rejected = Some((rejection, at));
+            seen.counts.beacon_rejected += 1;
+            self.observed_changed = true;
+            return;
+        }
         if self.routes.known_elsewhere(beacon.sysid) {
             return;
         }
-        let at = now();
         let links = &self.links;
         let silence = |link: LinkId| {
             links
@@ -1463,9 +1616,8 @@ where
                     endpoint,
                     role: LinkRole::Recovery,
                     origin: LinkOrigin::Discovered,
-                    signing: None,
                 };
-                let Ok(link) = self.add_link(spec, SigningTimestamps::new(), at) else {
+                let Ok(link) = self.add_link(spec, at) else {
                     return;
                 };
                 link
@@ -1596,6 +1748,19 @@ where
                     .copied()
                     .filter(|sysid| gates.get(sysid).is_some_and(|gate| !gate.allows(*id)))
                     .collect();
+                let (verified, unverified): (Vec<Sysid>, Vec<Sysid>) = vehicles
+                    .iter()
+                    .copied()
+                    .filter(|sysid| self.signing.contains_key(sysid))
+                    .partition(|sysid| {
+                        let heard = self.routes.candidate(*sysid, *id);
+                        heard.is_some_and(|route| route.signed)
+                    });
+                let signing =
+                    (!verified.is_empty() || !unverified.is_empty()).then_some(LinkSigningStatus {
+                        verified,
+                        unverified,
+                    });
                 LinkStatus {
                     id: *id,
                     endpoint: entry.spec.endpoint.clone(),
@@ -1604,7 +1769,7 @@ where
                     phase: entry.phase,
                     vehicles,
                     restricted,
-                    signing: entry.spec.signing.as_ref().and(entry.keys.clone()),
+                    signing,
                     radio: entry.radio,
                 }
             })
