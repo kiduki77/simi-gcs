@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use ops_api::link::BoxFuture;
 use ops_api::{
-    IdentityState, LinkAdminError, LinkControl, LinkId, LinkSigning, LinkSpec, LinkState,
-    LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RouteSummary,
-    SendError, Stamp, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState, LinkStatus,
+    MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RouteSummary, SendError, Stamp,
+    Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
 use ops_vehicle::fence::FenceSet;
 use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
@@ -316,14 +316,6 @@ impl LinkControl for FakeControl {
 
     fn link_statuses(&self) -> Vec<LinkStatus> {
         Vec::new()
-    }
-
-    fn set_link_signing(
-        &self,
-        _: LinkId,
-        _: Option<LinkSigning>,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
-        unimplemented!("commands only")
     }
 
     fn send_command(

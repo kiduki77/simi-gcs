@@ -13,8 +13,7 @@ use simi_http::{DomainError, Params};
 use simi_secrets::{Secret, SecretInfo, Secrets};
 use utoipa::ToSchema;
 
-pub const VWORLD_KEY: &str = "secret://vworld/key";
-pub const VWORLD_BASE: &str = "https://api.vworld.kr";
+pub use ops_mission::vworld::{VWORLD_BASE_URL as VWORLD_BASE, VWORLD_KEY};
 /// One background tile over Seoul.
 const TEST_TILE: &str = "Base/7/49/109.png";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -96,6 +95,11 @@ impl Vworld {
         }
     }
 
+    /// The stored key, read now.
+    pub async fn key(&self) -> Option<Secret> {
+        self.secrets.lock().await.get(VWORLD_KEY)
+    }
+
     pub async fn view(&self) -> VworldKeyView {
         VworldKeyView {
             stored: self.secrets.lock().await.info(VWORLD_KEY),
@@ -129,7 +133,7 @@ impl Vworld {
 
     /// Asks VWorld for one tile with the stored key.
     pub async fn test(&self) -> VworldTest {
-        let Some(key) = self.secrets.lock().await.get(VWORLD_KEY) else {
+        let Some(key) = self.key().await else {
             return VworldTest {
                 outcome: VworldTestOutcome::NoKey,
                 http_status: None,

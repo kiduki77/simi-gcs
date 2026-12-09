@@ -41,7 +41,7 @@
 - 부품 카탈로그를 기체 설계와 따로 둔 이유: 현장에서도 부품이 필요하다. 탑재 장비 개체가 부품을 가리키고(2026-12-04 마이그레이션 `b7c3f9a1d254`), 임무 업로드의 카메라 대조, 소티 판정의 카메라 입력, 드론에 보내는 `payload.camera` 설정이 모두 부품의 카메라 사양을 읽는다. 카탈로그는 설계 PC 전용이 될 수 없다.
 - 탑재 장비 개체와 장착 이력(어느 기체에 언제 무엇을 달았나)은 실물 기체의 사실이므로 플릿이 가진다. 부품은 `PartRef { id, revision }`으로 가리킨다.
 - 기체 설계가 밖으로 내보내는 것은 `VehicleDesign` 문서다. 내용 해시가 ID인 불변 문서이고 파일로 옮길 수 있다. 실물 기체는 `VehicleDesignRef`와 그 시점 사본을 가진다.
-- 월드가 밖으로 내보내는 것은 `WorldPackage`다. 같은 방식의 불변 파일이고 지형 래스터·장애물 형상·시나리오를 담는다. 현장 GCS도 들여와 임무 계획에서 지형과 장애물로 쓸 수 있다.
+- 월드가 밖으로 내보내는 것은 `WorldPackage`(Universal World Package, UWP)다. 같은 방식의 불변 파일이고 재구성 한 번의 모든 산출물(지형, 메시, Gaussian 층, 장애물, 시나리오, 보고서, 출처)을 판과 해시로 담는다. 장면은 한 번 재구성하고 모든 시뮬레이터 출력기가 이 패키지만 읽는다. 현장 GCS도 `Gcs` 프로필을 들여와 임무 계획에서 지형과 장애물로 쓸 수 있다.
 - 시뮬과 검증은 `VehicleDesign`과 `WorldPackage`를 읽기만 한다. 엔진(Gazebo, 이후 Isaac Sim)은 이 두 문서를 받아 그리는 쪽이고, 기체·월드의 정의는 우리 데이터에 있다.
 - 도우미는 다른 영역을 공개 서비스 함수로 부른다. 지금처럼 자기 HTTP 라우트를 in-process로 다시 부르지 않는다. 도구 등록부, 쓰기 라우트 분류, 비밀 제거, 상한은 유지한다.
 
@@ -82,7 +82,9 @@ new/
 │  ├─ ops-api/  sim-api/  catalog-api/  design-api/  world-api/
 │  ├─ catalog/             부품 카탈로그 저장·검증·스냅샷
 │  ├─ vehicle-model/       기체 설계. 순수 계산. 출력기는 feature(gazebo, airsim)
-│  ├─ world/               월드 생성. 지형·장애물·날씨·시나리오. 출력기는 feature(gazebo, unreal)
+│  ├─ world/               월드 생성. 재구성 지휘, 층, 편집, UWP 쓰기
+│  ├─ world-export/        시뮬레이터 출력기(Gazebo, Isaac, AirSim 인터페이스). UWP만 읽는다
+│  ├─ capture-quality/     착륙 뒤 품질 분석과 재촬영 고르기. GCS와 Studio가 같이 쓴다
 │  ├─ sim-core/            시뮬 수명주기, 엔진·컨테이너 런타임 포트, 시나리오 실행
 │  ├─ validation/          시험 기준, 결과 평가, 엔진 간 비교, 보고서
 │  ├─ ops-link/            링크 태스크, 경로 선택, ACK 상관
@@ -135,7 +137,7 @@ new/
 | --- | --- | --- |
 | `simi-studio` | HTTP | Studio 앱 정적 파일 포함. 엔지니어는 어느 PC의 브라우저로든 연다 |
 | 엔진 프로세스 | 슬롯 n: MAVLink(UDP) 47100+4n, 동반 47101+4n, 영상 47102+4n | Gazebo(+`simi-aero` 플러그인), PX4/ArduPilot SITL, 링크 에뮬레이터, 동반 컨테이너, 이후 Isaac Sim. 사용자가 직접 켜지 않는다 |
-| 작업 컨테이너 | | 재구성(COLMAP, gsplat), 합성 데이터. 자원 스케줄러가 실시간 실행 다음 순서로 돌린다 |
+| 작업 컨테이너 | | 재구성(COLMAP 4.x, OpenMVS, 3DGRUT, gsplat), 합성 데이터. 자원 스케줄러가 실시간 실행 다음 순서로 돌린다 |
 
 - 시뮬 기체는 네트워크에서 실기체와 똑같이 보인다. GCS는 실기체에 쓰는 같은 코드로 링크를 열고, 페어링하고, 영상을 당긴다. 같은 PC 구성은 주소가 루프백인 특수한 경우다.
 
@@ -346,4 +348,4 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 - `survey_camera_mismatch`: 장착된 카메라(장착 이력 → 부품 카메라 사양)가 계획한 카메라와 다름.
 - `capture_unsupported`: 동반 컴퓨터에 촬영 능력이 없음(AI 관측 갱신으로 실시간 확인). 다시 묻지 못하면 묵은 관측으로 통과시키지 않고 `capture_capability_unknown`으로 거부.
 - `capture_trigger_unreadable`, `capture_trigger_unconfigured`: PX4 `TRIG_MODE`/`TRIG_INTERFACE`를 실시간으로 읽어 판정.
-- 새 판이 더한 관문(사용자 결정 2026-12-09). `airspace_prohibited`·`airspace_unverified`는 V-World 공역 자료로 다시 판정하고 승인 번호나 명시적 확인 없이 통과시키지 않는다(C-6). `terrain_unknown`·`home_unknown`은 지형이나 home을 모르면 지형 추종 임무를 올리지 않는다(C-7). `safety_not_verified`는 안전 설정을 쓰고 다시 읽어 다르면 업로드를 실패로 낸다(C-8).
+- 새 판이 더한 관문(사용자 결정 2026-12-09). `airspace_prohibited`·`airspace_unverified`는 V-World 공역 자료로 다시 판정하고 승인 번호나 명시적 확인 없이 통과시키지 않는다(C-6). `terrain_unknown`·`home_unknown`은 지형이나 home을 모르면 지형 추종 임무를 올리지 않는다(C-7). `safety_not_verified`는 안전 설정과 링크 손실 값을 쓰고 다시 읽어 다르면 업로드를 실패로 낸다(C-8). `altitude_above_limit`는 설정한 고도 상한을 넘는 계획을 승인 번호 없이 올리지 않는다(C-9). 승인 번호는 운용자 누구나 넣고 감사에 남는다.

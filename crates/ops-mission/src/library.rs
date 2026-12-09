@@ -29,7 +29,8 @@ use crate::plan::MissionPlan;
 use crate::qgc::NotImported;
 use crate::validate::{Checks, PlanIssue, validate};
 
-pub const MIGRATIONS: MigrationSet = simi_store::migrations!("ops_mission", ["0001_missions"]);
+pub const MIGRATIONS: MigrationSet =
+    simi_store::migrations!("ops_mission", ["0001_missions", "0002_spatial"]);
 
 const CREATE: EventKind = EventKind::setting("ops.mission.create");
 const UPDATE: EventKind = EventKind::setting("ops.mission.update");
@@ -405,7 +406,8 @@ fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-fn updated_by(actor: &Actor) -> String {
+/// How an actor is named in `*_by` columns.
+pub(crate) fn updated_by(actor: &Actor) -> String {
     match actor {
         Actor::User { username, .. } => username.clone(),
         Actor::Service { name, .. } => format!("service:{name}"),

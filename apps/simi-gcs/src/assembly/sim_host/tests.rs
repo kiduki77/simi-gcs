@@ -211,6 +211,7 @@ async fn harness() -> Harness {
         store.clone(),
         crate::config::GcsConfig::default().mavlink_ports,
         Arc::new(move |sysid| names.name_of(sysid)),
+        crate::assembly::ops::SigningStart::default(),
     )
     .await
     .unwrap();
@@ -522,7 +523,6 @@ async fn sysid_conflict_with_live_link() {
             },
             role: LinkRole::Primary,
             origin: LinkOrigin::Manual,
-            signing: None,
         })
         .await
         .unwrap();
@@ -711,7 +711,6 @@ async fn real_link(h: &Harness) -> u16 {
             },
             role: LinkRole::Recovery,
             origin: LinkOrigin::Manual,
-            signing: None,
         })
         .await
         .unwrap();

@@ -11,6 +11,7 @@ mod profiles;
 mod push;
 mod routes;
 mod run;
+mod signing;
 
 pub use approval::ApprovalView;
 pub use error::{ConfigPushError, ProfileError, RunError};
@@ -30,8 +31,18 @@ pub use run::{
     Exclusion, KEPT_RUNS, MAX_PLANS, MAX_STEPS, PLAN_TTL, Run, RunKind, RunList, RunPreview,
     RunState, RunStep, Runs, StartRun, StepOutcome, Target, Verdict,
 };
+pub use signing::{
+    ALERT_KEY_MISSING, ALERT_ROTATION_NEEDS_ACK, Delivery, LinkRefused, SigningAction,
+    SigningLinks, SigningRoute, SigningState, SigningTiming, SigningView, Stage, VehicleSignings,
+    next_stage, signing_table,
+};
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "fleet_config",
-    ["0001_profiles", "0002_vehicle_config", "0003_runs"]
+    [
+        "0001_profiles",
+        "0002_vehicle_config",
+        "0003_runs",
+        "0004_vehicle_signing"
+    ]
 );

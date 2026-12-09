@@ -37,6 +37,8 @@ async fn main() -> ExitCode {
     let manager = LinkManager::spawn(ManagerConfig {
         stream_rates: StreamRates::DEFAULT,
         discovery: None,
+        signing: Default::default(),
+        signing_floors: Default::default(),
         signing_timestamps: std::sync::Arc::new(MemorySigningTimestamps::default()),
     });
     manager
@@ -44,7 +46,6 @@ async fn main() -> ExitCode {
             endpoint: LinkEndpoint::TcpClient { host, port },
             role: LinkRole::Primary,
             origin: LinkOrigin::Manual,
-            signing: None,
         })
         .await
         .expect("link added");

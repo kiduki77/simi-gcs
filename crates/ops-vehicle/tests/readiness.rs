@@ -577,8 +577,8 @@ mod reader {
 
     use ops_api::link::BoxFuture;
     use ops_api::{
-        Clock, FleetSnapshot, LinkAdminError, LinkControl, LinkSigning, LinkSpec, LinkStatus,
-        ParamName, ParamReading, SendError, TargetComponent, VehicleStates,
+        Clock, FleetSnapshot, LinkAdminError, LinkControl, LinkSpec, LinkStatus, ParamName,
+        ParamReading, SendError, TargetComponent, VehicleStates,
     };
     use ops_vehicle::readiness::failsafe::{FailsafeParams, REFRESH_AFTER, RETRY_AFTER};
     use simi_mavlink::{IntType, MavCommand, ParamType, ParamValue};
@@ -634,14 +634,6 @@ mod reader {
 
         fn link_statuses(&self) -> Vec<LinkStatus> {
             Vec::new()
-        }
-
-        fn set_link_signing(
-            &self,
-            _: LinkId,
-            _: Option<LinkSigning>,
-        ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
-            unimplemented!("parameters only")
         }
 
         fn send_command(

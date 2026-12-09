@@ -10,7 +10,8 @@
 //! changes. A client that missed a change still gets the newest one. Standing alerts ride in each
 //! snapshot (spec OPS-01). Each vehicle's latest config push job (spec FLT-21) goes out as
 //! `fleet` `config_job`, and the newest run over many vehicles (spec FLT-20) as `fleet` `run`,
-//! once on connect and again whenever it moves.
+//! once on connect and again whenever it moves. The newest V-World layer fetch job (spec MIS-36)
+//! goes out as `ops` `spatial_fetch` the same way.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -26,6 +27,7 @@ use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, Ve
 use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
+use ops_mission::vworld::SpatialFetch;
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
 use ops_vehicle::alerts::http::AlertView;
@@ -52,6 +54,15 @@ pub enum GcsStreamMessage {
     /// Every vehicle's readiness, after one changed.
     ReadinessChanged(ReadinessList),
     Fleet(FleetMessage),
+    Ops(OpsMessage),
+}
+
+/// Operations jobs, sent when they move and once when a client connects.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum OpsMessage {
+    /// The newest V-World layer fetch job, after it moved.
+    SpatialFetch(SpatialFetch),
 }
 
 /// Every vehicle's readiness, by sysid.
@@ -130,6 +141,7 @@ struct Frames {
     fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     config_jobs: watch::Receiver<ConfigJobs>,
     runs: watch::Receiver<Option<Run>>,
+    spatial: watch::Receiver<Option<SpatialFetch>>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -140,6 +152,7 @@ pub struct Feeds {
     pub fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     pub config_jobs: watch::Receiver<ConfigJobs>,
     pub runs: watch::Receiver<Option<Run>>,
+    pub spatial: watch::Receiver<Option<SpatialFetch>>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -166,6 +179,7 @@ pub fn routes(
         fleet_readiness: feeds.fleet_readiness,
         config_jobs: feeds.config_jobs,
         runs: feeds.runs,
+        spatial: feeds.spatial,
     };
     Routes::new()
         .route(
@@ -366,17 +380,35 @@ fn config_job_messages(jobs: watch::Receiver<ConfigJobs>) -> impl Stream<Item = 
 }
 
 /// The newest run on connect and after each move.
-fn run_messages(mut runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
-    runs.mark_changed();
-    Box::pin(stream::unfold(runs, |mut runs| async move {
+fn run_messages(runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
+    latest_messages(runs, |run| {
+        GcsStreamMessage::Fleet(FleetMessage::Run(run.clone()))
+    })
+}
+
+/// The newest spatial fetch job on connect and after each move.
+fn spatial_messages(
+    jobs: watch::Receiver<Option<SpatialFetch>>,
+) -> impl Stream<Item = Message> + Unpin {
+    latest_messages(jobs, |job| {
+        GcsStreamMessage::Ops(OpsMessage::SpatialFetch(job.clone()))
+    })
+}
+
+/// The value on connect and after each change, while there is one.
+fn latest_messages<T: Send + Sync + 'static>(
+    mut latest: watch::Receiver<Option<T>>,
+    message: fn(&T) -> GcsStreamMessage,
+) -> impl Stream<Item = Message> + Unpin {
+    latest.mark_changed();
+    Box::pin(stream::unfold(latest, move |mut latest| async move {
         loop {
-            runs.changed().await.ok()?;
-            let text = runs.borrow_and_update().as_ref().map(|run| {
-                serde_json::to_string(&GcsStreamMessage::Fleet(FleetMessage::Run(run.clone())))
-                    .expect("a run serializes")
+            latest.changed().await.ok()?;
+            let text = latest.borrow_and_update().as_ref().map(|value| {
+                serde_json::to_string(&message(value)).expect("a stream message serializes")
             });
             if let Some(text) = text {
-                return Some((Message::Text(text.into()), runs));
+                return Some((Message::Text(text.into()), latest));
             }
         }
     }))
@@ -419,6 +451,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut fleet_readiness,
         mut config_jobs,
         runs,
+        spatial,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -461,7 +494,10 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                     candidates,
                     stream::select(
                         fleet_readiness,
-                        stream::select(config_job_messages(config_jobs), run_messages(runs)),
+                        stream::select(
+                            config_job_messages(config_jobs),
+                            stream::select(run_messages(runs), spatial_messages(spatial)),
+                        ),
                     ),
                 ),
             ),
@@ -612,6 +648,8 @@ mod tests {
         std::mem::forget(jobs_tx);
         let (runs_tx, runs) = watch::channel(None);
         std::mem::forget(runs_tx);
+        let (spatial_tx, spatial) = watch::channel(None);
+        std::mem::forget(spatial_tx);
         Frames {
             snapshot,
             fences,
@@ -620,6 +658,7 @@ mod tests {
             fleet_readiness,
             config_jobs,
             runs,
+            spatial,
         }
     }
 
@@ -850,6 +889,45 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_spatial_fetch_job_goes_out_as_ops_on_connect_and_each_move() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let job = |boxes_done| SpatialFetch {
+            job: 1,
+            region_id: 7,
+            started_at: 0,
+            ended: None,
+            layers: vec![ops_mission::vworld::LayerProgress {
+                layer: "LT_C_AISCTRC",
+                kind: ops_mission::vworld::layers::LayerKind::AirspaceBlocking,
+                run: ops_mission::vworld::LayerRun::Fetching {
+                    boxes_done,
+                    boxes_total: 2,
+                    features: 0,
+                },
+            }],
+        };
+        let (jobs, jobs_rx) = watch::channel(Some(job(0)));
+        let mut connection = connection(Frames {
+            spatial: jobs_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_of(&mut connection, "ops").await;
+        assert_eq!(first["data"]["type"], "spatial_fetch");
+        assert_eq!(first["data"]["data"]["region_id"], 7);
+        assert_eq!(first["data"]["data"]["layers"][0]["state"], "fetching");
+
+        jobs.send_replace(Some(job(1)));
+        let moved = next_of(&mut connection, "ops").await;
+        assert_eq!(moved["data"]["data"]["layers"][0]["boxes_done"], 1);
+    }
+
     #[tokio::test]
     async fn bench_frame_10_vehicles() {
         let now = Stamp::now();
@@ -924,6 +1002,7 @@ mod tests {
             store.clone(),
             crate::config::GcsConfig::default().mavlink_ports,
             Arc::new(|sysid: Sysid| sysid.get().to_string()),
+            crate::assembly::ops::SigningStart::default(),
         )
         .await
         .unwrap();
@@ -1005,9 +1084,23 @@ mod tests {
         )
         .await
         .unwrap();
-        let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone())
-            .await
-            .unwrap();
+        let signings = fleet_config::VehicleSignings::open(
+            store.clone(),
+            profiles.clone(),
+            configs.clone(),
+            Arc::new(crate::assembly::ops::ManagerSigning(ops.manager.clone())),
+            fleet_config::SigningTiming::default(),
+        )
+        .await
+        .unwrap();
+        let runs = fleet_config::Runs::open(
+            store.clone(),
+            configs.clone(),
+            profiles.clone(),
+            signings.clone(),
+        )
+        .await
+        .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -1017,6 +1110,7 @@ mod tests {
                 profiles: &profiles,
                 configs: &configs,
                 runs: &runs,
+                signings: &signings,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),

@@ -113,7 +113,8 @@
           "low_battery",
           "gps_loss",
           "source_fallback",
-          "device_identity"
+          "device_identity",
+          "signing"
         ],
         "type": "string"
       },
@@ -302,6 +303,35 @@
           "position",
           "ground_amsl_m",
           "above_ground_m"
+        ],
+        "type": "object"
+      },
+      "Bbox": {
+        "additionalProperties": false,
+        "description": "A lon/lat box in EPSG:4326 degrees.",
+        "properties": {
+          "east": {
+            "format": "double",
+            "type": "number"
+          },
+          "north": {
+            "format": "double",
+            "type": "number"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "west",
+          "south",
+          "east",
+          "north"
         ],
         "type": "object"
       },
@@ -1593,6 +1623,87 @@
         ],
         "type": "object"
       },
+      "FeatureList": {
+        "properties": {
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/FeatureView"
+            },
+            "type": "array"
+          },
+          "max_age_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "More than [`MAX_FEATURES`] matched; the rest were left out.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "features",
+          "truncated",
+          "max_age_days"
+        ],
+        "type": "object"
+      },
+      "FeatureView": {
+        "description": "One kept feature and the fetch it came from.",
+        "properties": {
+          "feature_id": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          },
+          "geometry": {
+            "description": "GeoJSON geometry, EPSG:4326.",
+            "type": "object"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LayerKind"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "properties": {
+            "description": "V-World's properties as received.",
+            "type": "object"
+          },
+          "region_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_updated_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/FetchStatus"
+          }
+        },
+        "required": [
+          "region_id",
+          "layer",
+          "kind",
+          "feature_id",
+          "geometry",
+          "properties",
+          "fetched_at",
+          "status",
+          "freshness"
+        ],
+        "type": "object"
+      },
       "FenceBlockName": {
         "enum": [
           "path_crosses",
@@ -1724,6 +1835,13 @@
           "updated_at_ms"
         ],
         "type": "object"
+      },
+      "FetchStatus": {
+        "enum": [
+          "complete",
+          "partial"
+        ],
+        "type": "string"
       },
       "Firmware": {
         "enum": [
@@ -1955,6 +2073,13 @@
           "along_m"
         ],
         "type": "object"
+      },
+      "Freshness": {
+        "enum": [
+          "fresh",
+          "stale"
+        ],
+        "type": "string"
       },
       "Georeferencing": {
         "enum": [
@@ -2331,6 +2456,103 @@
           "deadline"
         ],
         "type": "object"
+      },
+      "LayerKind": {
+        "enum": [
+          "airspace_blocking",
+          "airspace_advisory",
+          "building",
+          "road"
+        ],
+        "type": "string"
+      },
+      "LayerState": {
+        "description": "What is kept of one layer in one region.",
+        "oneOf": [
+          {
+            "description": "Never fetched here: nothing is known.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_fetched"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "feature_count": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "fetched_at": {
+                "description": "Unix milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "freshness": {
+                "$ref": "#/components/schemas/Freshness"
+              },
+              "source_updated_at": {
+                "description": "When V-World last changed the data, if its answer said. Unix milliseconds.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "fetched"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/FetchStatus"
+              }
+            },
+            "required": [
+              "fetched_at",
+              "feature_count",
+              "status",
+              "freshness",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LayerView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/LayerState"
+          },
+          {
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/LayerKind"
+              },
+              "layer": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "layer",
+              "name",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "LegApproach": {
         "description": "Where two legs come closest. When some segments of the pair break the minimum, the closest of\nthose is reported instead: the closest pair overall may be split by altitude, and showing it\nwould hide the conflict.",
@@ -2721,10 +2943,10 @@
         "type": "object"
       },
       "LinkSigningView": {
-        "description": "The signing keys a signed link uses, by version.",
+        "description": "The signed vehicles a link hears. Keys belong to vehicles, not to links.",
         "properties": {
-          "behind": {
-            "description": "Vehicles heard lately that still sign with an older key than the newest. A key change\nwaits for them.",
+          "unverified": {
+            "description": "Their frames arrive unsigned, badly signed or replayed, and the vehicle does not enforce\nsigning.",
             "items": {
               "format": "int32",
               "minimum": 0,
@@ -2732,31 +2954,19 @@
             },
             "type": "array"
           },
-          "current": {
-            "format": "int32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "pending": {
-            "format": "int32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "retired": {
-            "format": "int32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
+          "verified": {
+            "description": "Their frames pass the signature check on this link.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "current",
-          "behind"
+          "verified",
+          "unverified"
         ],
         "type": "object"
       },
@@ -2804,7 +3014,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/LinkSigningView",
-                "description": "`null` on an unsigned link."
+                "description": "`null` while the link hears no signed vehicle."
               },
               {
                 "type": "null"
@@ -3577,6 +3787,24 @@
         },
         "required": [
           "endpoint"
+        ],
+        "type": "object"
+      },
+      "NewRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "bbox": {
+            "$ref": "#/components/schemas/Bbox",
+            "description": "At most 100 km²."
+          },
+          "name": {
+            "description": "Trimmed, 1 to 100 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bbox"
         ],
         "type": "object"
       },
@@ -5718,6 +5946,64 @@
           "origin",
           "kind",
           "params"
+        ],
+        "type": "object"
+      },
+      "RegionList": {
+        "properties": {
+          "max_age_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/RegionView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "regions",
+          "max_age_days"
+        ],
+        "type": "object"
+      },
+      "RegionView": {
+        "properties": {
+          "bbox": {
+            "$ref": "#/components/schemas/Bbox"
+          },
+          "created_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "layers": {
+            "description": "Every layer of the table, in table order.",
+            "items": {
+              "$ref": "#/components/schemas/LayerView"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "bbox",
+          "created_by",
+          "created_at",
+          "layers"
         ],
         "type": "object"
       },
@@ -8066,6 +8352,62 @@
         "summary": "The serial ports this PC has, for a radio link."
       }
     },
+    "/api/ops/v1/links/signing/{sysid}/retire/{version}": {
+      "post": {
+        "operationId": "retire_signing_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every link stops accepting and using the vehicle's retired signing key if its version is\n`version` or older. Nothing happens when the vehicle has no such key."
+      }
+    },
     "/api/ops/v1/links/{id}": {
       "delete": {
         "operationId": "remove_link",
@@ -8119,62 +8461,6 @@
           }
         ],
         "summary": "Removes an operator's link. When that leaves a vehicle that may be armed with no route, the\nfirst call answers 409 `confirm_required` with `vehicle_name`, and a second call with\n`?confirm=<vehicle_name>` removes it."
-      }
-    },
-    "/api/ops/v1/links/{id}/signing/retire/{version}": {
-      "post": {
-        "operationId": "retire_signing_key",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "int32",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          {
-            "in": "path",
-            "name": "version",
-            "required": true,
-            "schema": {
-              "format": "int32",
-              "minimum": 0,
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "204": {},
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "summary": "Stops accepting and using the link's retired signing key if its version is `version` or\nolder. Retire it once `signing.behind` is empty."
       }
     },
     "/api/ops/v1/missions": {
@@ -9266,6 +9552,310 @@
           }
         ],
         "summary": "Ends a pad order. A vehicle it holds stays held until the operator commands it."
+      }
+    },
+    "/api/ops/v1/spatial/features": {
+      "get": {
+        "operationId": "list_features",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "airspace_blocking",
+                "airspace_advisory",
+                "building",
+                "road"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "`west,south,east,north` in degrees.",
+            "in": "query",
+            "name": "bbox",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`spatial_invalid_query`: `bbox` is not a valid box"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Kept features of one kind that meet a box, from every region, each with its fetch date.\nAnswers from `gcs.db` only, so it works offline."
+      }
+    },
+    "/api/ops/v1/spatial/fetch": {
+      "delete": {
+        "operationId": "cancel_fetch",
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Stops the running fetch after its current page. The layer it was on keeps what arrived as\n`partial`. Nothing running is not an error."
+      }
+    },
+    "/api/ops/v1/spatial/regions": {
+      "get": {
+        "operationId": "list_regions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegionList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every kept region with each layer's fetch time, status and freshness."
+      },
+      "post": {
+        "operationId": "create_region",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRegion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegionView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`spatial_fetch_busy` with the running job's `region_id`"
+          },
+          "422": {
+            "description": "`spatial_invalid_region` with `field` and `reason`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Keeps a region and starts fetching every layer for it. Progress is the app stream's `ops`\n`spatial_fetch`."
+      }
+    },
+    "/api/ops/v1/spatial/regions/{id}": {
+      "delete": {
+        "operationId": "delete_region",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`spatial_unknown_region`"
+          },
+          "409": {
+            "description": "`spatial_fetch_busy`: this region is being fetched"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Forgets a region and everything kept for it."
+      }
+    },
+    "/api/ops/v1/spatial/regions/{id}/refresh": {
+      "post": {
+        "operationId": "refresh_region",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {},
+          "404": {
+            "description": "`spatial_unknown_region`"
+          },
+          "409": {
+            "description": "`spatial_fetch_busy` with the running job's `region_id`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Fetches every layer of a region again. A layer that fails keeps its last fetch."
       }
     },
     "/api/ops/v1/stream-rates": {

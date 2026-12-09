@@ -1,6 +1,8 @@
 # 제안. Universal Real-to-Sim World Engine 계획 변경안
 
-- 상태. **승인 대기.** 사용자가 승인하기 전에는 이 문서의 어떤 단위도 구현하지 않는다. 승인되면 `simi-gcs.md`, `simi-studio.md`, `../design/sim-to-real.md`를 고치는 계획 PR을 따로 낸다.
+> 반영함. 사용자가 2026-12-09에 승인했고 계획 PR #83이 `simi-gcs.md`, `simi-studio.md`, `../design/sim-to-real.md`, 명세에 옮겼다. 구현은 그 문서를 따른다. 이 문서는 근거 기록으로만 남는다.
+
+- 상태. **승인됨(2026-12-09), 계획에 반영함.** 위 머리 글을 본다.
 - 작성일 2026-12-09. 같은 날 사용자 답을 반영해 고쳤다(2판). 근거는 사용자 결정(2026-12-09)과 이 문서의 라이선스 메모다.
 - 비교 기준. `main`의 `simi-studio.md` S2·S6, `simi-gcs.md` G4·G6, 그리고 아직 합쳐지지 않은 PR #80(`g4-plan-mission-business`)의 G4-18~G4-32다. 이 제안은 PR #80이 합쳐진다고 보고 쓴다.
 
@@ -448,7 +450,7 @@ struct EngineDecision { stage, tried: Vec<(EngineId, GateOutcome)>, chosen: Engi
 - **목적.** 센서용 메시(텍스처 포함)와 충돌용 메시를 따로 만든다.
 - **입력.** `SfmModel`, 사진, 타일 색인, DTM, 처리 모드.
 - **출력.** `Dsm`, `Dtm`, `SensorMesh`(텍스처 포함), `CollisionMesh`(타일마다 닫힌 메시, 단순화, 오차 상한 표기).
-- **의존.** S2-07, S2-22, S2-23.
+- **의존.** S2-07, S2-22.
 - **구현 범위.**
   - `containers/openmvs`. COLMAP 결과를 `InterfaceCOLMAP`으로 넘기고 `DensifyPointCloud` → `ReconstructMesh` → `RefineMesh` → `TextureMesh`를 타일마다 돈다. COLMAP PatchMatch+Poisson·Delaunay를 기준선 항목으로 둔다. 기본은 S2-33 기록으로 다시 본다.
   - 질감 없는 면과 겹침 낮은 곳은 DA3-Large(Standard)나 DA3-Giant(High Fidelity) 깊이를 사전 값으로 채울 수 있다. 깊이로 채운 면은 신뢰도 표시를 단다.

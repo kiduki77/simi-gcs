@@ -438,12 +438,19 @@ fn admin_link_decisions_are_audited_and_refuse_what_they_do_not_know() {
     let retire = call(
         &server,
         "POST",
-        "/api/ops/v1/links/9/signing/retire/1",
+        "/api/ops/v1/links/signing/11/retire/1",
         Some(&cookie),
         "",
     );
-    assert_eq!(retire.status, 404);
-    assert_eq!(json(&retire)["code"], "unknown_link");
+    assert_eq!(retire.status, 204, "nothing to retire is not an error");
+    let no_vehicle = call(
+        &server,
+        "POST",
+        "/api/ops/v1/links/signing/0/retire/1",
+        Some(&cookie),
+        "",
+    );
+    assert_eq!(json(&no_vehicle)["code"], "invalid_sysid");
     let trust = call(
         &server,
         "POST",
@@ -482,9 +489,15 @@ fn admin_link_decisions_are_audited_and_refuse_what_they_do_not_know() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows.len(), 5, "{rows:?}");
     assert_eq!(rows[0].0, "ops.link.retire_signing_key");
-    let trusted: Value = serde_json::from_str(&rows[1].1).unwrap();
+    let retired: Value = serde_json::from_str(&rows[0].1).unwrap();
+    assert_eq!(
+        (&retired["sysid"], &retired["version"]),
+        (&json!("11"), &json!("1")),
+        "the audit row names the vehicle, so its history shows it"
+    );
+    let trusted: Value = serde_json::from_str(&rows[2].1).unwrap();
     assert_eq!(
         trusted["board"], "uid:00000000000000ab",
         "the audit row names the board"

@@ -65,6 +65,10 @@ pub enum AlertKind {
     /// The companion computer's signed answers failed or its key changed (spec OPS-14). Raised
     /// only through an [`AlertPort`].
     DeviceIdentity,
+    /// MAVLink signing toward the vehicle needs an admin: its key is missing while it enforces,
+    /// a rotation waits for leave to send a key in the clear, or our signing clock ran out (spec
+    /// A-16). Raised only through an [`AlertPort`].
+    Signing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -77,16 +81,18 @@ impl AlertKind {
     /// The one severity table. Screens draw it as given.
     pub const fn severity(self) -> Severity {
         match self {
-            Self::IdentityConflict | Self::LinkLoss | Self::LowBattery | Self::DeviceIdentity => {
-                Severity::Critical
-            }
+            Self::IdentityConflict
+            | Self::LinkLoss
+            | Self::LowBattery
+            | Self::DeviceIdentity
+            | Self::Signing => Severity::Critical,
             Self::GpsLoss | Self::SourceFallback => Severity::Warning,
         }
     }
 
     /// Kinds the fleet snapshot decides. The rest come from ports.
     const fn judged_here(self) -> bool {
-        !matches!(self, Self::DeviceIdentity)
+        !matches!(self, Self::DeviceIdentity | Self::Signing)
     }
 }
 

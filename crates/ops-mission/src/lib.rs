@@ -13,6 +13,8 @@
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
 //! - [`terrain_follow`]: altitudes above sea level or the ground made relative to home, with
 //!   points added where the ground rises.
+//! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
+//!   `/api/ops/v1/spatial`.
 
 pub mod expand;
 pub mod file;
@@ -27,6 +29,7 @@ pub mod survey;
 pub mod terrain;
 pub mod terrain_follow;
 pub mod validate;
+pub mod vworld;
 
 pub use expand::{Expanded, OrderedMission, expand};
 pub use library::{Library, MIGRATIONS};

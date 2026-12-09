@@ -1463,9 +1463,14 @@ dependencies = [
  "axum",
  "getrandom 0.4.4",
  "hex",
+ "http-body-util",
+ "hyper-rustls",
+ "hyper-util",
  "ops-api",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "simi-geo",
  "simi-http",
  "simi-mavlink",
@@ -1475,6 +1480,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
 ]
 

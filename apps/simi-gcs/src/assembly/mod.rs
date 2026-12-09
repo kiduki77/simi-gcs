@@ -8,6 +8,7 @@ mod missions;
 pub mod ops;
 pub mod platform;
 pub mod sim_host;
+mod spatial;
 mod stream;
 pub mod studio_link;
 pub mod terrain;
@@ -60,8 +61,10 @@ pub struct Domains<'a> {
     pub profiles: &'a fleet_config::Profiles,
     /// Vehicle companion config previews, approvals, and pushes.
     pub configs: &'a fleet_config::VehicleConfigs,
-    /// Runs over many vehicles: profile fan-out.
+    /// Runs over many vehicles: profile fan-out and site-wide signing.
     pub runs: &'a fleet_config::Runs,
+    /// MAVLink signing per vehicle.
+    pub signings: &'a fleet_config::VehicleSignings,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -89,6 +92,7 @@ pub fn assemble(
         profiles,
         configs,
         runs,
+        signings,
         registry,
         agent,
         discovery,
@@ -106,6 +110,7 @@ pub fn assemble(
     let records = ops_records::routes(store.clone());
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
+    let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
     let audit = platform::audit::routes(store.clone());
     let history = platform::audit::vehicle_history_routes(store.clone());
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
@@ -128,6 +133,7 @@ pub fn assemble(
                     fleet_readiness,
                     config_jobs: configs.subscribe_jobs(),
                     runs: runs.subscribe(),
+                    spatial: spatial.subscribe(),
                 },
             ),
         )
@@ -157,6 +163,7 @@ pub fn assemble(
         .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, configs.routes())
         .nest(FLEET_API, runs.routes())
+        .nest(FLEET_API, signings.routes())
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
@@ -174,6 +181,7 @@ pub fn assemble(
         .nest(OPS_API, missions::routes(ops.fences.clone()))
         .nest(OPS_API, terrain::routes(terrain))
         .nest(OPS_API, terrain::follow_routes(terrain))
+        .nest(OPS_API, spatial::routes(&spatial))
         .nest(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),

@@ -132,6 +132,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/links/signing/{sysid}/retire/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Every link stops accepting and using the vehicle's retired signing key if its version is
+         *     `version` or older. Nothing happens when the vehicle has no such key.
+         */
+        post: operations["retire_signing_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/links/{id}": {
         parameters: {
             query?: never;
@@ -148,26 +168,6 @@ export interface paths {
          *     `?confirm=<vehicle_name>` removes it.
          */
         delete: operations["remove_link"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/ops/v1/links/{id}/signing/retire/{version}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Stops accepting and using the link's retired signing key if its version is `version` or
-         *     older. Retire it once `signing.behind` is empty.
-         */
-        post: operations["retire_signing_key"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -464,6 +464,101 @@ export interface paths {
         post?: never;
         /** Ends a pad order. A vehicle it holds stays held until the operator commands it. */
         delete: operations["delete_pad_order"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/spatial/features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Kept features of one kind that meet a box, from every region, each with its fetch date.
+         *     Answers from `gcs.db` only, so it works offline.
+         */
+        get: operations["list_features"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/spatial/fetch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Stops the running fetch after its current page. The layer it was on keeps what arrived as
+         *     `partial`. Nothing running is not an error.
+         */
+        delete: operations["cancel_fetch"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/spatial/regions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every kept region with each layer's fetch time, status and freshness. */
+        get: operations["list_regions"];
+        put?: never;
+        /**
+         * Keeps a region and starts fetching every layer for it. Progress is the app stream's `ops`
+         *     `spatial_fetch`.
+         */
+        post: operations["create_region"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/spatial/regions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forgets a region and everything kept for it. */
+        delete: operations["delete_region"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/spatial/regions/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Fetches every layer of a region again. A layer that fails keeps its last fetch. */
+        post: operations["refresh_region"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -873,7 +968,7 @@ export interface components {
         /** @enum {string} */
         AlertCode: "response_authentication_failed" | "encryption_key_changed";
         /** @enum {string} */
-        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity";
+        AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity" | "signing";
         AlertListView: {
             /** @description Critical first, then by vehicle and kind. */
             alerts: components["schemas"]["AlertView"][];
@@ -929,6 +1024,17 @@ export interface components {
             /** Format: double */
             ground_amsl_m: number;
             position: components["schemas"]["PlanPoint"];
+        };
+        /** @description A lon/lat box in EPSG:4326 degrees. */
+        Bbox: {
+            /** Format: double */
+            east: number;
+            /** Format: double */
+            north: number;
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
         };
         /** @enum {string} */
         BreachActionName: "report" | "rtl" | "land" | "brake";
@@ -1302,6 +1408,34 @@ export interface components {
              */
             next_before?: number | null;
         };
+        FeatureList: {
+            features: components["schemas"]["FeatureView"][];
+            /** Format: int32 */
+            max_age_days: number;
+            /** @description More than [`MAX_FEATURES`] matched; the rest were left out. */
+            truncated: boolean;
+        };
+        /** @description One kept feature and the fetch it came from. */
+        FeatureView: {
+            feature_id: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            fetched_at: number;
+            freshness: components["schemas"]["Freshness"];
+            /** @description GeoJSON geometry, EPSG:4326. */
+            geometry: Record<string, unknown>;
+            kind: components["schemas"]["LayerKind"];
+            layer: string;
+            /** @description V-World's properties as received. */
+            properties: Record<string, unknown>;
+            /** Format: int64 */
+            region_id: number;
+            /** Format: int64 */
+            source_updated_at?: number | null;
+            status: components["schemas"]["FetchStatus"];
+        };
         /** @enum {string} */
         FenceBlockName: "path_crosses" | "short_move" | "toward_breach" | "outside_area";
         /**
@@ -1351,6 +1485,8 @@ export interface components {
             updated_by: string;
         };
         /** @enum {string} */
+        FetchStatus: "complete" | "partial";
+        /** @enum {string} */
         Firmware: "px4" | "ardupilot";
         /** @description The MAV_CMD numbers one firmware accepts in a mission. */
         FirmwareSupport: {
@@ -1392,6 +1528,8 @@ export interface components {
             /** Format: double */
             gsd_m_per_px: number;
         };
+        /** @enum {string} */
+        Freshness: "fresh" | "stale";
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
@@ -1520,6 +1658,35 @@ export interface components {
         LandHereWait: {
             deadline: components["schemas"]["Moment"];
             target: components["schemas"]["Position"];
+        };
+        /** @enum {string} */
+        LayerKind: "airspace_blocking" | "airspace_advisory" | "building" | "road";
+        /** @description What is kept of one layer in one region. */
+        LayerState: {
+            /** @enum {string} */
+            state: "not_fetched";
+        } | {
+            /** Format: int64 */
+            feature_count: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            fetched_at: number;
+            freshness: components["schemas"]["Freshness"];
+            /**
+             * Format: int64
+             * @description When V-World last changed the data, if its answer said. Unix milliseconds.
+             */
+            source_updated_at?: number | null;
+            /** @enum {string} */
+            state: "fetched";
+            status: components["schemas"]["FetchStatus"];
+        };
+        LayerView: components["schemas"]["LayerState"] & {
+            kind: components["schemas"]["LayerKind"];
+            layer: string;
+            name: string;
         };
         /**
          * @description Where two legs come closest. When some segments of the pair break the minimum, the closest of
@@ -1652,19 +1819,15 @@ export interface components {
             priority: number;
             signed: boolean;
         };
-        /** @description The signing keys a signed link uses, by version. */
+        /** @description The signed vehicles a link hears. Keys belong to vehicles, not to links. */
         LinkSigningView: {
             /**
-             * @description Vehicles heard lately that still sign with an older key than the newest. A key change
-             *     waits for them.
+             * @description Their frames arrive unsigned, badly signed or replayed, and the vehicle does not enforce
+             *     signing.
              */
-            behind: number[];
-            /** Format: int32 */
-            current: number;
-            /** Format: int32 */
-            pending?: number | null;
-            /** Format: int32 */
-            retired?: number | null;
+            unverified: number[];
+            /** @description Their frames pass the signature check on this link. */
+            verified: number[];
         };
         LinkView: {
             endpoint: components["schemas"]["LinkEndpointBody"];
@@ -1890,6 +2053,12 @@ export interface components {
         NewLink: {
             endpoint: components["schemas"]["LinkEndpointBody"];
             role?: components["schemas"]["LinkRoleName"] | null;
+        };
+        NewRegion: {
+            /** @description At most 100 km². */
+            bbox: components["schemas"]["Bbox"];
+            /** @description Trimmed, 1 to 100 characters. */
+            name: string;
         };
         /** @description What a file held that the plan does not keep. */
         NotImported: {
@@ -2511,6 +2680,25 @@ export interface components {
             params: Record<string, unknown>;
             /** Format: int32 */
             sysid?: number | null;
+        };
+        RegionList: {
+            /** Format: int32 */
+            max_age_days: number;
+            regions: components["schemas"]["RegionView"][];
+        };
+        RegionView: {
+            bbox: components["schemas"]["Bbox"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            created_by: string;
+            /** Format: int64 */
+            id: number;
+            /** @description Every layer of the table, in table order. */
+            layers: components["schemas"]["LayerView"][];
+            name: string;
         };
         RegisterPadOrder: {
             /** @description 2 to 16 vehicles, each once. */
@@ -3424,18 +3612,13 @@ export interface operations {
             };
         };
     };
-    remove_link: {
+    retire_signing_key: {
         parameters: {
-            query?: {
-                /**
-                 * @description The `vehicle_name` a `confirm_required` answer named, to remove the only route of a
-                 *     vehicle that is armed or whose armed state is unknown.
-                 */
-                confirm?: string;
-            };
+            query?: never;
             header?: never;
             path: {
-                id: number;
+                sysid: number;
+                version: number;
             };
             cookie?: never;
         };
@@ -3467,13 +3650,18 @@ export interface operations {
             };
         };
     };
-    retire_signing_key: {
+    remove_link: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The `vehicle_name` a `confirm_required` answer named, to remove the only route of a
+                 *     vehicle that is armed or whose armed state is unknown.
+                 */
+                confirm?: string;
+            };
             header?: never;
             path: {
                 id: number;
-                version: number;
             };
             cookie?: never;
         };
@@ -4372,6 +4560,283 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_features: {
+        parameters: {
+            query: {
+                kind: "airspace_blocking" | "airspace_advisory" | "building" | "road";
+                /** @description `west,south,east,north` in degrees. */
+                bbox: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureList"];
+                };
+            };
+            /** @description `spatial_invalid_query`: `bbox` is not a valid box */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_fetch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_regions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegionList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_region: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRegion"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegionView"];
+                };
+            };
+            /** @description `spatial_fetch_busy` with the running job's `region_id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `spatial_invalid_region` with `field` and `reason` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_region: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `spatial_unknown_region` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `spatial_fetch_busy`: this region is being fetched */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    refresh_region: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `spatial_unknown_region` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `spatial_fetch_busy` with the running job's `region_id` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
