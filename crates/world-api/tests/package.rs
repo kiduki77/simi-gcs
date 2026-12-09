@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read as _};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -271,4 +271,158 @@ fn license_info_never_rejects() {
         json!({ "code": "proprietary", "source_url": "", "checked_at": "" });
     let (_, read) = read_manifest(&serde_json::to_vec(&manifest).unwrap()).unwrap();
     assert_eq!(read.licenses.len(), 2);
+}
+
+/// Counts what `verify` takes from the archive.
+struct Counting<R> {
+    inner: R,
+    read: u64,
+}
+
+impl<R: std::io::Read> std::io::Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.read += read as u64;
+        Ok(read)
+    }
+}
+
+/// A header block for a member of `kind` named `path` that says it holds `size` bytes.
+fn header(kind: tar::EntryType, path: &str, size: u64) -> Vec<u8> {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(kind);
+    header.set_path(path).unwrap();
+    header.set_size(size);
+    header.set_mode(0o644);
+    header.set_cksum();
+    header.as_bytes().to_vec()
+}
+
+/// A header that claims 256 MiB, then that many bytes, then the minimal package. `verify` must
+/// refuse it from the header alone, without reading what the member claims to hold.
+fn refuses_from_the_header(kind: tar::EntryType, path: &str) {
+    const CLAIMED: u64 = 256 << 20;
+    let archive = Cursor::new(header(kind, path, CLAIMED))
+        .chain(std::io::repeat(b'a').take(CLAIMED))
+        .chain(Cursor::new(minimal_package()));
+    let mut counting = Counting {
+        inner: archive,
+        read: 0,
+    };
+    let refused = verify(&mut counting, &mut Discard);
+    assert!(
+        matches!(&refused, Err(PackageError::UnexpectedMember(_))),
+        "{:?}",
+        refused.map(|package| package.id)
+    );
+    assert!(counting.read <= 64 << 10, "read {} bytes", counting.read);
+}
+
+#[test]
+fn oversized_longname_refused_from_its_header() {
+    refuses_from_the_header(tar::EntryType::GNULongName, "././@LongLink");
+    refuses_from_the_header(tar::EntryType::GNULongLink, "././@LongLink");
+}
+
+#[test]
+fn oversized_pax_header_refused_from_its_header() {
+    refuses_from_the_header(tar::EntryType::XHeader, "PaxHeaders/manifest.json");
+    refuses_from_the_header(tar::EntryType::XGlobalHeader, "pax_global_header");
+    refuses_from_the_header(tar::EntryType::GNUSparse, "manifest.json");
+}
+
+/// The minimal package's members, then `extra` members appended after them.
+fn with_members(extra: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut existing = tar::Archive::new(Cursor::new(minimal_package()));
+    for entry in existing.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let header = entry.header().clone();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        builder.append(&header, data.as_slice()).unwrap();
+    }
+    extra(&mut builder);
+    builder.into_inner().unwrap()
+}
+
+fn link(builder: &mut tar::Builder<Vec<u8>>, kind: tar::EntryType, path: &str, target: &str) {
+    let mut header = tar::Header::new_ustar();
+    header.set_entry_type(kind);
+    header.set_size(0);
+    header.set_mode(0o644);
+    builder.append_link(&mut header, path, target).unwrap();
+}
+
+#[test]
+fn links_refused() {
+    let dtm = Sha256::of(&dtm_geotiff()).blob_path();
+    for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
+        let archive = with_members(|builder| link(builder, kind, &dtm, "/etc/passwd"));
+        assert_eq!(
+            verify(Cursor::new(archive), &mut Discard),
+            Err(PackageError::UnexpectedMember(dtm.clone())),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_member_refused() {
+    let dtm = dtm_geotiff();
+    let path = Sha256::of(&dtm).blob_path();
+    let archive = with_members(|builder| {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(dtm.len() as u64);
+        header.set_mode(0o644);
+        builder
+            .append_data(&mut header, &path, dtm.as_slice())
+            .unwrap();
+    });
+    assert_eq!(
+        verify(Cursor::new(archive), &mut Discard),
+        Err(PackageError::UnexpectedMember(path))
+    );
+}
+
+#[test]
+fn manifest_must_be_the_first_member() {
+    let dtm = dtm_geotiff();
+    let json = serde_json::to_vec(&minimal_manifest()).unwrap();
+    let mut builder = tar::Builder::new(Vec::new());
+    for (path, data) in [
+        (Sha256::of(&dtm).blob_path(), dtm.as_slice()),
+        ("manifest.json".to_owned(), json.as_slice()),
+        (Sha256::of(ROADS).blob_path(), ROADS),
+    ] {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        builder.append_data(&mut header, &path, data).unwrap();
+    }
+    assert_eq!(
+        verify(Cursor::new(builder.into_inner().unwrap()), &mut Discard),
+        Err(PackageError::NoManifest)
+    );
+}
+
+#[test]
+fn base_256_sizes_read() {
+    let mut archive = minimal_package();
+    let size = u64::from_str_radix(
+        std::str::from_utf8(&archive[124..135])
+            .unwrap()
+            .trim_end_matches('\0'),
+        8,
+    )
+    .unwrap();
+    let mut field = [0u8; 12];
+    field[0] = 0x80;
+    field[4..].copy_from_slice(&size.to_be_bytes());
+    archive[124..136].copy_from_slice(&field);
+    archive[148..156].fill(b' ');
+    let sum: u32 = archive[..512].iter().map(|&b| u32::from(b)).sum();
+    archive[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let package = verify(Cursor::new(archive), &mut Discard).unwrap();
+    assert_eq!(package.id.to_string(), MINIMAL_ID);
 }
