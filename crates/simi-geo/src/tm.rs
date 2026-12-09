@@ -30,15 +30,13 @@ const LON0_DEG: f64 = 127.5;
 const FALSE_EASTING: f64 = 1_000_000.0;
 const FALSE_NORTHING: f64 = 2_000_000.0;
 
+/// The Krüger series coefficients of the GRS80 ellipsoid. Every Korean grid shares them.
 struct Series {
     /// Eccentricity.
     e: f64,
-    /// `k0` times the rectifying radius.
-    k0_a: f64,
+    rectifying_radius: f64,
     alpha: [f64; 6],
     beta: [f64; 6],
-    /// Northing of the latitude of origin, before the false northing.
-    y0: f64,
 }
 
 static SERIES: LazyLock<Series> = LazyLock::new(series);
@@ -50,7 +48,7 @@ fn series() -> Series {
     let n4 = n3 * n;
     let n5 = n4 * n;
     let n6 = n5 * n;
-    let rectifying = A / (1.0 + n) * (1.0 + n2 / 4.0 + n4 / 64.0 + n6 / 256.0);
+    let rectifying_radius = A / (1.0 + n) * (1.0 + n2 / 4.0 + n4 / 64.0 + n6 / 256.0);
     let alpha = [
         n / 2.0 - 2.0 * n2 / 3.0 + 5.0 * n3 / 16.0 + 41.0 * n4 / 180.0 - 127.0 * n5 / 288.0
             + 7891.0 * n6 / 37800.0,
@@ -73,17 +71,82 @@ fn series() -> Series {
         4583.0 * n5 / 161_280.0 - 108_847.0 * n6 / 3_991_680.0,
         20_648_693.0 * n6 / 638_668_800.0,
     ];
-    let e = (F * (2.0 - F)).sqrt();
-    let k0_a = K0 * rectifying;
-    let (xi0, _) = forward_xi_eta(e, &alpha, LAT0_DEG.to_radians(), 0.0);
     Series {
-        e,
-        k0_a,
+        e: (F * (2.0 - F)).sqrt(),
+        rectifying_radius,
         alpha,
         beta,
-        y0: k0_a * xi0,
     }
 }
+
+/// A transverse Mercator grid on GRS80: UTM-K here, the Korea 2000 belts in [`crate::crs`].
+pub(crate) struct Projection {
+    lon0_deg: f64,
+    false_easting: f64,
+    false_northing: f64,
+    /// `k0` times the rectifying radius.
+    k0_a: f64,
+    /// Northing of the latitude of origin, before the false northing.
+    y0: f64,
+}
+
+impl Projection {
+    pub(crate) fn new(
+        lat0_deg: f64,
+        lon0_deg: f64,
+        k0: f64,
+        false_easting: f64,
+        false_northing: f64,
+    ) -> Projection {
+        let s = &*SERIES;
+        let k0_a = k0 * s.rectifying_radius;
+        let (xi0, _) = forward_xi_eta(s.e, &s.alpha, lat0_deg.to_radians(), 0.0);
+        Projection {
+            lon0_deg,
+            false_easting,
+            false_northing,
+            k0_a,
+            y0: k0_a * xi0,
+        }
+    }
+
+    /// Easting and northing of `p`.
+    pub(crate) fn forward(&self, p: LonLat) -> (f64, f64) {
+        let s = &*SERIES;
+        let (xi, eta) = forward_xi_eta(
+            s.e,
+            &s.alpha,
+            p.lat.to_radians(),
+            (p.lon - self.lon0_deg).to_radians(),
+        );
+        (
+            self.false_easting + self.k0_a * eta,
+            self.false_northing + self.k0_a * xi - self.y0,
+        )
+    }
+
+    pub(crate) fn inverse(&self, x: f64, y: f64) -> LonLat {
+        let s = &*SERIES;
+        let xi = (y - self.false_northing + self.y0) / self.k0_a;
+        let eta = (x - self.false_easting) / self.k0_a;
+        let mut xi_p = xi;
+        let mut eta_p = eta;
+        for (j, b) in s.beta.iter().enumerate() {
+            let k = 2.0 * (j as f64 + 1.0);
+            xi_p -= b * (k * xi).sin() * (k * eta).cosh();
+            eta_p -= b * (k * xi).cos() * (k * eta).sinh();
+        }
+        let tau_p = xi_p.sin() / eta_p.sinh().hypot(xi_p.cos());
+        let dlon = eta_p.sinh().atan2(xi_p.cos());
+        LonLat {
+            lon: self.lon0_deg + dlon.to_degrees(),
+            lat: tau_from_conformal(s.e, tau_p).atan().to_degrees(),
+        }
+    }
+}
+
+static UTMK: LazyLock<Projection> =
+    LazyLock::new(|| Projection::new(LAT0_DEG, LON0_DEG, K0, FALSE_EASTING, FALSE_NORTHING));
 
 /// tau' (tangent of the conformal latitude) from tau (tangent of the latitude).
 fn conformal_tau(e: f64, tau: f64) -> f64 {
@@ -144,36 +207,12 @@ pub fn to_utmk_in_area(p: LonLat) -> Option<Utmk> {
 /// Valid only for a point [`in_area`]; far from it the series loses accuracy and, a quarter turn
 /// from the central meridian, diverges.
 pub fn to_utmk(p: LonLat) -> Utmk {
-    let s = &*SERIES;
-    let (xi, eta) = forward_xi_eta(
-        s.e,
-        &s.alpha,
-        p.lat.to_radians(),
-        (p.lon - LON0_DEG).to_radians(),
-    );
-    Utmk {
-        x: FALSE_EASTING + s.k0_a * eta,
-        y: FALSE_NORTHING + s.k0_a * xi - s.y0,
-    }
+    let (x, y) = UTMK.forward(p);
+    Utmk { x, y }
 }
 
 pub fn from_utmk(p: Utmk) -> LonLat {
-    let s = &*SERIES;
-    let xi = (p.y - FALSE_NORTHING + s.y0) / s.k0_a;
-    let eta = (p.x - FALSE_EASTING) / s.k0_a;
-    let mut xi_p = xi;
-    let mut eta_p = eta;
-    for (j, b) in s.beta.iter().enumerate() {
-        let k = 2.0 * (j as f64 + 1.0);
-        xi_p -= b * (k * xi).sin() * (k * eta).cosh();
-        eta_p -= b * (k * xi).cos() * (k * eta).sinh();
-    }
-    let tau_p = xi_p.sin() / eta_p.sinh().hypot(xi_p.cos());
-    let dlon = eta_p.sinh().atan2(xi_p.cos());
-    LonLat {
-        lon: LON0_DEG + dlon.to_degrees(),
-        lat: tau_from_conformal(s.e, tau_p).atan().to_degrees(),
-    }
+    UTMK.inverse(p.x, p.y)
 }
 
 /// Newton's method on tau, as Karney's eq. (19) to (21). Converges in two or three steps.

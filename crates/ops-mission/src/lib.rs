@@ -10,6 +10,8 @@
 //! - [`library`]: saved plans and their revisions.
 //! - [`file`] and [`qgc`]: mission files, Simi JSON v1 and QGroundControl `.plan`.
 //! - [`http`] and [`library_http`]: the routes under `/api/ops/v1/missions`.
+//! - [`shapes`]: boundary and line files (KML, KMZ, shapefiles, GeoJSON, DXF) read into shapes,
+//!   under `/api/ops/v1/shapes/import`.
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
 //!   `/api/ops/v1/spatial`.
@@ -22,6 +24,7 @@ pub mod library_http;
 pub mod plan;
 pub mod qgc;
 pub mod separation;
+pub mod shapes;
 pub mod support;
 pub mod survey;
 pub mod terrain;

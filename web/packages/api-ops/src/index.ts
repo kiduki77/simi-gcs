@@ -448,6 +448,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/shapes/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads a boundary or line file into WGS84 shapes. A refusal is one of the `ImportRefusal`
+         *     codes, with `index` or `crs` in its params.
+         */
+        post: operations["import_shapes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/spatial/features": {
         parameters: {
             query?: never;
@@ -1598,6 +1618,15 @@ export interface components {
             mission: components["schemas"]["Mission"];
             not_imported: components["schemas"]["NotImported"];
         };
+        ImportedShape: {
+            kind: components["schemas"]["ShapeKind"];
+            name?: string | null;
+            points: components["schemas"]["PlanPoint"][];
+            /** @description The feature's attributes as text: KML extended data, shapefile fields, GeoJSON properties. */
+            properties: {
+                [key: string]: string;
+            };
+        };
         /**
          * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
          *     less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
@@ -2695,6 +2724,31 @@ export interface components {
         Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
         /** @enum {string} */
         SeverityName: "critical" | "warning";
+        ShapeImport: {
+            /**
+             * Format: int32
+             * @description The EPSG code of the CRS the file was read in.
+             */
+            crs: number;
+            /** @description Some coordinate carried a height other than 0, which the shapes leave out. */
+            dropped_z: boolean;
+            shapes: components["schemas"]["ImportedShape"][];
+        };
+        /** @description The multipart form of an import. Only `file` is required. */
+        ShapeImportForm: {
+            /**
+             * @description `5186` or `EPSG:5186`: the CRS of a DXF or of a shapefile without `.prj`. One of 4326, 5179
+             *     and 5185 to 5188. A file that names its own CRS is read in that one.
+             */
+            crs?: string | null;
+            /**
+             * Format: binary
+             * @description `.kml`, `.kmz`, `.zip` (shapefiles), `.geojson`, `.json` or `.dxf`, at most 20 MiB.
+             */
+            file: string;
+        };
+        /** @enum {string} */
+        ShapeKind: "polygon" | "polyline" | "point";
         /** @description Where a step sits in the plan. */
         SlotRef: {
             /** @enum {string} */
@@ -4427,6 +4481,47 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_shapes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["ShapeImportForm"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShapeImport"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {
