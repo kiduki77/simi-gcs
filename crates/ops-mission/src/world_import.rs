@@ -2,9 +2,11 @@
 //! (`world-api`, UWP version 1) and plans over their terrain before GLO-30's.
 //!
 //! **All or nothing.** Every embedded artifact must match its size and sha256, the package must
-//! be a `Gcs` one, and every terrain layer the GCS reads must be orthometric over EGM2008 (the
-//! G4-05 contract) in a GeoTIFF it can open. If any check fails nothing is kept: blobs are
-//! written to a staging folder and only renamed into `var/world-packages/<id>/` once all passed.
+//! be a `Gcs` one, its extent a valid polygon in the UTM-K area, and every terrain layer the GCS
+//! reads must be orthometric over EGM2008 (the G4-05 contract) in a GeoTIFF it can open that
+//! names its void value. Terrain is read only inside the extent. If any check fails nothing is
+//! kept: blobs are written to a staging folder and only renamed into `var/world-packages/<id>/`
+//! once all passed.
 //!
 //! **What is kept.** External artifacts are only listed, with their hash and size, from the
 //! manifest kept in `world_packages`. Kinds this GCS does not know, and terrain payloads in a
@@ -22,6 +24,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use simi_geo::raster::GeoRaster;
+use simi_geo::{LonLat, ValidPolygon};
 use simi_store::rusqlite::params;
 use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
@@ -128,6 +131,10 @@ pub enum WorldImportError {
         artifact_id: String,
     },
     TerrainUnreadable {
+        artifact_id: String,
+    },
+    /// A terrain raster with no GDAL nodata tag, so its fill could read as heights.
+    TerrainNodataMissing {
         artifact_id: String,
     },
     UnknownPackage,
@@ -530,26 +537,61 @@ fn stage(
         },
     )?;
     let accepted = accept(&package.manifest.artifacts, &package.manifest.profile)?;
+    if extent_polygon(&package.manifest.extent).is_none() {
+        return Err(WorldImportError::Invalid {
+            reason: "extent_invalid",
+            artifact_id: None,
+        });
+    }
     for (sha256, _) in &accepted.terrain {
-        if let Err(error) = GeoRaster::open(&staging.join(sha256.to_string())) {
-            let artifact_id = package
+        let artifact_id = || {
+            package
                 .manifest
                 .artifacts
                 .iter()
                 .find(|artifact| artifact.sha256 == *sha256)
                 .map(|artifact| artifact.id.clone())
-                .unwrap_or_default();
-            tracing::info!(%artifact_id, %error, "world package terrain refused");
-            return Err(WorldImportError::TerrainUnreadable { artifact_id });
+                .unwrap_or_default()
+        };
+        match GeoRaster::open(&staging.join(sha256.to_string())) {
+            Ok(raster) if raster.nodata().is_some() => {}
+            Ok(_) => {
+                return Err(WorldImportError::TerrainNodataMissing {
+                    artifact_id: artifact_id(),
+                });
+            }
+            Err(error) => {
+                let artifact_id = artifact_id();
+                tracing::info!(%artifact_id, %error, "world package terrain refused");
+                return Err(WorldImportError::TerrainUnreadable { artifact_id });
+            }
         }
     }
     Ok((package, accepted))
 }
 
+/// The manifest's extent ring, which may or may not repeat its first point at the end.
+fn extent_polygon(extent: &[GeoPoint]) -> Option<ValidPolygon> {
+    let mut ring: Vec<LonLat> = extent
+        .iter()
+        .map(|point| LonLat {
+            lon: point.lon,
+            lat: point.lat,
+        })
+        .collect();
+    if ring.len() > 1 && ring.first() == ring.last() {
+        ring.pop();
+    }
+    ValidPolygon::from_ring(ring).ok()
+}
+
 fn terrain_layers(dir: &Path, rows: &[Row]) -> Vec<PackageLayer> {
     let mut layers = Vec::new();
     for row in rows {
-        let Ok(accepted) = accept(&row.manifest.artifacts, &row.manifest.profile) else {
+        let (Ok(accepted), Some(extent)) = (
+            accept(&row.manifest.artifacts, &row.manifest.profile),
+            extent_polygon(&row.manifest.extent),
+        ) else {
             tracing::error!(id = %row.id, "kept world package no longer passes its checks");
             continue;
         };
@@ -559,6 +601,7 @@ fn terrain_layers(dir: &Path, rows: &[Row]) -> Vec<PackageLayer> {
                     package: row.id.clone(),
                     surface,
                     raster,
+                    extent: extent.clone(),
                 }),
                 Err(error) => {
                     tracing::error!(id = %row.id, %error, "world package terrain unreadable; GLO-30 answers there");

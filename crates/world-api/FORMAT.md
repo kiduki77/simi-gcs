@@ -8,6 +8,8 @@
 - 첫 멤버는 언제나 `manifest.json`이고 8 MiB(`MAX_MANIFEST_BYTES`)까지다. 읽는 쪽은 처음부터 끝까지 한 번 흘려 읽는다.
 - 나머지 멤버는 포함된 산출물의 바이트다. 이름은 `blobs/sha256/<소문자 16진수 64자>`다. 같은 바이트를 가진 산출물 여럿은 멤버 하나를 같이 쓴다.
 - 디렉터리 멤버 `blobs/`와 `blobs/sha256/`는 있어도 된다. 그 밖의 멤버, 링크, 같은 이름 두 번, manifest에 없는 blob은 패키지 전체를 거절한다.
+- 멤버 머리는 512바이트 ustar 머리다. 멤버 종류는 보통 파일과 디렉터리만 된다. GNU 긴 이름(`L`, `K`), pax 머리(`x`, `g`), sparse(`S`)는 머리만 보고 거절한다. 읽는 쪽이 통째로 메모리에 올리는 멤버는 manifest 하나뿐이다.
+- 이름은 ustar 이름 칸 100바이트와 앞붙이 칸에 들어간다. `blobs/sha256/<64자>`는 77자라 확장이 필요 없다. 크기는 8진수로 적고 8 GiB부터는 base-256으로 적는다.
 - `world_api::write`는 멤버 머리에 시각, 소유자, 쓰는 기계의 권한을 넣지 않는다. 같은 입력은 언제나 같은 바이트다.
 
 ## 검사
@@ -45,7 +47,7 @@
 
 - `profile`은 `full`, `gcs`, `engine`이다. `engine`은 `{ "type": "engine", "kind": "gazebo" }`처럼 출력기 종류를 싣는다.
 - `frame`은 모든 층이 쓰는 하나의 지역 ENU 틀이다. 원점은 WGS84 위경도와 타원체고, 단위는 m, 축척은 1이다.
-- `extent`는 WGS84 점 셋 이상의 고리다.
+- `extent`는 WGS84 점 셋 이상의 고리다. 첫 점을 끝에 되풀이해도 된다. GCS는 UTM-K 영역 안의 단순 다각형(꼭짓점 1000개까지)만 받는다. 아니면 `world_package_invalid`에 `reason` `extent_invalid`로 거절한다.
 - 모든 객체는 모르는 칸을 거절한다. 칸을 더하려면 판을 올린다.
 
 ## 산출물 (`Artifact`)
@@ -78,6 +80,7 @@
 
 ## 종류별 내용물 (GCS가 읽는 것, `schema` 1)
 
-- `dtm`, `dsm`. 한 밴드 GeoTIFF다. 수평은 EPSG:4326, 수직은 EGM2008 정표고다. GDAL nodata로 빈 곳을 적는다. GCS는 다른 수직 기준을 `terrain_datum_unsupported`로 거절한다.
+- `dtm`, `dsm`. 한 밴드 GeoTIFF다. 수평은 EPSG:4326, 수직은 EGM2008 정표고다. 빈 곳은 GDAL nodata 태그 값으로 적는다. 실수 래스터는 태그 값을 `nan`으로 둘 수 있다. 태그가 없으면 GCS는 `terrain_nodata_missing`으로 거절한다. 다른 수직 기준은 `terrain_datum_unsupported`로 거절한다.
+- GCS는 `extent` 고리 밖의 지형 기둥을 읽지 않는다. 래스터 사각형의 모서리를 채운 값이 높이로 읽히지 않는다. -500 m 아래나 9000 m 위의 값도 빈 곳으로 본다. 그런 곳은 다음 층이 답하고 마지막은 GLO-30이다.
 - `roads`, `buildings`, `obstacles`. EPSG:4326 GeoJSON FeatureCollection이다. GCS는 들일 때 해시만 확인하고, 내용은 도로 피함(G4-04) 같은 쓰는 단위가 읽는다.
 - 다른 `schema`의 지형은 GCS가 읽지 않고 무시 목록에 올린다.

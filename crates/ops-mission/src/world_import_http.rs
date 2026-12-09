@@ -191,6 +191,7 @@ impl DomainError for WorldImportError {
             WorldImportError::TerrainDatumUnsupported { .. } => "terrain_datum_unsupported",
             WorldImportError::TerrainCrsUnsupported { .. } => "terrain_crs_unsupported",
             WorldImportError::TerrainUnreadable { .. } => "terrain_unreadable",
+            WorldImportError::TerrainNodataMissing { .. } => "terrain_nodata_missing",
             WorldImportError::UnknownPackage => "world_package_unknown",
             WorldImportError::Storage => "storage_unavailable",
         }
@@ -205,7 +206,8 @@ impl DomainError for WorldImportError {
             | WorldImportError::ProfileUnsupported { .. }
             | WorldImportError::TerrainDatumUnsupported { .. }
             | WorldImportError::TerrainCrsUnsupported { .. }
-            | WorldImportError::TerrainUnreadable { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | WorldImportError::TerrainUnreadable { .. }
+            | WorldImportError::TerrainNodataMissing { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             WorldImportError::UnknownPackage => StatusCode::NOT_FOUND,
             WorldImportError::Storage => StatusCode::SERVICE_UNAVAILABLE,
         }
@@ -225,7 +227,8 @@ impl DomainError for WorldImportError {
             }
             WorldImportError::ChecksumMismatch { artifact_id }
             | WorldImportError::TerrainCrsUnsupported { artifact_id }
-            | WorldImportError::TerrainUnreadable { artifact_id } => {
+            | WorldImportError::TerrainUnreadable { artifact_id }
+            | WorldImportError::TerrainNodataMissing { artifact_id } => {
                 params.insert("artifact_id".into(), artifact_id.clone().into());
             }
             WorldImportError::TerrainDatumUnsupported { artifact_id, datum } => {

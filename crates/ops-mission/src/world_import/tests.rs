@@ -408,3 +408,145 @@ async fn roads_listed_for_road_avoidance() {
     let text = std::fs::read_to_string(&roads[0].path).unwrap();
     assert!(text.contains("\"LineString\""));
 }
+
+/// A 5 by 5 GeoTIFF on the fixture DTM's posts: 0.001 degrees apart, the north-west one at 37.5N
+/// 127E. `rows[0]` is the north row.
+fn dtm(rows: [[f32; 5]; 5], nodata: Option<&str>) -> Vec<u8> {
+    use tiff::encoder::{TiffEncoder, colortype};
+    use tiff::tags::Tag;
+    let values: Vec<f32> = rows.into_iter().flatten().collect();
+    let mut bytes = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut bytes).unwrap();
+    let mut image = encoder.new_image::<colortype::Gray32Float>(5, 5).unwrap();
+    let tags = image.encoder();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[0.001, 0.001, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0, 0.0, 0.0, 127.0, 37.5, 0.0][..],
+    )
+    .unwrap();
+    // Geographic, PixelIsPoint, EPSG:4326.
+    let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 2, 2048, 0, 1, 4326];
+    tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap();
+    if let Some(nodata) = nodata {
+        tags.write_tag(Tag::GdalNodata, nodata).unwrap();
+    }
+    image.write_data(&values).unwrap();
+    bytes.into_inner()
+}
+
+/// The fixture's heights, 50 m rising 1 m a column east.
+fn slope() -> [[f32; 5]; 5] {
+    [[50.0, 51.0, 52.0, 53.0, 54.0]; 5]
+}
+
+/// The fixture with its DTM replaced by `dtm`.
+fn with_dtm(dtm: Vec<u8>) -> (Value, Vec<Vec<u8>>) {
+    let (mut manifest, mut blobs) = minimal_parts();
+    let sha256 = Sha256::of(&dtm);
+    manifest["artifacts"][0]["sha256"] = json!(sha256.to_string());
+    manifest["artifacts"][0]["size"] = json!(dtm.len());
+    manifest["artifacts"][0]["storage"]["path"] = json!(sha256.blob_path());
+    blobs[0] = dtm;
+    (manifest, blobs)
+}
+
+fn assert_package_height(height: Elevation, expected: f64) {
+    let Elevation::Known { amsl_m, source } = height else {
+        panic!("the package covers this point: {height:?}");
+    };
+    assert!((amsl_m - expected).abs() < 1e-6, "{amsl_m}");
+    assert_eq!(source, TerrainSource::WorldPackageDtm);
+}
+
+#[tokio::test]
+async fn terrain_without_nodata_refused() {
+    let fixture = Fixture::new().await;
+    let (manifest, blobs) = with_dtm(dtm(slope(), None));
+    assert_eq!(
+        fixture.import(&archive(&manifest, &blobs)).await,
+        Err(WorldImportError::TerrainNodataMissing {
+            artifact_id: "dtm".into()
+        })
+    );
+    assert_eq!(fixture.on_disk(), Vec::<String>::new());
+    // A float raster may say its voids are NaN.
+    let (manifest, blobs) = with_dtm(dtm(slope(), Some("nan")));
+    fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+}
+
+#[tokio::test]
+async fn fill_outside_extent_falls_back() {
+    let fixture = Fixture::new().await;
+    // A rectangular raster over a site that ends at 127.0025E, the east columns filled with 0
+    // and no nodata value of 0.
+    let mut heights = slope();
+    for row in &mut heights {
+        row[3] = 0.0;
+        row[4] = 0.0;
+    }
+    let (mut manifest, blobs) = with_dtm(dtm(heights, Some("-32768")));
+    manifest["extent"] = json!([
+        { "lat": 37.496, "lon": 127.0 },
+        { "lat": 37.496, "lon": 127.0025 },
+        { "lat": 37.5, "lon": 127.0025 },
+        { "lat": 37.5, "lon": 127.0 }
+    ]);
+    fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+    assert_package_height(fixture.height(ON_DTM).await, 51.5);
+    let east = LonLat {
+        lon: 127.0035,
+        lat: 37.498,
+    };
+    assert_glo30_answers(fixture.height(east).await);
+    let profile = fixture.terrain.path(&[ON_DTM, east], 50.0).await.unwrap();
+    assert_glo30_answers(profile.legs[0].ceiling);
+}
+
+#[tokio::test]
+async fn implausible_height_is_void() {
+    let fixture = Fixture::new().await;
+    let mut heights = slope();
+    heights[2][1] = -9999.0;
+    heights[0][4] = 12_000.0;
+    let (manifest, blobs) = with_dtm(dtm(heights, Some("-32768")));
+    fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+    assert_glo30_answers(fixture.height(ON_DTM).await);
+    assert_glo30_answers(
+        fixture
+            .height(LonLat {
+                lon: 127.004,
+                lat: 37.5,
+            })
+            .await,
+    );
+    assert_package_height(
+        fixture
+            .height(LonLat {
+                lon: 127.003,
+                lat: 37.497,
+            })
+            .await,
+        53.0,
+    );
+}
+
+#[tokio::test]
+async fn extent_must_be_a_polygon_on_the_map() {
+    let fixture = Fixture::new().await;
+    let (mut manifest, blobs) = minimal_parts();
+    manifest["extent"] = json!([
+        { "lat": 37.496, "lon": 127.0 },
+        { "lat": 37.5, "lon": 127.004 },
+        { "lat": 37.496, "lon": 127.004 },
+        { "lat": 37.5, "lon": 127.0 }
+    ]);
+    assert_eq!(
+        fixture.import(&archive(&manifest, &blobs)).await,
+        Err(WorldImportError::Invalid {
+            reason: "extent_invalid",
+            artifact_id: None
+        })
+    );
+}

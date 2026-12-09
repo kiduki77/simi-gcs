@@ -1,15 +1,25 @@
 //! Terrain from imported world packages (G4-06), read before GLO-30.
 //!
-//! A layer covers a point when every post that carries weight there is inside its raster and not
-//! void; otherwise the next layer is tried, and GLO-30 last. A leg's ceiling comes from a layer
-//! only when that layer covers every cell along the whole leg. A leg it covers in part takes its
-//! ceiling from GLO-30, even where its samples come from the package.
+//! A layer covers a point when every post that carries weight there is inside its raster, inside
+//! its package's extent, and holds a plausible height that is not void; otherwise the next layer
+//! is tried, and GLO-30 last. A rectangular raster often fills the corners outside the surveyed
+//! area with a constant, so the extent, not the raster, says where the package has heights. A
+//! leg's ceiling comes from a layer only when that layer covers every cell along the whole leg. A
+//! leg it covers in part takes its ceiling from GLO-30, even where its samples come from the
+//! package.
 
-use simi_geo::LonLat;
+use std::ops::RangeInclusive;
+
 use simi_geo::raster::{ChunkCache, GeoRaster, bilinear};
+use simi_geo::{LonLat, ValidPolygon};
 
 use super::sample::{CellWalk, corners, snap, weighted_at};
 use super::{Elevation, MAX_PATH_CELLS, TerrainSource, TerrainSurface};
+
+/// Heights below the Dead Sea shore or above Everest are fill, not ground.
+const PLAUSIBLE_AMSL_M: RangeInclusive<f64> = -500.0..=9000.0;
+/// A post this close to an extent edge, in degrees (0.1 mm), is on it.
+const EXTENT_EDGE_DEG: f64 = 1e-9;
 
 /// One terrain raster of an imported package: a single-band GeoTIFF in EPSG:4326 over EGM2008.
 #[derive(Debug)]
@@ -18,6 +28,8 @@ pub struct PackageLayer {
     pub package: String,
     pub surface: TerrainSurface,
     pub raster: GeoRaster,
+    /// The package's extent. Posts outside it are never read.
+    pub extent: ValidPolygon,
 }
 
 /// Layers in the order they are read.
@@ -60,8 +72,13 @@ impl PackageLayer {
         let row = u32::try_from(-iy)
             .ok()
             .filter(|&r| r < self.raster.height())?;
+        if !covers(self.extent.ring(), self.raster.georef().post(row, col)) {
+            return None;
+        }
         match cache.post(&self.raster, row, col) {
-            Ok(value) if !self.raster.is_void(value) => Some(f64::from(value)),
+            Ok(value) if !self.raster.is_void(value) => {
+                Some(f64::from(value)).filter(|height| PLAUSIBLE_AMSL_M.contains(height))
+            }
             Ok(_) => None,
             Err(error) => {
                 tracing::warn!(package = %self.package, %error, "package terrain unreadable");
@@ -100,4 +117,22 @@ impl PackageLayer {
             source: self.source(),
         })
     }
+}
+
+/// Inside `ring` or on its boundary, with edges straight in longitude and latitude as the
+/// manifest writes them, so an edge along a parallel holds the posts on that parallel.
+fn covers(ring: &[LonLat], p: LonLat) -> bool {
+    let mut inside = false;
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        let (dx, dy) = (b.lon - a.lon, b.lat - a.lat);
+        let t =
+            (((p.lon - a.lon) * dx + (p.lat - a.lat) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        if (a.lon + t * dx - p.lon).hypot(a.lat + t * dy - p.lat) <= EXTENT_EDGE_DEG {
+            return true;
+        }
+        if (a.lat > p.lat) != (b.lat > p.lat) && p.lon < a.lon + (p.lat - a.lat) / dy * dx {
+            inside = !inside;
+        }
+    }
+    inside
 }
