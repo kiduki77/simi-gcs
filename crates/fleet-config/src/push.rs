@@ -846,12 +846,7 @@ impl VehicleConfigs {
 
     /// Whether a push to `sysid` is under way.
     pub(crate) fn pushing(&self, sysid: Sysid) -> bool {
-        self.inner
-            .busy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .held
-            .contains_key(&sysid.get())
+        self.busy().held.contains_key(&sysid.get())
     }
 
     pub(crate) fn guard(&self) -> &ArmedGuard {
@@ -932,7 +927,6 @@ impl VehicleConfigs {
             sysid,
             name: inspection.companion.name.clone(),
             site: self.inner.profiles.site_of(sysid).await?,
-            signing: crate::signing::owned_signing(&self.inner.store, sysid).await?,
         };
         let composed = match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {
             Ok(composed) => composed,
