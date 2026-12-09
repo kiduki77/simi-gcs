@@ -388,6 +388,15 @@ fn a07_profile_unresolved_rejects_all_mode_verbs() {
         Command::ChangeSpeed {
             mps: Mps::new(3.0).unwrap(),
         },
+    ] {
+        assert_eq!(
+            check(&on_stand, &command),
+            Ok(()),
+            "{command:?} is an emergency verb"
+        );
+    }
+    for command in [
+        Command::Arm,
         Command::MissionStart {
             first_item: ItemNo(0),
         },
@@ -400,8 +409,8 @@ fn a07_profile_unresolved_rejects_all_mode_verbs() {
     ] {
         assert_eq!(
             check(&on_stand, &command),
-            Ok(()),
-            "{command:?} does not look at the firmware"
+            Err(RejectReason::ProfileUnresolved),
+            "{command:?} waits until the vehicle is known to be a multirotor"
         );
     }
 
@@ -409,6 +418,79 @@ fn a07_profile_unresolved_rejects_all_mode_verbs() {
         check(&Snap::flying().build(), &set_mode("NOT_A_MODE")),
         Err(RejectReason::InvalidParam(ParamFault::UnknownMode))
     );
+}
+
+/// Spec A-7, decision 2026-12-09. Each verb's preview on a fixed-wing (`Unsupported`) and on a
+/// vehicle whose profile is unresolved. A known multirotor is never refused for its profile.
+#[test]
+fn a07_only_emergency_verbs_reach_a_vehicle_that_is_not_a_known_multirotor() {
+    use Availability::{Allowed, Blocked};
+    use Verb::*;
+    let unsupported = || Blocked(RejectReason::VehicleUnsupported { mav_type: 1 });
+    let unresolved = || Blocked(RejectReason::ProfileUnresolved);
+    let no_motors = || Blocked(RejectReason::FirmwareUnsupported);
+    let table: [(Verb, Availability, Availability); 23] = [
+        (Arm, unsupported(), unresolved()),
+        (Disarm, Allowed, Allowed),
+        (Takeoff, unsupported(), unresolved()),
+        (Land, Allowed, Allowed),
+        (Rtl, Allowed, Allowed),
+        (SetMode, unsupported(), unresolved()),
+        (ChangeSpeed, Allowed, Allowed),
+        (Pause, unsupported(), unresolved()),
+        (Continue, unsupported(), unresolved()),
+        (MissionStart, unsupported(), unresolved()),
+        (SetCurrent, unsupported(), unresolved()),
+        (Goto, unsupported(), unresolved()),
+        (LandHere, unsupported(), unresolved()),
+        (ChangeAltitude, unsupported(), unresolved()),
+        (SetYaw, unsupported(), unresolved()),
+        (HoldYaw, unsupported(), unresolved()),
+        (Capture, unsupported(), unresolved()),
+        (Gimbal, unsupported(), unresolved()),
+        (PointGimbalAt, unsupported(), unresolved()),
+        (PointGimbalClear, unsupported(), unresolved()),
+        (StopTracking, unsupported(), unresolved()),
+        (MotorTest, unsupported(), no_motors()),
+        (MotorStop, unsupported(), no_motors()),
+    ];
+    assert_eq!(
+        table.iter().map(|(verb, ..)| *verb).collect::<Vec<_>>(),
+        Verb::ALL,
+        "one row per verb, in order"
+    );
+
+    let preview = |profile| {
+        let vehicle = Snap::new(profile)
+            .armed(Armed::Armed, Fresh)
+            .alt(0.0, Fresh)
+            .mode(ARDUCOPTER, "GUIDED", Fresh)
+            .position(Fresh)
+            .heading(90.0, Fresh)
+            .home(30.0)
+            .build();
+        availability(&vehicle, &TestFences::None, vehicle.updated.mono)
+    };
+    let plane = preview(FIXED_WING);
+    let unknown = preview(Profile::Unresolved);
+    for (verb, on_plane, on_unknown) in &table {
+        assert_eq!(plane.get(*verb), on_plane, "fixed-wing: {verb:?}");
+        assert_eq!(unknown.get(*verb), on_unknown, "unresolved: {verb:?}");
+    }
+    for profile in [ARDUCOPTER, PX4] {
+        let multirotor = preview(profile);
+        for verb in Verb::ALL {
+            assert!(
+                !matches!(
+                    multirotor.get(*verb),
+                    Blocked(
+                        RejectReason::VehicleUnsupported { .. } | RejectReason::ProfileUnresolved
+                    )
+                ),
+                "{profile:?}: {verb:?} is refused for the profile"
+            );
+        }
+    }
 }
 
 #[test]
@@ -594,6 +676,11 @@ fn a10_motor_test_limits_and_disarmed() {
         check(&unresolved, &test),
         Err(RejectReason::FirmwareUnsupported)
     );
+    let plane = Snap::new(FIXED_WING).armed(Armed::Disarmed, Fresh).build();
+    assert_eq!(
+        check(&plane, &test),
+        Err(RejectReason::VehicleUnsupported { mav_type: 1 })
+    );
 }
 
 #[test]
@@ -638,6 +725,14 @@ fn a10_motor_stop_unconditional() {
         check(&unresolved, &stop_one),
         Err(RejectReason::FirmwareUnsupported)
     );
+    let plane = Snap::flying().profile(FIXED_WING).build();
+    for stop in [stop_one, stop_all] {
+        assert_eq!(
+            check(&plane, &stop),
+            Err(RejectReason::VehicleUnsupported { mav_type: 1 }),
+            "{stop:?}"
+        );
+    }
 }
 
 #[test]
