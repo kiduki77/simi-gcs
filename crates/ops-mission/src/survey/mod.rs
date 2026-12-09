@@ -13,7 +13,7 @@ pub use area::{PlannedSurvey, SweepSegment, plan_area, plan_area_survey, plan_su
 pub use split::{SplitShape, SurveyShare, split_survey};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use simi_geo::{PolygonError, Utmk, ValidPolygon, from_utmk};
 use utoipa::ToSchema;
 
@@ -145,15 +145,7 @@ struct BasisInput {
 }
 
 fn issue(code: PlanIssueCode, params: Value) -> PlanIssue {
-    PlanIssue {
-        code,
-        slot: None,
-        step_index: None,
-        params: match params {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        },
-    }
+    PlanIssue::new(code, None, None, params)
 }
 
 fn out_of_range(field: &str, value: f64, min: f64, max: f64) -> PlanIssue {

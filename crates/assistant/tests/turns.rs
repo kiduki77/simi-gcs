@@ -1,0 +1,684 @@
+//! `/api/assistant/v1` over HTTP, with a fake provider. No test reaches a real provider.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use assistant::{
+    Assistant, BoxFuture, MAX_CONVERSATIONS_PER_USER, Provider, ProviderAnswer, ProviderFailure,
+    ProviderRequest, ProviderStatus, Providers, RawAnswer, Speaker,
+};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use serde_json::{Value, json};
+use simi_http::{Actor, Api, ApiContext, ApiError, AssistantClass, Authenticator, Role};
+use simi_secrets::{Secret, Secrets};
+use simi_store::{Store, StoreError};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PREFIX: &str = "/api/assistant/v1";
+/// 2026-10-28T05:03:00Z, a Wednesday: 14:03 in Seoul.
+const NOW_S: u64 = 1_793_163_780;
+const SEOUL: i16 = 540;
+
+/// `x-test-actor: admin`, `operator`, or `other` is a logged-in user.
+struct FakeAuth;
+
+impl Authenticator for FakeAuth {
+    fn identify<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> simi_http::BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        let actor = headers
+            .get("x-test-actor")
+            .and_then(|value| value.to_str().ok())
+            .map(|name| Actor::User {
+                id: match name {
+                    "admin" => 1,
+                    "operator" => 2,
+                    _ => 3,
+                },
+                username: name.to_owned(),
+                role: if name == "admin" {
+                    Role::Admin
+                } else {
+                    Role::Operator
+                },
+            });
+        Box::pin(async move { Ok(actor) })
+    }
+
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> simi_http::BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+struct FakeProvider {
+    status: Mutex<ProviderStatus>,
+    status_hangs: Mutex<bool>,
+    answer: Mutex<Result<RawAnswer, ProviderFailure>>,
+    seen: Mutex<Vec<ProviderRequest>>,
+}
+
+impl FakeProvider {
+    fn new(status: ProviderStatus) -> Arc<FakeProvider> {
+        Arc::new(FakeProvider {
+            status: Mutex::new(status),
+            status_hangs: Mutex::new(false),
+            answer: Mutex::new(Ok(RawAnswer::default())),
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn answers(&self, answer: Value) {
+        *self.answer.lock().unwrap() = Ok(serde_json::from_value(answer).unwrap());
+    }
+
+    fn fails(&self, failure: ProviderFailure) {
+        *self.answer.lock().unwrap() = Err(failure);
+    }
+
+    fn last_request(&self) -> ProviderRequest {
+        self.seen.lock().unwrap().last().cloned().unwrap()
+    }
+}
+
+impl Provider for FakeProvider {
+    fn status<'a>(&'a self, _: Option<&'a Secret>) -> BoxFuture<'a, ProviderStatus> {
+        let status = *self.status.lock().unwrap();
+        let hangs = *self.status_hangs.lock().unwrap();
+        Box::pin(async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            status
+        })
+    }
+
+    fn answer<'a>(
+        &'a self,
+        request: ProviderRequest,
+        _: Option<Secret>,
+    ) -> BoxFuture<'a, Result<ProviderAnswer, ProviderFailure>> {
+        self.seen.lock().unwrap().push(request);
+        let answer = self.answer.lock().unwrap().clone();
+        Box::pin(async move {
+            answer.map(|answer| ProviderAnswer {
+                model: "fake-model".to_owned(),
+                answer,
+            })
+        })
+    }
+}
+
+struct Server {
+    router: Router,
+    store: Store,
+    claude: Arc<FakeProvider>,
+    codex: Arc<FakeProvider>,
+    dir: TempDir,
+}
+
+impl Server {
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        actor: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{PREFIX}{path}"))
+            .header("x-test-actor", actor);
+        let body = match body {
+            Some(body) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, json)
+    }
+
+    async fn turn(
+        &self,
+        actor: &str,
+        utterance: &str,
+        conversation_id: Option<&str>,
+    ) -> (StatusCode, Value) {
+        self.turn_on("/gcs/ops", actor, utterance, conversation_id)
+            .await
+    }
+
+    async fn turn_on(
+        &self,
+        route: &str,
+        actor: &str,
+        utterance: &str,
+        conversation_id: Option<&str>,
+    ) -> (StatusCode, Value) {
+        self.call(
+            Method::POST,
+            "/turns",
+            actor,
+            Some(json!({
+                "utterance": utterance,
+                "conversation_id": conversation_id,
+                "utc_offset_minutes": SEOUL,
+                "context": { "route": route, "sysid": 3, "sortie": null },
+            })),
+        )
+        .await
+    }
+
+    async fn enable(&self, claude_code: bool, codex: bool) {
+        let mut settings = self.call(Method::GET, "/settings", "admin", None).await.1;
+        settings["enabled"] = json!({ "claude_code": claude_code, "codex": codex });
+        let (status, _) = self
+            .call(Method::PUT, "/settings", "admin", Some(settings))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    async fn audit_kinds(&self) -> Vec<String> {
+        self.store
+            .read(|conn| {
+                let mut statement = conn.prepare("SELECT kind FROM audit_events ORDER BY id")?;
+                let rows = statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<String>, _>>()?;
+                Ok::<_, StoreError>(rows)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+async fn server() -> Server {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store
+        .migrate(&[simi_http::MIGRATIONS, assistant::MIGRATIONS])
+        .await
+        .unwrap();
+    let secrets = Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+    let claude = FakeProvider::new(ProviderStatus::Ready);
+    let codex = FakeProvider::new(ProviderStatus::NotInstalled);
+    let assistant = Assistant::new(
+        store.clone(),
+        secrets,
+        Providers {
+            claude_code: claude.clone(),
+            codex: codex.clone(),
+        },
+        Arc::new(|| SystemTime::UNIX_EPOCH + Duration::from_secs(NOW_S)),
+    );
+    let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
+        .nest(PREFIX, assistant.routes())
+        .into_parts();
+    Server {
+        router,
+        store,
+        claude,
+        codex,
+        dir,
+    }
+}
+
+fn row<'a>(reply: &'a Value, source_id: &str) -> &'a Value {
+    reply["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["source_id"] == source_id)
+        .unwrap_or_else(|| panic!("no {source_id} row in {reply}"))
+}
+
+#[tokio::test]
+async fn a_turn_returns_with_its_evidence_rows() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server.claude.answers(json!({
+        "reply": "지금은 14시 3분입니다.",
+        "facts": [{ "source_id": "turn/now", "field": "utc_offset", "value": "+09:00" }],
+        "guesses": [],
+        "next_checks": [],
+    }));
+
+    let (status, reply) = server.turn("operator", "지금 몇 시야?", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["reply"], "지금은 14시 3분입니다.");
+    assert_eq!(reply["withheld"], Value::Null);
+    assert_eq!(
+        reply["answered_by"],
+        json!({ "provider": "claude_code", "model": "fake-model" })
+    );
+    assert_eq!(reply["task"], "lookup");
+    assert_eq!(
+        reply["facts"],
+        json!([{ "source_id": "turn/now", "field": "utc_offset", "value": "+09:00" }])
+    );
+    assert_eq!(
+        row(&reply, "turn/now")["fields"],
+        json!({ "now": "2026-10-28T14:03:00+09:00", "utc_offset": "+09:00" })
+    );
+    assert_eq!(
+        row(&reply, "turn/screen")["fields"],
+        json!({ "route": "/gcs/ops", "sysid": 3 })
+    );
+    let seen = server.claude.last_request();
+    assert_eq!(seen.utterance, "지금 몇 시야?");
+    assert_eq!(
+        serde_json::to_value(&seen.evidence).unwrap(),
+        reply["evidence"],
+        "the provider sees the same rows the answer is checked against"
+    );
+}
+
+#[tokio::test]
+async fn evidence_rows_required_for_dates() {
+    let server = server().await;
+    server.enable(true, false).await;
+    let week = "지난주(10월 19일~25일)에 7일 동안 비행 기록이 없습니다.";
+    server
+        .claude
+        .answers(json!({ "reply": week, "facts": [], "guesses": [], "next_checks": [] }));
+
+    let (status, reply) = server
+        .turn("operator", "지난주 비행 몇 번 했어?", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["reply"], week,
+        "the dates are the server's own period row"
+    );
+    assert_eq!(
+        row(&reply, "turn/period/1")["fields"],
+        json!({ "asked": "지난주", "start": "2026-10-19", "end": "2026-10-25", "days": 7 })
+    );
+
+    let (_, reply) = server.turn("operator", "배터리 상태 어때?", None).await;
+    assert_eq!(reply["reply"], Value::Null, "no row holds those dates");
+    assert_eq!(
+        reply["withheld"],
+        json!({ "reason": "unknown_numbers", "numbers": ["7", "10", "19", "25"] })
+    );
+
+    let outside = "10월 18일에 한 번 날았습니다.";
+    server
+        .claude
+        .answers(json!({ "reply": outside, "facts": [], "guesses": [], "next_checks": [] }));
+    let (_, reply) = server
+        .turn("operator", "지난주 비행 몇 번 했어?", None)
+        .await;
+    assert_eq!(
+        reply["reply"],
+        Value::Null,
+        "a day outside the asked week has no row"
+    );
+    assert_eq!(
+        reply["withheld"],
+        json!({ "reason": "unknown_numbers", "numbers": ["10", "18"] })
+    );
+}
+
+#[tokio::test]
+async fn facts_and_guesses_must_name_rows_that_hold_them() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server.claude.answers(json!({
+        "reply": null,
+        "facts": [
+            { "source_id": "turn/screen", "field": "sysid", "value": 3.0 },
+            { "source_id": "turn/screen", "field": "sysid", "value": 4 },
+            { "source_id": "vehicle/3", "field": "battery", "value": 80 },
+        ],
+        "guesses": [
+            { "text": "3번 기체를 보고 있습니다.", "source_ids": ["turn/screen"] },
+            { "text": "배터리가 약합니다.", "source_ids": [] },
+        ],
+        "next_checks": ["KARI-12 점검표를 보세요."],
+    }));
+
+    let (status, reply) = server.turn("operator", "이 기체 상태", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["facts"],
+        json!([{ "source_id": "turn/screen", "field": "sysid", "value": 3 }]),
+        "the row's own value is shown"
+    );
+    assert_eq!(reply["guesses"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["next_checks"], json!([]));
+    assert_eq!(
+        reply["dropped"],
+        json!([
+            { "part": "fact", "problem": { "reason": "value_mismatch" } },
+            { "part": "fact", "problem": { "reason": "not_in_evidence" } },
+            { "part": "guess", "problem": { "reason": "unknown_source" } },
+            { "part": "next_check", "problem": { "reason": "unknown_identifiers", "identifiers": ["KARI-12"] } },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn provider_down_reports_status() {
+    let server = server().await;
+    server.enable(true, false).await;
+    *server.claude.status.lock().unwrap() = ProviderStatus::Unreachable;
+
+    let (status, list) = server
+        .call(Method::GET, "/providers", "operator", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list,
+        json!({ "providers": [
+            { "provider": "claude_code", "enabled": true, "status": { "state": "unreachable" }, "key": null },
+            { "provider": "codex", "enabled": false, "status": { "state": "not_installed" }, "key": null },
+        ]})
+    );
+    let (status, error) = server.turn("operator", "지금 몇 시야?", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error["code"], "assistant_no_provider");
+    assert!(
+        server.claude.seen.lock().unwrap().is_empty(),
+        "a provider that is down is never asked"
+    );
+
+    *server.claude.status.lock().unwrap() = ProviderStatus::Ready;
+    server.claude.fails(ProviderFailure::Unreachable);
+    let (status, error) = server.turn("operator", "지금 몇 시야?", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error["code"], "assistant_unreachable");
+    assert_eq!(error["params"], json!({ "provider": "claude_code" }));
+}
+
+#[tokio::test]
+async fn a_task_goes_to_the_other_provider_when_its_own_is_not_ready() {
+    let server = server().await;
+    server.enable(true, true).await;
+    *server.claude.status.lock().unwrap() = ProviderStatus::NotLoggedIn;
+    *server.codex.status.lock().unwrap() = ProviderStatus::Ready;
+    server.codex.answers(
+        json!({ "reply": "확인했습니다.", "facts": [], "guesses": [], "next_checks": [] }),
+    );
+
+    let (status, reply) = server.turn("operator", "왜 시동이 안 걸려?", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["answered_by"]["provider"], "codex");
+    assert_eq!(reply["task"], "explain");
+    assert_eq!(server.codex.last_request().model, None);
+}
+
+#[tokio::test]
+async fn settings_are_read_by_operators_and_written_by_admins() {
+    let server = server().await;
+    let (status, settings) = server
+        .call(Method::GET, "/settings", "operator", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        settings["enabled"],
+        json!({ "claude_code": false, "codex": false })
+    );
+
+    let mut changed = settings.clone();
+    changed["routes"]["summary"] =
+        json!({ "provider": "codex", "model": "gpt-5.1", "tools": false });
+    let (status, _) = server
+        .call(Method::PUT, "/settings", "operator", Some(changed.clone()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, saved) = server
+        .call(Method::PUT, "/settings", "admin", Some(changed.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved, changed);
+    assert_eq!(
+        server
+            .call(Method::GET, "/settings", "operator", None)
+            .await
+            .1,
+        changed
+    );
+    assert_eq!(server.audit_kinds().await, ["assistant.settings.update"]);
+
+    let mut bad = changed;
+    bad["routes"]["lookup"]["model"] = json!("--dangerous");
+    let (status, _) = server
+        .call(Method::PUT, "/settings", "admin", Some(bad))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn provider_keys_live_in_the_secrets_file_and_are_never_shown() {
+    let server = server().await;
+    let key = "sk-test-not-a-real-key";
+    let path = "/providers/codex/key";
+
+    let (status, _) = server
+        .call(Method::PUT, path, "operator", Some(json!({ "key": key })))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, info) = server
+        .call(Method::PUT, path, "admin", Some(json!({ "key": key })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["version"], 1);
+    let (_, list) = server
+        .call(Method::GET, "/providers", "operator", None)
+        .await;
+    assert_eq!(list["providers"][1]["key"]["version"], 1);
+    assert!(!list.to_string().contains(key));
+    let file = std::fs::read_to_string(server.dir.path().join("gcs-secrets.json")).unwrap();
+    assert!(file.contains("secret://assistant/codex"));
+
+    let (status, error) = server
+        .call(Method::PUT, path, "admin", Some(json!({ "key": "  " })))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error["code"], "invalid_provider_key");
+    let (status, error) = server
+        .call(
+            Method::PUT,
+            "/providers/gemini/key",
+            "admin",
+            Some(json!({ "key": key })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "unknown_assistant_provider");
+
+    let (status, _) = server.call(Method::DELETE, path, "admin", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = server
+        .call(Method::GET, "/providers", "operator", None)
+        .await;
+    assert_eq!(list["providers"][1]["key"], Value::Null);
+    assert!(
+        server
+            .audit_kinds()
+            .await
+            .contains(&"assistant.provider_key.clear".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_continues_only_for_its_owner() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server
+        .claude
+        .answers(json!({ "reply": "네.", "facts": [], "guesses": [], "next_checks": [] }));
+
+    let (_, first) = server.turn("operator", "안녕", None).await;
+    let id = first["conversation_id"].as_str().unwrap().to_owned();
+
+    let (status, error) = server.turn("other", "이어서", Some(&id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "assistant_conversation_not_found");
+    let (status, _) = server
+        .call(
+            Method::DELETE,
+            &format!("/conversations/{id}"),
+            "other",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, second) = server.turn("operator", "이어서", Some(&id)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second["conversation_id"], id.as_str());
+    let history = server.claude.last_request().history;
+    assert_eq!(
+        history
+            .iter()
+            .map(|m| (m.speaker, m.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(Speaker::Operator, "안녕"), (Speaker::Assistant, "네.")]
+    );
+
+    let (status, _) = server
+        .call(
+            Method::DELETE,
+            &format!("/conversations/{id}"),
+            "operator",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = server.turn("operator", "또", Some(&id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_assistant_may_only_read_its_own_routes() {
+    let server = server().await;
+    let api = Api::new(ApiContext::new(server.store.clone(), Arc::new(FakeAuth)));
+    let api = api.nest(PREFIX, Assistant::routes(&assistant_for(&server)));
+    for route in api.routes() {
+        let reads = route.method == Method::GET;
+        let expected = if reads {
+            AssistantClass::Read
+        } else {
+            AssistantClass::Forbidden
+        };
+        assert_eq!(route.assistant, expected, "{} {}", route.method, route.path);
+    }
+}
+
+fn assistant_for(server: &Server) -> Assistant {
+    Assistant::new(
+        server.store.clone(),
+        Secrets::open(server.dir.path().join("other-secrets.json")).unwrap(),
+        Providers {
+            claude_code: server.claude.clone(),
+            codex: server.codex.clone(),
+        },
+        Arc::new(SystemTime::now),
+    )
+}
+
+#[tokio::test]
+async fn the_screen_route_is_never_evidence_for_a_number() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server.claude.answers(
+        json!({ "reply": "44번 기체입니다.", "facts": [], "guesses": [], "next_checks": [] }),
+    );
+
+    let (status, reply) = server
+        .turn_on("/gcs/vehicles/44", "operator", "이 기체 뭐야?", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["reply"], Value::Null);
+    assert_eq!(
+        reply["withheld"],
+        json!({ "reason": "unknown_numbers", "numbers": ["44"] })
+    );
+
+    let (status, reply) = server
+        .turn_on("/m/１２", "operator", "이 기체 뭐야?", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+#[tokio::test]
+async fn a_provider_whose_status_never_comes_is_unreachable() {
+    let server = server().await;
+    server.enable(true, false).await;
+    *server.claude.status_hangs.lock().unwrap() = true;
+    tokio::time::pause();
+
+    let (status, list) = server
+        .call(Method::GET, "/providers", "operator", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list["providers"][0]["status"],
+        json!({ "state": "unreachable" })
+    );
+    let (status, error) = server.turn("operator", "지금 몇 시야?", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error["code"], "assistant_no_provider");
+}
+
+async fn open_conversation(server: &Server) -> String {
+    let (status, reply) = server.turn("operator", "안녕", None).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    reply["conversation_id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn conversations_are_capped_per_user_and_failed_turns_open_none() {
+    let server = server().await;
+    server.enable(true, false).await;
+    let ok = json!({ "reply": "네.", "facts": [], "guesses": [], "next_checks": [] });
+    server.claude.answers(ok.clone());
+
+    let kept = open_conversation(&server).await;
+    server.claude.fails(ProviderFailure::Unreachable);
+    for _ in 0..MAX_CONVERSATIONS_PER_USER {
+        let (status, _) = server.turn("operator", "안녕", None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    server.claude.answers(ok);
+    let mut others = Vec::new();
+    for _ in 1..MAX_CONVERSATIONS_PER_USER {
+        others.push(open_conversation(&server).await);
+    }
+    let (status, _) = server.turn("operator", "이어서", Some(&kept)).await;
+    assert_eq!(status, StatusCode::OK, "failed turns took no place");
+
+    open_conversation(&server).await;
+    let (status, _) = server.turn("operator", "이어서", Some(&others[0])).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the least recently used conversation made room"
+    );
+    let (status, _) = server.turn("operator", "이어서", Some(&kept)).await;
+    assert_eq!(status, StatusCode::OK);
+}
