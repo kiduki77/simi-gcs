@@ -204,6 +204,11 @@ export interface components {
             data: components["schemas"]["ConfigJob"];
             /** @enum {string} */
             type: "config_job";
+        } | {
+            /** @description The newest run over many vehicles, after it moved. */
+            data: components["schemas"]["Run"];
+            /** @enum {string} */
+            type: "run";
         };
         /** @description Every registered vehicle once: in its team, or in `unassigned`. */
         FleetReadiness: {
@@ -670,13 +675,69 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description A random UUID, so an id is never reused after a delete. */
+        RtkProfileId: string;
+        Run: components["schemas"]["RunKind"] & {
+            by: string;
+            run_id: string;
+            /** Format: int64 */
+            started_at: number;
+            state: components["schemas"]["RunState"];
+            /** @description In the order they run. */
+            steps: components["schemas"]["RunStep"][];
+            /** Format: int64 */
+            updated_at: number;
+        };
+        /** @description What a run changes. */
+        RunKind: {
+            /** @enum {string} */
+            kind: "site_profile_push";
+            site_profile: components["schemas"]["SiteProfileId"];
+        } | {
+            /** @enum {string} */
+            kind: "rtk_profile_push";
+            rtk_profile: components["schemas"]["RtkProfileId"];
+        };
+        /** @enum {string} */
+        RunState: "running" | "succeeded" | "failed" | "stopped" | "interrupted";
+        RunStep: components["schemas"]["StepOutcome"] & {
+            /** @description The config job the step started, streamed as `Fleet(ConfigJob)`. */
+            job_id?: string | null;
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
         /** @enum {string} */
         SeverityName: "critical" | "warning";
+        /** @description A random UUID, so an id is never reused after a delete. */
+        SiteProfileId: string;
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
             at: components["schemas"]["Moment"];
             reason: components["schemas"]["SwitchReason"];
+        };
+        StepOutcome: {
+            /** @enum {string} */
+            outcome: "pending";
+        } | {
+            /** @enum {string} */
+            outcome: "running";
+        } | {
+            /** @enum {string} */
+            outcome: "succeeded";
+        } | {
+            code: string;
+            /** @enum {string} */
+            outcome: "failed";
+        } | {
+            code: string;
+            /** @enum {string} */
+            outcome: "unknown";
+        } | {
+            /** @enum {string} */
+            outcome: "not_started";
         };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";

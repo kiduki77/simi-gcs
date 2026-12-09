@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -67,10 +66,9 @@ async fn server() -> Server {
         .unwrap();
     let registry = Registry::open(store.clone()).await.unwrap();
     let readiness = watch::Sender::new(ReadinessBook::default());
-    let fleet = fleet_registry::readiness::spawn(readiness.subscribe(), &registry);
     let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
         .nest(PREFIX, registry.routes())
-        .nest(PREFIX, Registry::readiness_routes(fleet))
+        .nest(PREFIX, registry.readiness_routes(readiness.subscribe()))
         .into_parts();
     let server = Server {
         router,
@@ -185,19 +183,15 @@ impl Server {
         self.readiness.send_replace(Arc::new(book));
     }
 
-    /// The fleet readiness once it shows `want` as the status of team `index`.
+    /// The fleet readiness, which must already show `want` as the status of team `index`: a
+    /// read sees every write and judgment that came before it.
     async fn readiness_when(&self, query: &str, index: usize, want: &str) -> Value {
-        for _ in 0..100 {
-            let (status, body) = self
-                .call("GET", &format!("/readiness{query}"), OPERATOR, None)
-                .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            if body["teams"][index]["status"] == want {
-                return body;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("team {index} never became {want}");
+        let (status, body) = self
+            .call("GET", &format!("/readiness{query}"), OPERATOR, None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["teams"][index]["status"], want, "{body}");
+        body
     }
 }
 

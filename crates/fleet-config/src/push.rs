@@ -7,7 +7,7 @@
 //! received it; `Unknown` when the GCS cannot tell. Every job is in `gcs.db` before the request
 //! leaves, so a GCS restart in the middle finds it and asks the agent again.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -262,7 +262,14 @@ struct Inner {
     timing: Timing,
     jobs: watch::Sender<ConfigJobs>,
     /// Vehicles with a push in flight. One at a time per vehicle.
-    busy: Mutex<HashSet<u8>>,
+    busy: Mutex<Claims>,
+}
+
+/// Each vehicle with a push in flight, and the claim that holds it.
+#[derive(Default)]
+struct Claims {
+    held: HashMap<u8, u64>,
+    next: u64,
 }
 
 /// Everything a preview found, before it is shown to a caller.
@@ -317,7 +324,7 @@ impl VehicleConfigs {
                 guard,
                 timing,
                 jobs: watch::Sender::new(latest),
-                busy: Mutex::new(HashSet::new()),
+                busy: Mutex::new(Claims::default()),
             }),
         };
         for job in unfinished {
@@ -736,7 +743,14 @@ impl VehicleConfigs {
         if let Err(error) = written {
             tracing::error!(%error, job_id = job.job_id, "config job state not saved");
         }
+        // The vehicle is freed in the same step that shows its job ended, so a push that sees
+        // the end is never refused `push_in_flight`, and none starts before the end shows.
+        let mut busy = self.busy();
+        if job.state.finished() {
+            busy.held.remove(&job.sysid);
+        }
         self.publish(&job);
+        drop(busy);
         job
     }
 
@@ -791,25 +805,66 @@ impl VehicleConfigs {
         });
     }
 
-    /// Marks `sysid` busy until the returned guard drops, however the push ends.
-    fn claim(&self, sysid: Sysid) -> Result<Busy, ConfigPushError> {
-        let mut busy = self
-            .inner
+    fn busy(&self) -> std::sync::MutexGuard<'_, Claims> {
+        self.inner
             .busy
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if busy.insert(sysid.get()) {
-            Ok(Busy {
-                inner: Arc::clone(&self.inner),
-                sysid: sysid.get(),
-            })
-        } else {
-            Err(ConfigPushError::PushInFlight)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Marks `sysid` busy until its job settles in an end state or the returned guard drops,
+    /// however the push ends.
+    fn claim(&self, sysid: Sysid) -> Result<Busy, ConfigPushError> {
+        let mut busy = self.busy();
+        if busy.held.contains_key(&sysid.get()) {
+            return Err(ConfigPushError::PushInFlight);
         }
+        busy.next += 1;
+        let claim = busy.next;
+        busy.held.insert(sysid.get(), claim);
+        Ok(Busy {
+            inner: Arc::clone(&self.inner),
+            sysid: sysid.get(),
+            claim,
+        })
     }
 
     fn check_guard(&self, sysid: Sysid, changed: &[String]) -> GuardDecision {
         config_push_guard(&self.inner.guard, sysid, changed)
+    }
+
+    /// What a push to `sysid` would start from now: its state, the token a push of it takes,
+    /// and the paths it changes.
+    pub(crate) async fn candidate(&self, sysid: Sysid) -> Result<Candidate, ConfigPushError> {
+        let inspection = self.inspect(sysid).await?;
+        Ok(Candidate {
+            changed: inspection.changed_paths(),
+            state: inspection.state,
+            token: inspection.token,
+        })
+    }
+
+    /// Whether a push to `sysid` is under way.
+    pub(crate) fn pushing(&self, sysid: Sysid) -> bool {
+        self.busy().held.contains_key(&sysid.get())
+    }
+
+    pub(crate) fn guard(&self) -> &ArmedGuard {
+        &self.inner.guard
+    }
+
+    /// The registered name of the vehicle paired as `sysid`.
+    pub(crate) async fn vehicle_name(&self, sysid: Sysid) -> Option<String> {
+        self.inner
+            .companions
+            .companion(sysid)
+            .await
+            .map(|companion| companion.name)
+    }
+
+    /// The longest a job can take from its push to its end state.
+    pub(crate) fn job_limit(&self) -> Duration {
+        self.inner.timing.follow_for + self.inner.timing.poll_every
     }
 
     async fn report(&self, sysid: Sysid) -> Result<AgentReport, ConfigPushError> {
@@ -942,20 +997,31 @@ impl VehicleConfigs {
     }
 }
 
+/// What a fan-out reads of one vehicle's config.
+pub(crate) struct Candidate {
+    pub state: ConfigState,
+    pub token: Option<String>,
+    pub changed: Vec<String>,
+}
+
 /// A vehicle with a push in flight. Dropping it frees the vehicle, also when the push is
-/// cancelled or panics.
+/// cancelled or panics, unless its job already ended and a newer push holds the vehicle.
 struct Busy {
     inner: Arc<Inner>,
     sysid: u8,
+    claim: u64,
 }
 
 impl Drop for Busy {
     fn drop(&mut self) {
-        self.inner
+        let mut busy = self
+            .inner
             .busy
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.sysid);
+            .unwrap_or_else(PoisonError::into_inner);
+        if busy.held.get(&self.sysid) == Some(&self.claim) {
+            busy.held.remove(&self.sysid);
+        }
     }
 }
 
@@ -1016,13 +1082,13 @@ fn view(document: &DesiredConfig, digest: ConfigDigest) -> DocumentView {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn random_hex() -> String {
+pub(crate) fn random_hex() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS random source works");
     hex::encode(bytes)
