@@ -16,7 +16,7 @@ use super::layers::{LayerKind, layers_of};
 pub enum FetchStatus {
     /// Every box and page arrived.
     Complete,
-    /// Cancelled part way. What arrived is kept.
+    /// Cancelled part way, or V-World sent fewer features than it counted. What arrived is kept.
     Partial,
 }
 

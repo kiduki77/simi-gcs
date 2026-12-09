@@ -1529,7 +1529,7 @@ export interface components {
             gsd_m_per_px: number;
         };
         /** @enum {string} */
-        Freshness: "fresh" | "stale";
+        Freshness: "fresh" | "stale" | "clock_untrusted";
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
