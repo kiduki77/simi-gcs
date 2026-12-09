@@ -178,9 +178,10 @@ pub(crate) async fn pair(
                 AgentError::TlsPinMismatch(_) | AgentError::ResponseSignatureInvalid(_) => {
                     PairError::IdentityMismatch
                 }
-                AgentError::Tls(_) | AgentError::Protocol(_) | AgentError::Unsignable(_) => {
-                    PairError::NotAnAgent
-                }
+                AgentError::Tls(_)
+                | AgentError::Protocol(_)
+                | AgentError::Unsignable(_)
+                | AgentError::ResponseTooLarge { .. } => PairError::NotAnAgent,
             }
         })?;
     if answer.status() != 200 {

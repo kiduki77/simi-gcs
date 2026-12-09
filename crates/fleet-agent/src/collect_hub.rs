@@ -258,6 +258,7 @@ impl From<AgentError> for UpstreamError {
             AgentError::Tls(_)
             | AgentError::Protocol(_)
             | AgentError::Unsignable(_)
+            | AgentError::ResponseTooLarge { .. }
             | AgentError::ResponseSignatureInvalid(_) => Self::Protocol,
         }
     }
