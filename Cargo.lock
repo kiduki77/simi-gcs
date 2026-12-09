@@ -1491,12 +1491,15 @@ name = "ops-mission"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "encoding_rs",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",
  "hyper-rustls",
  "hyper-util",
+ "multer",
  "ops-api",
+ "quick-xml",
  "rustls",
  "serde",
  "serde_json",
@@ -1512,6 +1515,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
+ "zip",
 ]
 
 [[package]]
