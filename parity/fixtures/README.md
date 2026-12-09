@@ -21,6 +21,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `survey/area.json` | `MissionService.plan`(면적 측량), `survey_photo_coverage.photo_coverage` | 면적 측량 400건 | G4-03 |
 | `survey/split.json` | `MissionService.plan_shares`, `survey_photo_coverage.photo_coverage` | 분담 측량 100건 | G4-03 |
 | `survey/separation.json` | 옛 화면 `plan_separation.ts`의 `buildLegPaths`, `MissionService.leg_separation` | 구간 이격 120건 | G4-03 |
+| `corridor/corridor.json` | `MissionService.plan`(회랑 측량, `corridor_survey_planner.plan_corridor_survey`), `survey_photo_coverage.photo_coverage` | 회랑 측량 320건 | G4-25 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
 | `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |

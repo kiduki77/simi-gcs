@@ -262,6 +262,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/survey/corridor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plans a corridor survey: its passes, photo points, and the plan step that flies them. */
+        post: operations["survey_corridor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/survey/split": {
         parameters: {
             query?: never;
@@ -1310,6 +1327,56 @@ export interface components {
         };
         /** @enum {string} */
         ConfirmedBy: "ack" | "mode_observed";
+        /**
+         * @description How the corridor's altitude is measured: above home, or above the ground under each waypoint,
+         *     which terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.
+         * @enum {string}
+         */
+        CorridorFrame: "relative" | "terrain";
+        CorridorGeometry: {
+            alt: components["schemas"]["PlanAltitude"];
+            /** @description The line as drawn, from its start. */
+            centerline: components["schemas"]["PlanPoint"][];
+            /** Format: double */
+            line_spacing_m: number;
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line.
+             */
+            width_m: number;
+        };
+        /** @description A corridor survey: passes parallel to `geometry.centerline`, flown back and forth. */
+        CorridorIntent: {
+            capture: components["schemas"]["SurveyCapture"];
+            geometry: components["schemas"]["CorridorGeometry"];
+            path?: components["schemas"]["CorridorPath"] | null;
+        };
+        CorridorPath: {
+            /** @description The geometry the planner was given. */
+            planned_for: components["schemas"]["CorridorGeometry"];
+            waypoints: components["schemas"]["PlanPoint"][];
+        };
+        /** @description A corridor survey request: `POST /missions/survey/corridor`. */
+        CorridorSurvey: {
+            /** @description What the pattern's altitude is measured from. */
+            alt_frame: components["schemas"]["CorridorFrame"];
+            /** @description The line as drawn, from its start. Flight starts on the first pass at this end. */
+            centerline: components["schemas"]["PlanPoint"][];
+            pattern: components["schemas"]["SurveyPattern"];
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.
+             */
+            width_m: number;
+        };
+        CorridorSurveyResult: (components["schemas"]["PlannedCorridor"] & {
+            /** @enum {string} */
+            outcome: "planned";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         CreateMission: {
             /** @description `null` is the top level. */
             folder?: string | null;
@@ -1734,15 +1801,17 @@ export interface components {
             name: string;
             plan: number;
         };
-        /** @description One stretch of a sweep line, flown from `from` to `to`. */
+        /**
+         * @description One stretch of a line, flown from its first point to its last: two points of an area sweep,
+         *     or a corridor pass with a point at each corner.
+         */
         LineSegment: {
-            from: components["schemas"]["PlanPoint"];
             /**
              * Format: int32
-             * @description The sweep line, from 1. A concave area cuts one line into several segments.
+             * @description The line, from 1. A concave area cuts one sweep line into several segments.
              */
             line: number;
-            to: components["schemas"]["PlanPoint"];
+            points: components["schemas"]["PlanPoint"][];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -1881,10 +1950,13 @@ export interface components {
          * @description What the operator asked for when a step is a pattern rather than one command. Each kind
          *     expands to items of its own.
          */
-        MissionIntent: components["schemas"]["SurveyIntent"] & {
+        MissionIntent: (components["schemas"]["SurveyIntent"] & {
             /** @enum {string} */
             kind: "survey";
-        };
+        }) | (components["schemas"]["CorridorIntent"] & {
+            /** @enum {string} */
+            kind: "corridor";
+        });
         /** @description One command of a plan. `at` is `null` while the editor has no position for it. */
         MissionItem: {
             alt: components["schemas"]["PlanAltitude"];
@@ -2477,7 +2549,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
         PlanLane: {
             id: string;
             name: string;
@@ -2498,6 +2570,13 @@ export interface components {
         PlanValidation: {
             checked: components["schemas"]["PlanCheck"][];
             issues: components["schemas"]["PlanIssue"][];
+        };
+        /** @description A planned corridor and the plan step that flies it. */
+        PlannedCorridor: {
+            /** @description Ready to put in a plan as `MissionIntent::Corridor`. */
+            intent: components["schemas"]["CorridorIntent"];
+            /** @description One segment per pass, numbered from the right of the line looking along it. */
+            lines: components["schemas"]["SurveyLines"];
         };
         /** @description A planned area survey and the plan step that flies it. */
         PlannedSurvey: {
@@ -3937,6 +4016,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AreaSurveyResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_corridor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorridorSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorridorSurveyResult"];
                 };
             };
             /** @description ErrorEnvelope */
