@@ -58,7 +58,7 @@ fn cached_tiles_answer_and_missing_ones_say_why() {
     ));
     assert_eq!(
         map["settings"]["doc"],
-        json!({ "terrain": { "online_fallback": true } })
+        json!({ "terrain": { "online_fallback": true }, "airspace": { "max_age_days": 28 } })
     );
     let off = json!({
         "base_version": map["version"],

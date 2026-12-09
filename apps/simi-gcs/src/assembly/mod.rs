@@ -8,6 +8,7 @@ mod missions;
 pub mod ops;
 pub mod platform;
 pub mod sim_host;
+mod spatial;
 mod stream;
 pub mod studio_link;
 pub mod terrain;
@@ -106,6 +107,7 @@ pub fn assemble(
     let records = ops_records::routes(store.clone());
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
+    let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
     let audit = platform::audit::routes(store.clone());
     let history = platform::audit::vehicle_history_routes(store.clone());
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
@@ -128,6 +130,7 @@ pub fn assemble(
                     fleet_readiness,
                     config_jobs: configs.subscribe_jobs(),
                     runs: runs.subscribe(),
+                    spatial: spatial.subscribe(),
                 },
             ),
         )
@@ -173,6 +176,7 @@ pub fn assemble(
         )
         .nest(OPS_API, missions::routes(ops.fences.clone()))
         .nest(OPS_API, terrain::routes(terrain))
+        .nest(OPS_API, spatial::routes(&spatial))
         .nest(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),

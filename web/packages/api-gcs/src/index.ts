@@ -182,6 +182,34 @@ export interface components {
             updated_at_ms: number;
             updated_by: string;
         };
+        /** @description Why a fetch failed. Carries no part of the request URL. */
+        FetchError: {
+            /** @enum {string} */
+            reason: "no_key";
+        } | {
+            /** @enum {string} */
+            reason: "key_rejected";
+        } | {
+            /** @enum {string} */
+            reason: "unreachable";
+        } | {
+            /** @enum {string} */
+            reason: "http_status";
+            /** Format: int32 */
+            status: number;
+        } | {
+            code: string;
+            /** @enum {string} */
+            reason: "refused";
+        } | {
+            /** @enum {string} */
+            reason: "malformed";
+        } | {
+            /** @enum {string} */
+            reason: "too_many_features";
+        };
+        /** @enum {string} */
+        FetchStatus: "complete" | "partial";
         /** @enum {string} */
         Firmware: "px4" | "ardupilot";
         /** @description MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list. */
@@ -240,6 +268,10 @@ export interface components {
             data: components["schemas"]["FleetMessage"];
             /** @enum {string} */
             type: "fleet";
+        } | {
+            data: components["schemas"]["OpsMessage"];
+            /** @enum {string} */
+            type: "ops";
         };
         GimbalPointing: {
             /** @enum {string} */
@@ -274,6 +306,23 @@ export interface components {
             amsl_m: number;
             position: components["schemas"]["Position"];
         };
+        JobEnd: components["schemas"]["JobOutcome"] & {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at: number;
+        };
+        JobOutcome: {
+            /** @enum {string} */
+            outcome: "done";
+        } | {
+            /** @enum {string} */
+            outcome: "cancelled";
+        } | (components["schemas"]["FetchError"] & {
+            /** @enum {string} */
+            outcome: "failed";
+        });
         JobState: {
             /** @enum {string} */
             state: "sending";
@@ -308,6 +357,38 @@ export interface components {
         LandHereWait: {
             deadline: components["schemas"]["Moment"];
             target: components["schemas"]["Position"];
+        };
+        /** @enum {string} */
+        LayerKind: "airspace_blocking" | "airspace_advisory" | "building" | "road";
+        LayerProgress: components["schemas"]["LayerRun"] & {
+            kind: components["schemas"]["LayerKind"];
+            layer: string;
+        };
+        /** @description One layer of a fetch job. */
+        LayerRun: {
+            /** @enum {string} */
+            state: "waiting";
+        } | {
+            /** Format: int32 */
+            boxes_done: number;
+            /** Format: int32 */
+            boxes_total: number;
+            /** Format: int64 */
+            features: number;
+            /** @enum {string} */
+            state: "fetching";
+        } | {
+            /** Format: int64 */
+            features: number;
+            /** @enum {string} */
+            state: "kept";
+            status: components["schemas"]["FetchStatus"];
+        } | (components["schemas"]["FetchError"] & {
+            /** @enum {string} */
+            state: "failed";
+        }) | {
+            /** @enum {string} */
+            state: "not_saved";
         };
         LinkRoute: {
             /** Format: int32 */
@@ -612,6 +693,13 @@ export interface components {
             server_time: components["schemas"]["Moment"];
             vehicles: components["schemas"]["FrameVehicle"][];
         };
+        /** @description Operations jobs, sent when they move and once when a client connects. */
+        OpsMessage: {
+            /** @description The newest V-World layer fetch job, after it moved. */
+            data: components["schemas"]["SpatialFetch"];
+            /** @enum {string} */
+            type: "spatial_fetch";
+        };
         /** @description `unknown` is never a pass. */
         OutcomeView: {
             /** @enum {string} */
@@ -717,6 +805,20 @@ export interface components {
         SourceSwitch: {
             at: components["schemas"]["Moment"];
             reason: components["schemas"]["SwitchReason"];
+        };
+        /** @description The newest fetch job, as the app stream's `ops` `spatial_fetch` sends it. */
+        SpatialFetch: {
+            ended?: components["schemas"]["JobEnd"] | null;
+            /** Format: int64 */
+            job: number;
+            layers: components["schemas"]["LayerProgress"][];
+            /** Format: int64 */
+            region_id: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
         };
         StepOutcome: {
             /** @enum {string} */

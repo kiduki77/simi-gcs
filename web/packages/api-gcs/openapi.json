@@ -408,6 +408,133 @@
         ],
         "type": "object"
       },
+      "FetchError": {
+        "description": "Why a fetch failed. Carries no part of the request URL.",
+        "oneOf": [
+          {
+            "description": "No V-World key is stored.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "no_key"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World refused the key.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "key_rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World could not be reached in time.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unreachable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World answered with this HTTP status.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "http_status"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World answered `ERROR` with this code.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "reason": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The answer was not a `GetFeature` reply, or a feature had no usable geometry.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "malformed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A box needs more than [`MAX_PAGES_PER_BOX`] pages.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "too_many_features"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FetchStatus": {
+        "enum": [
+          "complete",
+          "partial"
+        ],
+        "type": "string"
+      },
       "Firmware": {
         "enum": [
           "px4",
@@ -696,6 +823,24 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/OpsMessage"
+              },
+              "type": {
+                "enum": [
+                  "ops"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -821,6 +966,82 @@
         ],
         "type": "object"
       },
+      "JobEnd": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JobOutcome"
+          },
+          {
+            "properties": {
+              "at": {
+                "description": "Unix milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "JobOutcome": {
+        "oneOf": [
+          {
+            "description": "Every layer was tried. Some may have failed.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "done"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "cancelled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FetchError"
+              },
+              {
+                "description": "A failure every layer would share (no key, key refused, V-World unreachable).",
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "failed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "A failure every layer would share (no key, key refused, V-World unreachable)."
+          }
+        ]
+      },
       "JobState": {
         "oneOf": [
           {
@@ -942,6 +1163,151 @@
           "deadline"
         ],
         "type": "object"
+      },
+      "LayerKind": {
+        "enum": [
+          "airspace_blocking",
+          "airspace_advisory",
+          "building",
+          "road"
+        ],
+        "type": "string"
+      },
+      "LayerProgress": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/LayerRun"
+          },
+          {
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/LayerKind"
+              },
+              "layer": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "layer",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LayerRun": {
+        "description": "One layer of a fetch job.",
+        "oneOf": [
+          {
+            "description": "Not reached. In an ended job, never fetched by it.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "waiting"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "boxes_done": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "boxes_total": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "features": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "fetching"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "boxes_done",
+              "boxes_total",
+              "features",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "features": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "kept"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/FetchStatus"
+              }
+            },
+            "required": [
+              "status",
+              "features",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FetchError"
+              },
+              {
+                "description": "Nothing changed for this layer.",
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "failed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "Nothing changed for this layer."
+          },
+          {
+            "description": "The features arrived but could not be written. Nothing changed for this layer.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_saved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "LinkRoute": {
         "properties": {
@@ -2010,6 +2376,31 @@
         ],
         "type": "object"
       },
+      "OpsMessage": {
+        "description": "Operations jobs, sent when they move and once when a client connects.",
+        "oneOf": [
+          {
+            "description": "The newest V-World layer fetch job, after it moved.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SpatialFetch",
+                "description": "The newest V-World layer fetch job, after it moved."
+              },
+              "type": {
+                "enum": [
+                  "spatial_fetch"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "OutcomeView": {
         "description": "`unknown` is never a pass.",
         "oneOf": [
@@ -2428,6 +2819,49 @@
         "required": [
           "reason",
           "at"
+        ],
+        "type": "object"
+      },
+      "SpatialFetch": {
+        "description": "The newest fetch job, as the app stream's `ops` `spatial_fetch` sends it.",
+        "properties": {
+          "ended": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobEnd",
+                "description": "`None` while the job runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layers": {
+            "items": {
+              "$ref": "#/components/schemas/LayerProgress"
+            },
+            "type": "array"
+          },
+          "region_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "started_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job",
+          "region_id",
+          "started_at",
+          "layers"
         ],
         "type": "object"
       },

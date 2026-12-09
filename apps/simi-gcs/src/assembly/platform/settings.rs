@@ -119,8 +119,8 @@ sections! {
     General(GeneralSettings) owned_by "simi-gcs" for ["G3-04", "G3-03"];
     /// Network adapters, MAVLink links, stream rates.
     Network(NoSettingsYet) owned_by "ops-link" for ["G2-09", "G3-05"];
-    /// VWorld key, terrain, map downloads, world packages.
-    Map(MapSettings) owned_by "simi-gcs" for ["G3-05", "G4-05", "G4-06", "G4-07"];
+    /// VWorld key, terrain, map downloads, world packages, kept V-World layers.
+    Map(MapSettings) owned_by "simi-gcs" for ["G3-05", "G4-05", "G4-06", "G4-07", "G4-20"];
     /// The video server and its test.
     Video(VideoSettings) owned_by "ops-video" for ["G3-06", "G6-13"];
     /// Toast and inbox preferences by notice kind.
@@ -210,11 +210,45 @@ impl SettingsDoc for GeneralSettings {
 #[serde(deny_unknown_fields)]
 pub struct MapSettings {
     pub terrain: TerrainSettings,
+    #[serde(default)]
+    pub airspace: AirspaceSettings,
 }
 
 impl SettingsDoc for MapSettings {
     fn validate(self) -> Result<Self, Vec<SettingsFieldError>> {
-        Ok(self)
+        let days = self.airspace.max_age_days;
+        if (MIN_AIRSPACE_AGE_DAYS..=MAX_AIRSPACE_AGE_DAYS).contains(&days) {
+            Ok(self)
+        } else {
+            Err(vec![
+                SettingsFieldError::new(
+                    "airspace.max_age_days",
+                    SettingsFieldErrorCode::OutOfRange,
+                )
+                .with("min", MIN_AIRSPACE_AGE_DAYS)
+                .with("max", MAX_AIRSPACE_AGE_DAYS),
+            ])
+        }
+    }
+}
+
+pub const MIN_AIRSPACE_AGE_DAYS: u32 = 1;
+pub const MAX_AIRSPACE_AGE_DAYS: u32 = 365;
+
+/// Read whenever kept V-World layers are shown or checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AirspaceSettings {
+    /// A kept layer older than this many days is stale, which the airspace check never passes.
+    /// 1 to 365; 28 is one aeronautical information cycle.
+    pub max_age_days: u32,
+}
+
+impl Default for AirspaceSettings {
+    fn default() -> Self {
+        AirspaceSettings {
+            max_age_days: ops_mission::vworld::DEFAULT_MAX_AGE_DAYS,
+        }
     }
 }
 
@@ -279,6 +313,8 @@ pub enum SettingsFieldErrorCode {
     InvalidCharacters,
     /// Not an address this field may name.
     AddressNotAllowed,
+    /// `params.min` and `params.max` are the bounds.
+    OutOfRange,
 }
 
 /// One field that is not valid. `field` is its path in the document, such as `gcs_name` or
@@ -837,6 +873,32 @@ mod tests {
                 )],
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn airspace_age_defaults_to_28_days_and_is_bounded() {
+        let parse = |doc| SectionSettings::parse(SettingsSection::Map, doc);
+        let older = parse(json!({ "terrain": { "online_fallback": true } })).unwrap();
+        let SectionSettings::Map(map) = older else {
+            panic!("map settings");
+        };
+        assert_eq!(
+            map.airspace.max_age_days, 28,
+            "a document saved before G4-20 reads"
+        );
+        let with_days = |days: u32| {
+            parse(json!({
+                "terrain": { "online_fallback": true },
+                "airspace": { "max_age_days": days },
+            }))
+        };
+        assert!(with_days(1).is_ok());
+        assert!(with_days(365).is_ok());
+        for refused in [0, 366] {
+            let errors = with_days(refused).unwrap_err();
+            assert_eq!(errors[0].field, "airspace.max_age_days");
+            assert_eq!(errors[0].code, SettingsFieldErrorCode::OutOfRange);
         }
     }
 
