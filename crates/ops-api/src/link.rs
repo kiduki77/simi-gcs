@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
-use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::num::{NonZeroU8, NonZeroU16};
 use std::pin::Pin;
 
+pub use simi_mavlink::keyring::{SigningKey, SigningStream, SigningTimestamps, VersionedKey};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavMessage;
 use simi_mavlink::{MavCommand, ParamType, ParamValue};
@@ -127,29 +127,14 @@ pub enum LinkOrigin {
     Sim,
 }
 
-/// MAVLink 2 signing secret. Never printed.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SigningKey(pub [u8; 32]);
-
-impl fmt::Debug for SigningKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SigningKey(..)")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VersionedKey {
-    pub key: SigningKey,
-    pub version: u32,
-}
-
 /// One vehicle's MAVLink 2 signing keys (spec FLT-23). Every link verifies frames from the sysid
-/// with them; a sysid with no entry is unsigned.
+/// with them and signs frames to it; a sysid with no entry is unsigned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VehicleSigning {
     pub current: VersionedKey,
-    /// The key the vehicle is moving to. Accepted inbound, and becomes current for outgoing
-    /// frames once the vehicle's autopilot signs with it.
+    /// The key the vehicle is moving to. Accepted inbound, and a link signs frames to the vehicle
+    /// with it once the vehicle's autopilot signed a verified frame with it there. The key that
+    /// was current stays accepted for a day, or until an admin retires it.
     pub pending: Option<VersionedKey>,
     /// Unsigned and badly signed frames from this sysid are dropped on every link.
     pub enforce_inbound: bool,
@@ -158,7 +143,8 @@ pub struct VehicleSigning {
     pub require_signed_beacon: bool,
 }
 
-/// The signing keys of every signed vehicle. Every link uses the same table.
+/// The signing keys of every signed vehicle. Every link uses the same table. A [`Sysid`] is one
+/// of 250 values, so the table never holds more.
 pub type SigningTable = BTreeMap<Sysid, VehicleSigning>;
 
 /// Why a signed vehicle's beacon was not used (spec A-25).
@@ -179,7 +165,8 @@ pub struct SigningCounts {
     pub beacon_rejected: u64,
 }
 
-/// What the links saw of one signed vehicle's frames. Times are when the newest one arrived.
+/// What the links saw of one signed vehicle's frames, all links together. Times are when the
+/// newest one arrived.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SigningObservation {
     /// The version of the key its autopilot (component 0 or 1) last signed a verified frame with.
@@ -194,21 +181,11 @@ pub struct SigningObservation {
 /// By sysid, for every sysid in the [`SigningTable`].
 pub type SigningObservations = BTreeMap<Sysid, SigningObservation>;
 
-/// Signing for one link. `pending` is accepted inbound while a key change rolls out;
-/// `enforce_inbound` drops unsigned and badly signed frames.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkSigning {
-    pub current: VersionedKey,
-    pub pending: Option<VersionedKey>,
-    pub enforce_inbound: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkSpec {
     pub endpoint: LinkEndpoint,
     pub role: LinkRole,
     pub origin: LinkOrigin,
-    pub signing: Option<LinkSigning>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,19 +203,13 @@ pub enum LinkPhase {
     },
 }
 
-/// The signing keys a signed link uses right now, by version.
+/// The signed vehicles one link hears: those in the [`SigningTable`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SigningKeys {
-    pub current: u32,
-    /// Accepted inbound while a key change rolls out. Becomes current once every vehicle heard
-    /// on the link signs with it.
-    pub pending: Option<u32>,
-    /// The key current before the last promotion. Still accepted inbound and used for vehicles
-    /// that sign with it, until it is retired or a day has passed.
-    pub retired: Option<u32>,
-    /// Vehicles heard on the link in the last few seconds that still sign with an older key than
-    /// the newest one. While a key change waits, these are what holds it back.
-    pub behind: Vec<Sysid>,
+pub struct LinkSigningStatus {
+    /// Their frames pass the signature check on this link.
+    pub verified: Vec<Sysid>,
+    /// Their frames arrive unsigned, badly signed or replayed, and the vehicle does not enforce.
+    pub unverified: Vec<Sysid>,
 }
 
 /// The last RADIO_STATUS a telemetry radio on the link reported. Each value is in the radio's own
@@ -264,15 +235,15 @@ pub struct LinkStatus {
     /// because of their identity state (spec A-15): in conflict, or kept on a board this link did
     /// not name in its last AUTOPILOT_VERSION.
     pub restricted: Vec<Sysid>,
-    /// `None` on an unsigned link.
-    pub signing: Option<SigningKeys>,
+    /// `None` while the link hears no signed vehicle.
+    pub signing: Option<LinkSigningStatus>,
     /// `None` until a radio on the link sends RADIO_STATUS.
     pub radio: Option<RadioStatus>,
 }
 
 /// One frame as a link task received it, for code that needs raw messages (setup wizard,
-/// calibration). `signed` is true when the frame passed the link's signature check; a link that
-/// enforces signing hands over no other frame.
+/// calibration). `signed` is true when the sender is a signed vehicle and the frame passed its
+/// signature check; from a vehicle that enforces signing no other frame is handed over.
 #[derive(Debug, Clone)]
 pub struct MavlinkFrame {
     pub link: LinkId,
@@ -321,7 +292,7 @@ pub enum LinkUnavailable {
     /// One board is kept for this sysid and no link that hears it named that board in its last
     /// AUTOPILOT_VERSION (spec A-15). Emergency commands still go out.
     IdentityRestricted,
-    /// The route's signed link does not know the flight controller's clock yet (spec A-16).
+    /// The vehicle is signed and its route's link has not verified its autopilot yet (spec A-16).
     SigningPending,
     /// The route's link has not caught up with earlier messages. Nothing was sent.
     Congested,
@@ -381,8 +352,9 @@ pub enum LinkAdminError {
     ManagerStopped,
     /// The board was not heard as this sysid.
     UnknownBoard,
-    /// A discovered link is never signed. A signed vehicle gets a configured link.
-    DiscoveredLink(LinkId),
+    /// The link's stored signing timestamps could not be read. Opening it would accept frames
+    /// recorded before the restart, so it stays closed.
+    SigningTimestampsUnreadable,
 }
 
 /// A flight controller's hardware id from AUTOPILOT_VERSION. ArduPilot often leaves `uid` zero
@@ -393,38 +365,44 @@ pub enum BoardId {
     Uid2([u8; 18]),
 }
 
-/// One MAVLink 2 signing stream on a link: the signer's system and component and the link id it
-/// signs with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SigningStream {
-    pub link_id: u8,
-    pub system: u8,
-    pub component: u8,
-}
-
-/// The newest accepted signing timestamp of every stream heard on one link.
-pub type SigningTimestamps = BTreeMap<SigningStream, u64>;
-
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The stored signing timestamps of a link could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningTimestampsUnreadable;
+
+/// How much a signing timestamp save must survive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SigningSave {
+    /// The save that runs about once a second while timestamps advance. A power cut may lose it.
+    Periodic,
+    /// A key change, a closing link or shutdown: on disk before the call returns.
+    Durable,
+}
 
 /// Keeps each link's newest accepted MAVLink signing timestamp per stream across restarts, so a
 /// frame recorded before a restart is still a replay after it. The link manager loads a link's
-/// timestamps before the link starts, and saves them at most once a second while they advance and
-/// when the link closes. Both calls run on the blocking pool, never on the manager's actor.
+/// timestamps before the link starts and never starts a link whose timestamps did not load. It
+/// saves them at most once a second while they advance, and durably at a key change and when the
+/// link closes. Both calls run on the blocking pool, never on the manager's actor.
 pub trait SigningTimestampStore: Send + Sync {
     /// Empty when nothing was saved for the endpoint.
-    fn load(&self, endpoint: &LinkEndpoint) -> SigningTimestamps;
+    fn load(
+        &self,
+        endpoint: &LinkEndpoint,
+    ) -> Result<SigningTimestamps, SigningTimestampsUnreadable>;
 
-    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps);
+    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps, how: SigningSave);
 }
 
 /// Security decisions about links that only an administrator makes. Only admin-gated HTTP
 /// routes hold this trait (G2-09, G3); operator code paths get [`LinkControl`] alone.
 pub trait LinkAdmin: Send + Sync {
-    /// Stops accepting and using the link's retired key if its version is `version` or older.
+    /// Every link stops accepting and using the vehicle's retired key if its version is `version`
+    /// or older. Nothing happens when the vehicle has no such key.
     fn retire_signing_key(
         &self,
-        link: LinkId,
+        sysid: Sysid,
         version: u32,
     ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
 
@@ -447,12 +425,6 @@ pub trait LinkControl: Send + Sync {
     fn remove_link(&self, link: LinkId) -> BoxFuture<'_, Result<(), LinkAdminError>>;
 
     fn link_statuses(&self) -> Vec<LinkStatus>;
-
-    fn set_link_signing(
-        &self,
-        link: LinkId,
-        signing: Option<LinkSigning>,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>>;
 
     /// Resolves when the vehicle accepts (IN_PROGRESS counts, spec A-19) or the send fails. The
     /// A-26 emergency commands (return, land, mode change, speed change) are never refused for
@@ -513,11 +485,5 @@ mod tests {
         assert!(ParamName::new("ABCDEFGHIJKLMNOPQ").is_none());
         assert!(ParamName::new("ARMING CHECK").is_none());
         assert!(ParamName::new("FS_THR_ENABLE").is_some());
-    }
-
-    #[test]
-    fn signing_key_is_not_printed() {
-        let key = SigningKey([0xAB; 32]);
-        assert_eq!(format!("{key:?}"), "SigningKey(..)");
     }
 }

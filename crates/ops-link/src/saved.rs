@@ -7,8 +7,8 @@ use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ops_api::{
-    Baud, Host, LinkEndpoint, LinkOrigin, LinkRole, SerialDevice, SigningStream,
-    SigningTimestampStore, SigningTimestamps,
+    Baud, Host, LinkEndpoint, LinkOrigin, LinkRole, SerialDevice, SigningSave, SigningStream,
+    SigningTimestampStore, SigningTimestamps, SigningTimestampsUnreadable,
 };
 use serde::{Deserialize, Serialize};
 use simi_store::rusqlite::types::Type;
@@ -194,9 +194,10 @@ impl LinkStore {
         &self,
         endpoint: String,
         timestamps: SigningTimestamps,
+        durability: Durability,
     ) -> Result<(), StoreError> {
         self.store
-            .write(Durability::Normal, move |tx| {
+            .write(durability, move |tx| {
                 for (stream, timestamp) in timestamps {
                     // Never moves a stored timestamp back.
                     tx.execute(
@@ -222,18 +223,28 @@ impl LinkStore {
 
 /// The link manager calls these on the blocking pool, so they may wait for the database.
 impl SigningTimestampStore for LinkStore {
-    fn load(&self, endpoint: &LinkEndpoint) -> SigningTimestamps {
-        let loaded = tokio::runtime::Handle::current()
-            .block_on(self.load_timestamps(endpoint_json(endpoint)));
-        loaded.unwrap_or_else(|error| {
-            tracing::error!(%error, "signing timestamps not loaded, only the 60 s window guards replays");
-            SigningTimestamps::new()
-        })
+    fn load(
+        &self,
+        endpoint: &LinkEndpoint,
+    ) -> Result<SigningTimestamps, SigningTimestampsUnreadable> {
+        tokio::runtime::Handle::current()
+            .block_on(self.load_timestamps(endpoint_json(endpoint)))
+            .map_err(|error| {
+                tracing::error!(%error, "signing timestamps not loaded");
+                SigningTimestampsUnreadable
+            })
     }
 
-    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps) {
-        let saved = tokio::runtime::Handle::current()
-            .block_on(self.save_timestamps(endpoint_json(endpoint), timestamps.clone()));
+    fn save(&self, endpoint: &LinkEndpoint, timestamps: &SigningTimestamps, how: SigningSave) {
+        let durability = match how {
+            SigningSave::Periodic => Durability::Normal,
+            SigningSave::Durable => Durability::Critical,
+        };
+        let saved = tokio::runtime::Handle::current().block_on(self.save_timestamps(
+            endpoint_json(endpoint),
+            timestamps.clone(),
+            durability,
+        ));
         if let Err(error) = saved {
             tracing::error!(%error, "signing timestamps not saved");
         }

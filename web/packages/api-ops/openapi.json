@@ -2149,10 +2149,10 @@
         "type": "object"
       },
       "LinkSigningView": {
-        "description": "The signing keys a signed link uses, by version.",
+        "description": "The signed vehicles a link hears. Keys belong to vehicles, not to links.",
         "properties": {
-          "behind": {
-            "description": "Vehicles heard lately that still sign with an older key than the newest. A key change\nwaits for them.",
+          "unverified": {
+            "description": "Their frames arrive unsigned, badly signed or replayed, and the vehicle does not enforce\nsigning.",
             "items": {
               "format": "int32",
               "minimum": 0,
@@ -2160,31 +2160,19 @@
             },
             "type": "array"
           },
-          "current": {
-            "format": "int32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "pending": {
-            "format": "int32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "retired": {
-            "format": "int32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
+          "verified": {
+            "description": "Their frames pass the signature check on this link.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "current",
-          "behind"
+          "verified",
+          "unverified"
         ],
         "type": "object"
       },
@@ -2232,7 +2220,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/LinkSigningView",
-                "description": "`null` on an unsigned link."
+                "description": "`null` while the link hears no signed vehicle."
               },
               {
                 "type": "null"
@@ -6331,6 +6319,62 @@
         "summary": "The serial ports this PC has, for a radio link."
       }
     },
+    "/api/ops/v1/links/signing/{sysid}/retire/{version}": {
+      "post": {
+        "operationId": "retire_signing_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every link stops accepting and using the vehicle's retired signing key if its version is\n`version` or older. Nothing happens when the vehicle has no such key."
+      }
+    },
     "/api/ops/v1/links/{id}": {
       "delete": {
         "operationId": "remove_link",
@@ -6384,62 +6428,6 @@
           }
         ],
         "summary": "Removes an operator's link. When that leaves a vehicle that may be armed with no route, the\nfirst call answers 409 `confirm_required` with `vehicle_name`, and a second call with\n`?confirm=<vehicle_name>` removes it."
-      }
-    },
-    "/api/ops/v1/links/{id}/signing/retire/{version}": {
-      "post": {
-        "operationId": "retire_signing_key",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "int32",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          {
-            "in": "path",
-            "name": "version",
-            "required": true,
-            "schema": {
-              "format": "int32",
-              "minimum": 0,
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "204": {},
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "ErrorEnvelope"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "summary": "Stops accepting and using the link's retired signing key if its version is `version` or\nolder. Retire it once `signing.behind` is empty."
       }
     },
     "/api/ops/v1/missions/firmware-support": {

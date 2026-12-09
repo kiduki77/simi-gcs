@@ -8,8 +8,8 @@ mod support;
 use std::time::Duration;
 
 use ops_api::{
-    BoardId, IdentityState, LinkAdmin, LinkControl, LinkId, LinkRole, LinkSigning, LinkUnavailable,
-    ParamError, SendError, SigningKey, TargetComponent, VersionedKey,
+    BoardId, IdentityState, LinkAdmin, LinkControl, LinkId, LinkRole, LinkUnavailable, ParamError,
+    SendError, TargetComponent,
 };
 use ops_link::{HEARTBEAT_TIMEOUT, LinkManager};
 use simi_mavlink::CommandLong;
@@ -84,11 +84,11 @@ async fn two_boards() -> TwoBoards {
     let manager = net.manager();
     let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550));
     let primary_id = manager
-        .add_link(spec(a.clone(), LinkRole::Primary, None))
+        .add_link(spec(a.clone(), LinkRole::Primary))
         .await
         .unwrap();
     let secondary_id = manager
-        .add_link(spec(b.clone(), LinkRole::Secondary, None))
+        .add_link(spec(b.clone(), LinkRole::Secondary))
         .await
         .unwrap();
     settle_all().await;
@@ -349,12 +349,7 @@ async fn the_route_is_the_best_link_naming_the_kept_board() {
     let roles = [LinkRole::Primary, LinkRole::Recovery, LinkRole::Secondary];
     let mut ids = Vec::new();
     for (end, role) in ends.iter().zip(roles) {
-        ids.push(
-            manager
-                .add_link(spec(end.clone(), role, None))
-                .await
-                .unwrap(),
-        );
+        ids.push(manager.add_link(spec(end.clone(), role)).await.unwrap());
     }
     settle_all().await;
     let fakes: Vec<FakeLink> = ends.iter().map(|end| net.link(end)).collect();
@@ -425,7 +420,7 @@ async fn a_final_ack_for_a_running_command_never_answers_a_later_one() {
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -450,13 +445,6 @@ async fn a_final_ack_for_a_running_command_never_answers_a_later_one() {
         Some(Err(SendError::AckAmbiguous)),
         "the ARM still running may have sent it"
     );
-}
-
-fn versioned(key: [u8; 32], version: u32) -> VersionedKey {
-    VersionedKey {
-        key: SigningKey(key),
-        version,
-    }
 }
 
 fn hb() -> MavMessage {
@@ -497,18 +485,14 @@ async fn a_vehicle_back_on_the_old_key_still_gets_its_commands() {
     let net = FakeNet::default();
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
-    let signing = LinkSigning {
-        current: versioned(OLD, 1),
-        pending: Some(versioned(NEW, 2)),
-        enforce_inbound: true,
-    };
+    sign_vehicles(&manager, &[(11, vehicle_keys(OLD, Some(NEW), true))]).await;
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, Some(signing)))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
     let link = net.link(&at);
-    let keys = || manager.link_statuses()[0].signing.clone().unwrap();
+    let signs_with = || observed(&manager, 11).signed_with.map(|(key, _)| key);
     let mut ts = 1_000u64;
     ts += 1;
     link.deliver(signed(11, 1, &hb(), NEW, ts));
@@ -518,7 +502,7 @@ async fn a_vehicle_back_on_the_old_key_still_gets_its_commands() {
         link.deliver(signed(11, 1, &hb(), OLD, ts));
     })
     .await;
-    assert_eq!(keys().behind, [sysid(11)], "11 signs with the old key");
+    assert_eq!(signs_with(), Some(1), "11 signs with the old key");
     let mark = sent_frames(&link);
     let _rtl = send(&manager, 11, CommandLong::rtl());
     settle_all().await;
@@ -530,19 +514,19 @@ async fn a_vehicle_back_on_the_old_key_still_gets_its_commands() {
         "one copy under each key 11 signed with lately"
     );
 
-    seconds(PROMOTE_AFTER_SILENCE_SECS + 1, |_| {
+    seconds(KEY_IN_USE_SECS + 1, |_| {
         ts += 1;
         link.deliver(signed(11, 1, &hb(), NEW, ts));
     })
     .await;
-    assert!(keys().behind.is_empty(), "11 left the old key");
+    assert_eq!(signs_with(), Some(2), "11 left the old key");
     let mark = sent_frames(&link);
     let _rtl = send(&manager, 11, CommandLong::rtl());
     settle_all().await;
     assert_eq!(rtl_keys(&link, 11, mark), [(false, true)]);
 }
 
-const PROMOTE_AFTER_SILENCE_SECS: u64 = ops_link::PROMOTE_AFTER_SILENCE.as_secs();
+const KEY_IN_USE_SECS: u64 = ops_link::KEY_IN_USE.as_secs();
 
 #[tokio::test(start_paused = true)]
 async fn silence_on_every_link_never_hands_the_vehicle_to_the_dropped_board() {

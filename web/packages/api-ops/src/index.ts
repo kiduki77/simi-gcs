@@ -132,6 +132,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/links/signing/{sysid}/retire/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Every link stops accepting and using the vehicle's retired signing key if its version is
+         *     `version` or older. Nothing happens when the vehicle has no such key.
+         */
+        post: operations["retire_signing_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/links/{id}": {
         parameters: {
             query?: never;
@@ -148,26 +168,6 @@ export interface paths {
          *     `?confirm=<vehicle_name>` removes it.
          */
         delete: operations["remove_link"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/ops/v1/links/{id}/signing/retire/{version}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Stops accepting and using the link's retired signing key if its version is `version` or
-         *     older. Retire it once `signing.behind` is empty.
-         */
-        post: operations["retire_signing_key"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1191,19 +1191,15 @@ export interface components {
             priority: number;
             signed: boolean;
         };
-        /** @description The signing keys a signed link uses, by version. */
+        /** @description The signed vehicles a link hears. Keys belong to vehicles, not to links. */
         LinkSigningView: {
             /**
-             * @description Vehicles heard lately that still sign with an older key than the newest. A key change
-             *     waits for them.
+             * @description Their frames arrive unsigned, badly signed or replayed, and the vehicle does not enforce
+             *     signing.
              */
-            behind: number[];
-            /** Format: int32 */
-            current: number;
-            /** Format: int32 */
-            pending?: number | null;
-            /** Format: int32 */
-            retired?: number | null;
+            unverified: number[];
+            /** @description Their frames pass the signature check on this link. */
+            verified: number[];
         };
         LinkView: {
             endpoint: components["schemas"]["LinkEndpointBody"];
@@ -2592,18 +2588,13 @@ export interface operations {
             };
         };
     };
-    remove_link: {
+    retire_signing_key: {
         parameters: {
-            query?: {
-                /**
-                 * @description The `vehicle_name` a `confirm_required` answer named, to remove the only route of a
-                 *     vehicle that is armed or whose armed state is unknown.
-                 */
-                confirm?: string;
-            };
+            query?: never;
             header?: never;
             path: {
-                id: number;
+                sysid: number;
+                version: number;
             };
             cookie?: never;
         };
@@ -2635,13 +2626,18 @@ export interface operations {
             };
         };
     };
-    retire_signing_key: {
+    remove_link: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The `vehicle_name` a `confirm_required` answer named, to remove the only route of a
+                 *     vehicle that is armed or whose armed state is unknown.
+                 */
+                confirm?: string;
+            };
             header?: never;
             path: {
                 id: number;
-                version: number;
             };
             cookie?: never;
         };

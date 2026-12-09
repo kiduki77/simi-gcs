@@ -294,7 +294,7 @@
 - 이유: GCS가 FC 타임스탬프를 모르면 FC가 명령을 조용히 버린다(`pymavlink_comms.py:137` 주석). 비행 중 GCS를 재시작하면 벽시계 타임스탬프가 FC에서 `replay_rejected`로 버려진다. `7b31347be9`(2026-09-28).
 - 출처: `pymavlink_comms.py:137-142`. `pymavlink_link_signing.py:29`(`LINK_SIGNING_PENDING_S = 5.0`), `:141-145`, `:183-186`, `:244-245`, `:271-291`. `pymavlink_link.py:227-232`. 경보 `backend/fleet/mavlink_signing_stage.py:164-165`, 상태 `backend/api/errors.py:40`.
 - 옛 시험: `tests/comms/test_pymavlink_link_signing.py`의 `test_FC를_검증하기_전_5초는_명령을_막고_그_뒤에는_푼다`, `test_FC가_무서명이면_기다리지_않는다`, `test_비행_중_GCS_재기동은_FC를_들은_뒤에야_명령이_통한다`.
-- Rust: `LinkUnavailable::SigningPending`(`crates/ops-api/src/link.rs:227`), `LinkSigning`(`link.rs:143`). 판정은 G2-08.
+- Rust: `LinkUnavailable::SigningPending`(`crates/ops-api/src/link.rs:296`), `VehicleSigning`(`link.rs:133`). 판정은 G2-08이 만들었고 G5-13이 기체별로 바꿨다. 키는 링크가 아니라 기체에 속한다. 대기는 링크가 듣는 서명 기체마다 따로 센다.
 - 시험: `a16_signed_link_rejects_until_fc_time_known`
 - PR: G2-08
 - 참고: 시험 이름은 FC 시각을 알 때까지 막는 것처럼 읽힌다. 규칙은 5 s 뒤 거부를 풀고 경보로 넘긴다. 계획 G2-08("5 s까지")과 구조 문서("≤ 5 s")는 이 규칙과 같다. 시험은 5 s 경계와 서명 없는 FC 프레임의 즉시 해제까지 본다.

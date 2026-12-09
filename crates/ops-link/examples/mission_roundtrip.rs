@@ -44,7 +44,6 @@ async fn main() -> ExitCode {
             endpoint: LinkEndpoint::TcpClient { host, port },
             role: LinkRole::Primary,
             origin: LinkOrigin::Manual,
-            signing: None,
         })
         .await
         .expect("link added");

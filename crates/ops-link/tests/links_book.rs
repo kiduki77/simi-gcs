@@ -423,7 +423,10 @@ async fn a_link_with_no_sole_vehicle_needs_no_confirmation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn signing_timestamps_persist_per_stream_and_never_move_back() {
-    use ops_api::{SigningStream, SigningTimestampStore, SigningTimestamps};
+    use ops_api::{
+        SigningSave, SigningStream, SigningTimestampStore, SigningTimestamps,
+        SigningTimestampsUnreadable,
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let at = endpoint("10.0.0.1", 14550);
@@ -445,9 +448,11 @@ async fn signing_timestamps_persist_per_stream_and_never_move_back() {
             links.save(
                 &at,
                 &SigningTimestamps::from([(vehicle, 1_000), (companion, 5)]),
+                SigningSave::Durable,
             );
-            links.save(&at, &SigningTimestamps::from([(vehicle, 900)]));
-            (links.load(&at), links.load(&elsewhere))
+            let older = SigningTimestamps::from([(vehicle, 900)]);
+            links.save(&at, &older, SigningSave::Periodic);
+            (links.load(&at).unwrap(), links.load(&elsewhere).unwrap())
         })
         .await
         .unwrap()
@@ -460,11 +465,25 @@ async fn signing_timestamps_persist_per_stream_and_never_move_back() {
     assert!(other.is_empty(), "timestamps belong to their endpoint");
     store.close().await.unwrap();
 
-    let links = LinkStore::new(open_store(dir.path()).await);
-    let reloaded = tokio::task::spawn_blocking(move || links.load(&at))
+    let store = open_store(dir.path()).await;
+    let links = LinkStore::new(store.clone());
+    let (reloaded, links) = {
+        let at = at.clone();
+        tokio::task::spawn_blocking(move || (links.load(&at), links))
+            .await
+            .unwrap()
+    };
+    assert_eq!(reloaded, Ok(expected), "kept across a restart");
+
+    store.close().await.unwrap();
+    let unreadable = tokio::task::spawn_blocking(move || links.load(&at))
         .await
         .unwrap();
-    assert_eq!(reloaded, expected, "kept across a restart");
+    assert_eq!(
+        unreadable,
+        Err(SigningTimestampsUnreadable),
+        "a load that fails says so instead of reading as no timestamps"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

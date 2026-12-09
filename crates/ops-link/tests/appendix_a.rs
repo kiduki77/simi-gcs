@@ -8,9 +8,9 @@ use std::num::NonZeroU8;
 use std::time::Duration;
 
 use ops_api::{
-    IdentityState, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole, LinkSigning,
-    LinkUnavailable, ParamError, ParamName, SendError, SigningKey, TargetComponent, VehicleResult,
-    VersionedKey,
+    BeaconRejection, IdentityState, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase,
+    LinkRole, LinkUnavailable, ParamError, ParamName, SendError, TargetComponent, VehicleResult,
+    VehicleSigning,
 };
 use ops_link::{
     ACK_TIMEOUT, Beacon, DiscoveryInput, HEARTBEAT_TIMEOUT, LINK_TASK_COMPONENT_ID, LinkEvent,
@@ -338,7 +338,7 @@ async fn one_vehicle(vehicle: u8) -> (FakeNet, LinkManager, FakeLink) {
     let manager = net.manager();
     let at = endpoint("10.0.0.1", 14550);
     manager
-        .add_link(spec(at.clone(), LinkRole::Primary, None))
+        .add_link(spec(at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
@@ -361,12 +361,7 @@ async fn a21_route_moves_only_dead_or_strictly_higher() {
     let roles = [LinkRole::Secondary, LinkRole::Secondary, LinkRole::Primary];
     let mut ids = Vec::new();
     for (at, role) in endpoints.iter().zip(roles) {
-        ids.push(
-            manager
-                .add_link(spec(at.clone(), role, None))
-                .await
-                .unwrap(),
-        );
+        ids.push(manager.add_link(spec(at.clone(), role)).await.unwrap());
     }
     let fakes: Vec<FakeLink> = endpoints.iter().map(|at| net.link(at)).collect();
     settle_all().await;
@@ -628,7 +623,7 @@ async fn a15_identity_conflict_blocks_all_sends() {
     let endpoints = [endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550)];
     let mut ids = Vec::new();
     for at in &endpoints {
-        let link = spec(at.clone(), LinkRole::Primary, None);
+        let link = spec(at.clone(), LinkRole::Primary);
         ids.push(manager.add_link(link).await.unwrap());
     }
     let fakes: Vec<FakeLink> = endpoints.iter().map(|at| net.link(at)).collect();
@@ -748,17 +743,6 @@ async fn a15_identity_conflict_blocks_all_sends() {
 
 const KEY: [u8; 32] = [7; 32];
 
-fn signing(enforce_inbound: bool) -> LinkSigning {
-    LinkSigning {
-        current: VersionedKey {
-            key: SigningKey(KEY),
-            version: 1,
-        },
-        pending: None,
-        enforce_inbound,
-    }
-}
-
 fn phase_of(manager: &LinkManager, link: LinkId) -> Option<LinkPhase> {
     manager
         .link_statuses()
@@ -772,24 +756,23 @@ async fn a16_signed_link_rejects_until_fc_time_known() {
     let net = FakeNet::default();
     let manager = net.manager();
 
-    // Enforcing link. Every GCS frame is signed from the first HEARTBEAT, and an unsigned
-    // HEARTBEAT keeps nothing alive.
+    // Vehicle 11 enforces signing, vehicle 12 does not. An unsigned HEARTBEAT from vehicle 11
+    // keeps nothing alive, and once its autopilot is verified every frame to it is signed.
+    sign_vehicles(
+        &manager,
+        &[
+            (11, vehicle_keys(KEY, None, true)),
+            (12, vehicle_keys(KEY, None, false)),
+        ],
+    )
+    .await;
     let enforced_at = endpoint("10.0.0.1", 14550);
     let enforced = manager
-        .add_link(spec(
-            enforced_at.clone(),
-            LinkRole::Primary,
-            Some(signing(true)),
-        ))
+        .add_link(spec(enforced_at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     settle_all().await;
     let fake = net.link(&enforced_at);
-    let first_sent = fake.io_log().into_iter().find_map(|(_, io)| match io {
-        Io::Sent(bytes) => Some(bytes),
-        Io::Received => None,
-    });
-    assert!(signed_with(&first_sent.expect("a first HEARTBEAT"), KEY));
     fake.deliver(autopilot_heartbeat(11));
     settle_all().await;
     assert_eq!(route_link(&manager, sysid(11)), None);
@@ -808,21 +791,28 @@ async fn a16_signed_link_rejects_until_fc_time_known() {
         1,
         "a verified FC clock holds nothing"
     );
-    let all_signed = fake.io_log().into_iter().all(|(_, io)| match io {
-        Io::Sent(bytes) => signed_with(&bytes, KEY),
-        Io::Received => true,
-    });
-    assert!(all_signed);
+    let sent_bytes = |fake: &FakeLink| -> Vec<Vec<u8>> {
+        let sent = fake.io_log().into_iter().filter_map(|(_, io)| match io {
+            Io::Sent(bytes) => Some(bytes),
+            Io::Received => None,
+        });
+        sent.collect()
+    };
+    let before_heartbeat = sent_bytes(&fake).len();
+    tokio::time::sleep(ops_link::HEARTBEAT_INTERVAL).await;
+    settle_all().await;
+    let since_verified = &sent_bytes(&fake)[verified_at..];
+    assert!(since_verified.len() > before_heartbeat - verified_at);
+    assert!(
+        since_verified.iter().all(|bytes| signed_with(bytes, KEY)),
+        "the command and the GCS HEARTBEAT that followed are signed with the vehicle's key"
+    );
 
-    // Non-enforcing link whose FC frames fail the check: its clock stays unknown, so commands
-    // wait up to 5 s after the transport opened.
+    // A vehicle that does not enforce and whose FC frames fail the check: its clock stays
+    // unknown, so commands wait up to 5 s after the transport opened.
     let lax_at = endpoint("10.0.0.2", 14550);
     manager
-        .add_link(spec(
-            lax_at.clone(),
-            LinkRole::Primary,
-            Some(signing(false)),
-        ))
+        .add_link(spec(lax_at.clone(), LinkRole::Primary))
         .await
         .unwrap();
     let opened = now();
@@ -878,6 +868,7 @@ async fn a25_discovered_switch_needs_15s_silence_3_beacons() {
     let beacon = |host: [u8; 4]| Beacon {
         sysid: sysid(11),
         host: IpAddr::from(host),
+        signed: None,
     };
     let (old_host, new_host) = ([10, 0, 0, 1], [10, 0, 0, 2]);
     let endpoints = |manager: &LinkManager| -> Vec<LinkEndpoint> {
@@ -982,6 +973,7 @@ async fn a25_beacon_port_never_sends() {
             Beacon {
                 sysid: sysid(11),
                 host: loopback,
+                signed: None,
             }
         );
         beacons.send(beacon).await.unwrap();
@@ -996,4 +988,87 @@ async fn a25_beacon_port_never_sends() {
         manager.link_statuses().is_empty(),
         "a loopback beacon opens no link"
     );
+}
+
+/// Spec A-25 as decided: a vehicle whose keys require signed beacons is discovered only by
+/// beacons signed with its key, each newer than the last one accepted.
+#[tokio::test(start_paused = true)]
+async fn a25_signed_vehicle_unsigned_beacon_dropped() {
+    let net = FakeNet::default();
+    let (beacons, beacon_rx) = mpsc::channel(16);
+    let manager = net.manager_with(Some(DiscoveryInput {
+        beacons: beacon_rx,
+        link_port: port(14550),
+    }));
+    let keys = VehicleSigning {
+        require_signed_beacon: true,
+        ..vehicle_keys(KEY, Some([8; 32]), true)
+    };
+    sign_vehicles(&manager, &[(11, keys)]).await;
+    let host = IpAddr::from([10, 0, 0, 1]);
+    let beacon_with = |bytes: Vec<u8>| {
+        let parsed = Beacon::parse(&bytes, host);
+        assert_eq!(parsed.len(), 1);
+        parsed[0]
+    };
+    let signed_beacon = |key: [u8; 32], timestamp: u64| {
+        beacon_with(signed(11, 1, &heartbeat_message(), key, timestamp))
+    };
+    let start = now();
+    let mut second = 0;
+    let mut deliver = async |beacon: Beacon| {
+        run_until(start + secs_u(second)).await;
+        second += 1;
+        beacons.send(beacon).await.unwrap();
+        tokio::time::sleep(ops_link::SIGNING_OBSERVATIONS_EVERY).await;
+        settle_all().await;
+    };
+    let rejected = |manager: &LinkManager| {
+        let seen = observed(manager, 11);
+        (
+            seen.beacon_rejected.map(|(why, _)| why),
+            seen.counts.beacon_rejected,
+        )
+    };
+
+    for _ in 0..4 {
+        deliver(beacon_with(autopilot_heartbeat(11))).await;
+    }
+    assert!(
+        manager.link_statuses().is_empty(),
+        "unsigned beacons open nothing for a signed vehicle"
+    );
+    assert_eq!(rejected(&manager), (Some(BeaconRejection::Unsigned), 4));
+
+    for timestamp in [1_000, 1_001] {
+        deliver(signed_beacon(KEY, timestamp)).await;
+    }
+    for _ in 0..3 {
+        deliver(signed_beacon(KEY, 1_001)).await;
+    }
+    assert!(
+        manager.link_statuses().is_empty(),
+        "a replayed beacon does not complete the run of three"
+    );
+    assert_eq!(rejected(&manager), (Some(BeaconRejection::Replay), 7));
+
+    deliver(signed_beacon([9; 32], 2_000)).await;
+    assert_eq!(rejected(&manager), (Some(BeaconRejection::BadSignature), 8));
+    assert!(manager.link_statuses().is_empty());
+
+    deliver(signed_beacon([8; 32], 1_002)).await;
+    let statuses = manager.link_statuses();
+    assert_eq!(statuses.len(), 1, "three good signed beacons open the link");
+    assert_eq!(statuses[0].origin, LinkOrigin::Discovered);
+    assert_eq!(statuses[0].endpoint, endpoint("10.0.0.1", 14550));
+    assert_eq!(rejected(&manager).1, 8, "the good beacons were not counted");
+
+    // The discovered link verifies the vehicle like any other link.
+    let link = net.link(&statuses[0].endpoint);
+    link.deliver(autopilot_heartbeat(11));
+    settle_all().await;
+    assert_eq!(route_link(&manager, sysid(11)), None, "unsigned, enforced");
+    link.deliver(signed(11, 1, &heartbeat_message(), KEY, 3_000));
+    settle_all().await;
+    assert_eq!(route_link(&manager, sysid(11)), Some(statuses[0].id));
 }

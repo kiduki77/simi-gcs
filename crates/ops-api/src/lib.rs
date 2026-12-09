@@ -22,11 +22,12 @@ pub use guard::{
 };
 pub use link::{
     Baud, BeaconRejection, BoardId, Host, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint,
-    LinkId, LinkOrigin, LinkPhase, LinkRole, LinkSigning, LinkSpec, LinkState, LinkStatus,
+    LinkId, LinkOrigin, LinkPhase, LinkRole, LinkSigningStatus, LinkSpec, LinkState, LinkStatus,
     LinkUnavailable, MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RadioStatus,
-    RouteSummary, SendError, SerialDevice, SigningCounts, SigningKey, SigningKeys,
-    SigningObservation, SigningObservations, SigningStream, SigningTable, SigningTimestampStore,
-    SigningTimestamps, TargetComponent, VehicleResult, VehicleSigning, VersionedKey,
+    RouteSummary, SendError, SerialDevice, SigningCounts, SigningKey, SigningObservation,
+    SigningObservations, SigningSave, SigningStream, SigningTable, SigningTimestampStore,
+    SigningTimestamps, SigningTimestampsUnreadable, TargetComponent, VehicleResult, VehicleSigning,
+    VersionedKey,
 };
 pub use mission::{Downloaded, MissionError, MissionTransfer, Onboard};
 pub use pending::{
