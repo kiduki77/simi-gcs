@@ -15,8 +15,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpStream, UdpSocket};
 use utoipa::ToSchema;
 
-pub const SLOTS: u8 = 16;
-const FIRST_PORT: u16 = 47100;
+pub use sim_api::SlotPorts;
+
 /// How long the GCS listens for HEARTBEATs.
 pub const LISTEN: Duration = Duration::from_secs(2);
 /// Windows retries a refused connect for about two seconds before it
@@ -26,27 +26,6 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(3);
 const RTT_SAMPLES: usize = 5;
 /// A padded request body shorter than this says nothing about throughput.
 pub const MIN_THROUGHPUT_BYTES: usize = 64 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct SlotPorts {
-    pub mavlink: u16,
-    pub companion: u16,
-    pub video: u16,
-}
-
-impl SlotPorts {
-    /// `None` past the 16 slots.
-    pub fn of(slot: u8) -> Option<SlotPorts> {
-        (slot < SLOTS).then(|| {
-            let base = FIRST_PORT + 4 * u16::from(slot);
-            SlotPorts {
-                mavlink: base,
-                companion: base + 1,
-                video: base + 2,
-            }
-        })
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -326,20 +305,6 @@ pub fn parse_profiles(text: &str) -> NetworkProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn slot_ports_follow_47100_plus_4n() {
-        assert_eq!(
-            SlotPorts::of(0),
-            Some(SlotPorts {
-                mavlink: 47100,
-                companion: 47101,
-                video: 47102
-            })
-        );
-        assert_eq!(SlotPorts::of(15).map(|p| p.video), Some(47162));
-        assert_eq!(SlotPorts::of(16), None);
-    }
 
     #[test]
     fn heartbeats_are_told_from_other_messages() {

@@ -642,6 +642,7 @@ mod tests {
             paired_at: 0,
             released_at: released.then_some(1),
             key_change: None,
+            sim: false,
         }
     }
 

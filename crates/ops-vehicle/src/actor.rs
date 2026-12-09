@@ -20,7 +20,7 @@ use crate::command::availability::availability;
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 use crate::fence::Fences;
 use crate::fence::breach::{BreachEvent, BreachWatch};
-use crate::fleet::{LinkView, LinkViews};
+use crate::fleet::{LinkView, LinkViews, SimRun, SimRuns};
 use crate::fresh::{COMPANION_SILENCE, OFFLINE_AFTER, STALE_AFTER, companion_silent, crossing};
 use crate::status::derive_status;
 
@@ -139,6 +139,7 @@ struct Vehicle {
     home: Option<Home>,
     mission: Fresh<MissionCurrent>,
     target_intel: Option<TargetIntel>,
+    run: Option<SimRun>,
     pointing: GimbalPointing,
     status: VehicleStatus,
     pending: Pending,
@@ -173,6 +174,7 @@ impl Vehicle {
             home: None,
             mission: Fresh::unknown(),
             target_intel: None,
+            run: None,
             pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,
             pending: Pending::default(),
@@ -378,7 +380,7 @@ impl Vehicle {
     fn snapshot(&self, updated: Stamp) -> VehicleSnapshot {
         let mut snapshot = VehicleSnapshot {
             sysid: self.sysid,
-            origin: VehicleOrigin::Real,
+            origin: self.origin(),
             profile: self.profile,
             link: self.link.link,
             link_epoch: self.link_epoch,
@@ -408,6 +410,25 @@ impl Vehicle {
     }
 }
 
+impl Vehicle {
+    /// Sim exactly while only sim links ever heard the vehicle, whatever run was named for it.
+    fn origin(&self) -> VehicleOrigin {
+        if !self.link.sim {
+            return VehicleOrigin::Real;
+        }
+        // The sim host names the run before the link opens, so a missing one is never seen; a sim
+        // link's vehicle still shows as sim without it.
+        let run = self.run.clone().unwrap_or(SimRun {
+            studio: String::new(),
+            run_id: String::new(),
+        });
+        VehicleOrigin::Sim {
+            studio: run.studio,
+            run_id: run.run_id,
+        }
+    }
+}
+
 /// The board a live link with a trusted identity speaks for (`Some(None)` while no board was
 /// singled out), or `None` when there is no such link.
 fn trusted_board(view: &LinkView) -> Option<Option<BoardId>> {
@@ -427,6 +448,7 @@ fn view_of(views: &LinkViews, sysid: Sysid) -> Option<LinkView> {
 const NEVER_SEEN: LinkView = LinkView {
     link: LinkState::NeverSeen,
     identity: IdentityState::Ok,
+    sim: false,
 };
 
 impl From<BreachEvent> for VehicleEventKind {
@@ -447,12 +469,15 @@ pub(crate) async fn run(
     sysid: Sysid,
     mut inputs: mpsc::Receiver<Input>,
     mut views: watch::Receiver<Arc<LinkViews>>,
+    mut runs: watch::Receiver<SimRuns>,
     mut fences: watch::Receiver<Fences>,
     outputs: Outputs,
 ) {
     let initial = view_of(&views.borrow_and_update(), sysid).unwrap_or(NEVER_SEEN);
     let mut vehicle = Vehicle::new(sysid, initial, fences.borrow_and_update().clone());
+    vehicle.run = runs.borrow_and_update().get(&sysid).cloned();
     let mut views_open = true;
+    let mut runs_open = true;
     let mut fences_open = true;
     let mut events = Vec::new();
     loop {
@@ -476,7 +501,12 @@ pub(crate) async fn run(
             .map(tokio::time::Instant::from_std);
         tokio::select! {
             input = inputs.recv() => match input {
-                None => return,
+                None => {
+                    outputs.fleet.send_modify(|fleet| {
+                        Arc::make_mut(fleet).remove(&sysid);
+                    });
+                    return;
+                }
                 Some(Input::Frame(frame)) => {
                     if let Some(tagged) = decode(&frame) {
                         vehicle.apply(tagged, now(), &mut events);
@@ -496,6 +526,10 @@ pub(crate) async fn run(
                     }
                 }
                 Err(_) => views_open = false,
+            },
+            changed = runs.changed(), if runs_open => match changed {
+                Ok(()) => vehicle.run = runs.borrow_and_update().get(&sysid).cloned(),
+                Err(_) => runs_open = false,
             },
             changed = fences.changed(), if fences_open => match changed {
                 Ok(()) => {

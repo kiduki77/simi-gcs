@@ -74,7 +74,8 @@ impl LinkStore {
     }
 
     /// Saves a link before it is reported added, so a power cut never forgets one the operator
-    /// saw added, and runs `also` in the same transaction. A discovered link has no row.
+    /// saw added, and runs `also` in the same transaction. A discovered or sim link has no row:
+    /// the first lives as long as its beacons, the second as long as its Studio attachment.
     pub async fn insert<F>(
         &self,
         endpoint: &LinkEndpoint,
@@ -88,7 +89,7 @@ impl LinkStore {
     {
         let origin = origin_column(origin).ok_or(StoreError::Constraint {
             kind: simi_store::ConstraintKind::Check,
-            message: "a discovered link is never saved".to_owned(),
+            message: "a discovered or sim link is never saved".to_owned(),
         })?;
         let row = (
             origin,
@@ -318,11 +319,10 @@ fn unix_ms(at: SystemTime) -> i64 {
     i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
-const ORIGINS: [(LinkOrigin, &str); 4] = [
+const ORIGINS: [(LinkOrigin, &str); 3] = [
     (LinkOrigin::Fixed, "fixed"),
     (LinkOrigin::Manual, "manual"),
     (LinkOrigin::Registry, "registry"),
-    (LinkOrigin::Sim, "sim"),
 ];
 
 fn origin_column(origin: LinkOrigin) -> Option<&'static str> {

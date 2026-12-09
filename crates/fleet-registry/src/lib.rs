@@ -23,6 +23,7 @@ mod payload_routes;
 pub mod readiness;
 mod remove;
 mod routes;
+mod sim;
 mod teams;
 mod vehicle;
 
@@ -55,8 +56,8 @@ pub use remove::{
 };
 pub use teams::{MAX_TEAM_NAME_CHARS, Team, TeamId, TeamInput, Teams};
 pub use vehicle::{
-    AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
-    RegistryVehicle, Tristate, VehicleColor, VehicleName,
+    AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS,
+    RegistryOrigin, RegistryPatch, RegistryVehicle, Tristate, VehicleColor, VehicleName,
 };
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
@@ -66,7 +67,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0002_vehicle_designs",
         "0003_devices",
         "0004_payloads",
-        "0005_teams"
+        "0005_vehicle_origin",
+        "0006_teams"
     ]
 );
 
@@ -99,9 +101,9 @@ struct Inner {
     pending: SyncMutex<BTreeMap<String, enroll::Pending>>,
 }
 
-const COLUMNS: &str = "sysid, name, color, visible, notes, hardware, registered_at, updated_at";
+const COLUMNS: &str = "sysid, name, color, visible, notes, hardware, registered_at, updated_at, sim_studio, sim_run_id";
 /// `COLUMNS` and the linked design's reference.
-const VEHICLE_SELECT: &str = "SELECT v.sysid, v.name, v.color, v.visible, v.notes, v.hardware,      v.registered_at, v.updated_at, d.content_hash, d.design_id, d.revision      FROM registry_vehicles v LEFT JOIN vehicle_designs d ON d.content_hash = v.design_hash";
+const VEHICLE_SELECT: &str = "SELECT v.sysid, v.name, v.color, v.visible, v.notes, v.hardware,      v.registered_at, v.updated_at, d.content_hash, d.design_id, d.revision, v.sim_studio,      v.sim_run_id FROM registry_vehicles v LEFT JOIN vehicle_designs d ON d.content_hash = v.design_hash";
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -131,6 +133,11 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
             })
         }
     };
+    let origin = match (row.get::<_, Option<String>>(11)?, row.get(12)?) {
+        (None, None) => RegistryOrigin::Real,
+        (Some(studio), Some(run_id)) => RegistryOrigin::Sim { studio, run_id },
+        _ => return Err(bad_column(11, "half a sim origin".to_owned())),
+    };
     Ok(RegistryVehicle {
         sysid: Sysid::new(sysid).ok_or_else(|| bad_column(0, format!("sysid {sysid}")))?,
         name: VehicleName::parse(&name).map_err(|_| bad_column(1, format!("name {name:?}")))?,
@@ -143,19 +150,25 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
         registered_at: row.get(6)?,
         updated_at: row.get(7)?,
         design,
+        origin,
     })
 }
 
 fn write_vehicle(tx: &Transaction<'_>, row: &RegistryVehicle) -> rusqlite::Result<()> {
     let hardware = serde_json::to_string(&row.hardware).expect("hardware serializes");
+    let (sim_studio, sim_run_id) = match &row.origin {
+        RegistryOrigin::Real => (None, None),
+        RegistryOrigin::Sim { studio, run_id } => (Some(studio.as_str()), Some(run_id.as_str())),
+    };
     tx.execute(
         &format!(
             "INSERT INTO registry_vehicles ({COLUMNS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT (sysid) DO UPDATE SET name = excluded.name, \
              color = excluded.color, visible = excluded.visible, \
              notes = excluded.notes, hardware = excluded.hardware, \
-             updated_at = excluded.updated_at"
+             updated_at = excluded.updated_at, sim_studio = excluded.sim_studio, \
+             sim_run_id = excluded.sim_run_id"
         ),
         params![
             row.sysid.get(),
@@ -166,6 +179,8 @@ fn write_vehicle(tx: &Transaction<'_>, row: &RegistryVehicle) -> rusqlite::Resul
             hardware,
             row.registered_at,
             row.updated_at,
+            sim_studio,
+            sim_run_id,
         ],
     )?;
     Ok(())
@@ -211,6 +226,7 @@ fn patched(
                 registered_at: current.registered_at,
                 updated_at: now,
                 design: current.design.clone(),
+                origin: current.origin.clone(),
             };
             (vehicle, UPDATE)
         }
@@ -227,6 +243,7 @@ fn patched(
                 registered_at: now,
                 updated_at: now,
                 design: None,
+                origin: RegistryOrigin::Real,
             };
             (vehicle, REGISTER)
         }

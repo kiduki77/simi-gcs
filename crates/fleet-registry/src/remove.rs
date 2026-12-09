@@ -43,7 +43,9 @@ use utoipa::ToSchema;
 use crate::enroll::is_device_id;
 use crate::mount::{AuditRow, audit, close, open_mounts};
 use crate::payload::Written;
-use crate::{Device, Mount, Registry, RegistryError, RegistryVehicle, TeamId, now_ms};
+use crate::{
+    Device, Mount, Registry, RegistryError, RegistryOrigin, RegistryVehicle, TeamId, now_ms,
+};
 
 const UNPAIR: EventKind = EventKind::setting("fleet.device.unpair");
 /// The audit kind of a registry delete. A vehicle's history starts after the newest such row
@@ -172,6 +174,11 @@ impl Registry {
             .get(device_id)
             .cloned()
             .ok_or(RegistryError::DeviceNotFound)?;
+        if device.sim {
+            return Err(RegistryError::SimVehicleUseDetach {
+                sysid: device.sysid.get(),
+            });
+        }
         let released_now = device.released_at.is_none();
         let now = now_ms();
         let (guard, id, sysid) = (
@@ -237,6 +244,9 @@ impl Registry {
             .cloned()
             .ok_or(RegistryError::VehicleNotRegistered)?;
         let device = self.paired_device(sysid);
+        if vehicle.origin != RegistryOrigin::Real || device.as_ref().is_some_and(|d| d.sim) {
+            return Err(RegistryError::SimVehicleUseDetach { sysid: sysid.get() });
+        }
         let now = now_ms();
         let guard = removal.guard.clone();
         let release_site = Arc::clone(&removal.release_site);

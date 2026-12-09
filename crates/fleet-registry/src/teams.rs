@@ -320,7 +320,7 @@ fn numbers(sysids: &BTreeSet<Sysid>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Hardware, RegistryVehicle, VehicleName};
+    use crate::{Hardware, RegistryOrigin, RegistryVehicle, VehicleName};
 
     fn vehicles(sysids: &[u8]) -> RegisteredVehicles {
         Arc::new(
@@ -338,6 +338,7 @@ mod tests {
                         registered_at: 0,
                         updated_at: 0,
                         design: None,
+                        origin: RegistryOrigin::Real,
                     };
                     (sysid, vehicle)
                 })

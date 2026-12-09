@@ -121,6 +121,23 @@ pub enum RegistryError {
     /// Appendix B refuses the vehicle: armed, or live but last seen disarmed too long ago.
     /// Nothing changed.
     MaintenanceBlocked(Vec<Blocker>),
+    /// A sim vehicle may not take a sysid that has a registry row.
+    SimSysidRegistered {
+        sysid: u8,
+    },
+    /// A sim companion may not be a device this GCS paired before.
+    SimDeviceKnown {
+        device_id: String,
+    },
+    /// A sim vehicle holds the sysid or the device id. A real drone enrolls only once the Studio
+    /// detaches it.
+    SimVehicle {
+        sysid: u8,
+    },
+    /// Unpairing or deleting a sim vehicle is the Studio's detach, never a registry write.
+    SimVehicleUseDetach {
+        sysid: u8,
+    },
     /// The vehicle has no live link or was never seen, so the GCS cannot tell whether it flies.
     /// Send again with the vehicle's name. Nothing changed.
     ConfirmRequired(Confirmation),
@@ -206,6 +223,10 @@ impl DomainError for RegistryError {
             RegistryError::InvalidTime => "invalid_time",
             RegistryError::DeviceNotFound => "device_not_found",
             RegistryError::MaintenanceBlocked(_) => "maintenance_blocked",
+            RegistryError::SimSysidRegistered { .. } => "sim_sysid_registered",
+            RegistryError::SimDeviceKnown { .. } => "sim_device_known",
+            RegistryError::SimVehicle { .. } => "sim_vehicle",
+            RegistryError::SimVehicleUseDetach { .. } => "sim_vehicle_use_detach",
             RegistryError::ConfirmRequired(_) => "confirm_required",
             RegistryError::TeamNotFound => "team_not_found",
             RegistryError::InvalidTeamName => "invalid_team_name",
@@ -266,6 +287,10 @@ impl DomainError for RegistryError {
             | RegistryError::PayloadUnitMounted { .. }
             | RegistryError::TeamNameTaken
             | RegistryError::MaintenanceBlocked(_)
+            | RegistryError::SimSysidRegistered { .. }
+            | RegistryError::SimDeviceKnown { .. }
+            | RegistryError::SimVehicle { .. }
+            | RegistryError::SimVehicleUseDetach { .. }
             | RegistryError::ConfirmRequired(_) => StatusCode::CONFLICT,
             RegistryError::PairingLocked { .. } => StatusCode::TOO_MANY_REQUESTS,
             RegistryError::AgentUnreachable
@@ -302,6 +327,12 @@ impl DomainError for RegistryError {
             }
             RegistryError::SysidTaken { sysid, device_id } => {
                 put("sysid", (*sysid).into());
+                put("device_id", device_id.as_str().into());
+            }
+            RegistryError::SimSysidRegistered { sysid }
+            | RegistryError::SimVehicle { sysid }
+            | RegistryError::SimVehicleUseDetach { sysid } => put("sysid", (*sysid).into()),
+            RegistryError::SimDeviceKnown { device_id } => {
                 put("device_id", device_id.as_str().into());
             }
             RegistryError::EnrollmentConflict { fields } => put(

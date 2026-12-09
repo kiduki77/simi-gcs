@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fleet_registry::readiness::{FleetReadiness, MemberStatus, VehicleReadiness, fleet_readiness};
-use fleet_registry::{Hardware, RegistryVehicle, Team, TeamId, VehicleColor, VehicleName};
+use fleet_registry::{
+    Hardware, RegistryOrigin, RegistryVehicle, Team, TeamId, VehicleColor, VehicleName,
+};
 use ops_api::Sysid;
 use ops_api::readiness::{Check, Outcome, Readiness, ReadinessStatus, UnknownCause};
 use serde::Deserialize;
@@ -59,6 +61,7 @@ fn vehicle(n: u8) -> RegistryVehicle {
         registered_at: 0,
         updated_at: 0,
         design: None,
+        origin: RegistryOrigin::Real,
     }
 }
 

@@ -7,6 +7,7 @@ mod links;
 mod missions;
 pub mod ops;
 pub mod platform;
+pub mod sim_host;
 mod stream;
 pub mod studio_link;
 
@@ -205,10 +206,19 @@ pub fn assemble(
     (router, openapi)
 }
 
-/// The router the studio-link TLS listener serves. Same store, accounts,
-/// and audit table as [`assemble`]'s; none of its routes.
-pub fn studio_link_router(store: Store, accounts: &Accounts, studio_link: &StudioLink) -> Router {
-    studio_link.router(ApiContext::new(store, Arc::new(accounts.clone())))
+/// The router the studio-link TLS listener serves: pairing and the sim
+/// operations. Same store, accounts, and audit table as [`assemble`]'s;
+/// none of its routes.
+pub fn studio_link_router(
+    store: Store,
+    accounts: &Accounts,
+    studio_link: &StudioLink,
+    sim_host: &sim_host::SimHost,
+) -> Router {
+    studio_link.router(
+        ApiContext::new(store, Arc::new(accounts.clone())),
+        sim_host.routes(),
+    )
 }
 
 type Document = Arc<OnceLock<Value>>;

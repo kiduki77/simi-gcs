@@ -235,7 +235,7 @@ mod tests {
     use ops_api::readiness::{Check, UnknownCause};
 
     use super::*;
-    use crate::{Hardware, VehicleName};
+    use crate::{Hardware, RegistryOrigin, VehicleName};
 
     fn sysid(n: u8) -> Sysid {
         Sysid::new(n).unwrap()
@@ -255,6 +255,7 @@ mod tests {
                     registered_at: 0,
                     updated_at: 0,
                     design: None,
+                    origin: RegistryOrigin::Real,
                 };
                 (vehicle.sysid, vehicle)
             })
