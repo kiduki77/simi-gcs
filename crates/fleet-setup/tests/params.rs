@@ -654,6 +654,48 @@ async fn a_new_link_epoch_drops_the_list_and_fetches_again() {
 }
 
 #[tokio::test]
+async fn a_new_epoch_does_not_inherit_the_old_boards_version() {
+    let server = Server::new().await;
+    let one = sysid(1);
+    server.put(one, Shape::connected(Firmware::ArduPilot));
+    let (_, reply) = server.next_fetch().await;
+    server.frame(
+        one,
+        MavMessage::AUTOPILOT_VERSION(AUTOPILOT_VERSION_DATA {
+            flight_sw_version: u32::from_be_bytes([4, 5, 7, 255]),
+            ..AUTOPILOT_VERSION_DATA::default()
+        }),
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    reply.send(Ok(readings())).unwrap();
+    let body = server
+        .until(one, "fetched", |b| state(b) == "fetched")
+        .await;
+    assert_eq!(body["list"]["firmware_version"], "4.5.7", "{body}");
+
+    server.put(
+        one,
+        Shape {
+            alive: false,
+            ..Shape::connected(Firmware::ArduPilot)
+        },
+    );
+    server
+        .until(one, "dropped", |b| state(b) == "not_fetched")
+        .await;
+    // Another board on the same sysid that never sends AUTOPILOT_VERSION.
+    server.put(one, Shape::connected(Firmware::ArduPilot));
+    let (_, reply) = server.next_fetch().await;
+    reply.send(Ok(readings())).unwrap();
+    let body = server
+        .until(one, "fetched again", |b| state(b) == "fetched")
+        .await;
+    let list = &body["list"];
+    assert!(list["firmware_version"].is_null(), "{body}");
+    assert_eq!(list["metadata"]["support"], "unknown_version", "{body}");
+}
+
+#[tokio::test]
 async fn a_fetch_that_ends_after_its_epoch_is_dropped() {
     let server = Server::new().await;
     let one = sysid(1);
