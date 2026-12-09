@@ -7,9 +7,10 @@
 //! registered vehicle by sysid and had no team status; the vehicle list and its order match it
 //! (`tests/readiness_fixture.rs`).
 //!
-//! [`spawn`] keeps the result current. It recomputes only when the vehicles' readiness, the
-//! registry or the teams change, and publishes only a different result. Readiness itself is
-//! published at most once a second, so a telemetry frame never reaches this.
+//! [`spawn`] keeps the result current for the app stream. It recomputes only when the vehicles'
+//! readiness, the registry or the teams change, and publishes only a different result. Readiness
+//! itself is published at most once a second, so a telemetry frame never reaches this.
+//! `GET /readiness` computes [`now`] instead, so it sees a team the moment its write returns.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -186,6 +187,20 @@ fn team_status(members: &[VehicleReadiness]) -> TeamStatus {
     }
 }
 
+/// The fleet's readiness from the registry as committed and the vehicles' latest readiness.
+pub fn now(readiness: &watch::Receiver<ReadinessBook>, registry: &Registry) -> FleetReadiness {
+    judge(&readiness.borrow(), &registry.vehicles(), &registry.teams())
+}
+
+fn judge(
+    readiness: &ReadinessBook,
+    vehicles: &BTreeMap<Sysid, RegistryVehicle>,
+    teams: &BTreeMap<TeamId, Team>,
+) -> FleetReadiness {
+    let judged: Vec<Readiness> = readiness.values().cloned().collect();
+    fleet_readiness(&judged, vehicles, teams)
+}
+
 /// Publishes the fleet's readiness now, then each time it changes, while anyone listens.
 pub fn spawn(
     mut readiness: watch::Receiver<ReadinessBook>,
@@ -196,8 +211,7 @@ pub fn spawn(
     let compute = move |readiness: &watch::Receiver<ReadinessBook>,
                         vehicles: &watch::Receiver<crate::RegisteredVehicles>,
                         teams: &watch::Receiver<crate::Teams>| {
-        let judged: Vec<Readiness> = readiness.borrow().values().cloned().collect();
-        fleet_readiness(&judged, &vehicles.borrow(), &teams.borrow())
+        judge(&readiness.borrow(), &vehicles.borrow(), &teams.borrow())
     };
     let (tx, rx) = watch::channel(Arc::new(compute(&readiness, &vehicles, &teams)));
     tokio::spawn(async move {
