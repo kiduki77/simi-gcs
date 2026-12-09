@@ -82,8 +82,14 @@ pub struct MediaAuthRequest {
     pub action: String,
     pub path: String,
     pub protocol: String,
-    /// The reader session id. Empty for the check WHEP makes before its session exists.
+    /// The reader session id. MediaMTX sends null for a control API call and for the check WHEP
+    /// makes before its session exists; both read as empty.
+    #[serde(deserialize_with = "null_as_empty")]
     pub id: String,
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 /// Why the hook refused. 401 is a credential problem, 403 a rule.
@@ -551,6 +557,47 @@ mod tests {
         let secret = hook.api_secret.text().to_owned();
         assert_eq!(hook.decide(&api_call(&secret, "127.0.0.1")).await, Ok(()));
         assert_eq!(hook.decide(&api_call(&secret, "::1")).await, Ok(()));
+    }
+
+    /// The body MediaMTX 1.22.1 posts for a control API call: no path or protocol, and a null id.
+    fn mediamtx_api_body(token: &str) -> Bytes {
+        Bytes::from(
+            serde_json::json!({
+                "ip": "127.0.0.1",
+                "user": "",
+                "password": "",
+                "token": token,
+                "action": "api",
+                "path": "",
+                "protocol": "",
+                "id": null,
+                "query": "itemsPerPage=1000",
+                "userAgent": "Go-http-client/1.1",
+            })
+            .to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_hook_route_admits_the_control_api_body_mediamtx_sends() {
+        let (hook, _, _) = hook(Publisher::NoCompanion).await;
+        let secret = hook.api_secret.text().to_owned();
+        let ask = |body: Bytes| {
+            media_auth(
+                State(hook.clone()),
+                ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))),
+                HeaderMap::new(),
+                body,
+            )
+        };
+        assert_eq!(
+            ask(mediamtx_api_body(&secret)).await.ok(),
+            Some(StatusCode::NO_CONTENT)
+        );
+        assert_eq!(
+            ask(mediamtx_api_body("")).await.err().map(|e| e.status()),
+            Some(StatusCode::FORBIDDEN)
+        );
     }
 
     #[tokio::test]

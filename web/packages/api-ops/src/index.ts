@@ -1986,7 +1986,8 @@ export interface components {
             /** @default  */
             action: string;
             /**
-             * @description The reader session id. Empty for the check WHEP makes before its session exists.
+             * @description The reader session id. MediaMTX sends null for a control API call and for the check WHEP
+             *     makes before its session exists; both read as empty.
              * @default
              */
             id: string;
