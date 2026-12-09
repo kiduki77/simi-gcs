@@ -88,6 +88,8 @@ pub enum FenceStanding {
     NoneApply,
     /// Onboard fences go only to ArduPilot and PX4 multicopters.
     Unsupported,
+    /// The vehicle is not known to be a multirotor on a known firmware yet.
+    ProfileUnresolved,
     RegistryUnread,
     StorageUnavailable,
 }
@@ -308,6 +310,7 @@ fn onboard_fence(facts: &Facts<'_>) -> Check {
             Check::new(ID, not_configured("no_fence_for_vehicle")).hint("register_fence")
         }
         FenceStanding::Unsupported => Check::new(ID, not_configured("onboard_fence_unsupported")),
+        FenceStanding::ProfileUnresolved => Check::new(ID, unreadable("profile_unresolved")),
         FenceStanding::RegistryUnread => Check::new(ID, unreadable("geofence_unknown")),
         FenceStanding::StorageUnavailable => Check::new(ID, unreadable("storage_unavailable")),
     }
@@ -406,6 +409,11 @@ impl ReadinessJudge {
     }
 
     async fn fence_standing(&self, vehicle: &VehicleSnapshot) -> FenceStanding {
+        match vehicle.profile {
+            Profile::Resolved { .. } => {}
+            Profile::Unsupported { .. } => return FenceStanding::Unsupported,
+            Profile::Unresolved => return FenceStanding::ProfileUnresolved,
+        }
         let onboard = &self.inner.onboard;
         let Ok(record) = onboard.record(vehicle.sysid).await else {
             return FenceStanding::StorageUnavailable;
@@ -419,15 +427,12 @@ impl ReadinessJudge {
                 (Some(true), false) => FenceStanding::UnverifiedSinceReconnect,
             };
         }
-        let none_apply = match &*self.inner.fences.borrow() {
-            Fences::NotLoaded => return FenceStanding::RegistryUnread,
-            Fences::Loaded(set) => set.applying_to(vehicle.sysid).next().is_none(),
-        };
-        let supported = !matches!(vehicle.profile, Profile::Unsupported { .. });
-        match (none_apply, supported) {
-            (true, _) => FenceStanding::NoneApply,
-            (false, false) => FenceStanding::Unsupported,
-            (false, true) => FenceStanding::NotVerified,
+        match &*self.inner.fences.borrow() {
+            Fences::NotLoaded => FenceStanding::RegistryUnread,
+            Fences::Loaded(set) if set.applying_to(vehicle.sysid).next().is_none() => {
+                FenceStanding::NoneApply
+            }
+            Fences::Loaded(_) => FenceStanding::NotVerified,
         }
     }
 }

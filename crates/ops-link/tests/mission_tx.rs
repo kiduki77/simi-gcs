@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ops_api::{
     BoardId, Downloaded, LinkAdmin, LinkControl, LinkId, LinkRole, LinkUnavailable, MissionError,
-    Onboard, Sysid,
+    Onboard, ParamError, ParamName, Sysid,
 };
 use ops_link::{LinkManager, MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
@@ -491,6 +491,50 @@ async fn clear_waits_for_the_vehicle_ack() {
     vehicle.reply(&ack(MavMissionResult::MAV_MISSION_ACCEPTED, FENCE));
     settle_all().await;
     assert_eq!(finished(task).await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quad_that_reports_a_plane_airframe_gets_no_transfer_or_parameter_call() {
+    let (manager, mut vehicle) = ardupilot().await;
+    vehicle.fake.deliver(from(
+        V,
+        1,
+        &heartbeat_from(
+            MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            MavType::MAV_TYPE_FIXED_WING,
+        ),
+    ));
+    settle_all().await;
+    let unsupported = CodecError::VehicleUnsupported { mav_type: 1 };
+    for kind in [MissionKind::Mission, MissionKind::Fence] {
+        assert_eq!(
+            manager.clear_mission(sysid11(), kind).await,
+            Err(MissionError::Codec(unsupported)),
+            "{kind:?}"
+        );
+    }
+    let task = upload(&manager, mission());
+    settle_all().await;
+    assert_eq!(finished(task).await, Err(MissionError::Codec(unsupported)));
+    assert_eq!(
+        manager
+            .read_param(sysid11(), ParamName::new("RTL_ALT").unwrap())
+            .await,
+        Err(ParamError::VehicleUnsupported { mav_type: 1 })
+    );
+    assert!(vehicle.sent().is_empty(), "nothing reached the vehicle");
+    assert!(
+        !vehicle
+            .fake
+            .sent()
+            .iter()
+            .any(|(_, _, message)| matches!(message, MavMessage::PARAM_REQUEST_READ(_))),
+        "no parameter request went out"
+    );
+    assert!(
+        manager.begin_mission(sysid11()).await.is_ok(),
+        "the slot was released"
+    );
 }
 
 fn square(kind: FenceKind) -> FencePolygon {
