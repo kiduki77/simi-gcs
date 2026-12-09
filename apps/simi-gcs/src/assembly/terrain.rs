@@ -1,5 +1,6 @@
 //! Terrain elevation: GLO-30 tiles kept in `var/terrain/glo30`, fetched over HTTPS when the map
-//! settings' `terrain.online_fallback` is on.
+//! settings' `terrain.online_fallback` is on, under the terrain of world packages imported into
+//! `var/world-packages`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +11,9 @@ use axum::http::{Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::client::legacy::connect::HttpConnector;
 use ops_mission::terrain::{Download, Glo30Remote, Terrain, TerrainConfig};
+use ops_mission::world_import::{DEFAULT_MAX_UPLOAD_BYTES, WorldPackages, WorldPackagesConfig};
 use simi_http::{BoxFuture, Routes};
+use simi_store::Store;
 use tokio::io::AsyncWriteExt;
 
 use crate::assembly::platform::settings::{SectionSettings, Settings, SettingsSection};
@@ -131,6 +134,29 @@ pub fn terrain(var: &Path, remote: Glo30Https) -> Terrain {
 
 pub fn routes(terrain: &Terrain) -> Routes {
     ops_mission::terrain::http::routes(terrain.clone())
+}
+
+/// The packages kept in `var/world-packages`, whose terrain `terrain` reads first. `store` must
+/// have `ops_mission::MIGRATIONS` applied.
+pub async fn world_packages(
+    store: Store,
+    var: &Path,
+    terrain: &Terrain,
+) -> Result<WorldPackages, String> {
+    WorldPackages::open(
+        store,
+        WorldPackagesConfig {
+            dir: var.join("world-packages"),
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+        },
+        terrain.clone(),
+    )
+    .await
+    .map_err(|error| format!("world packages could not be opened: {error:?}"))
+}
+
+pub fn world_package_routes(packages: &WorldPackages) -> Routes {
+    ops_mission::world_import_http::routes(packages.clone())
 }
 
 #[cfg(test)]

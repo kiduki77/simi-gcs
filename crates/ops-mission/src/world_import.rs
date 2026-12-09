@@ -1,0 +1,604 @@
+//! World packages for mission planning (spec MIS-29). The GCS imports `Gcs` profile packages
+//! (`world-api`, UWP version 1) and plans over their terrain before GLO-30's.
+//!
+//! **All or nothing.** Every embedded artifact must match its size and sha256, the package must
+//! be a `Gcs` one, and every terrain layer the GCS reads must be orthometric over EGM2008 (the
+//! G4-05 contract) in a GeoTIFF it can open. If any check fails nothing is kept: blobs are
+//! written to a staging folder and only renamed into `var/world-packages/<id>/` once all passed.
+//!
+//! **What is kept.** External artifacts are only listed, with their hash and size, from the
+//! manifest kept in `world_packages`. Kinds this GCS does not know, and terrain payloads in a
+//! schema other than 1, are ignored: they are listed and never read. Licenses are information
+//! and refuse nothing.
+//!
+//! **Crashes.** A staging folder, an upload left behind, or a package folder with no row is
+//! removed when the service opens, so an import cut short leaves nothing in use.
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Serialize;
+use simi_geo::raster::GeoRaster;
+use simi_store::rusqlite::params;
+use simi_store::{Durability, Store, StoreError};
+use utoipa::ToSchema;
+use world_api::manifest::GeoPoint;
+use world_api::{
+    Artifact, ArtifactKind, BlobSink, Crs, LayerCrs, LicenseInfo, PackageError, PackageProfile,
+    Sha256, Storage, VerticalDatum, WorldRef, read_manifest,
+};
+
+use crate::terrain::{PackageLayer, Terrain, TerrainSurface};
+
+/// A `Gcs` package carries terrain, obstacles, buildings, roads and ortho imagery for one site.
+pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 16 << 30;
+/// The terrain payload this GCS reads: a single-band GeoTIFF in EPSG:4326.
+pub const TERRAIN_SCHEMA: u32 = 1;
+
+#[derive(Debug, Clone)]
+pub struct WorldPackagesConfig {
+    /// `var/world-packages`.
+    pub dir: PathBuf,
+    pub max_upload_bytes: u64,
+}
+
+/// The imported packages. Cheap to clone.
+#[derive(Clone)]
+pub struct WorldPackages {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    store: Store,
+    config: WorldPackagesConfig,
+    terrain: Terrain,
+    /// One import at a time, so two uploads of one package cannot both commit.
+    importing: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct WorldPackageView {
+    /// sha256 of the manifest's canonical JSON.
+    #[schema(pattern = "^[0-9a-f]{64}$")]
+    pub id: String,
+    pub world: WorldRef,
+    pub imported_by: String,
+    /// Unix milliseconds.
+    pub imported_at: i64,
+    pub extent: Vec<GeoPoint>,
+    /// Embedded artifacts the GCS reads, each checked against its sha256 at import.
+    pub embedded: Vec<ArtifactSummary>,
+    /// Artifacts not in the package, recorded by hash and size only.
+    pub external: Vec<ArtifactSummary>,
+    /// Artifacts of kinds or payload schemas this GCS does not read, by id.
+    pub ignored: Vec<String>,
+    pub licenses: Vec<LicenseInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct ArtifactSummary {
+    pub id: String,
+    /// The kind's name in the manifest, such as `dtm` or `gaussian`.
+    pub kind: String,
+    pub schema: u32,
+    pub sha256: Sha256,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct WorldPackageList {
+    /// Newest first, the order terrain reads them in.
+    pub packages: Vec<WorldPackageView>,
+}
+
+/// An embedded artifact of an imported package, on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerFile {
+    pub package: String,
+    pub artifact_id: String,
+    pub schema: u32,
+    pub crs: Option<LayerCrs>,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorldImportError {
+    /// Not `multipart/form-data` with one `file` part.
+    BadUpload,
+    UploadTooLarge,
+    /// The archive or its manifest breaks the format. `reason` is [`PackageError::reason`].
+    Invalid {
+        reason: &'static str,
+        artifact_id: Option<String>,
+    },
+    ChecksumMismatch {
+        artifact_id: String,
+    },
+    ProfileUnsupported {
+        profile: &'static str,
+    },
+    TerrainDatumUnsupported {
+        artifact_id: String,
+        datum: Option<VerticalDatum>,
+    },
+    TerrainCrsUnsupported {
+        artifact_id: String,
+    },
+    TerrainUnreadable {
+        artifact_id: String,
+    },
+    UnknownPackage,
+    Storage,
+}
+
+impl From<StoreError> for WorldImportError {
+    fn from(error: StoreError) -> Self {
+        tracing::error!(%error, "world package store failed");
+        WorldImportError::Storage
+    }
+}
+
+impl From<PackageError> for WorldImportError {
+    fn from(error: PackageError) -> Self {
+        match error {
+            PackageError::ChecksumMismatch { artifact_id } => {
+                WorldImportError::ChecksumMismatch { artifact_id }
+            }
+            PackageError::Sink(kind) => {
+                tracing::error!(?kind, "world package blobs could not be written");
+                WorldImportError::Storage
+            }
+            PackageError::SizeMismatch { ref artifact_id }
+            | PackageError::MissingBlob { ref artifact_id } => WorldImportError::Invalid {
+                reason: error.reason(),
+                artifact_id: Some(artifact_id.clone()),
+            },
+            other => WorldImportError::Invalid {
+                reason: other.reason(),
+                artifact_id: None,
+            },
+        }
+    }
+}
+
+/// What a package gives the GCS, once its checks passed.
+#[derive(Debug, Clone, PartialEq)]
+struct Accepted {
+    /// Readable terrain layers, DSM before DTM.
+    terrain: Vec<(Sha256, TerrainSurface)>,
+    ignored: Vec<String>,
+}
+
+/// The GCS's own rules, over a manifest whose blobs matched.
+fn accept(artifacts: &[Artifact], profile: &PackageProfile) -> Result<Accepted, WorldImportError> {
+    match profile {
+        PackageProfile::Gcs => {}
+        PackageProfile::Full => {
+            return Err(WorldImportError::ProfileUnsupported { profile: "full" });
+        }
+        PackageProfile::Engine { .. } => {
+            return Err(WorldImportError::ProfileUnsupported { profile: "engine" });
+        }
+    }
+    let mut terrain = Vec::new();
+    for artifact in artifacts {
+        let surface = match artifact.kind {
+            ArtifactKind::Dsm => TerrainSurface::Dsm,
+            ArtifactKind::Dtm => TerrainSurface::Dtm,
+            _ => continue,
+        };
+        if artifact.storage == Storage::External || artifact.schema != TERRAIN_SCHEMA {
+            continue;
+        }
+        let crs = artifact.crs;
+        if crs.map(|crs| crs.vertical) != Some(VerticalDatum::Egm2008) {
+            return Err(WorldImportError::TerrainDatumUnsupported {
+                artifact_id: artifact.id.clone(),
+                datum: crs.map(|crs| crs.vertical),
+            });
+        }
+        if crs.map(|crs| crs.horizontal) != Some(Crs::WGS84) {
+            return Err(WorldImportError::TerrainCrsUnsupported {
+                artifact_id: artifact.id.clone(),
+            });
+        }
+        terrain.push((artifact.sha256, surface));
+    }
+    terrain.sort_by_key(|&(_, surface)| surface == TerrainSurface::Dtm);
+    Ok(Accepted {
+        terrain,
+        ignored: ignored(artifacts),
+    })
+}
+
+fn ignored(artifacts: &[Artifact]) -> Vec<String> {
+    artifacts
+        .iter()
+        .filter(|artifact| {
+            artifact.kind == ArtifactKind::Unknown
+                || (matches!(artifact.kind, ArtifactKind::Dtm | ArtifactKind::Dsm)
+                    && artifact.schema != TERRAIN_SCHEMA)
+        })
+        .map(|artifact| artifact.id.clone())
+        .collect()
+}
+
+/// Writes each blob to `dir/<sha256>`.
+struct Staging {
+    dir: PathBuf,
+}
+
+impl BlobSink for Staging {
+    fn put(&mut self, sha256: &Sha256, blob: &mut dyn Read) -> io::Result<()> {
+        let mut file = BufWriter::new(File::create(self.dir.join(sha256.to_string()))?);
+        io::copy(blob, &mut file)?;
+        file.into_inner()
+            .map_err(io::IntoInnerError::into_error)?
+            .sync_all()
+    }
+}
+
+fn fresh_name(prefix: &str) -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source works");
+    format!("{prefix}{}", hex::encode(bytes))
+}
+
+fn is_package_id(text: &str) -> bool {
+    text.parse::<Sha256>().is_ok()
+}
+
+impl WorldPackages {
+    /// The store must have [`crate::MIGRATIONS`] applied. Removes what an interrupted import
+    /// left in `config.dir` and gives `terrain` the kept packages' layers.
+    pub async fn open(
+        store: Store,
+        config: WorldPackagesConfig,
+        terrain: Terrain,
+    ) -> Result<WorldPackages, WorldImportError> {
+        let packages = WorldPackages {
+            inner: Arc::new(Inner {
+                store,
+                config,
+                terrain,
+                importing: tokio::sync::Mutex::new(()),
+            }),
+        };
+        tokio::fs::create_dir_all(&packages.inner.config.dir)
+            .await
+            .map_err(|_| WorldImportError::Storage)?;
+        let kept: BTreeSet<String> = packages
+            .rows()
+            .await?
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        let dir = packages.inner.config.dir.clone();
+        tokio::task::spawn_blocking(move || sweep(&dir, &kept))
+            .await
+            .map_err(|_| WorldImportError::Storage)?;
+        packages.reload_terrain().await?;
+        Ok(packages)
+    }
+
+    pub fn max_upload_bytes(&self) -> u64 {
+        self.inner.config.max_upload_bytes
+    }
+
+    /// A new path for an upload to stream to. [`WorldPackages::open`] removes it if the process
+    /// stops before the caller does.
+    pub fn incoming_path(&self) -> PathBuf {
+        self.inner.config.dir.join(fresh_name(".incoming-"))
+    }
+
+    /// Imports the `.simiworld` file at `archive`, which the caller removes afterwards. `true`
+    /// when the package is new; importing a kept package again changes nothing.
+    pub async fn import(
+        &self,
+        archive: &Path,
+        imported_by: String,
+    ) -> Result<(WorldPackageView, bool), WorldImportError> {
+        let _importing = self.inner.importing.lock().await;
+        let staging = self.inner.config.dir.join(fresh_name(".staging-"));
+        let archive = archive.to_owned();
+        let staged = staging.clone();
+        let checked = tokio::task::spawn_blocking(move || stage(&archive, &staged))
+            .await
+            .map_err(|_| WorldImportError::Storage)?;
+        let (package, accepted) = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                remove_dir(&staging).await;
+                return Err(error);
+            }
+        };
+        let id = package.id.to_string();
+        if let Some(row) = self.rows().await?.into_iter().find(|row| row.id == id) {
+            remove_dir(&staging).await;
+            return Ok((row.view(), false));
+        }
+        let Ok(manifest) = String::from_utf8(package.manifest_json) else {
+            remove_dir(&staging).await;
+            return Err(WorldImportError::Invalid {
+                reason: "manifest_not_json",
+                artifact_id: None,
+            });
+        };
+        let target = self.inner.config.dir.join(&id);
+        remove_dir(&target).await;
+        if tokio::fs::rename(&staging, &target).await.is_err() {
+            remove_dir(&staging).await;
+            return Err(WorldImportError::Storage);
+        }
+        let row = Row {
+            id,
+            manifest: package.manifest,
+            manifest_json: manifest,
+            imported_by,
+            imported_at: crate::library::now_ms(),
+        };
+        let insert = row.clone();
+        let written = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "INSERT INTO world_packages
+                     (id, world_id, world_version, manifest, imported_by, imported_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        insert.id,
+                        insert.manifest.world.world_id,
+                        insert.manifest.world.version,
+                        insert.manifest_json,
+                        insert.imported_by,
+                        insert.imported_at
+                    ],
+                )?;
+                Ok::<_, StoreError>(())
+            })
+            .await;
+        if let Err(error) = written {
+            remove_dir(&target).await;
+            return Err(error.into());
+        }
+        tracing::info!(id = %row.id, terrain = accepted.terrain.len(), "world package imported");
+        self.reload_terrain().await?;
+        Ok((row.view(), true))
+    }
+
+    pub async fn list(&self) -> Result<WorldPackageList, WorldImportError> {
+        Ok(WorldPackageList {
+            packages: self.rows().await?.iter().map(Row::view).collect(),
+        })
+    }
+
+    /// Forgets a package. Terrain stops reading it at once; its folder goes now, or at the next
+    /// start if a read still holds a file open.
+    pub async fn delete(&self, id: &str) -> Result<(), WorldImportError> {
+        if !is_package_id(id) {
+            return Err(WorldImportError::UnknownPackage);
+        }
+        let _importing = self.inner.importing.lock().await;
+        let key = id.to_owned();
+        let deleted = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                Ok::<_, StoreError>(
+                    tx.execute("DELETE FROM world_packages WHERE id = ?1", [key])? == 1,
+                )
+            })
+            .await?;
+        if !deleted {
+            return Err(WorldImportError::UnknownPackage);
+        }
+        self.reload_terrain().await?;
+        remove_dir(&self.inner.config.dir.join(id)).await;
+        Ok(())
+    }
+
+    /// Embedded artifacts of one kind, newest package first. Road avoidance (G4-04) reads roads
+    /// here before V-World's.
+    pub async fn layer_files(
+        &self,
+        kind: &ArtifactKind,
+    ) -> Result<Vec<LayerFile>, WorldImportError> {
+        let dir = &self.inner.config.dir;
+        Ok(self
+            .rows()
+            .await?
+            .into_iter()
+            .flat_map(|row| {
+                let package_dir = dir.join(&row.id);
+                row.manifest
+                    .artifacts
+                    .into_iter()
+                    .filter(|artifact| {
+                        artifact.kind == *kind
+                            && matches!(artifact.storage, Storage::Embedded { .. })
+                    })
+                    .map(move |artifact| LayerFile {
+                        package: row.id.clone(),
+                        path: package_dir.join(artifact.sha256.to_string()),
+                        artifact_id: artifact.id,
+                        schema: artifact.schema,
+                        crs: artifact.crs,
+                    })
+            })
+            .collect())
+    }
+
+    /// Newest first.
+    async fn rows(&self) -> Result<Vec<Row>, WorldImportError> {
+        let raw: Vec<(String, String, String, i64)> = self
+            .inner
+            .store
+            .read(|conn| {
+                conn.prepare(
+                    "SELECT id, manifest, imported_by, imported_at FROM world_packages
+                     ORDER BY imported_at DESC, id",
+                )?
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<_, _>>()
+                .map_err(StoreError::from)
+            })
+            .await?;
+        raw.into_iter()
+            .map(|(id, manifest_json, imported_by, imported_at)| {
+                let (_, manifest) = read_manifest(manifest_json.as_bytes()).map_err(|error| {
+                    tracing::error!(%id, %error, "kept world package manifest unreadable");
+                    WorldImportError::Storage
+                })?;
+                Ok(Row {
+                    id,
+                    manifest,
+                    manifest_json,
+                    imported_by,
+                    imported_at,
+                })
+            })
+            .collect()
+    }
+
+    async fn reload_terrain(&self) -> Result<(), WorldImportError> {
+        let rows = self.rows().await?;
+        let dir = self.inner.config.dir.clone();
+        let layers = tokio::task::spawn_blocking(move || terrain_layers(&dir, &rows))
+            .await
+            .map_err(|_| WorldImportError::Storage)?;
+        self.inner.terrain.use_packages(layers);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    id: String,
+    manifest: world_api::WorldPackageManifest,
+    manifest_json: String,
+    imported_by: String,
+    imported_at: i64,
+}
+
+impl Row {
+    fn view(&self) -> WorldPackageView {
+        let ignored = ignored(&self.manifest.artifacts);
+        let summary = |artifact: &Artifact| ArtifactSummary {
+            id: artifact.id.clone(),
+            kind: artifact.kind.name().to_owned(),
+            schema: artifact.schema,
+            sha256: artifact.sha256,
+            size: artifact.size,
+        };
+        let (external, embedded): (Vec<&Artifact>, Vec<&Artifact>) = self
+            .manifest
+            .artifacts
+            .iter()
+            .filter(|artifact| !ignored.contains(&artifact.id))
+            .partition(|artifact| artifact.storage == Storage::External);
+        WorldPackageView {
+            id: self.id.clone(),
+            world: self.manifest.world.clone(),
+            imported_by: self.imported_by.clone(),
+            imported_at: self.imported_at,
+            extent: self.manifest.extent.clone(),
+            embedded: embedded.into_iter().map(summary).collect(),
+            external: external.into_iter().map(summary).collect(),
+            ignored,
+            licenses: self.manifest.licenses.clone(),
+        }
+    }
+}
+
+/// Verifies `archive` into `staging` and applies the GCS's rules, opening every terrain layer.
+fn stage(
+    archive: &Path,
+    staging: &Path,
+) -> Result<(world_api::VerifiedPackage, Accepted), WorldImportError> {
+    std::fs::create_dir_all(staging).map_err(|_| WorldImportError::Storage)?;
+    let file = File::open(archive).map_err(|_| WorldImportError::Storage)?;
+    let package = world_api::verify(
+        BufReader::new(file),
+        &mut Staging {
+            dir: staging.to_owned(),
+        },
+    )?;
+    let accepted = accept(&package.manifest.artifacts, &package.manifest.profile)?;
+    for (sha256, _) in &accepted.terrain {
+        if let Err(error) = GeoRaster::open(&staging.join(sha256.to_string())) {
+            let artifact_id = package
+                .manifest
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.sha256 == *sha256)
+                .map(|artifact| artifact.id.clone())
+                .unwrap_or_default();
+            tracing::info!(%artifact_id, %error, "world package terrain refused");
+            return Err(WorldImportError::TerrainUnreadable { artifact_id });
+        }
+    }
+    Ok((package, accepted))
+}
+
+fn terrain_layers(dir: &Path, rows: &[Row]) -> Vec<PackageLayer> {
+    let mut layers = Vec::new();
+    for row in rows {
+        let Ok(accepted) = accept(&row.manifest.artifacts, &row.manifest.profile) else {
+            tracing::error!(id = %row.id, "kept world package no longer passes its checks");
+            continue;
+        };
+        for (sha256, surface) in accepted.terrain {
+            match GeoRaster::open(&dir.join(&row.id).join(sha256.to_string())) {
+                Ok(raster) => layers.push(PackageLayer {
+                    package: row.id.clone(),
+                    surface,
+                    raster,
+                }),
+                Err(error) => {
+                    tracing::error!(id = %row.id, %error, "world package terrain unreadable; GLO-30 answers there");
+                }
+            }
+        }
+    }
+    layers
+}
+
+/// Removes uploads and staging folders, which start with `.`, and package folders with no row.
+fn sweep(dir: &Path, kept: &BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || (is_package_id(&name) && !kept.contains(&name)) {
+            let path = entry.path();
+            let removed = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if let Err(error) = removed {
+                tracing::warn!(path = %path.display(), %error, "world package leftover not removed");
+            }
+        }
+    }
+}
+
+async fn remove_dir(path: &Path) {
+    match tokio::fs::remove_dir_all(path).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "world package folder not removed yet");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,8 @@
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
 //!   `/api/ops/v1/spatial`.
+//! - [`world_import`] and [`world_import_http`]: imported world packages, under
+//!   `/api/ops/v1/world-packages`. Terrain reads their layers first.
 
 pub mod expand;
 pub mod file;
@@ -27,6 +29,8 @@ pub mod survey;
 pub mod terrain;
 pub mod validate;
 pub mod vworld;
+pub mod world_import;
+pub mod world_import_http;
 
 pub use expand::{Expanded, OrderedMission, expand};
 pub use library::{Library, MIGRATIONS};

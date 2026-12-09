@@ -910,6 +910,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/world-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every imported package, newest first, with its external artifacts' hashes and its licenses. */
+        get: operations["list"];
+        put?: never;
+        /**
+         * Imports a `gcs` profile world package. Every embedded artifact must match its sha256 and
+         *     every terrain layer must be EGM2008 in EPSG:4326, or nothing is kept. 201 with the new
+         *     package, or 200 with the kept one when it was imported before.
+         */
+        post: operations["import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/world-packages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forgets a package. Terrain stops reading it at once. */
+        delete: operations["delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -996,6 +1035,16 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        ArtifactSummary: {
+            id: string;
+            /** @description The kind's name in the manifest, such as `dtm` or `gaussian`. */
+            kind: string;
+            /** Format: int32 */
+            schema: number;
+            sha256: components["schemas"]["Sha256"];
+            /** Format: int64 */
+            size: number;
+        };
         /** @description A lon/lat box in EPSG:4326 degrees. */
         Bbox: {
             /** Format: double */
@@ -1483,6 +1532,13 @@ export interface components {
         };
         /** @enum {string} */
         Freshness: "fresh" | "stale";
+        /** @description WGS84 degrees. */
+        GeoPoint: {
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+        };
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
@@ -1594,6 +1650,14 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description The multipart form of an import. */
+        ImportForm: {
+            /**
+             * Format: binary
+             * @description A `.simiworld` archive of profile `gcs`.
+             */
+            file: string;
+        };
         Imported: {
             mission: components["schemas"]["Mission"];
             not_imported: components["schemas"]["NotImported"];
@@ -1661,6 +1725,17 @@ export interface components {
             /** @description The lane's name, or the plan's when it has no lanes. */
             name: string;
             plan: number;
+        };
+        /** @description Information only. No reader refuses a package for its licenses. */
+        LicenseInfo: {
+            /** @description `YYYY-MM-DD`, when someone last read the license text. */
+            checked_at: string;
+            /** @description An SPDX identifier where there is one. */
+            code: string;
+            note?: string | null;
+            source_url: string;
+            /** @description The license of the model weights, when it differs from the code's. */
+            weights?: string | null;
         };
         /** @description One stretch of a sweep line, flown from `from` to `to`. */
         LineSegment: {
@@ -2695,6 +2770,8 @@ export interface components {
         Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
         /** @enum {string} */
         SeverityName: "critical" | "warning";
+        /** @description sha256 of a file's bytes, lowercase hex on the wire. */
+        Sha256: string;
         /** @description Where a step sits in the plan. */
         SlotRef: {
             /** @enum {string} */
@@ -2913,7 +2990,7 @@ export interface components {
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
         /** @enum {string} */
-        TerrainSource: "copernicus_glo30";
+        TerrainSource: "world_package_dsm" | "world_package_dtm" | "copernicus_glo30";
         /** @description What a [`TerrainSource`] is. */
         TerrainSourceInfo: {
             /** @description Shown wherever the data is shown. */
@@ -2922,14 +2999,15 @@ export interface components {
             name: string;
             /**
              * Format: double
-             * @description North-south post spacing. East-west spacing is this times cos(latitude).
+             * @description North-south post spacing. East-west spacing is this times cos(latitude). `None` for world
+             *     packages, whose spacing is each package's own.
              */
-            resolution_m: number;
+            resolution_m?: number | null;
             surface: components["schemas"]["TerrainSurface"];
             vertical_datum: components["schemas"]["HeightDatum"];
         };
         /** @enum {string} */
-        TerrainSurface: "dsm";
+        TerrainSurface: "dsm" | "dtm";
         /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
@@ -3149,6 +3227,34 @@ export interface components {
          * @enum {string}
          */
         WaitReason: "peer_in_the_way" | "peer_unknown";
+        WorldPackageList: {
+            /** @description Newest first, the order terrain reads them in. */
+            packages: components["schemas"]["WorldPackageView"][];
+        };
+        WorldPackageView: {
+            /** @description Embedded artifacts the GCS reads, each checked against its sha256 at import. */
+            embedded: components["schemas"]["ArtifactSummary"][];
+            extent: components["schemas"]["GeoPoint"][];
+            /** @description Artifacts not in the package, recorded by hash and size only. */
+            external: components["schemas"]["ArtifactSummary"][];
+            /** @description sha256 of the manifest's canonical JSON. */
+            id: string;
+            /** @description Artifacts of kinds or payload schemas this GCS does not read, by id. */
+            ignored: string[];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            imported_at: number;
+            imported_by: string;
+            licenses: components["schemas"]["LicenseInfo"][];
+            world: components["schemas"]["WorldRef"];
+        };
+        WorldRef: {
+            /** Format: int32 */
+            version: number;
+            world_id: string;
+        };
         /** @enum {string} */
         YawDirection: "counter_clockwise" | "shortest" | "clockwise";
     };
@@ -5568,6 +5674,150 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ReadinessReading"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldPackageList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["ImportForm"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldPackageView"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldPackageView"];
+                };
+            };
+            /** @description `payload_too_large` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `world_package_invalid` with `reason` (and `artifact_id` where one is at fault), `world_package_checksum_mismatch` with `artifact_id`, `world_package_profile_unsupported` with `profile`, `terrain_datum_unsupported` with `artifact_id` and `datum`, `terrain_crs_unsupported` or `terrain_unreadable` with `artifact_id` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `world_package_unknown` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

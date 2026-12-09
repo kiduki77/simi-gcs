@@ -75,6 +75,7 @@ pub struct Domains<'a> {
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
+    pub world_packages: &'a ops_mission::world_import::WorldPackages,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -102,6 +103,7 @@ pub fn assemble(
         host,
         first_run,
         terrain,
+        world_packages,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -180,6 +182,7 @@ pub fn assemble(
         )
         .nest(OPS_API, missions::routes(ops.fences.clone()))
         .nest(OPS_API, terrain::routes(terrain))
+        .nest(OPS_API, terrain::world_package_routes(world_packages))
         .nest(OPS_API, spatial::routes(&spatial))
         .nest(
             OPS_API,

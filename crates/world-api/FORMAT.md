@@ -1,0 +1,83 @@
+# Universal World Package 형식 (`.simiworld`, 판 1)
+
+월드 엔진이 재구성 한 번의 산출물을 담아 내보내는 파일이다. 모든 시뮬레이터 출력기와 현장 GCS가 이 파일만 읽는다. 정의와 검사 함수는 `world-api`다. Studio는 같은 crate로 쓰고 GCS는 같은 crate로 읽는다. 시험 파일은 `tests/fixtures/minimal.simiworld`이고 두 저장소가 같은 파일을 쓴다.
+
+## 그릇
+
+- 압축하지 않은 tar(ustar) 하나다. 압축이 없으니 압축 폭탄이 없다.
+- 첫 멤버는 언제나 `manifest.json`이고 8 MiB(`MAX_MANIFEST_BYTES`)까지다. 읽는 쪽은 처음부터 끝까지 한 번 흘려 읽는다.
+- 나머지 멤버는 포함된 산출물의 바이트다. 이름은 `blobs/sha256/<소문자 16진수 64자>`다. 같은 바이트를 가진 산출물 여럿은 멤버 하나를 같이 쓴다.
+- 디렉터리 멤버 `blobs/`와 `blobs/sha256/`는 있어도 된다. 그 밖의 멤버, 링크, 같은 이름 두 번, manifest에 없는 blob은 패키지 전체를 거절한다.
+- `world_api::write`는 멤버 머리에 시각, 소유자, 쓰는 기계의 권한을 넣지 않는다. 같은 입력은 언제나 같은 바이트다.
+
+## 검사
+
+`world_api::verify`가 한 번에 다 본다. 하나라도 틀리면 패키지 전체가 거절된다.
+
+- `format`은 `simi-world`, `version`은 정수 1이다. 다른 판은 `version_unsupported`다.
+- 산출물 `id`는 패키지 안에서 한 번만 나온다. `depends_on`과 `tiles`는 같은 패키지의 `id`만 가리킨다.
+- 포함된 산출물(`storage.type = "embedded"`)의 `path`는 언제나 `blobs/sha256/<sha256>`이다. 그래서 경로 탈출이 없다.
+- 포함된 산출물은 모두 archive에 있어야 하고, 멤버 크기가 `size`와 같고, 바이트의 sha256이 `sha256`과 같아야 한다.
+- 외부 산출물(`storage.type = "external"`)은 해시와 크기만 실린다. 바이트는 없다.
+- 라이선스 칸은 정보다. 어떤 값도 거절 사유가 아니다.
+
+## 패키지 id
+
+- `WorldPackageId`는 manifest의 정규 JSON(키 정렬, 공백 없음, `ensure_ascii=False`, 실수는 Python `repr`)의 sha256이다. `simi_wire::ContentHash`와 같다.
+- 해시는 받은 글자를 엄격하게 파싱한 값 위에서 계산한다. 들여쓰기와 키 순서는 해시를 바꾸지 않는다. 읽는 쪽이 모르는 종류의 산출물도 해시에 들어간다.
+- Python으로는 `hashlib.sha256(json.dumps(m, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()).hexdigest()`다.
+- 시험 파일의 id는 `64a210cbc339e266ba46b88734066da45d60b30b84ba384b062245cbe570eed5`다. `tests/package.rs`가 고정한다. Studio의 쓰기 코드는 같은 입력으로 같은 id를 내야 한다.
+
+## manifest
+
+```json
+{
+  "format": "simi-world",
+  "version": 1,
+  "world": { "world_id": "fixture-site", "version": 1 },
+  "profile": { "type": "gcs" },
+  "frame": { "origin": { "lat": 37.498, "lon": 127.002, "h_ellipsoid_m": 73.25 }, "axes": "enu", "unit": "metre" },
+  "extent": [ { "lat": 37.496, "lon": 127.0 }, ... ],
+  "artifacts": [ Artifact, ... ],
+  "licenses": [ LicenseInfo, ... ]
+}
+```
+
+- `profile`은 `full`, `gcs`, `engine`이다. `engine`은 `{ "type": "engine", "kind": "gazebo" }`처럼 출력기 종류를 싣는다.
+- `frame`은 모든 층이 쓰는 하나의 지역 ENU 틀이다. 원점은 WGS84 위경도와 타원체고, 단위는 m, 축척은 1이다.
+- `extent`는 WGS84 점 셋 이상의 고리다.
+- 모든 객체는 모르는 칸을 거절한다. 칸을 더하려면 판을 올린다.
+
+## 산출물 (`Artifact`)
+
+```json
+{
+  "id": "dtm",
+  "kind": { "type": "dtm" },
+  "schema": 1,
+  "sha256": "<64 hex>",
+  "size": 1234,
+  "storage": { "type": "embedded", "path": "blobs/sha256/<64 hex>" },
+  "crs": { "horizontal": { "epsg": 4326 }, "vertical": "egm2008", "to_frame": null },
+  "produced_by": { "step": "export_gcs", "engine": { "id": "...", "version": "...", "image_digest": null, "license": LicenseInfo }, "params_sha256": null, "mode": "standard" },
+  "depends_on": [],
+  "tiles": null
+}
+```
+
+- `kind.type`은 `capture_set`, `capture_records`, `camera_calibration`, `sfm_model`, `alignment`, `dtm`, `dsm`, `ortho`, `sensor_mesh`, `collision_mesh`, `gaussian`, `surface_class`, `roughness`, `semantic`, `obstacles`, `edits`, `buildings`, `roads`, `tile_index`, `accuracy_report`, `fidelity_report`, `benchmark_report`, `scenario`, `provenance`이다. `gaussian`은 `engine` 칸을 더 싣는다.
+- 모르는 `kind.type`은 거절하지 않는다. `ArtifactKind::Unknown`으로 읽고 읽는 쪽이 건너뛴다. 그래서 새 종류는 판을 올리지 않고 더할 수 있다.
+- `schema`는 그 종류 내용물의 판이다.
+- `crs`는 자리가 없는 산출물(보고서, 출처)에서 빠진다. 이것만 계획 문서의 모양과 다르다.
+- `vertical`은 `ellipsoid`, `egm2008`, `kn_geoid18`이다. `to_frame`은 층 좌표에서 `frame`으로 가는 닮음 변환 `{ scale, rotation_xyzw, translation_m }`이다.
+- `produced_by`, `depends_on`, `tiles`는 빼도 된다.
+
+## 라이선스 (`LicenseInfo`)
+
+`{ "code", "weights"?, "source_url", "checked_at", "note"? }`다. `code`는 SPDX 이름이 있으면 그것이다. 항우연 납품 전 검토가 이 목록을 읽는다. 읽는 쪽은 아무것도 거절하지 않는다.
+
+## 종류별 내용물 (GCS가 읽는 것, `schema` 1)
+
+- `dtm`, `dsm`. 한 밴드 GeoTIFF다. 수평은 EPSG:4326, 수직은 EGM2008 정표고다. GDAL nodata로 빈 곳을 적는다. GCS는 다른 수직 기준을 `terrain_datum_unsupported`로 거절한다.
+- `roads`, `buildings`, `obstacles`. EPSG:4326 GeoJSON FeatureCollection이다. GCS는 들일 때 해시만 확인하고, 내용은 도로 피함(G4-04) 같은 쓰는 단위가 읽는다.
+- 다른 `schema`의 지형은 GCS가 읽지 않고 무시 목록에 올린다.

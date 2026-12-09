@@ -226,6 +226,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let world_packages = assembly::terrain::world_packages(store.clone(), &var, &terrain).await?;
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -249,6 +250,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            world_packages: &world_packages,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -541,6 +543,15 @@ async fn print_openapi() -> Result<(), Error> {
         NetworkBinding::of(&GcsConfig::default()),
         RestartRequest::new().0,
     );
+    let terrain = assembly::terrain::terrain(
+        dir.path(),
+        assembly::terrain::Glo30Https::new(
+            assembly::platform::settings::Settings::new(store.clone()),
+            ops_mission::terrain::GLO30_BASE_URL,
+        ),
+    );
+    let world_packages =
+        assembly::terrain::world_packages(store.clone(), dir.path(), &terrain).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -565,13 +576,8 @@ async fn print_openapi() -> Result<(), Error> {
             ),
             host: &host,
             first_run: &first_run,
-            terrain: &assembly::terrain::terrain(
-                dir.path(),
-                assembly::terrain::Glo30Https::new(
-                    assembly::platform::settings::Settings::new(store.clone()),
-                    ops_mission::terrain::GLO30_BASE_URL,
-                ),
-            ),
+            terrain: &terrain,
+            world_packages: &world_packages,
         },
         dir.path(),
         AllowedHosts::new(&[]),

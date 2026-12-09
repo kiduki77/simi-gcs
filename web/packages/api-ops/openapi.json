@@ -284,6 +284,38 @@
         ],
         "type": "string"
       },
+      "ArtifactSummary": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "The kind's name in the manifest, such as `dtm` or `gaussian`.",
+            "type": "string"
+          },
+          "schema": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "size": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "schema",
+          "sha256",
+          "size"
+        ],
+        "type": "object"
+      },
       "Bbox": {
         "additionalProperties": false,
         "description": "A lon/lat box in EPSG:4326 degrees.",
@@ -1965,6 +1997,25 @@
         ],
         "type": "string"
       },
+      "GeoPoint": {
+        "additionalProperties": false,
+        "description": "WGS84 degrees.",
+        "properties": {
+          "lat": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat",
+          "lon"
+        ],
+        "type": "object"
+      },
       "Georeferencing": {
         "enum": [
           "gcp",
@@ -2302,6 +2353,20 @@
         ],
         "type": "object"
       },
+      "ImportForm": {
+        "description": "The multipart form of an import.",
+        "properties": {
+          "file": {
+            "description": "A `.simiworld` archive of profile `gcs`.",
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
       "Imported": {
         "properties": {
           "mission": {
@@ -2486,6 +2551,42 @@
         "required": [
           "plan",
           "name"
+        ],
+        "type": "object"
+      },
+      "LicenseInfo": {
+        "additionalProperties": false,
+        "description": "Information only. No reader refuses a package for its licenses.",
+        "properties": {
+          "checked_at": {
+            "description": "`YYYY-MM-DD`, when someone last read the license text.",
+            "type": "string"
+          },
+          "code": {
+            "description": "An SPDX identifier where there is one.",
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "weights": {
+            "description": "The license of the model weights, when it differs from the code's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "source_url",
+          "checked_at"
         ],
         "type": "object"
       },
@@ -6052,6 +6153,11 @@
         ],
         "type": "string"
       },
+      "Sha256": {
+        "description": "sha256 of a file's bytes, lowercase hex on the wire.",
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
       "SlotRef": {
         "description": "Where a step sits in the plan.",
         "oneOf": [
@@ -6738,6 +6844,8 @@
       },
       "TerrainSource": {
         "enum": [
+          "world_package_dsm",
+          "world_package_dtm",
           "copernicus_glo30"
         ],
         "type": "string"
@@ -6756,9 +6864,12 @@
             "type": "string"
           },
           "resolution_m": {
-            "description": "North-south post spacing. East-west spacing is this times cos(latitude).",
+            "description": "North-south post spacing. East-west spacing is this times cos(latitude). `None` for world\npackages, whose spacing is each package's own.",
             "format": "double",
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "surface": {
             "$ref": "#/components/schemas/TerrainSurface"
@@ -6772,14 +6883,14 @@
           "name",
           "surface",
           "vertical_datum",
-          "resolution_m",
           "attribution"
         ],
         "type": "object"
       },
       "TerrainSurface": {
         "enum": [
-          "dsm"
+          "dsm",
+          "dtm"
         ],
         "type": "string"
       },
@@ -7588,6 +7699,104 @@
           "peer_unknown"
         ],
         "type": "string"
+      },
+      "WorldPackageList": {
+        "properties": {
+          "packages": {
+            "description": "Newest first, the order terrain reads them in.",
+            "items": {
+              "$ref": "#/components/schemas/WorldPackageView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "packages"
+        ],
+        "type": "object"
+      },
+      "WorldPackageView": {
+        "properties": {
+          "embedded": {
+            "description": "Embedded artifacts the GCS reads, each checked against its sha256 at import.",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactSummary"
+            },
+            "type": "array"
+          },
+          "extent": {
+            "items": {
+              "$ref": "#/components/schemas/GeoPoint"
+            },
+            "type": "array"
+          },
+          "external": {
+            "description": "Artifacts not in the package, recorded by hash and size only.",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactSummary"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "sha256 of the manifest's canonical JSON.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "ignored": {
+            "description": "Artifacts of kinds or payload schemas this GCS does not read, by id.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "imported_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "imported_by": {
+            "type": "string"
+          },
+          "licenses": {
+            "items": {
+              "$ref": "#/components/schemas/LicenseInfo"
+            },
+            "type": "array"
+          },
+          "world": {
+            "$ref": "#/components/schemas/WorldRef"
+          }
+        },
+        "required": [
+          "id",
+          "world",
+          "imported_by",
+          "imported_at",
+          "extent",
+          "embedded",
+          "external",
+          "ignored",
+          "licenses"
+        ],
+        "type": "object"
+      },
+      "WorldRef": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "world_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "world_id",
+          "version"
+        ],
+        "type": "object"
       },
       "YawDirection": {
         "enum": [
@@ -10773,6 +10982,160 @@
           }
         ],
         "summary": "The vehicle's pre-flight checks, judged now. Each is `pass`, `fail` or `unknown` with a\nreason code; an unreachable vehicle is `unknown` as a whole."
+      }
+    },
+    "/api/ops/v1/world-packages": {
+      "get": {
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldPackageList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every imported package, newest first, with its external artifacts' hashes and its licenses."
+      },
+      "post": {
+        "operationId": "import",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldPackageView"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldPackageView"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`"
+          },
+          "422": {
+            "description": "`world_package_invalid` with `reason` (and `artifact_id` where one is at fault), `world_package_checksum_mismatch` with `artifact_id`, `world_package_profile_unsupported` with `profile`, `terrain_datum_unsupported` with `artifact_id` and `datum`, `terrain_crs_unsupported` or `terrain_unreadable` with `artifact_id`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Imports a `gcs` profile world package. Every embedded artifact must match its sha256 and\nevery terrain layer must be EGM2008 in EPSG:4326, or nothing is kept. 201 with the new\npackage, or 200 with the kept one when it was imported before."
+      }
+    },
+    "/api/ops/v1/world-packages/{id}": {
+      "delete": {
+        "operationId": "delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`world_package_unknown`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Forgets a package. Terrain stops reading it at once."
       }
     }
   }

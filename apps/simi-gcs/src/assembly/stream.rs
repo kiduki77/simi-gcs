@@ -987,6 +987,7 @@ mod tests {
                 fleet_models::MIGRATIONS,
                 fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
+                ops_mission::MIGRATIONS,
                 ops_records::MIGRATIONS,
                 ops_vehicle::fence::MIGRATIONS,
                 crate::assembly::platform::first_run::MIGRATIONS,
@@ -1101,6 +1102,17 @@ mod tests {
         )
         .await
         .unwrap();
+        let terrain = crate::assembly::terrain::terrain(
+            dir.path(),
+            crate::assembly::terrain::Glo30Https::new(
+                crate::assembly::platform::settings::Settings::new(store.clone()),
+                ops_mission::terrain::GLO30_BASE_URL,
+            ),
+        );
+        let world_packages =
+            crate::assembly::terrain::world_packages(store.clone(), dir.path(), &terrain)
+                .await
+                .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -1122,13 +1134,8 @@ mod tests {
                 health: &health,
                 host: &host,
                 first_run: &first_run,
-                terrain: &crate::assembly::terrain::terrain(
-                    dir.path(),
-                    crate::assembly::terrain::Glo30Https::new(
-                        crate::assembly::platform::settings::Settings::new(store.clone()),
-                        ops_mission::terrain::GLO30_BASE_URL,
-                    ),
-                ),
+                terrain: &terrain,
+                world_packages: &world_packages,
             },
             dir.path(),
             AllowedHosts::new(&[]),

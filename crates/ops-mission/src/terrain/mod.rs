@@ -7,7 +7,12 @@
 //! is on (`terrain.online_fallback`). A request waits at most [`ONLINE_WAIT`] for a fetch; the
 //! fetch carries on in the background and the next request finds the tile on disk. Two requests
 //! that need the same tile share one fetch. A failed fetch is not tried again for
-//! [`RETRY_AFTER`], so an offline PC answers at once. World packages (G4-06) will come first.
+//! [`RETRY_AFTER`], so an offline PC answers at once.
+//!
+//! **World packages.** Terrain layers of imported world packages (G4-06) are read before GLO-30:
+//! the newest package first, and in a package its DSM before its DTM, since a clearance over
+//! trees and roofs is the safe one. Where no package covers a point, GLO-30 answers. See
+//! [`package`].
 //!
 //! **Heights.** GLO-30 is a surface model (DSM): it includes trees and buildings. Its heights are
 //! orthometric over the EGM2008 geoid, which is what MAVLink calls AMSL. They are served as they
@@ -31,11 +36,12 @@
 
 mod glo30;
 pub mod http;
+mod package;
 mod sample;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -47,6 +53,10 @@ use utoipa::ToSchema;
 use crate::plan::PlanPoint;
 
 pub use glo30::{GLO30_ATTRIBUTION, GLO30_BASE_URL, glo30_tile_name};
+pub use package::PackageLayer;
+
+/// Shown for heights from a world package. Each package lists its sources in its licenses.
+pub const WORLD_PACKAGE_ATTRIBUTION: &str = "Imported world package; see the package licenses";
 
 /// How long a request waits for a tile fetch before it answers [`UnknownElevation::Offline`].
 pub const ONLINE_WAIT: Duration = Duration::from_secs(3);
@@ -103,6 +113,10 @@ pub enum UnknownElevation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TerrainSource {
+    /// The DSM of an imported world package.
+    WorldPackageDsm,
+    /// The DTM of an imported world package, where it has no DSM.
+    WorldPackageDtm,
     CopernicusGlo30,
 }
 
@@ -111,6 +125,8 @@ pub enum TerrainSource {
 pub enum TerrainSurface {
     /// Top of trees and buildings.
     Dsm,
+    /// Bare earth.
+    Dtm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -127,21 +143,32 @@ pub struct TerrainSourceInfo {
     pub name: &'static str,
     pub surface: TerrainSurface,
     pub vertical_datum: HeightDatum,
-    /// North-south post spacing. East-west spacing is this times cos(latitude).
-    pub resolution_m: f64,
+    /// North-south post spacing. East-west spacing is this times cos(latitude). `None` for world
+    /// packages, whose spacing is each package's own.
+    pub resolution_m: Option<f64>,
     /// Shown wherever the data is shown.
     pub attribution: &'static str,
 }
 
 impl TerrainSource {
     pub fn info(self) -> TerrainSourceInfo {
+        let package = |name, surface| TerrainSourceInfo {
+            id: self,
+            name,
+            surface,
+            vertical_datum: HeightDatum::Egm2008,
+            resolution_m: None,
+            attribution: WORLD_PACKAGE_ATTRIBUTION,
+        };
         match self {
+            TerrainSource::WorldPackageDsm => package("World package DSM", TerrainSurface::Dsm),
+            TerrainSource::WorldPackageDtm => package("World package DTM", TerrainSurface::Dtm),
             TerrainSource::CopernicusGlo30 => TerrainSourceInfo {
                 id: self,
                 name: "Copernicus DEM GLO-30",
                 surface: TerrainSurface::Dsm,
                 vertical_datum: HeightDatum::Egm2008,
-                resolution_m: M_PER_DEG_LAT / f64::from(GLO30_POSTS_PER_DEGREE),
+                resolution_m: Some(M_PER_DEG_LAT / f64::from(GLO30_POSTS_PER_DEGREE)),
                 attribution: GLO30_ATTRIBUTION,
             },
         }
@@ -240,6 +267,7 @@ pub struct Terrain {
 struct Inner {
     tiles: glo30::Tiles,
     cache: ChunkCache,
+    packages: RwLock<Arc<package::Layers>>,
 }
 
 const M_PER_DEG_LAT: f64 = 111_320.0;
@@ -251,22 +279,71 @@ impl Terrain {
             inner: Arc::new(Inner {
                 cache: ChunkCache::new(config.memory_budget_bytes),
                 tiles: glo30::Tiles::new(config, remote),
+                packages: RwLock::default(),
             }),
         }
     }
 
+    /// Replaces the world package layers, in the order they are read. Requests already running
+    /// finish on the layers they started with.
+    pub fn use_packages(&self, layers: Vec<PackageLayer>) {
+        *self
+            .inner
+            .packages
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(package::Layers(layers));
+    }
+
     /// One elevation per point, in order.
     pub async fn elevations(&self, points: &[LonLat]) -> Result<Vec<Elevation>, TerrainRefusal> {
+        self.points(points.to_vec()).await
+    }
+
+    async fn points(&self, points: Vec<LonLat>) -> Result<Vec<Elevation>, TerrainRefusal> {
         let ppd = self.inner.tiles.posts_per_degree();
+        let (points, known) = self
+            .read_packages(move |layers, cache| {
+                let known: Vec<Option<Elevation>> =
+                    points.iter().map(|&p| layers.point(cache, p)).collect();
+                (points, known)
+            })
+            .await;
         let mut needed = BTreeSet::new();
-        for &p in points {
-            needed.extend(sample::point_tiles(p, ppd));
+        for (&p, known) in points.iter().zip(&known) {
+            if known.is_none() {
+                needed.extend(sample::point_tiles(p, ppd));
+            }
         }
-        let points = points.to_vec();
         self.run(needed, move |posts| {
-            points.iter().map(|&p| sample::point(posts, p)).collect()
+            points
+                .iter()
+                .zip(known)
+                .map(|(&p, known)| known.unwrap_or_else(|| sample::point(posts, p)))
+                .collect()
         })
         .await
+    }
+
+    /// Runs `read` over the package layers, off the async threads when there are any, since
+    /// reading a post may decode a chunk.
+    async fn read_packages<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&package::Layers, &ChunkCache) -> T + Send + 'static,
+    ) -> T {
+        let layers = Arc::clone(
+            &self
+                .inner
+                .packages
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if layers.is_empty() {
+            return read(&layers, &self.inner.cache);
+        }
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || read(&layers, &inner.cache))
+            .await
+            .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
     /// Samples along `points` at most `max_spacing_m` apart, and each leg's ceiling.
@@ -285,11 +362,34 @@ impl Terrain {
         if samples > MAX_PATH_SAMPLES || cells > MAX_PATH_CELLS {
             return Err(TerrainRefusal::PathTooLong { samples, cells });
         }
+        let stations = sample::stations(&legs);
+        let (legs, known) = self
+            .read_packages(move |layers, cache| {
+                let known = sample::Known {
+                    stations: stations.iter().map(|&p| layers.point(cache, p)).collect(),
+                    ceilings: legs
+                        .iter()
+                        .map(|leg| {
+                            let (a, b) = leg.ends();
+                            layers.ceiling(cache, a, b)
+                        })
+                        .collect(),
+                };
+                (legs, known)
+            })
+            .await;
         let mut needed = BTreeSet::new();
-        for leg in &legs {
-            needed.extend(leg.tiles(ppd));
+        for (leg, ceiling) in legs.iter().zip(&known.ceilings) {
+            if ceiling.is_none() {
+                needed.extend(leg.tiles(ppd));
+            }
         }
-        self.run(needed, move |posts| sample::path(posts, &legs))
+        for (p, known) in sample::stations(&legs).into_iter().zip(&known.stations) {
+            if known.is_none() {
+                needed.extend(sample::point_tiles(p, ppd));
+            }
+        }
+        self.run(needed, move |posts| sample::path(posts, &legs, known))
             .await
     }
 
@@ -304,16 +404,8 @@ impl Terrain {
         let mid_lat = (bounds.south + bounds.north) / 2.0;
         let spacing_m = M_PER_DEG_LAT / f64::from(ppd) * mid_lat.to_radians().cos();
         let grid = Grid::new(bounds, spacing_m, max_cells);
-        let points: Vec<LonLat> = grid.points().collect();
-        let mut needed = BTreeSet::new();
-        for &p in &points {
-            needed.extend(sample::point_tiles(p, ppd));
-        }
-        self.run(needed, move |posts| GridHeights {
-            grid,
-            elevations: points.iter().map(|&p| sample::point(posts, p)).collect(),
-        })
-        .await
+        let elevations = self.points(grid.points().collect()).await?;
+        Ok(GridHeights { grid, elevations })
     }
 
     /// Makes the tiles in `needed` available as far as it can, then reads posts off the async
