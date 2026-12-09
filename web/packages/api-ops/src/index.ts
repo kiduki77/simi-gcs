@@ -279,6 +279,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/terrain-follow/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Every altitude of one lane made relative to home, the points terrain following adds, and how
+         *     close each stretch comes to the ground. A plan that cannot be followed is `rejected` with its
+         *     issues.
+         */
+        post: operations["terrain_follow_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/validate": {
         parameters: {
             query?: never;
@@ -1016,6 +1037,14 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        /** @description The home the preview assumed. */
+        AssumedHome: {
+            /** Format: double */
+            above_ground_m: number;
+            /** Format: double */
+            ground_amsl_m: number;
+            position: components["schemas"]["PlanPoint"];
+        };
         /** @description A lon/lat box in EPSG:4326 degrees. */
         Bbox: {
             /** Format: double */
@@ -1492,6 +1521,24 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        FollowPreview: {
+            home: components["schemas"]["AssumedHome"];
+            items: components["schemas"]["PreviewItem"][];
+            legs: components["schemas"]["LegClearance"][];
+            /** @enum {string} */
+            outcome: "followed";
+            warnings: components["schemas"]["PlanIssue"][];
+        } | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
+        FollowPreviewRequest: {
+            home?: components["schemas"]["PreviewHome"] | null;
+            /** @description The lane to fly. `null` for a plan without lanes. */
+            lane_id?: string | null;
+            plan: components["schemas"]["MissionPlan"];
+        };
         /** @description What the camera sees from the survey altitude. */
         Footprint: {
             /** Format: double */
@@ -1628,6 +1675,11 @@ export interface components {
             };
         };
         /**
+         * @description Whether an issue stops the plan. Each code has one severity.
+         * @enum {string}
+         */
+        IssueSeverity: "error" | "warning";
+        /**
          * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
          *     less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
          *     Any command to the vehicle ends the wait.
@@ -1680,6 +1732,26 @@ export interface components {
             horizontal_m: number;
             /** Format: double */
             vertical_m: number;
+        };
+        /** @description How close one stretch comes to the highest ground under it. */
+        LegClearance: {
+            /**
+             * Format: double
+             * @description The highest ground under the stretch, above sea level. `null` when unknown.
+             */
+            ceiling_amsl_m?: number | null;
+            /**
+             * Format: double
+             * @description The lower end's height above the ceiling. `null` when the ceiling is unknown.
+             */
+            clearance_m?: number | null;
+            /** @description Both ends are above the ground, so the stretch keeps the clearance ratio. */
+            follows_terrain: boolean;
+            /** @description Indexes in the followed items. */
+            from: number;
+            /** Format: double */
+            length_m: number;
+            to: number;
         };
         /**
          * @description Which leg: plan `plan` (its index in the request), lane `lane`, or the plan's head and tail when
@@ -2426,6 +2498,7 @@ export interface components {
         PlanIssue: {
             code: components["schemas"]["PlanIssueCode"];
             params: Record<string, unknown>;
+            severity: components["schemas"]["IssueSeverity"];
             slot?: components["schemas"]["SlotRef"] | null;
             step_index?: number | null;
         };
@@ -2433,7 +2506,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "altitude_frame_unsupported" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
         PlanLane: {
             id: string;
             name: string;
@@ -2473,6 +2546,29 @@ export interface components {
             gps?: components["schemas"]["GpsFix"] | null;
             position: components["schemas"]["Position"];
             source: components["schemas"]["SourceKind"];
+        };
+        PreviewHome: {
+            /**
+             * Format: double
+             * @description How high above the ground the vehicle stands, a rooftop for one.
+             */
+            above_ground_m: number;
+            position: components["schemas"]["PlanPoint"];
+        };
+        /** @description One item as the vehicle would receive it. */
+        PreviewItem: {
+            /** Format: double */
+            above_home_m?: number | null;
+            /** @description Added by terrain following. */
+            added: boolean;
+            at?: components["schemas"]["PlanPoint"] | null;
+            /**
+             * Format: int32
+             * @description MAV_CMD.
+             */
+            command: number;
+            slot: components["schemas"]["SlotRef"];
+            step_index: number;
         };
         PutFence: {
             /** @description `null` or left out for every vehicle; otherwise a non-empty list of sysids. */
@@ -3936,6 +4032,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SplitSurveyResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    terrain_follow_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FollowPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FollowPreview"];
                 };
             };
             /** @description ErrorEnvelope */

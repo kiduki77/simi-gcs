@@ -1311,6 +1311,15 @@
           }
         ]
       },
+      "MetadataSupport": {
+        "description": "How well the chosen set fits the vehicle.",
+        "enum": [
+          "supported",
+          "unverified",
+          "unknown_version"
+        ],
+        "type": "string"
+      },
       "Model": {
         "properties": {
           "drone_runtime_supported": {
@@ -1911,6 +1920,513 @@
           "ir_version",
           "inputs",
           "outputs"
+        ],
+        "type": "object"
+      },
+      "ParamFetchFailure": {
+        "description": "Why a fetch ended without a list.",
+        "oneOf": [
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "link_down"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "vehicle_identity_conflict"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "vehicle_identity_restricted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "link_signing_pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "link_congested"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "param_list_busy"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "profile_unresolved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "vehicle_unsupported"
+                ],
+                "type": "string"
+              },
+              "mav_type": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mav_type",
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The vehicle stopped answering before it said how many parameters it has.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "param_list_timeout"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The vehicle stopped answering with indexes missing.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "param_list_incomplete"
+                ],
+                "type": "string"
+              },
+              "count": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "received": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "received",
+              "count",
+              "code"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ParamFetchState": {
+        "oneOf": [
+          {
+            "description": "Nothing fetched since the vehicle connected.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_fetched"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "count": {
+                "description": "Unknown until the vehicle sends its first parameter.",
+                "format": "int32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "received": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "started_at": {
+                "description": "Unix milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "fetching"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "received",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "count": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "fetched"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "count",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The list from before, if any, is still served.",
+            "properties": {
+              "at": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ParamFetchFailure"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ParamFetchView": {
+        "description": "One vehicle's fetch, after it moved.",
+        "properties": {
+          "fetch": {
+            "$ref": "#/components/schemas/ParamFetchState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "fetch"
+        ],
+        "type": "object"
+      },
+      "ParamFirmware": {
+        "enum": [
+          "ardupilot",
+          "px4"
+        ],
+        "type": "string"
+      },
+      "ParamListView": {
+        "properties": {
+          "fetched_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/ParamFirmware"
+          },
+          "firmware_version": {
+            "description": "From AUTOPILOT_VERSION, such as `4.5.7`. `None` when the vehicle has not said.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/ParamMetadataChoice",
+            "description": "The descriptions to show with this list, from `GET /param-metadata/{set}`."
+          },
+          "params": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/ParamRow"
+            },
+            "type": "array"
+          },
+          "sections": {
+            "description": "The setup tabs' groups, filled with the parameters this vehicle has.",
+            "items": {
+              "$ref": "#/components/schemas/SetupSection"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "firmware",
+          "fetched_at",
+          "metadata",
+          "params",
+          "sections"
+        ],
+        "type": "object"
+      },
+      "ParamMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "increment": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "min": {
+            "description": "The recommended range. The vehicle may accept values outside it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reboot": {
+            "description": "A new value takes effect only after the autopilot restarts.",
+            "type": "boolean"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "units": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "values": {
+            "description": "Named values, by value.",
+            "items": {
+              "$ref": "#/components/schemas/ParamValueName"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ParamMetadataChoice": {
+        "properties": {
+          "set": {
+            "description": "Such as `ardupilot-4.5`.",
+            "type": "string"
+          },
+          "support": {
+            "$ref": "#/components/schemas/MetadataSupport"
+          }
+        },
+        "required": [
+          "set",
+          "support"
+        ],
+        "type": "object"
+      },
+      "ParamMetadataSet": {
+        "additionalProperties": false,
+        "description": "One firmware series' descriptions, as served.",
+        "properties": {
+          "captured_at": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ParamMeta"
+            },
+            "description": "By parameter name. A set describes every parameter of its release, more than one vehicle\nhas; screens show the ones in the vehicle's list.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "set": {
+            "description": "`ardupilot-4.5`, `px4-1.15` and so on.",
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "version": {
+            "description": "The release the descriptions were taken from, such as `stable-4.5.7`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "set",
+          "version",
+          "source",
+          "captured_at",
+          "parameters"
+        ],
+        "type": "object"
+      },
+      "ParamRow": {
+        "properties": {
+          "index": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ParamTypeName"
+          },
+          "value": {
+            "description": "A JSON integer for integer types, so screens can tell `1` from `1.0`. `None` when the\nvehicle holds NaN or infinity, which JSON cannot carry.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "index"
+        ],
+        "type": "object"
+      },
+      "ParamTypeName": {
+        "enum": [
+          "uint8",
+          "int8",
+          "uint16",
+          "int16",
+          "uint32",
+          "int32",
+          "real32"
+        ],
+        "type": "string"
+      },
+      "ParamValueName": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "name"
         ],
         "type": "object"
       },
@@ -2866,6 +3382,58 @@
         ],
         "type": "object"
       },
+      "SetupGroup": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SetupItem"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "items"
+        ],
+        "type": "object"
+      },
+      "SetupItem": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "param": {
+            "description": "The vehicle's parameter for this item.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "param"
+        ],
+        "type": "object"
+      },
+      "SetupSection": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/SetupGroup"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "groups"
+        ],
+        "type": "object"
+      },
       "SigningAction": {
         "description": "What a signing run does to each vehicle.",
         "enum": [
@@ -3800,6 +4368,34 @@
         "description": "What operators call a vehicle: trimmed, 1 to 64 characters, no control characters. 64 is\nthe drone config's `vehicle.name` limit.",
         "type": "string"
       },
+      "VehicleParamsView": {
+        "properties": {
+          "fetch": {
+            "$ref": "#/components/schemas/ParamFetchState"
+          },
+          "list": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParamListView",
+                "description": "`None` until a fetch in the vehicle's current connection succeeds."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "fetch"
+        ],
+        "type": "object"
+      },
       "VehicleReadiness": {
         "description": "One registered vehicle's row.",
         "properties": {
@@ -4394,6 +4990,58 @@
           }
         ],
         "summary": "Ends a mount now. An ended mount is answered as it is."
+      }
+    },
+    "/api/fleet/v1/param-metadata/{set}": {
+      "get": {
+        "operationId": "param_metadata",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParamMetadataSet"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One firmware series' parameter descriptions. The set never changes within a release."
       }
     },
     "/api/fleet/v1/payload-units": {
@@ -6566,6 +7214,114 @@
           }
         ],
         "summary": "Mounts a unit on one of the vehicle's stations. A unit on another station or vehicle is\nrefused; a station that holds another unit gets the new one, and the old mount ends.\nMounting the same unit again changes nothing."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/params": {
+      "get": {
+        "operationId": "list_params",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleParamsView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The vehicle's list as of its last fetch in this connection, and the fetch's state."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/params/fetch": {
+      "post": {
+        "operationId": "fetch_params",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParamFetchView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a full fetch. Answers at once. Progress and the end go out on the app stream as `ops`\n`param_fetch`, and the list is then at `GET /vehicles/{sysid}/params`."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/site-profile": {
