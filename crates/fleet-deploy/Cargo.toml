@@ -10,6 +10,8 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 base64 = "0.22"
 getrandom = "0.4.4"
 hex = "0.4.3"
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["service", "tokio"] }
 ops-api = { path = "../ops-api" }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,7 +30,7 @@ utoipa = "6.0.0"
 proptest = { version = "1", default-features = false, features = ["std"] }
 simi-identity = { path = "../simi-identity" }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

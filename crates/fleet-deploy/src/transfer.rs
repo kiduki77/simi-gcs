@@ -21,16 +21,19 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use ops_api::Clock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use simi_store::Store;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::io::{
+    AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf,
+};
+use tokio::net::TcpListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 use tokio_util::io::ReaderStream;
 use utoipa::ToSchema;
 
@@ -47,6 +50,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// also frees its download slot. A vehicle that lost its link without a
 /// reset would otherwise hold one until TCP gives up.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// A request's headers must all arrive within this time of the connection
+/// being ready to read them. Bytes that trickle in do not extend it.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(15);
+/// A download must move [`MIN_PROGRESS`] bytes in every window this long, or
+/// it ends and frees its slot. The vehicle resumes with a range request.
+const RATE_WINDOW: Duration = Duration::from_secs(30);
+const MIN_PROGRESS: usize = 256 * 1024;
+const CHUNK: usize = 64 * 1024;
 const REBIND_EVERY: Duration = Duration::from_secs(10);
 /// Docker Desktop's name for the host, which a sim companion on this PC
 /// uses to reach the listener.
@@ -159,12 +170,27 @@ struct Book {
     sim_hosts: BTreeSet<IpAddr>,
 }
 
-/// What an earlier full hash of a file found, valid while its length and
-/// modification time stay the same.
-#[derive(Clone, PartialEq, Eq)]
-struct Verified {
+/// A file's length and modification time. While both stay the same, its
+/// bytes are taken to be the ones last hashed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(metadata: &std::fs::Metadata) -> Stamp {
+        Stamp {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+}
+
+/// What an earlier full hash of a file found.
+#[derive(Clone, PartialEq, Eq)]
+struct Verified {
+    stamp: Stamp,
     sha256: String,
 }
 
@@ -311,6 +337,12 @@ impl Transfer {
     /// A file hashes once; later calls compare its length and modification
     /// time with that hash's.
     pub async fn verify(&self, artifact: &Artifact) -> Result<(), ArtifactError> {
+        self.verified_stamp(artifact).await.map(|_| ())
+    }
+
+    /// Like [`Transfer::verify`], returning the length and modification time
+    /// the verified bytes had.
+    async fn verified_stamp(&self, artifact: &Artifact) -> Result<Stamp, ArtifactError> {
         let metadata = tokio::fs::metadata(&artifact.path)
             .await
             .map_err(|_| ArtifactError::Missing)?;
@@ -320,7 +352,7 @@ impl Transfer {
         if metadata.len() != artifact.size {
             return Err(ArtifactError::Mismatch);
         }
-        let modified = metadata.modified().ok();
+        let stamp = Stamp::of(&metadata);
         let known = self
             .inner
             .verified
@@ -329,11 +361,10 @@ impl Transfer {
             .get(&artifact.path)
             .cloned();
         if let Some(known) = known
-            && known.len == metadata.len()
-            && known.modified == modified
+            && known.stamp == stamp
         {
             return if known.sha256 == artifact.sha256 {
-                Ok(())
+                Ok(stamp)
             } else {
                 Err(ArtifactError::Mismatch)
             };
@@ -344,16 +375,13 @@ impl Transfer {
             .map_err(|_| ArtifactError::Missing)?
             .map_err(|_| ArtifactError::Missing)?;
         let matches = sha256 == artifact.sha256;
-        self.inner.verified.lock().expect("verified lock").insert(
-            artifact.path.clone(),
-            Verified {
-                len: metadata.len(),
-                modified,
-                sha256,
-            },
-        );
+        self.inner
+            .verified
+            .lock()
+            .expect("verified lock")
+            .insert(artifact.path.clone(), Verified { stamp, sha256 });
         if matches {
-            Ok(())
+            Ok(stamp)
         } else {
             tracing::error!(path = %artifact.path.display(), "a transfer file does not hash to its sha256");
             Err(ArtifactError::Mismatch)
@@ -456,13 +484,13 @@ impl Transfer {
         else {
             return refuse(Refusal::TicketRejected);
         };
-        if self.verify(artifact).await.is_err() {
+        let Ok(stamp) = self.verified_stamp(artifact).await else {
             return refuse(Refusal::NotFound);
-        }
+        };
         let Ok(permit) = Arc::clone(&self.inner.slots).try_acquire_owned() else {
             return refuse(Refusal::TransferBusy);
         };
-        match send_file(artifact, headers, permit).await {
+        match send_file(artifact, stamp, headers, permit).await {
             Ok(response) => response,
             Err(_) => refuse(Refusal::NotFound),
         }
@@ -603,16 +631,19 @@ fn requested_range(headers: &HeaderMap, etag: &str, len: u64) -> Result<Option<(
     Ok(Some(range))
 }
 
+/// Serves the file `stamp` says was verified, refusing it if the file opened
+/// is not that one.
 async fn send_file(
     artifact: &Artifact,
+    stamp: Stamp,
     headers: &HeaderMap,
     permit: OwnedSemaphorePermit,
 ) -> io::Result<Response> {
     let mut file = tokio::fs::File::open(&artifact.path).await?;
-    let len = file.metadata().await?.len();
-    if len != artifact.size {
+    if Stamp::of(&file.metadata().await?) != stamp {
         return Err(io::Error::other("the file changed after it was verified"));
     }
+    let len = stamp.len;
     let etag = format!("\"{}\"", artifact.sha256);
     let Ok(range) = requested_range(headers, &etag, len) else {
         return Ok((
@@ -626,11 +657,7 @@ async fn send_file(
         None => (StatusCode::OK, 0, len),
     };
     file.seek(SeekFrom::Start(start)).await?;
-    let body = Body::from_stream(ReaderStream::new(Held {
-        inner: file.take(end - start),
-        _permit: permit,
-    }));
-    let mut response = Response::new(body);
+    let mut response = Response::new(paced(file.take(end - start), permit));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     let value = |text: String| HeaderValue::try_from(text).expect("ASCII header value");
@@ -650,33 +677,65 @@ async fn send_file(
     Ok(response)
 }
 
-/// Holds a download slot until the body is dropped, which happens when the
-/// download finishes or the connection goes.
-struct Held<R> {
-    inner: R,
-    _permit: OwnedSemaphorePermit,
+/// A body that streams `source` while holding a download slot. A task
+/// feeds it, so the slot is freed on time even when nothing polls the body:
+/// when the download ends, the connection goes, or the reader falls below
+/// [`MIN_PROGRESS`] per [`RATE_WINDOW`]. A body cut short is shorter than its
+/// `Content-Length`, so the connection closes.
+fn paced(source: impl AsyncRead + Unpin + Send + 'static, permit: OwnedSemaphorePermit) -> Body {
+    let (mut sink, body) = tokio::io::duplex(CHUNK);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let mut source = source;
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            let window = forward(&mut source, &mut sink, &mut buffer);
+            match tokio::time::timeout(RATE_WINDOW, window).await {
+                Ok(Ok(Forwarded::Window)) => {}
+                Ok(Ok(Forwarded::All) | Err(_)) => return,
+                Err(_) => {
+                    tracing::info!("a download fell below the minimum rate");
+                    return;
+                }
+            }
+        }
+    });
+    Body::from_stream(ReaderStream::new(body))
 }
 
-impl<R: AsyncRead + Unpin> AsyncRead for Held<R> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+enum Forwarded {
+    /// [`MIN_PROGRESS`] bytes, with more to come.
+    Window,
+    All,
+}
+
+async fn forward(
+    source: &mut (impl AsyncRead + Unpin),
+    sink: &mut (impl AsyncWrite + Unpin),
+    buffer: &mut [u8],
+) -> io::Result<Forwarded> {
+    let mut moved = 0;
+    while moved < MIN_PROGRESS {
+        let read = source.read(buffer).await?;
+        if read == 0 {
+            return Ok(Forwarded::All);
+        }
+        sink.write_all(&buffer[..read]).await?;
+        moved += read;
     }
+    Ok(Forwarded::Window)
 }
 
-/// One TLS connection, holding its share of the connection cap. Its reads
-/// and writes fail once it has been idle for [`IDLE_TIMEOUT`].
-struct Connection {
-    stream: TlsStream<TcpStream>,
+/// One connection, holding its share of the connection cap. Its reads and
+/// writes fail once it has been idle for [`IDLE_TIMEOUT`].
+struct Connection<S> {
+    stream: S,
     idle: Pin<Box<tokio::time::Sleep>>,
     _permit: OwnedSemaphorePermit,
 }
 
-impl Connection {
-    fn new(stream: TlsStream<TcpStream>, permit: OwnedSemaphorePermit) -> Connection {
+impl<S> Connection<S> {
+    fn new(stream: S, permit: OwnedSemaphorePermit) -> Connection<S> {
         Connection {
             stream,
             idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
@@ -706,7 +765,7 @@ impl Connection {
     }
 }
 
-impl AsyncRead for Connection {
+impl<S: AsyncRead + Unpin> AsyncRead for Connection<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -718,7 +777,7 @@ impl AsyncRead for Connection {
     }
 }
 
-impl AsyncWrite for Connection {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Connection<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -738,75 +797,51 @@ impl AsyncWrite for Connection {
     }
 }
 
-/// Hands axum connections whose handshake finished. Handshakes run on their
-/// own tasks, so a silent client holds up nobody.
-struct TlsIncoming {
-    local_addr: SocketAddr,
-    accepted: mpsc::Receiver<(Connection, SocketAddr)>,
-}
-
-impl axum::serve::Listener for TlsIncoming {
-    type Io = Connection;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        match self.accepted.recv().await {
-            Some(accepted) => accepted,
-            None => std::future::pending().await,
-        }
-    }
-
-    fn local_addr(&self) -> io::Result<Self::Addr> {
-        Ok(self.local_addr)
+/// Serves HTTP/1 on one connection until it closes.
+async fn serve_connection<S>(connection: Connection<S>, router: Router)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let served = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(connection), TowerToHyperService::new(router))
+        .await;
+    if let Err(error) = served {
+        tracing::debug!(%error, "transfer connection ended");
     }
 }
 
+/// Accepts on `tcp`. Each connection does its handshake and requests on its
+/// own task, so a silent client holds up nobody.
 async fn serve_one(
     tcp: TcpListener,
     acceptor: TlsAcceptor,
     connections: Arc<Semaphore>,
     router: Router,
 ) {
-    let Ok(local_addr) = tcp.local_addr() else {
-        return;
-    };
-    let (send, accepted) = mpsc::channel(MAX_CONNECTIONS);
-    let accept = async move {
-        while !send.is_closed() {
-            let Ok(permit) = Arc::clone(&connections).acquire_owned().await else {
-                return;
-            };
-            let (stream, peer) = match tcp.accept().await {
-                Ok(accepted) => accepted,
-                Err(error) => {
-                    tracing::warn!(%error, "transfer accept failed");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-            };
-            let acceptor = acceptor.clone();
-            let handoff = send.clone();
-            tokio::spawn(async move {
-                match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-                    Ok(Ok(stream)) => {
-                        let _ = handoff.send((Connection::new(stream, permit), peer)).await;
-                    }
-                    Ok(Err(error)) => tracing::info!(%peer, %error, "transfer handshake refused"),
-                    Err(_) => tracing::info!(%peer, "transfer handshake timed out"),
-                }
-            });
-        }
-    };
-    let incoming = TlsIncoming {
-        local_addr,
-        accepted,
-    };
-    let serve = async move {
-        if let Err(error) = axum::serve(incoming, router).await {
-            tracing::error!(%error, "transfer listener stopped");
-        }
-    };
-    tokio::join!(accept, serve);
+    loop {
+        let Ok(permit) = Arc::clone(&connections).acquire_owned().await else {
+            return;
+        };
+        let (stream, peer) = match tcp.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                tracing::warn!(%error, "transfer accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let acceptor = acceptor.clone();
+        let router = router.clone();
+        tokio::spawn(async move {
+            match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                Ok(Ok(stream)) => serve_connection(Connection::new(stream, permit), router).await,
+                Ok(Err(error)) => tracing::info!(%peer, %error, "transfer handshake refused"),
+                Err(_) => tracing::info!(%peer, "transfer handshake timed out"),
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -840,6 +875,116 @@ mod tests {
         let same = headers(&[(header::RANGE, "bytes=10-"), (header::IF_RANGE, etag)]);
         assert_eq!(requested_range(&same, etag, 100), Ok(Some((10, 100))));
         assert_eq!(requested_range(&HeaderMap::new(), etag, 100), Ok(None));
+    }
+
+    /// A connection served over an in-memory pipe, and the cap it holds a
+    /// share of.
+    fn served(router: Router) -> (tokio::io::DuplexStream, Arc<Semaphore>) {
+        let cap = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&cap).try_acquire_owned().unwrap();
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(serve_connection(Connection::new(server, permit), router));
+        (client, cap)
+    }
+
+    fn released(cap: &Semaphore) -> bool {
+        cap.available_permits() == 1
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn header_drip_is_closed() {
+        use tokio::io::AsyncWriteExt as _;
+        let (mut client, cap) = served(Router::new().route("/", get(|| async { "ok" })));
+        let started = tokio::time::Instant::now();
+        let head = b"GET / HTTP/1.1
+Host: gcs
+X-Pad: "
+            .iter()
+            .chain([b'a'; 64].iter());
+        for byte in head {
+            if released(&cap) {
+                break;
+            }
+            let _ = client.write_all(&[*byte]).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        assert!(released(&cap), "a dripped header holds its connection");
+        assert!(
+            started.elapsed() <= Duration::from_secs(20),
+            "closed only after {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_connection_released_after_60s() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (_writer, never) = tokio::io::duplex(1);
+        let never = Arc::new(Mutex::new(Some(never)));
+        let stalls = get(move || {
+            let never = never.lock().unwrap().take().unwrap();
+            async move { Body::from_stream(ReaderStream::new(never)) }
+        });
+        let (mut client, cap) = served(Router::new().route("/", stalls));
+        client
+            .write_all(
+                b"GET / HTTP/1.1
+Host: gcs
+
+",
+            )
+            .await
+            .unwrap();
+        let mut head = [0u8; 12];
+        client.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert!(!released(&cap), "an idle connection lives up to 60 s");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(released(&cap), "an idle connection is released after 60 s");
+    }
+
+    fn artifact_on_disk(dir: &Path, bytes: &[u8]) -> Artifact {
+        let path = dir.join("artifact");
+        std::fs::write(&path, bytes).unwrap();
+        Artifact {
+            route: TransferRoute::AiBlob,
+            name: "aa".into(),
+            sha256: hex::encode(Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+            path,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_reader_releases_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let artifact = artifact_on_disk(dir.path(), &vec![7u8; 4 * 1024 * 1024]);
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
+        let stamp = Stamp::of(&std::fs::metadata(&artifact.path).unwrap());
+        let response = send_file(&artifact, stamp, &HeaderMap::new(), permit)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+        assert!(released(&slots), "a download nobody reads keeps its slot");
+        drop(response);
+    }
+
+    #[tokio::test]
+    async fn a_file_replaced_after_verification_is_not_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let artifact = artifact_on_disk(dir.path(), b"blob");
+        let verified = Stamp::of(&std::fs::metadata(&artifact.path).unwrap());
+        let replaced = Stamp {
+            modified: verified.modified.map(|at| at - Duration::from_secs(1)),
+            ..verified
+        };
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
+        let sent = send_file(&artifact, replaced, &HeaderMap::new(), permit).await;
+        assert!(sent.is_err());
+        assert!(released(&slots));
     }
 
     #[test]

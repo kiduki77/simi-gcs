@@ -476,9 +476,6 @@ impl Inner {
             return Ok(());
         };
         if let Start::Send = start {
-            if let Some(hold) = self.hold_for(kind.as_ref(), &job) {
-                return self.requeue(&job, Some(hold)).await;
-            }
             let ticket = (!job.artifacts.is_empty()).then(ticket::mint);
             if let Some(ticket) = &ticket {
                 let (sha256, id, now) =
@@ -489,6 +486,11 @@ impl Inner {
                         store::insert_ticket(tx, &sha256, &id, now, now.saturating_add(ttl))
                     })
                     .await?;
+            }
+            // Nothing awaits between this check and the send, so the guard
+            // decides on the state the vehicle is sent in.
+            if let Some(hold) = self.hold_for(kind.as_ref(), &job) {
+                return self.requeue(&job, Some(hold)).await;
             }
             let send = Dispatch {
                 job: &job,
