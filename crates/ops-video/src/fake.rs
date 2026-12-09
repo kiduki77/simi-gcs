@@ -22,6 +22,8 @@ use crate::supervisor::{Launcher, RunningChild, VideoSettingsSource, VideoSetup}
 #[derive(Clone, Default)]
 pub struct FakeMediaMtx {
     pub paths: Arc<Mutex<Value>>,
+    /// The `Authorization` header of each paths list call.
+    pub authorizations: Arc<Mutex<Vec<String>>>,
     pub kicked: Arc<Mutex<Vec<String>>>,
     pub alive: Arc<Mutex<bool>>,
 }
@@ -47,7 +49,18 @@ impl FakeMediaMtx {
     }
 }
 
-async fn list(State(fake): State<FakeMediaMtx>) -> Result<Json<Value>, StatusCode> {
+async fn list(
+    State(fake): State<FakeMediaMtx>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    fake.authorizations
+        .lock()
+        .unwrap()
+        .push(authorization.to_owned());
     if !*fake.alive.lock().unwrap() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }

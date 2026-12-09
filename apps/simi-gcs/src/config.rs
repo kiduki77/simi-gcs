@@ -49,7 +49,7 @@ pub struct GcsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VideoConfig {
-    /// The pinned MediaMTX executable. Relative to the root.
+    /// The pinned MediaMTX executable, relative to the root or absolute.
     pub mediamtx: PathBuf,
     /// The control API, on 127.0.0.1.
     pub api_port: u16,

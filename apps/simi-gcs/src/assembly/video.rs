@@ -2,7 +2,7 @@
 //! event log for MediaMTX restarts.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use accounts::Accounts;
@@ -40,7 +40,7 @@ pub fn start(
         conf_path: root.join("var").join("mediamtx.yml"),
         settings: Arc::new(VideoSettings(settings)),
         launcher: Arc::new(MediaMtxLauncher {
-            executable: root.join(&config.video.mediamtx),
+            executable: absolute(&root.join(&config.video.mediamtx)),
             pin: Pin::for_this_platform(PIN),
         }),
         publishers: Arc::new(RegistryPublishers(registry)),
@@ -54,6 +54,12 @@ pub fn start(
             });
         }),
     })
+}
+
+/// A relative root resolves against the working directory here, once. The launcher refuses a
+/// path that is not absolute.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
 }
 
 struct VideoSettings(Settings);

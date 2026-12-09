@@ -1557,6 +1557,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simi-http",
+ "subtle",
  "tempfile",
  "tokio",
  "tower",

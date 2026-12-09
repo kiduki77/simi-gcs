@@ -1,5 +1,6 @@
-//! The hook MediaMTX calls on every publish and read (spec OPS-22). 204 lets it through; any
-//! other answer refuses it.
+//! The hook MediaMTX calls on every publish, read, and control API call (spec OPS-22). 204 lets
+//! it through; any other answer refuses it. A control API call passes only from loopback with
+//! the GCS's own [`ApiSecret`].
 //!
 //! Only this PC may call it, and never through a proxy. A read needs a read ticket, which the
 //! video route gives to a logged-in operator: the session cookie is `HttpOnly` and scoped to
@@ -25,7 +26,7 @@ use simi_http::{
 };
 use utoipa::ToSchema;
 
-use crate::api::{MediaApi, ReaderProtocol};
+use crate::api::{ApiSecret, MediaApi, ReaderProtocol};
 use crate::config::MEDIA_AUTH_ROUTE;
 use crate::streams::vehicle_sysid;
 
@@ -293,16 +294,12 @@ fn cookie_headers(session: &str) -> HeaderMap {
 pub struct Hook {
     pub tickets: Tickets,
     pub publishers: Arc<dyn PairedPublishers>,
+    /// What the GCS's own control API calls carry.
+    pub api_secret: ApiSecret,
 }
 
 impl Hook {
     pub async fn decide(&self, request: &MediaAuthRequest) -> Result<(), MediaAuthRefused> {
-        match request.action.as_str() {
-            "api" | "metrics" | "pprof" => return Err(MediaAuthRefused::InternalAction),
-            "publish" | "read" => {}
-            _ => return Err(MediaAuthRefused::UnsupportedAction),
-        }
-        let sysid = vehicle_sysid(&request.path).ok_or(MediaAuthRefused::PathNotVehicle)?;
         let address = request
             .ip
             .trim_start_matches('[')
@@ -310,6 +307,18 @@ impl Hook {
             .parse::<IpAddr>()
             .ok()
             .map(canonical);
+        match request.action.as_str() {
+            "api"
+                if address.is_some_and(|address| address.is_loopback())
+                    && self.api_secret.admits(&request.token) =>
+            {
+                return Ok(());
+            }
+            "api" | "metrics" | "pprof" => return Err(MediaAuthRefused::InternalAction),
+            "publish" | "read" => {}
+            _ => return Err(MediaAuthRefused::UnsupportedAction),
+        }
+        let sysid = vehicle_sysid(&request.path).ok_or(MediaAuthRefused::PathNotVehicle)?;
         if request.action == "publish" {
             self.decide_publish(request, sysid, address)
         } else {
@@ -468,6 +477,7 @@ mod tests {
         let mediamtx = FakeMediaMtx::default();
         let (api, _) = mediamtx.serve().await;
         let hook = Hook {
+            api_secret: api.secret().clone(),
             tickets: Tickets::new(Arc::new(sessions.clone()), api),
             publishers: Arc::new(Fixed(publisher)),
         };
@@ -525,6 +535,55 @@ mod tests {
             ),
         ] {
             assert_eq!(open.decide(&request).await, Err(refused), "{request:?}");
+        }
+    }
+
+    fn api_call(token: &str, ip: &str) -> MediaAuthRequest {
+        MediaAuthRequest {
+            token: token.to_owned(),
+            ..request("api", "", "", ip)
+        }
+    }
+
+    #[tokio::test]
+    async fn api_requires_secret() {
+        let (hook, _, _) = hook(Publisher::NoCompanion).await;
+        let secret = hook.api_secret.text().to_owned();
+        assert_eq!(hook.decide(&api_call(&secret, "127.0.0.1")).await, Ok(()));
+        assert_eq!(hook.decide(&api_call(&secret, "::1")).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn api_without_secret_denied() {
+        let (other, _, _) = hook(Publisher::NoCompanion).await;
+        let wrong = other.api_secret.text().to_owned();
+        let (hook, _, _) = hook(Publisher::NoCompanion).await;
+        let secret = hook.api_secret.text().to_owned();
+        for request in [
+            api_call("", "127.0.0.1"),
+            api_call(&wrong, "127.0.0.1"),
+            api_call(&secret[..secret.len() - 1], "127.0.0.1"),
+            api_call(&format!("{secret}0"), "127.0.0.1"),
+            api_call(&secret, "192.168.0.9"),
+            api_call(&secret, ""),
+            MediaAuthRequest {
+                password: secret.clone(),
+                ..request("api", "", "", "127.0.0.1")
+            },
+            MediaAuthRequest {
+                token: secret.clone(),
+                ..request("metrics", "", "", "127.0.0.1")
+            },
+            MediaAuthRequest {
+                token: secret.clone(),
+                ..request("pprof", "", "", "127.0.0.1")
+            },
+        ] {
+            assert_eq!(
+                hook.decide(&request).await,
+                Err(MediaAuthRefused::InternalAction),
+                "{request:?}"
+            );
         }
     }
 

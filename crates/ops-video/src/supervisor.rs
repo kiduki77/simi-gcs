@@ -3,9 +3,10 @@
 //! Every [`POLL_EVERY`] the supervisor reads the settings. Video off stops the child. On, it
 //! writes the config and starts MediaMTX through `cli-sandbox`, so on Windows the child lives in
 //! a Job Object and dies with the GCS. A settings change that changes the config restarts it. A
-//! child that ends on its own is started again, after a pause that doubles while it keeps
-//! failing fast, and each such restart is reported with the running count. Then it reads the
-//! control API and publishes the stream list when it changed.
+//! child that ends on its own, or does not start, is tried again after a pause that doubles
+//! while it keeps failing fast; only a new config starts it at once. Restarts are reported with
+//! the running count, at most once per [`REPORT_EVERY`]. Then it reads the control API and
+//! publishes the stream list when it changed.
 //!
 //! Settings that cannot be read keep what runs; they never turn video on or off.
 
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cli_sandbox::{AllowedCommand, Allowlist, Arg, Limits, Sandboxed};
+use cli_sandbox::{AllowedCommand, Allowlist, Arg, Executable, Limits, Sandboxed};
 use sha2::{Digest as _, Sha256};
 use simi_http::BoxFuture;
 use tokio::sync::watch;
@@ -29,6 +30,8 @@ pub const POLL_EVERY: Duration = Duration::from_secs(2);
 /// A child that ran this long before it ended is not failing fast.
 pub const STABLE_AFTER: Duration = Duration::from_secs(30);
 pub const MAX_PAUSE: Duration = Duration::from_secs(60);
+/// A crash loop is reported once per this, with the restarts since the GCS started.
+pub const REPORT_EVERY: Duration = Duration::from_secs(10 * 60);
 /// MediaMTX relays a handful of streams; past this it is leaking.
 pub const MEMORY_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -107,6 +110,7 @@ impl Pin {
 
 /// Starts the pinned MediaMTX executable, and only that, through the allowlist.
 pub struct MediaMtxLauncher {
+    /// Absolute; any other path never starts.
     pub executable: PathBuf,
     /// `None` when this platform has no pin: nothing starts.
     pub pin: Option<Pin>,
@@ -121,6 +125,10 @@ impl Launcher for MediaMtxLauncher {
     ) -> BoxFuture<'a, Result<Box<dyn RunningChild>, ServerProblem>> {
         Box::pin(async move {
             let pin = self.pin.as_ref().ok_or(ServerProblem::ExecutableMismatch)?;
+            let Some(executable) = Executable::new(self.executable.clone()) else {
+                tracing::error!(executable = %self.executable.display(), "MediaMTX path is not absolute");
+                return Err(ServerProblem::ExecutableMissing);
+            };
             let bytes = match tokio::fs::read(&self.executable).await {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -134,7 +142,7 @@ impl Launcher for MediaMtxLauncher {
             }
             let allowlist = Allowlist::new(vec![AllowedCommand {
                 name: MEDIAMTX,
-                executable: self.executable.clone(),
+                executable,
                 args: vec![Arg::ExistingFile],
             }]);
             let limits = Limits {
@@ -171,7 +179,8 @@ impl RunningChild for SandboxedChild {
     }
 }
 
-/// Called with the number of restarts since the GCS started, after each one.
+/// Called with the number of restarts since the GCS started, after a restart, at most once per
+/// [`REPORT_EVERY`].
 pub type OnRestart = Arc<dyn Fn(u32) + Send + Sync>;
 
 pub struct Supervisor {
@@ -185,7 +194,6 @@ pub struct Supervisor {
 }
 
 struct Running {
-    conf: MediaMtxConf,
     whep: WhepBase,
     child: Box<dyn RunningChild>,
     started: Instant,
@@ -199,7 +207,10 @@ enum Wake {
 impl Supervisor {
     pub async fn run(self) {
         let mut running: Option<Running> = None;
+        // The config the supervisor runs, or tries to: a child that ends keeps it.
+        let mut applied: Option<MediaMtxConf> = None;
         let mut restarts = 0_u32;
+        let mut reported: Option<Instant> = None;
         let mut fast_failures = 0_u32;
         let mut not_before = Instant::now();
         let mut problem = ServerProblem::Starting;
@@ -221,7 +232,10 @@ impl Supervisor {
             if let Wake::Exited = wake {
                 let ended = running.take().expect("only a running child exits");
                 restarts = restarts.saturating_add(1);
-                (self.on_restart)(restarts);
+                if reported.is_none_or(|at| at.elapsed() >= REPORT_EVERY) {
+                    (self.on_restart)(restarts);
+                    reported = Some(Instant::now());
+                }
                 fast_failures = if ended.started.elapsed() < STABLE_AFTER {
                     fast_failures.saturating_add(1)
                 } else {
@@ -239,10 +253,11 @@ impl Supervisor {
             let desired = setup
                 .enabled
                 .then(|| MediaMtxConf::new(&self.gcs, setup.advertise));
-            if running.as_ref().map(|run| &run.conf) != desired.as_ref() {
+            if applied != desired {
                 if let Some(run) = running.take() {
                     run.child.stop().await;
                 }
+                applied.clone_from(&desired);
                 problem = ServerProblem::Starting;
                 fast_failures = 0;
                 not_before = Instant::now();
@@ -259,7 +274,6 @@ impl Supervisor {
                                 GcsSide::media_host(setup.advertise),
                                 self.gcs.ports.webrtc,
                             ),
-                            conf,
                             child,
                             started: Instant::now(),
                         });
@@ -367,17 +381,19 @@ mod tests {
             unpinned.launch(&conf).await.err(),
             Some(ServerProblem::ExecutableMismatch)
         );
-        let missing = MediaMtxLauncher {
-            executable: dir.path().join("absent.exe"),
-            pin: Some(Pin {
-                version: "1.22.1".to_owned(),
-                sha256: [0; 32],
-            }),
-        };
-        assert_eq!(
-            missing.launch(&conf).await.err(),
-            Some(ServerProblem::ExecutableMissing)
-        );
+        for path in [dir.path().join("absent.exe"), PathBuf::from("mediamtx.exe")] {
+            let missing = MediaMtxLauncher {
+                executable: path,
+                pin: Some(Pin {
+                    version: "1.22.1".to_owned(),
+                    sha256: [0; 32],
+                }),
+            };
+            assert_eq!(
+                missing.launch(&conf).await.err(),
+                Some(ServerProblem::ExecutableMissing)
+            );
+        }
     }
 
     #[test]
@@ -496,7 +512,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_child_that_dies_is_started_again_and_each_restart_is_counted() {
+        async fn a_child_that_dies_is_started_again_and_the_restart_is_reported() {
             let h = harness(Some(ON)).await;
             let mut board = h.video.subscribe();
             until(&mut board, |b| b.server == ServerState::Ready).await;
@@ -509,7 +525,11 @@ mod tests {
 
             h.launcher.kill();
             until(&mut board, |b| b.problem == Some(ServerProblem::Exited)).await;
-            assert_eq!(*h.restarts.lock().unwrap(), [1, 2]);
+            assert_eq!(
+                *h.restarts.lock().unwrap(),
+                [1],
+                "a second restart soon after is left to the next report"
+            );
         }
 
         #[tokio::test]
@@ -538,6 +558,121 @@ mod tests {
             );
             assert_eq!(conf["rtspAddress"], "192.168.0.10:8554");
             assert!(h.restarts.lock().unwrap().is_empty());
+        }
+
+        /// Children that end as soon as they start.
+        #[derive(Clone, Default)]
+        struct Crashing {
+            starts: Arc<Mutex<Vec<Instant>>>,
+        }
+
+        struct Dead;
+
+        impl RunningChild for Dead {
+            fn exited(&mut self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+
+            fn stop(self: Box<Self>) -> BoxFuture<'static, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        impl Launcher for Crashing {
+            fn launch<'a>(
+                &'a self,
+                _: &'a Path,
+            ) -> BoxFuture<'a, Result<Box<dyn RunningChild>, ServerProblem>> {
+                self.starts.lock().unwrap().push(Instant::now());
+                Box::pin(async { Ok(Box::new(Dead) as Box<dyn RunningChild>) })
+            }
+        }
+
+        /// Runs a MediaMTX that always crashes for `minutes` of paused time. Returns when each
+        /// start happened and the restart counts reported.
+        async fn crash_loop(minutes: u64) -> (Vec<Instant>, Vec<u32>) {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, api_port) = FakeMediaMtx::default().serve().await;
+            let settings = FakeSettings::default();
+            settings.set(Some(ON));
+            let launcher = Crashing::default();
+            let reports = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&reports);
+            let (board, _board) =
+                watch::channel(VideoStreams::unreachable(ServerProblem::Starting));
+            let supervisor = tokio::spawn(
+                Supervisor {
+                    gcs: GcsSide {
+                        http_port: 8000,
+                        tls: false,
+                        ports: MediaPorts {
+                            api: api_port,
+                            ..MediaPorts::default()
+                        },
+                        log_file: "mediamtx.log".to_owned(),
+                    },
+                    conf_path: dir.path().join("mediamtx.yml"),
+                    settings: Arc::new(settings),
+                    launcher: Arc::new(launcher.clone()),
+                    api,
+                    board,
+                    on_restart: Arc::new(move |count| seen.lock().unwrap().push(count)),
+                }
+                .run(),
+            );
+            tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
+            supervisor.abort();
+            let starts = launcher.starts.lock().unwrap().clone();
+            let reports = reports.lock().unwrap().clone();
+            (starts, reports)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn crash_loop_backs_off() {
+            let (starts, _) = crash_loop(10).await;
+            let gaps: Vec<Duration> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(gaps.len() >= 6, "{gaps:?}");
+            assert!(
+                gaps[..5].windows(2).all(|pair| pair[1] > pair[0]),
+                "each start waits longer than the last: {gaps:?}"
+            );
+            assert!(
+                gaps[5..].iter().all(|gap| *gap >= MAX_PAUSE),
+                "the pause stays at its cap: {gaps:?}"
+            );
+            assert!(starts.len() <= 16, "{} starts in ten minutes", starts.len());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_crash_loop_reports_restarts_at_most_every_ten_minutes() {
+            let (starts, reports) = crash_loop(25).await;
+            assert_eq!(reports.len(), 3, "{reports:?}");
+            assert_eq!(reports[0], 1);
+            assert!(
+                reports.windows(2).all(|pair| pair[1] > pair[0] + 1),
+                "each report carries the restarts it coalesced: {reports:?}"
+            );
+            assert!(reports[2] as usize <= starts.len());
+        }
+
+        #[tokio::test]
+        async fn the_control_api_is_called_with_the_secret_the_hook_admits() {
+            let h = harness(Some(ON)).await;
+            let mut board = h.video.subscribe();
+            until(&mut board, |b| b.server == ServerState::Ready).await;
+            let sent = h.mediamtx.authorizations.lock().unwrap()[0].clone();
+            let token = sent.strip_prefix("Bearer ").expect("a bearer secret");
+            let call = |token: &str| crate::auth_hook::MediaAuthRequest {
+                action: "api".to_owned(),
+                ip: "127.0.0.1".to_owned(),
+                token: token.to_owned(),
+                ..Default::default()
+            };
+            assert_eq!(h.video.hook.decide(&call(token)).await, Ok(()));
+            assert_eq!(
+                h.video.hook.decide(&call("")).await,
+                Err(crate::auth_hook::MediaAuthRefused::InternalAction)
+            );
         }
 
         #[tokio::test]

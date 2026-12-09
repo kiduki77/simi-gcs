@@ -6,7 +6,9 @@ use std::ffi::OsString;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use cli_sandbox::{AllowedCommand, Allowlist, Arg, Exit, Limits, SpawnError};
+use std::path::PathBuf;
+
+use cli_sandbox::{AllowedCommand, Allowlist, Arg, Executable, Exit, Limits, SpawnError};
 
 const PARENT_PORT_ENV: &str = "CLI_SANDBOX_TEST_CHILD_PORT";
 
@@ -23,9 +25,13 @@ fn role_args(role: &str, port: Option<u16>) -> Vec<String> {
 fn allowlist(args: &[String]) -> Allowlist {
     Allowlist::new(vec![AllowedCommand {
         name: "self",
-        executable: std::env::current_exe().expect("test binary path"),
+        executable: this_test(),
         args: args.iter().cloned().map(Arg::Literal).collect(),
     }])
+}
+
+fn this_test() -> Executable {
+    Executable::new(std::env::current_exe().expect("test binary path")).expect("an absolute path")
 }
 
 fn spawn_role(role: &str, port: Option<u16>, limits: Limits) -> cli_sandbox::Sandboxed {
@@ -112,10 +118,23 @@ fn a_command_off_the_list_or_with_other_arguments_does_not_start() {
 }
 
 #[test]
+fn an_executable_is_an_absolute_path_never_a_name_to_look_up() {
+    let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    for path in [shell, "mediamtx", "./mediamtx", "bin/mediamtx", ""] {
+        assert_eq!(Executable::new(PathBuf::from(path)), None, "{path:?}");
+    }
+    let own = std::env::current_exe().unwrap();
+    assert_eq!(
+        Executable::new(own.clone()).map(|e| e.path().to_owned()),
+        Some(own)
+    );
+}
+
+#[test]
 fn an_existing_file_argument_must_exist() {
     let list = Allowlist::new(vec![AllowedCommand {
         name: "self",
-        executable: std::env::current_exe().expect("test binary path"),
+        executable: this_test(),
         args: vec![Arg::ExistingFile],
     }]);
     let missing = std::env::temp_dir().join("cli-sandbox-no-such-file.yml");

@@ -61,6 +61,7 @@ impl Video {
     /// Starts the supervisor, which runs while the tokio runtime does.
     pub fn start(parts: VideoParts) -> Video {
         let api = MediaApi::new(parts.gcs.api_base());
+        let secret = api.secret().clone();
         let (board, board_rx) = watch::channel(VideoStreams::unreachable(ServerProblem::Starting));
         let tickets = Tickets::new(parts.authenticator, api.clone());
         let probe = Probe {
@@ -82,6 +83,7 @@ impl Video {
         Video {
             board: board_rx,
             hook: Hook {
+                api_secret: secret,
                 tickets: tickets.clone(),
                 publishers: parts.publishers,
             },

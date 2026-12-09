@@ -1,5 +1,8 @@
-//! MediaMTX's control API, on loopback.
+//! MediaMTX's control API, on loopback. MediaMTX asks the hook about every call, and the hook
+//! admits only the secret this client sends.
 
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -8,6 +11,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde::Deserialize;
+use subtle::ConstantTimeEq as _;
 
 /// Each call, connect to last byte.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -69,21 +73,57 @@ pub struct CodecProps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unreachable;
 
+/// Made at random for each [`MediaApi`] and held only in memory. The control API config
+/// endpoints can set a path's `runOnInit` command, so a call without it must never pass.
+#[derive(Clone)]
+pub struct ApiSecret(Arc<str>);
+
+impl ApiSecret {
+    fn generate() -> ApiSecret {
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes).expect("the OS random source");
+        ApiSecret(hex::encode(bytes).into())
+    }
+
+    /// Whether `presented` is this secret, compared in constant time.
+    pub fn admits(&self, presented: &str) -> bool {
+        self.0.as_bytes().ct_eq(presented.as_bytes()).into()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ApiSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiSecret(..)")
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaApi {
     base: String,
+    secret: ApiSecret,
     http: Client<HttpConnector, Empty<Bytes>>,
 }
 
 impl MediaApi {
-    /// `base` is `http://127.0.0.1:<port>`.
+    /// `base` is `http://127.0.0.1:<port>`. The client makes its own secret.
     pub fn new(base: String) -> MediaApi {
         let mut connector = HttpConnector::new();
         connector.set_connect_timeout(Some(CALL_TIMEOUT));
         MediaApi {
             base,
+            secret: ApiSecret::generate(),
             http: Client::builder(TokioExecutor::new()).build(connector),
         }
+    }
+
+    /// The secret this client sends, for the hook to compare.
+    pub fn secret(&self) -> &ApiSecret {
+        &self.secret
     }
 
     pub async fn paths(&self) -> Result<PathList, Unreachable> {
@@ -110,6 +150,10 @@ impl MediaApi {
         let request = axum::http::Request::builder()
             .method(method)
             .uri(format!("{}{route}", self.base))
+            .header(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {}", self.secret.0),
+            )
             .body(Empty::new())
             .map_err(|_| Unreachable)?;
         let call = async {

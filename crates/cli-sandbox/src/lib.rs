@@ -47,11 +47,27 @@ pub enum Arg {
     ExistingFile,
 }
 
+/// The full path of a program. A bare or relative name is not one, so neither `PATH` nor the
+/// current directory is ever searched for what the GCS runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Executable(PathBuf);
+
+impl Executable {
+    /// `None` unless `path` is absolute.
+    pub fn new(path: PathBuf) -> Option<Executable> {
+        path.is_absolute().then_some(Executable(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// A command the GCS may run: one executable and the arguments it takes, each in its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowedCommand {
     pub name: &'static str,
-    pub executable: PathBuf,
+    pub executable: Executable,
     pub args: Vec<Arg>,
 }
 
@@ -139,7 +155,7 @@ impl Allowlist {
         if limits.memory_bytes.is_some() && !cfg!(any(windows, target_os = "linux")) {
             return Err(SpawnError::LimitUnsupported);
         }
-        let mut process = Command::new(&command.executable);
+        let mut process = Command::new(command.executable.path());
         process
             .args(args)
             .env_clear()

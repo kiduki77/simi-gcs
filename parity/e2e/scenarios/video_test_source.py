@@ -22,6 +22,7 @@ import socket
 import subprocess
 import tarfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -158,12 +159,20 @@ def _describe(url: str, password: str | None) -> int:
     return int(head.split()[1])
 
 
-def _api_answers(port: int) -> bool:
+def _api_status(port: int, method: str = "GET", route: str = "/v3/paths/list") -> int | None:
+    """The status of a control API call with no credentials, or None when nothing answers."""
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{route}", method=method)
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v3/paths/list", timeout=2):
-            return True
+        with urllib.request.urlopen(request, timeout=10) as reply:
+            return reply.status
+    except urllib.error.HTTPError as refused:
+        return refused.code
     except OSError:
-        return False
+        return None
+
+
+def _api_answers(port: int) -> bool:
+    return _api_status(port) is not None
 
 
 @pytest.mark.parametrize("name", STACKS)
@@ -202,7 +211,8 @@ def test_the_test_source_shows_in_the_stream_list_through_supervised_mediamtx(na
         assert _describe(target, None) == 401
 
         api = gcs.ports["api_port"]
-        assert _api_answers(api)
+        assert _api_status(api) == 401
+        assert _api_status(api, "POST", "/v3/config/pathdefaults/patch") == 401
     finally:
         if relay is not None:
             relay.kill()

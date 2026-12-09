@@ -1,10 +1,12 @@
 //! `mediamtx.yml`, built from Rust types. JSON is YAML, so the file is written as JSON and an
 //! unknown or misspelled key is a compile error here instead of a MediaMTX start error.
 //!
-//! MediaMTX asks [`MEDIA_AUTH_PATH`] on this GCS about every publish and read. Its control API
-//! listens on loopback only and is left out of the hook, so a hook call never calls back into
-//! MediaMTX. RTSP and WebRTC listen on the advertised address only, or on loopback when there is
-//! none, and only the GCS's own origin may open a WebRTC session from a browser.
+//! MediaMTX asks [`MEDIA_AUTH_PATH`] on this GCS about every publish, read, and control API call;
+//! nothing is left out of the hook. The control API listens on loopback only, and the hook
+//! admits a call only with the secret the GCS's own client sends, since any local process or a
+//! browser page could reach loopback. RTSP and WebRTC listen on the advertised address only, or
+//! on loopback when there is none, and only the GCS's own origin may open a WebRTC session from
+//! a browser.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -136,10 +138,7 @@ impl MediaMtxConf {
             log_file: gcs.log_file.clone(),
             auth_method: "http",
             auth_http_address: format!("http://127.0.0.1:{}{MEDIA_AUTH_PATH}", gcs.http_port),
-            auth_http_exclude: ["api", "metrics", "pprof"]
-                .into_iter()
-                .map(|action| Permission { action })
-                .collect(),
+            auth_http_exclude: Vec::new(),
             api: true,
             api_address: format!("127.0.0.1:{}", gcs.ports.api),
             metrics: false,
@@ -198,6 +197,16 @@ mod tests {
         assert_eq!(lan.webrtc_allow_origins, ["http://192.168.0.10:8000"]);
         let own = MediaMtxConf::new(&gcs(), None);
         assert_eq!(own.webrtc_allow_origins, ["http://127.0.0.1:8000"]);
+    }
+
+    #[test]
+    fn no_action_skips_the_hook() {
+        let conf = MediaMtxConf::new(&gcs(), None);
+        let parsed: serde_json::Value = serde_json::from_str(&conf.to_file_text()).unwrap();
+        assert_eq!(parsed["authHTTPExclude"], serde_json::json!([]));
+        assert_eq!(parsed["authMethod"], "http");
+        assert_eq!(parsed["metrics"], false);
+        assert_eq!(parsed["pprof"], false);
     }
 
     #[test]
