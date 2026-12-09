@@ -526,6 +526,21 @@
               "reason"
             ],
             "type": "object"
+          },
+          {
+            "description": "Every box of a blocking airspace layer answered `NOT_FOUND`, and no answer has confirmed\nthe layer ID. V-World's `NOT_FOUND` means both \"no features here\" and \"no such layer\".",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unconfirmed_not_found"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
           }
         ]
       },

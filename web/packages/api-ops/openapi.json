@@ -1961,7 +1961,8 @@
       "Freshness": {
         "enum": [
           "fresh",
-          "stale"
+          "stale",
+          "clock_untrusted"
         ],
         "type": "string"
       },

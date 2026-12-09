@@ -42,6 +42,9 @@ pub struct VworldLayer {
     pub name: &'static str,
     pub kind: LayerKind,
     pub properties: KnownProperties,
+    /// A real V-World answer listed features for this ID (the opt-in live smoke). Until then a
+    /// blocking layer that answers `NOT_FOUND` everywhere may be a wrong ID and is not kept.
+    pub id_confirmed: bool,
 }
 
 const fn layer(id: &'static str, name: &'static str, kind: LayerKind) -> VworldLayer {
@@ -50,6 +53,7 @@ const fn layer(id: &'static str, name: &'static str, kind: LayerKind) -> VworldL
         name,
         kind,
         properties: UNCONFIRMED,
+        id_confirmed: false,
     }
 }
 
