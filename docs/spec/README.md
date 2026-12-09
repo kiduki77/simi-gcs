@@ -4,9 +4,9 @@
 
 - 기존 Simi GCS의 기능 전부를 근거로, 새 구조(Rust 백엔드, 제품 둘)에서 각 기능이 어디로 가고 무엇을 고치는지 정한 명세다. 구조는 [`../architecture.md`](../architecture.md).
 - 기존 API 연산 342개가 모두 기능 하나씩에 대응된다. `python parity/check_feature_map.py <old>/frontend/src/api/openapi.json`이 빠진 것·중복·없는 기능ID가 0임을 확인한다. WS 3개와 훅 2개도 대응표에 있다.
-- 기능 251개. GCS 183, Studio 56, 두 제품에 걸침 7, 폐기만 남은 것 5.
-- 구분: 유지 35, 개선 158, 신규 47, 폐기 11.
-- 우선순위: P0 193, P1 46, P2 12.
+- 기능 263개. GCS 194, Studio 56, 두 제품에 걸침 8, 폐기만 남은 것 5.
+- 구분: 유지 35, 개선 161, 신규 56, 폐기 11.
+- 우선순위: P0 197, P1 52, P2 14.
 - Simi는 새 제품이다. 기존 Python GCS를 쓰는 설치본이 없으므로 데이터 이관(PLT-18, DEP-24)과 교체 기간은 없다(사용자, 2026-12-07).
 - 전체 목록은 [`index.md`](index.md)(`python parity/build_spec_index.py`가 parts에서 만든다).
 
@@ -31,7 +31,7 @@
 | 문서 | 영역 | 기능 수 | 제품 |
 | --- | --- | --- | --- |
 | [`parts/ops.md`](parts/ops.md) | 실시간 운용: 기체 상태, 명령, 경보·준비 상태, 지오펜스, 링크, 영상 제어면 | 28 | GCS |
-| [`parts/mis.md`](parts/mis.md) | 임무·계획: 임무 편집, 보관함, 업로드·대조·재개, 자동 측량, 월드 캡처, 지형, 배경지도 | 34 | GCS |
+| [`parts/mis.md`](parts/mis.md) | 임무·계획: 임무 편집, 보관함, 업로드·대조·재개, 자동 측량, 월드 캡처, 순찰·회랑, 지형 추종, 공역, 임무 안전 설정, 파일 들여오기, 리허설, 배경지도 | 46 | GCS |
 | [`parts/rec.md`](parts/rec.md) | 기록·검토: 소티 받기, 아카이브, 촬영 판정, 재점검, 사건 기록 | 27 | GCS |
 | [`parts/flt.md`](parts/flt.md) | 플릿·기체 설정: 등록·페어링, 설정 Push, 서명, 파라미터, 보정, 설정 마법사, 탑재 장비 | 37 | GCS |
 | [`parts/dep.md`](parts/dep.md) | 배포·탑재 AI: 모델 등록부, AI 배포, OTA, 드론 SW 라이브러리, AI 상태 | 25 | GCS |
@@ -40,8 +40,8 @@
 
 - 안전 불변식 부록은 기능 블록이 아니라 규칙 목록이다. 규칙마다 옛 출처, 시험 이름, 만드는 PR이 있다. 안전 PR의 검토는 이 부록으로 판정한다.
   - [`parts/appendix-a.md`](parts/appendix-a.md): 부록 A 명령 안전 불변식 A-1~A-26
-  - [`parts/appendix-b.md`](parts/appendix-b.md): 부록 B 시동 상태 차단(`ArmedGuard`와 `GuardSite` 29개)
-  - [`parts/appendix-c.md`](parts/appendix-c.md): 부록 C 임무 업로드 관문 C-1~C-5
+  - [`parts/appendix-b.md`](parts/appendix-b.md): 부록 B 시동 상태 차단(`ArmedGuard`와 `GuardSite` 위치 표)
+  - [`parts/appendix-c.md`](parts/appendix-c.md): 부록 C 임무 업로드 관문 C-1~C-8
 
 ## 제품 화면 구성
 
