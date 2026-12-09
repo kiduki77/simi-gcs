@@ -78,7 +78,12 @@ impl ParamConvention {
             return Err(ParamEncodeError::NotFinite);
         }
         let ParamType::Int(int) = ty else {
-            return Ok(value as f32);
+            let wire = value as f32;
+            return if wire.is_finite() {
+                Ok(wire)
+            } else {
+                Err(ParamEncodeError::NotFinite)
+            };
         };
         if value.fract() != 0.0 {
             return Err(ParamEncodeError::NotInteger);
