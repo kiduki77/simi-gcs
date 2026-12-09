@@ -88,8 +88,10 @@ pub fn check(vehicle: &VehicleSnapshot, reading: Option<&FailsafeReading>) -> Ch
     if let Some(outcome) = not_live(vehicle) {
         return Check::new(ID, outcome);
     }
-    let Profile::Resolved { firmware, .. } = vehicle.profile else {
-        return unreadable("profile_unresolved");
+    let firmware = match vehicle.profile {
+        Profile::Resolved { firmware } => firmware,
+        Profile::Unresolved => return unreadable("profile_unresolved"),
+        Profile::Unsupported { .. } => return unreadable("vehicle_unsupported"),
     };
     let Some(reading) = reading
         .filter(|reading| reading.firmware == firmware && reading.link_epoch == vehicle.link_epoch)
@@ -227,7 +229,7 @@ type Readable = (Firmware, LinkEpoch);
 fn readable(vehicle: &VehicleSnapshot) -> Option<Readable> {
     let alive = matches!(vehicle.link, LinkState::Alive { .. });
     match vehicle.profile {
-        Profile::Resolved { firmware, .. } if alive && vehicle.identity.observations_trusted() => {
+        Profile::Resolved { firmware } if alive && vehicle.identity.observations_trusted() => {
             Some((firmware, vehicle.link_epoch))
         }
         _ => None,

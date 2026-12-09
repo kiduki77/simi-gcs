@@ -1109,7 +1109,10 @@ where
     ) -> Result<(Route, ParamConvention), ParamError> {
         let route = self.ready_route(sysid, now).map_err(to_param_error)?;
         match self.profiles.get(&sysid) {
-            Some(Profile::Resolved { firmware, .. }) => Ok((route, ParamConvention::of(*firmware))),
+            Some(Profile::Resolved { firmware }) => Ok((route, ParamConvention::of(*firmware))),
+            Some(Profile::Unsupported { mav_type }) => Err(ParamError::VehicleUnsupported {
+                mav_type: *mav_type,
+            }),
             _ => Err(ParamError::ProfileUnresolved),
         }
     }

@@ -8,19 +8,15 @@ use ops_api::{
     RouteSummary, Stamp, Sysid, VehicleOrigin, VehicleSnapshot,
 };
 use ops_vehicle::{Clamp, FenceCheck, FenceRefusal, MoveCheck, MoveRefusal};
-use simi_mavlink::{Firmware, Mode, VehicleClass};
+use simi_mavlink::{Firmware, Mode};
 
 pub const ARDUCOPTER: Profile = Profile::Resolved {
     firmware: Firmware::ArduPilot,
-    class: VehicleClass::Multicopter,
 };
-pub const ARDUPLANE: Profile = Profile::Resolved {
-    firmware: Firmware::ArduPilot,
-    class: VehicleClass::FixedWing,
-};
+/// MAV_TYPE_FIXED_WING.
+pub const FIXED_WING: Profile = Profile::Unsupported { mav_type: 1 };
 pub const PX4: Profile = Profile::Resolved {
     firmware: Firmware::Px4,
-    class: VehicleClass::Multicopter,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

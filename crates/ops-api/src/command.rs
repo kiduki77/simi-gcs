@@ -100,6 +100,10 @@ pub enum RejectReason {
     IdentityUnverified,
     /// A-7. The firmware is not known, so the command cannot be encoded.
     ProfileUnresolved,
+    /// A-7. The vehicle is not a multirotor, and Simi commands nothing else (appendix B).
+    VehicleUnsupported {
+        mav_type: u8,
+    },
     /// A-7, A-9, A-10, A-26. The firmware is known and has no such command.
     FirmwareUnsupported,
     /// A-7. PX4 takes altitudes above sea level and home's altitude has not arrived.

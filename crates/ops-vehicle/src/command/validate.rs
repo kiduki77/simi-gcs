@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use ops_api::{
     Armed, FieldGroup, Firmware, Fresh, Freshness, Mode, ParamFault, Position, Profile,
-    RejectReason, Sysid, VehicleClass, VehicleSnapshot, Verb,
+    RejectReason, Sysid, VehicleSnapshot, Verb,
 };
 use simi_mavlink::{ModeTable, SettableMode};
 
@@ -279,20 +279,12 @@ impl<'a> Reading<'a> {
         }
     }
 
-    fn profile(&self) -> Result<(Firmware, VehicleClass), RejectReason> {
-        match self.vehicle.profile {
-            Profile::Resolved { firmware, class } => Ok((firmware, class)),
-            Profile::Unresolved => Err(RejectReason::ProfileUnresolved),
-        }
-    }
-
     fn firmware(&self) -> Result<Firmware, RejectReason> {
-        self.profile().map(|(firmware, _)| firmware)
+        firmware(self.vehicle.profile)
     }
 
     fn mode_table(&self) -> Result<&'static ModeTable, RejectReason> {
-        self.profile()
-            .map(|(firmware, class)| simi_mavlink::mode_table(firmware, class))
+        self.firmware().map(simi_mavlink::mode_table)
     }
 
     fn tracking_component(&self) -> Result<NonZeroU8, RejectReason> {
@@ -397,6 +389,15 @@ fn guided_if_ardupilot(reading: &Reading) -> Result<(), RejectReason> {
     match reading.mode().fresh() {
         Some(Mode::Known(mode)) if mode.name() != "GUIDED" => Err(RejectReason::ModeNotGuided),
         _ => Ok(()),
+    }
+}
+
+/// A-7. A command is encoded only for a multirotor on a known firmware.
+pub(crate) fn firmware(profile: Profile) -> Result<Firmware, RejectReason> {
+    match profile {
+        Profile::Resolved { firmware } => Ok(firmware),
+        Profile::Unresolved => Err(RejectReason::ProfileUnresolved),
+        Profile::Unsupported { mav_type } => Err(RejectReason::VehicleUnsupported { mav_type }),
     }
 }
 

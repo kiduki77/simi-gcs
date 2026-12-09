@@ -6,7 +6,7 @@ use serde::Deserialize;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{MISSION_ITEM_INT_DATA, MavCmd, MavFrame};
 use simi_mavlink::{
     CodecError, FenceKind, FencePolygon, Firmware, FirmwareVersion, MissionCodec, MissionKind,
-    Profile, VehicleClass, Vertex, WireItem, fence_codec,
+    Profile, Vertex, WireItem, fence_codec,
 };
 
 const FIXTURE: &str = include_str!("../../../parity/fixtures/mavlink/mission_codec.json");
@@ -115,10 +115,7 @@ fn codec(firmware: &str, verified: bool) -> Result<MissionCodec, CodecError> {
         ("px4", false) => (Firmware::Px4, Some((1, 15))),
         other => panic!("firmware {other:?}"),
     };
-    let profile = Profile::Resolved {
-        firmware,
-        class: VehicleClass::Multicopter,
-    };
+    let profile = Profile::Resolved { firmware };
     let version = version.map(|(major, minor)| FirmwareVersion {
         major,
         minor,

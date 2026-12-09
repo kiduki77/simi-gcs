@@ -1,6 +1,6 @@
 use mavlink::dialects::ardupilotmega::MavModeFlag;
 
-use crate::profile::{Firmware, VehicleClass};
+use crate::profile::Firmware;
 
 /// What a mode means for status and sequencing, independent of firmware naming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -158,11 +158,11 @@ impl ModeTable {
     }
 }
 
-pub fn mode_table(firmware: Firmware, class: VehicleClass) -> &'static ModeTable {
-    match (firmware, class) {
-        (Firmware::ArduPilot, VehicleClass::Multicopter) => &ARDUCOPTER,
-        (Firmware::ArduPilot, VehicleClass::FixedWing | VehicleClass::Vtol) => &ARDUPLANE,
-        (Firmware::Px4, _) => &PX4,
+/// Simi flies multirotors only, so a firmware has one table.
+pub fn mode_table(firmware: Firmware) -> &'static ModeTable {
+    match firmware {
+        Firmware::ArduPilot => &ARDUCOPTER,
+        Firmware::Px4 => &PX4,
     }
 }
 
@@ -229,42 +229,6 @@ static ARDUCOPTER: ModeTable = ModeTable {
     resume: Some("AUTO"),
 };
 
-/// The old GCS only flew copters, so no plane mode was ever verified for DO_SET_MODE.
-static ARDUPLANE: ModeTable = ModeTable {
-    layout: CustomModeLayout::Number,
-    modes: &[
-        row("MANUAL", 0, Some(Manual), READ),
-        row("CIRCLE", 1, Some(AutoMission), READ),
-        row("STABILIZE", 2, Some(Manual), READ),
-        row("TRAINING", 3, None, READ),
-        row("ACRO", 4, Some(Manual), READ),
-        row("FBWA", 5, None, READ),
-        row("FBWB", 6, None, READ),
-        row("CRUISE", 7, None, READ),
-        row("AUTOTUNE", 8, Some(Other), READ),
-        row("AUTO", 10, Some(AutoMission), READ),
-        row("RTL", 11, Some(Return), READ),
-        row("LOITER", 12, Some(PositionHold), READ),
-        row("TAKEOFF", 13, Some(Takeoff), READ),
-        row("AVOID_ADSB", 14, Some(Guided), READ),
-        row("GUIDED", 15, Some(Guided), READ),
-        row("INITIALISING", 16, None, READ),
-        row("QSTABILIZE", 17, None, READ),
-        row("QHOVER", 18, None, READ),
-        row("QLOITER", 19, None, READ),
-        row("QLAND", 20, None, READ),
-        row("QRTL", 21, None, READ),
-        row("QAUTOTUNE", 22, None, READ),
-        row("QACRO", 23, None, READ),
-        row("THERMAL", 24, None, READ),
-        row("LOITERALTQLAND", 25, None, READ),
-        row("AUTOLAND", 26, None, READ),
-    ],
-    aliases: &[],
-    hold: None,
-    resume: None,
-};
-
 static PX4: ModeTable = ModeTable {
     layout: CustomModeLayout::Px4MainSub,
     modes: &[
@@ -294,7 +258,7 @@ mod tests {
 
     #[test]
     fn every_table_round_trips_custom_mode() {
-        for table in [&ARDUCOPTER, &ARDUPLANE, &PX4] {
+        for table in [&ARDUCOPTER, &PX4] {
             for mode in table.modes {
                 assert_eq!(table.decode(CUSTOM, mode.custom_mode), Mode::Known(mode));
                 assert_eq!(table.by_name(mode.name), Some(mode));
@@ -304,7 +268,7 @@ mod tests {
 
     #[test]
     fn names_and_custom_modes_are_unique_per_table() {
-        for table in [&ARDUCOPTER, &ARDUPLANE, &PX4] {
+        for table in [&ARDUCOPTER, &PX4] {
             for (i, a) in table.modes.iter().enumerate() {
                 for b in &table.modes[i + 1..] {
                     assert_ne!(a.name, b.name);
@@ -335,7 +299,20 @@ mod tests {
         assert_eq!(name(ARDUCOPTER.resume()), Some("AUTO"));
         assert_eq!(name(PX4.hold()), Some("LOITER"));
         assert_eq!(name(PX4.resume()), Some("MISSION"));
-        assert_eq!(name(ARDUPLANE.hold()), None);
-        assert_eq!(name(ARDUPLANE.resume()), None);
+    }
+
+    #[test]
+    fn mode_table_has_no_plane() {
+        let plane_only = [
+            "FBWA", "FBWB", "CRUISE", "QHOVER", "QLOITER", "QRTL", "THERMAL",
+        ];
+        for firmware in [Firmware::ArduPilot, Firmware::Px4] {
+            let table = mode_table(firmware);
+            for name in plane_only {
+                assert_eq!(table.by_name(name), None, "{firmware:?} {name}");
+            }
+        }
+        assert!(std::ptr::eq(mode_table(Firmware::ArduPilot), &ARDUCOPTER));
+        assert!(std::ptr::eq(mode_table(Firmware::Px4), &PX4));
     }
 }

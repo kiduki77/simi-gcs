@@ -10,38 +10,35 @@ pub enum Firmware {
     ArduPilot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum VehicleClass {
-    Multicopter,
-    FixedWing,
-    Vtol,
-}
-
-/// What a vehicle runs, as far as its HEARTBEAT tells. Anything Simi cannot fly stays `Unresolved`.
+/// What a vehicle runs, as far as its HEARTBEAT tells. Simi flies multirotors only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
+    /// No HEARTBEAT yet, or one whose autopilot or vehicle type Simi does not know.
     Unresolved,
-    Resolved {
-        firmware: Firmware,
-        class: VehicleClass,
-    },
+    /// A fixed-wing, VTOL or helicopter airframe. Seen and shown, never commanded.
+    Unsupported { mav_type: u8 },
+    /// A multirotor on a firmware Simi knows.
+    Resolved { firmware: Firmware },
 }
 
 impl Profile {
     pub fn from_heartbeat(heartbeat: &HEARTBEAT_DATA) -> Self {
         match (
+            airframe_of(heartbeat.mavtype),
             firmware_of(heartbeat.autopilot),
-            class_of(heartbeat.mavtype),
         ) {
-            (Some(firmware), Some(class)) => Self::Resolved { firmware, class },
+            (Airframe::Unsupported, _) => Self::Unsupported {
+                mav_type: heartbeat.mavtype as u8,
+            },
+            (Airframe::Multirotor, Some(firmware)) => Self::Resolved { firmware },
             _ => Self::Unresolved,
         }
     }
 
     pub fn mode_table(self) -> Option<&'static ModeTable> {
         match self {
-            Self::Unresolved => None,
-            Self::Resolved { firmware, class } => Some(modes::mode_table(firmware, class)),
+            Self::Resolved { firmware } => Some(modes::mode_table(firmware)),
+            Self::Unresolved | Self::Unsupported { .. } => None,
         }
     }
 }
@@ -84,23 +81,28 @@ fn firmware_of(autopilot: MavAutopilot) -> Option<Firmware> {
     }
 }
 
-/// Copter types are the ones pymavlink decodes with the ArduCopter mode map. VTOL is the
-/// MAV_TYPE 19..=24 range the old setup wizard treated as VTOL.
-fn class_of(mav_type: MavType) -> Option<VehicleClass> {
+enum Airframe {
+    Multirotor,
+    Unsupported,
+    Other,
+}
+
+/// VTOL is the MAV_TYPE 19..=24 range the old setup wizard treated as VTOL. Types that are no
+/// airframe at all (GCS, gimbal, generic) stay unresolved.
+fn airframe_of(mav_type: MavType) -> Airframe {
     use MavType::*;
     match mav_type {
-        MAV_TYPE_QUADROTOR | MAV_TYPE_COAXIAL | MAV_TYPE_HELICOPTER | MAV_TYPE_HEXAROTOR
-        | MAV_TYPE_OCTOROTOR | MAV_TYPE_TRICOPTER | MAV_TYPE_DODECAROTOR | MAV_TYPE_DECAROTOR => {
-            Some(VehicleClass::Multicopter)
-        }
-        MAV_TYPE_FIXED_WING => Some(VehicleClass::FixedWing),
-        MAV_TYPE_VTOL_TAILSITTER_DUOROTOR
+        MAV_TYPE_QUADROTOR | MAV_TYPE_COAXIAL | MAV_TYPE_HEXAROTOR | MAV_TYPE_OCTOROTOR
+        | MAV_TYPE_TRICOPTER | MAV_TYPE_DODECAROTOR | MAV_TYPE_DECAROTOR => Airframe::Multirotor,
+        MAV_TYPE_FIXED_WING
+        | MAV_TYPE_HELICOPTER
+        | MAV_TYPE_VTOL_TAILSITTER_DUOROTOR
         | MAV_TYPE_VTOL_TAILSITTER_QUADROTOR
         | MAV_TYPE_VTOL_TILTROTOR
         | MAV_TYPE_VTOL_FIXEDROTOR
         | MAV_TYPE_VTOL_TAILSITTER
-        | MAV_TYPE_VTOL_TILTWING => Some(VehicleClass::Vtol),
-        _ => None,
+        | MAV_TYPE_VTOL_TILTWING => Airframe::Unsupported,
+        _ => Airframe::Other,
     }
 }
 
@@ -149,44 +151,56 @@ mod tests {
     }
 
     #[test]
-    fn known_heartbeats_resolve() {
-        let cases = [
-            (
-                MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
-                MavType::MAV_TYPE_QUADROTOR,
-                Firmware::ArduPilot,
-                VehicleClass::Multicopter,
-            ),
-            (
-                MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
-                MavType::MAV_TYPE_FIXED_WING,
-                Firmware::ArduPilot,
-                VehicleClass::FixedWing,
-            ),
-            (
-                MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
-                MavType::MAV_TYPE_VTOL_FIXEDROTOR,
-                Firmware::ArduPilot,
-                VehicleClass::Vtol,
-            ),
-            (
-                MavAutopilot::MAV_AUTOPILOT_PX4,
-                MavType::MAV_TYPE_HEXAROTOR,
-                Firmware::Px4,
-                VehicleClass::Multicopter,
-            ),
-            (
-                MavAutopilot::MAV_AUTOPILOT_PX4,
-                MavType::MAV_TYPE_VTOL_TILTROTOR,
-                Firmware::Px4,
-                VehicleClass::Vtol,
-            ),
+    fn multirotors_resolve() {
+        use MavType::*;
+        for mavtype in [
+            MAV_TYPE_QUADROTOR,
+            MAV_TYPE_COAXIAL,
+            MAV_TYPE_HEXAROTOR,
+            MAV_TYPE_OCTOROTOR,
+            MAV_TYPE_TRICOPTER,
+            MAV_TYPE_DECAROTOR,
+            MAV_TYPE_DODECAROTOR,
+        ] {
+            for (autopilot, firmware) in [
+                (
+                    MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+                    Firmware::ArduPilot,
+                ),
+                (MavAutopilot::MAV_AUTOPILOT_PX4, Firmware::Px4),
+            ] {
+                assert_eq!(
+                    Profile::from_heartbeat(&heartbeat(autopilot, mavtype)),
+                    Profile::Resolved { firmware },
+                    "{mavtype:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_types_never_resolve() {
+        use MavType::*;
+        let unsupported = [
+            (MAV_TYPE_FIXED_WING, 1),
+            (MAV_TYPE_HELICOPTER, 4),
+            (MAV_TYPE_VTOL_TAILSITTER_DUOROTOR, 19),
+            (MAV_TYPE_VTOL_TAILSITTER_QUADROTOR, 20),
+            (MAV_TYPE_VTOL_TILTROTOR, 21),
+            (MAV_TYPE_VTOL_FIXEDROTOR, 22),
+            (MAV_TYPE_VTOL_TAILSITTER, 23),
+            (MAV_TYPE_VTOL_TILTWING, 24),
         ];
-        for (autopilot, mavtype, firmware, class) in cases {
-            assert_eq!(
-                Profile::from_heartbeat(&heartbeat(autopilot, mavtype)),
-                Profile::Resolved { firmware, class }
-            );
+        for (mavtype, mav_type) in unsupported {
+            for autopilot in [
+                MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+                MavAutopilot::MAV_AUTOPILOT_PX4,
+                MavAutopilot::MAV_AUTOPILOT_GENERIC,
+            ] {
+                let profile = Profile::from_heartbeat(&heartbeat(autopilot, mavtype));
+                assert_eq!(profile, Profile::Unsupported { mav_type }, "{mavtype:?}");
+                assert!(profile.mode_table().is_none(), "{mavtype:?}");
+            }
         }
     }
 }

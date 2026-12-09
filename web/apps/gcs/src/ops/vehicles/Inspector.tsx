@@ -248,8 +248,10 @@ function GroundTab({ vehicle }: { vehicle: Vehicle }) {
           label={t('ops.field.profile')}
           value={
             profile.state === 'resolved'
-              ? `${t(profile.firmware === 'px4' ? 'ops.firmware.px4' : 'ops.firmware.ardupilot')} · ${t(CLASS_LABEL[profile.class])}`
-              : t('ops.profile.unresolved')
+              ? t(profile.firmware === 'px4' ? 'ops.firmware.px4' : 'ops.firmware.ardupilot')
+              : profile.state === 'unsupported'
+                ? `MAV_TYPE ${profile.mav_type}`
+                : t('ops.profile.unresolved')
           }
         />
         <KeyValueRow
@@ -276,10 +278,4 @@ function GroundTab({ vehicle }: { vehicle: Vehicle }) {
       </Link>
     </>
   )
-}
-
-const CLASS_LABEL: Record<'multicopter' | 'fixed_wing' | 'vtol', MessageKey> = {
-  multicopter: 'ops.class.multicopter',
-  fixed_wing: 'ops.class.fixed_wing',
-  vtol: 'ops.class.vtol',
 }

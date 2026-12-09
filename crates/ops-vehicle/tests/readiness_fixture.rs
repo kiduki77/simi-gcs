@@ -16,11 +16,11 @@ use ops_vehicle::alerts::AlertBook;
 use ops_vehicle::readiness::failsafe::{self, FailsafeReading, rules};
 use ops_vehicle::{AlertKind, DecodedTelemetry, Outcome, decode};
 use serde::Deserialize;
+use simi_mavlink::Firmware;
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavMessage, MavSysStatusSensor, SYS_STATUS_DATA,
 };
-use simi_mavlink::{Firmware, VehicleClass};
 
 const FIXTURE: &str = include_str!("../../../parity/fixtures/telemetry/readiness.json");
 
@@ -165,10 +165,7 @@ fn sensor_states(present: u32, enabled: u32, health: u32) -> BTreeMap<String, St
 fn failsafe_outcome(firmware: Firmware, values: [i64; 2]) -> Outcome {
     let now = Stamp::now();
     let mut snapshot = vehicle(now);
-    snapshot.profile = Profile::Resolved {
-        firmware,
-        class: VehicleClass::Multicopter,
-    };
+    snapshot.profile = Profile::Resolved { firmware };
     let reading = FailsafeReading {
         firmware,
         link_epoch: snapshot.link_epoch,

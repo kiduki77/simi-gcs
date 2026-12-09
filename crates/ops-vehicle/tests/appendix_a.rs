@@ -314,6 +314,51 @@ fn a04_observation_verbs_rejected_when_basis_stale() {
 }
 
 #[test]
+fn unsupported_vehicle_refuses_mode_verbs_and_uploads() {
+    let unsupported = RejectReason::VehicleUnsupported { mav_type: 1 };
+    let plane = Snap::flying()
+        .profile(FIXED_WING)
+        .mode_value(
+            Mode::Unknown {
+                custom_mode: Some(10),
+            },
+            Fresh,
+        )
+        .home(30.0)
+        .build();
+    for command in [
+        set_mode("AUTO"),
+        set_mode("RTL"),
+        Command::Pause,
+        Command::Continue,
+        Command::Takeoff { alt_m: alt(10.0) },
+        goto(),
+        land_here(),
+        Command::ChangeAltitude { alt_m: alt(40.0) },
+        set_yaw(),
+        Command::HoldYaw,
+    ] {
+        assert_eq!(
+            check(&plane, &command),
+            Err(unsupported.clone()),
+            "{command:?}"
+        );
+    }
+    for command in [Command::Land, Command::Rtl] {
+        assert_eq!(
+            check(&plane, &command),
+            Ok(()),
+            "{command:?} never looks at the airframe, so a plane can still be brought down"
+        );
+    }
+    assert_eq!(
+        simi_mavlink::MissionCodec::for_vehicle(FIXED_WING, None),
+        Err(simi_mavlink::CodecError::VehicleUnsupported { mav_type: 1 }),
+        "no mission or fence codec exists for a plane"
+    );
+}
+
+#[test]
 fn a07_profile_unresolved_rejects_all_mode_verbs() {
     let unresolved = Snap::flying().profile(Profile::Unresolved).build();
     for command in [
@@ -360,15 +405,6 @@ fn a07_profile_unresolved_rejects_all_mode_verbs() {
         );
     }
 
-    let plane = Snap::flying()
-        .profile(ARDUPLANE)
-        .mode(ARDUPLANE, "AUTO", Fresh)
-        .build();
-    assert_eq!(
-        check(&plane, &Command::Pause),
-        Err(RejectReason::FirmwareUnsupported),
-        "no hold mode is known for ArduPlane"
-    );
     assert_eq!(
         check(&Snap::flying().build(), &set_mode("NOT_A_MODE")),
         Err(RejectReason::InvalidParam(ParamFault::UnknownMode))

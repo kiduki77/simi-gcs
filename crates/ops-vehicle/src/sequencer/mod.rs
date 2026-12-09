@@ -55,13 +55,11 @@ impl MissionProgress {
         let last = match profile {
             Profile::Resolved {
                 firmware: Firmware::ArduPilot,
-                ..
             } => total,
             Profile::Resolved {
                 firmware: Firmware::Px4,
-                ..
             } => total - 1,
-            Profile::Unresolved => return None,
+            Profile::Unresolved | Profile::Unsupported { .. } => return None,
         };
         Some(Self {
             seq: mission.seq,
@@ -109,14 +107,10 @@ impl Seen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use simi_mavlink::VehicleClass;
 
     #[test]
     fn the_last_item_follows_each_firmware_numbering() {
-        let profile = |firmware| Profile::Resolved {
-            firmware,
-            class: VehicleClass::Multicopter,
-        };
+        let profile = |firmware| Profile::Resolved { firmware };
         // Home, takeoff, waypoint, land: ArduPilot says total 3 and lands on item 3.
         let ardupilot = MissionProgress::of(
             MissionCurrent {

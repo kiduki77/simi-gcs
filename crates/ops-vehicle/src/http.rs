@@ -410,27 +410,24 @@ impl From<&api::VehicleOrigin> for VehicleOrigin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum VehicleProfile {
-    /// Simi cannot fly what the HEARTBEAT reports, or no HEARTBEAT arrived yet.
+    /// No HEARTBEAT arrived yet, or its autopilot or vehicle type is not one Simi knows.
     Unresolved,
-    Resolved {
-        firmware: Firmware,
-        class: VehicleClass,
-    },
+    /// A fixed-wing, VTOL or helicopter. Shown with its telemetry; every mode verb and upload
+    /// is refused with `vehicle_unsupported`.
+    Unsupported { mav_type: u8 },
+    /// A multirotor.
+    Resolved { firmware: Firmware },
 }
 
 impl From<mav::Profile> for VehicleProfile {
     fn from(profile: mav::Profile) -> Self {
         match profile {
             mav::Profile::Unresolved => Self::Unresolved,
-            mav::Profile::Resolved { firmware, class } => Self::Resolved {
+            mav::Profile::Unsupported { mav_type } => Self::Unsupported { mav_type },
+            mav::Profile::Resolved { firmware } => Self::Resolved {
                 firmware: match firmware {
                     mav::Firmware::Px4 => Firmware::Px4,
                     mav::Firmware::ArduPilot => Firmware::Ardupilot,
-                },
-                class: match class {
-                    mav::VehicleClass::Multicopter => VehicleClass::Multicopter,
-                    mav::VehicleClass::FixedWing => VehicleClass::FixedWing,
-                    mav::VehicleClass::Vtol => VehicleClass::Vtol,
                 },
             },
         }
@@ -442,14 +439,6 @@ impl From<mav::Profile> for VehicleProfile {
 pub enum Firmware {
     Px4,
     Ardupilot,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum VehicleClass {
-    Multicopter,
-    FixedWing,
-    Vtol,
 }
 
 /// Whether the vehicle has a live route. Losing it keeps every observation.
