@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use ops_api::{ArmedGuard, SystemClock, VehicleStates};
+use ops_api::{
+    ArmedGuard, SigningObservations, SigningTable, Sysid, SystemClock, VehicleStates, VersionedKey,
+};
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, Recorder};
 use ops_vehicle::fence::OnboardFences;
@@ -13,7 +15,9 @@ use ops_vehicle::{
     Alerts, Commander, Delivery, FenceRegistry, Fleet, LinkView, LinkViews, ReadinessJudge,
     Thresholds, VehicleEvent, VehicleEventKind,
 };
+use simi_http::BoxFuture;
 use simi_store::Store;
+use tokio::sync::watch;
 
 use crate::config::PortRange;
 
@@ -158,5 +162,39 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
             sysid: Some(sysid),
             kind,
         });
+    }
+}
+
+/// MAVLink signing per vehicle as `fleet-config` drives it, over the link manager.
+pub struct ManagerSigning(pub LinkManager);
+
+impl fleet_config::SigningLinks for ManagerSigning {
+    fn set_signing(
+        &self,
+        table: SigningTable,
+    ) -> BoxFuture<'_, Result<(), fleet_config::LinkRefused>> {
+        Box::pin(async move {
+            self.0.set_signing(table).await.map_err(|error| {
+                tracing::error!(?error, "link manager refused the signing table");
+                fleet_config::LinkRefused
+            })
+        })
+    }
+
+    fn observations(&self) -> watch::Receiver<SigningObservations> {
+        self.0.signing_observations()
+    }
+
+    fn setup_signing(
+        &self,
+        sysid: Sysid,
+        key: VersionedKey,
+    ) -> BoxFuture<'_, Result<(), fleet_config::LinkRefused>> {
+        Box::pin(async move {
+            self.0.setup_signing(sysid, key).await.map_err(|error| {
+                tracing::warn!(?error, sysid = sysid.get(), "SETUP_SIGNING not sent");
+                fleet_config::LinkRefused
+            })
+        })
     }
 }

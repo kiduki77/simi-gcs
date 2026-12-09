@@ -319,10 +319,7 @@ impl Links {
 }
 
 impl SigningLinks for Links {
-    fn set_signing(
-        &self,
-        table: SigningTable,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), LinkRefused>> + Send + '_>> {
+    fn set_signing(&self, table: SigningTable) -> BoxFuture<'_, Result<(), LinkRefused>> {
         *self.table.lock().unwrap() = table;
         Box::pin(async { Ok(()) })
     }
@@ -335,7 +332,7 @@ impl SigningLinks for Links {
         &self,
         sysid: Sysid,
         key: VersionedKey,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), LinkRefused>> + Send + '_>> {
+    ) -> BoxFuture<'_, Result<(), LinkRefused>> {
         let refused = *self.refuse.lock().unwrap();
         if !refused {
             self.setups.lock().unwrap().push((sysid.get(), key.version));

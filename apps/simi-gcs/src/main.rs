@@ -20,7 +20,7 @@ use simi_store::Store;
 use tokio::sync::watch;
 
 use crate::assembly::agents::{ConfigCompanions, RegistryAgents};
-use crate::assembly::ops::Ops;
+use crate::assembly::ops::{ManagerSigning, Ops};
 use crate::assembly::platform::Host;
 use crate::assembly::platform::first_run::{
     FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
@@ -161,7 +161,14 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
-    let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone()).await?;
+    let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
+    let runs = fleet_config::Runs::open(
+        store.clone(),
+        configs.clone(),
+        profiles.clone(),
+        signings.clone(),
+    )
+    .await?;
     let link = StudioLink::new(&identity, accounts.clone());
     let (listener_state, listener_seen) = watch::channel(ListenerState::Serving);
     let scrape_token = match ScrapeToken::write(&var.join("metrics-token")) {
@@ -201,6 +208,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             profiles: &profiles,
             configs: &configs,
             runs: &runs,
+            signings: &signings,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -226,6 +234,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     tracing::info!(addr = %listener.local_addr()?, "serving");
     let (listener, listener_lost) = WatchedListener::new(listener, listener::MAX_CONNECTIONS);
     let (stop, stopped) = watch::channel(false);
+    let closing = store.clone();
     let link_task = serve_studio_link(
         &config,
         &link,
@@ -261,6 +270,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let _ = task.await;
     }
     ops.recorder.flush().await;
+    if let Err(error) = ops.manager.save_signing_timestamps().await {
+        tracing::error!(?error, "signing timestamps not saved");
+    }
+    if let Err(error) = closing.close().await {
+        tracing::error!(%error, "gcs.db not closed cleanly");
+    }
     match reason {
         Stop::Signal if *restart_seen.borrow() => {
             tracing::info!("stopped to restart");
@@ -273,6 +288,23 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         // A failure exit, so the service starts the GCS again.
         Stop::ListenerLost => Err("main API listener lost".into()),
     }
+}
+
+/// Signing keys reach the links, and a vehicle with no companion its key over its route.
+async fn vehicle_signings(
+    store: &Store,
+    profiles: &Profiles,
+    configs: &VehicleConfigs,
+    ops: &Ops,
+) -> Result<fleet_config::VehicleSignings, fleet_config::RunError> {
+    fleet_config::VehicleSignings::open(
+        store.clone(),
+        profiles.clone(),
+        configs.clone(),
+        Arc::new(ManagerSigning(ops.manager.clone())),
+        fleet_config::SigningTiming::default(),
+    )
+    .await
 }
 
 /// Config pushes reach each vehicle's paired companion through the registry and the agent client,
@@ -436,7 +468,14 @@ async fn print_openapi() -> Result<(), Error> {
     let discovery = Arc::new(Discovery::default());
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
-    let runs = fleet_config::Runs::open(store.clone(), configs.clone(), profiles.clone()).await?;
+    let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
+    let runs = fleet_config::Runs::open(
+        store.clone(),
+        configs.clone(),
+        profiles.clone(),
+        signings.clone(),
+    )
+    .await?;
     let host = Host::new(
         store.clone(),
         dir.path(),
@@ -460,6 +499,7 @@ async fn print_openapi() -> Result<(), Error> {
             profiles: &profiles,
             configs: &configs,
             runs: &runs,
+            signings: &signings,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,

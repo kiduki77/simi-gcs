@@ -14,8 +14,6 @@
 //! disarmed; until then `SigningRotateResume` defers it.
 
 use std::collections::{BTreeMap, HashSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,7 +23,7 @@ use ops_api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use simi_http::{Actor, EventKind, Role, record_audit};
+use simi_http::{Actor, BoxFuture, EventKind, Role, record_audit};
 use simi_secrets::Secret;
 use simi_store::rusqlite::{self, OptionalExtension, params};
 use simi_store::{Durability, Store};
@@ -144,8 +142,6 @@ pub(crate) enum SigningTarget<'a> {
     /// One vehicle (FLT-23).
     Vehicle(u8),
 }
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The links as signing uses them. The app answers from `ops-link`.
 pub trait SigningLinks: Send + Sync + 'static {

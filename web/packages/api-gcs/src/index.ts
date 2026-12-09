@@ -683,6 +683,17 @@ export interface components {
             /** @enum {string} */
             kind: "rtk_profile_push";
             rtk_profile: components["schemas"]["RtkProfileId"];
+        } | {
+            action: components["schemas"]["SigningAction"];
+            /** @enum {string} */
+            kind: "site_signing";
+            site_profile: components["schemas"]["SiteProfileId"];
+        } | {
+            action: components["schemas"]["SigningAction"];
+            /** @enum {string} */
+            kind: "vehicle_signing";
+            /** Format: int32 */
+            sysid: number;
         };
         /** @enum {string} */
         RunState: "running" | "succeeded" | "failed" | "stopped" | "interrupted";
@@ -696,6 +707,11 @@ export interface components {
         };
         /** @enum {string} */
         SeverityName: "critical" | "warning";
+        /**
+         * @description What a signing run does to each vehicle.
+         * @enum {string}
+         */
+        SigningAction: "stage" | "enforce" | "relax" | "rotate";
         /** @description A random UUID, so an id is never reused after a delete. */
         SiteProfileId: string;
         /** @enum {string} */

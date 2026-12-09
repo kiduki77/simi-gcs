@@ -532,6 +532,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/link-signing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of
+         *     its frames. Never a key. Staging, enforcing, relaxing and rotating are runs
+         *     (`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind).
+         */
+        get: operations["link_signing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/mounts": {
         parameters: {
             query?: never;
@@ -756,6 +777,11 @@ export interface components {
          */
         ConfigWarning: "video_camera_missing" | "video_camera_local" | "video_record_unsupported" | "rtk_caster_missing";
         /**
+         * @description How a vehicle gets its key.
+         * @enum {string}
+         */
+        Delivery: "companion" | "link";
+        /**
          * @description Studio's spec id. Every revision of one spec has the same id.
          * @example x500-survey
          */
@@ -863,7 +889,7 @@ export interface components {
          * @description Why a preview leaves a vehicle out.
          * @enum {string}
          */
-        Exclusion: "armed" | "armed_unknown" | "stale" | "link_lost" | "device_not_paired" | "agent_unreachable" | "in_sync" | "push_in_flight" | "push_disabled" | "local_setup_required" | "digest_mismatch" | "desired_invalid" | "container_unsupported" | "secret_missing";
+        Exclusion: "armed" | "armed_unknown" | "stale" | "link_lost" | "device_not_paired" | "agent_unreachable" | "in_sync" | "push_in_flight" | "push_disabled" | "local_setup_required" | "digest_mismatch" | "desired_invalid" | "container_unsupported" | "secret_missing" | "already_signing" | "already_enforced" | "stage_not_ready" | "rotation_in_progress" | "not_enforced";
         /** @enum {string} */
         GuardReason: "armed" | "armed_unknown" | "stale" | "link_lost";
         /** @description Whether appendix B lets this push run now. */
@@ -1325,6 +1351,17 @@ export interface components {
             /** @enum {string} */
             kind: "rtk_profile_push";
             rtk_profile: components["schemas"]["RtkProfileId"];
+        } | {
+            action: components["schemas"]["SigningAction"];
+            /** @enum {string} */
+            kind: "site_signing";
+            site_profile: components["schemas"]["SiteProfileId"];
+        } | {
+            action: components["schemas"]["SigningAction"];
+            /** @enum {string} */
+            kind: "vehicle_signing";
+            /** Format: int32 */
+            sysid: number;
         };
         RunList: {
             /** @description Newest first, at most [`LISTED_RUNS`]. */
@@ -1380,6 +1417,40 @@ export interface components {
             installed_version?: number | null;
             reference: string;
         };
+        /**
+         * @description What a signing run does to each vehicle.
+         * @enum {string}
+         */
+        SigningAction: "stage" | "enforce" | "relax" | "rotate";
+        /** @description One vehicle's signing as `GET /vehicles/{sysid}/link-signing` shows it. Never a key. */
+        SigningView: {
+            /** Format: int64 */
+            bad_signature: number;
+            /** Format: int64 */
+            beacon_rejected: number;
+            /** @description Admins change signing; operators read it. */
+            can_edit: boolean;
+            delivery?: components["schemas"]["Delivery"] | null;
+            enforce: boolean;
+            /** Format: int32 */
+            key_version?: number | null;
+            /** Format: int64 */
+            replay: number;
+            /** @description A rotation waits for the vehicle to sign with `key_version`. */
+            rotating: boolean;
+            /**
+             * Format: int32
+             * @description The key version its autopilot last signed with.
+             */
+            signed_with?: number | null;
+            stage: components["schemas"]["Stage"];
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            unsigned: number;
+            /** Format: int64 */
+            verified: number;
+        };
         SiteAssignment: {
             site_profile?: components["schemas"]["SiteProfileId"] | null;
         };
@@ -1427,6 +1498,11 @@ export interface components {
             /** @description By name. */
             profiles: components["schemas"]["SiteProfile"][];
         };
+        /**
+         * @description Where a vehicle stands with signing.
+         * @enum {string}
+         */
+        Stage: "unsigned" | "key_delivered" | "fc_signing" | "enforced";
         StartRun: {
             plan_id: string;
         };
@@ -1469,6 +1545,7 @@ export interface components {
         Target: components["schemas"]["Verdict"] & {
             /** @description The config paths a push would change. */
             changed: string[];
+            delivery?: components["schemas"]["Delivery"] | null;
             /** @description The registered name, `None` when no device is paired as the sysid. */
             name?: string | null;
             /** Format: int32 */
@@ -3232,6 +3309,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    link_signing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningView"];
                 };
             };
             /** @description ErrorEnvelope */
