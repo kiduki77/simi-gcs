@@ -133,6 +133,10 @@ pub fn routes(terrain: &Terrain) -> Routes {
     ops_mission::terrain::http::routes(terrain.clone())
 }
 
+pub fn follow_routes(terrain: &Terrain) -> Routes {
+    ops_mission::terrain_follow::routes(terrain.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;

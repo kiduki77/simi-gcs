@@ -1,0 +1,1737 @@
+{
+ "sections": [
+  {
+   "key": "sensors",
+   "groups": [
+    {
+     "key": "gps",
+     "items": [
+      {
+       "key": "gps.type",
+       "ardupilot": [
+        "GPS1_TYPE",
+        "GPS_TYPE"
+       ],
+       "px4": [
+        "GPS_1_CONFIG"
+       ]
+      },
+      {
+       "key": "gps.gnss_mode",
+       "ardupilot": [
+        "GPS1_GNSS_MODE",
+        "GPS_GNSS_MODE"
+       ],
+       "px4": [
+        "GPS_UBX_DYNMODEL"
+       ]
+      },
+      {
+       "key": "gps.auto_config",
+       "ardupilot": [
+        "GPS_AUTO_CONFIG"
+       ],
+       "px4": [
+        "GPS_1_PROTOCOL"
+       ]
+      },
+      {
+       "key": "gps.auto_switch",
+       "ardupilot": [
+        "GPS_AUTO_SWITCH"
+       ],
+       "px4": []
+      },
+      {
+       "key": "gps.primary",
+       "ardupilot": [
+        "GPS_PRIMARY"
+       ],
+       "px4": []
+      },
+      {
+       "key": "gps.hdop_good",
+       "ardupilot": [
+        "GPS_HDOP_GOOD"
+       ],
+       "px4": []
+      },
+      {
+       "key": "gps.inject_to",
+       "ardupilot": [
+        "GPS_INJECT_TO"
+       ],
+       "px4": []
+      },
+      {
+       "key": "gps.antenna_x",
+       "ardupilot": [
+        "GPS1_POS_X",
+        "GPS_POS1_X"
+       ],
+       "px4": []
+      },
+      {
+       "key": "gps.antenna_y",
+       "ardupilot": [
+        "GPS1_POS_Y",
+        "GPS_POS1_Y"
+       ],
+       "px4": []
+      },
+      {
+       "key": "gps.antenna_z",
+       "ardupilot": [
+        "GPS1_POS_Z",
+        "GPS_POS1_Z"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "ekf",
+     "items": [
+      {
+       "key": "ekf.type",
+       "ardupilot": [
+        "AHRS_EKF_TYPE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "ekf.enable",
+       "ardupilot": [
+        "EK3_ENABLE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "ekf.src_posxy",
+       "ardupilot": [
+        "EK3_SRC1_POSXY"
+       ],
+       "px4": [
+        "EKF2_GPS_CTRL"
+       ]
+      },
+      {
+       "key": "ekf.src_velxy",
+       "ardupilot": [
+        "EK3_SRC1_VELXY"
+       ],
+       "px4": []
+      },
+      {
+       "key": "ekf.src_posz",
+       "ardupilot": [
+        "EK3_SRC1_POSZ"
+       ],
+       "px4": [
+        "EKF2_HGT_REF"
+       ]
+      },
+      {
+       "key": "ekf.src_yaw",
+       "ardupilot": [
+        "EK3_SRC1_YAW"
+       ],
+       "px4": [
+        "EKF2_MAG_TYPE"
+       ]
+      },
+      {
+       "key": "ekf.gps_check",
+       "ardupilot": [
+        "EK3_GPS_CHECK"
+       ],
+       "px4": [
+        "EKF2_GPS_CHECK"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "compass",
+     "items": [
+      {
+       "key": "compass.use",
+       "ardupilot": [
+        "COMPASS_USE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "compass.primary",
+       "ardupilot": [
+        "COMPASS_PRIO1_ID"
+       ],
+       "px4": []
+      },
+      {
+       "key": "compass.orient",
+       "ardupilot": [
+        "COMPASS_ORIENT"
+       ],
+       "px4": [
+        "CAL_MAG0_ROT"
+       ]
+      },
+      {
+       "key": "compass.autodec",
+       "ardupilot": [
+        "COMPASS_AUTODEC"
+       ],
+       "px4": []
+      },
+      {
+       "key": "compass.declination",
+       "ardupilot": [
+        "COMPASS_DEC"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "board",
+     "items": [
+      {
+       "key": "board.orientation",
+       "ardupilot": [
+        "AHRS_ORIENTATION"
+       ],
+       "px4": [
+        "SENS_BOARD_ROT"
+       ]
+      },
+      {
+       "key": "board.gyro_filter",
+       "ardupilot": [
+        "INS_GYRO_FILTER"
+       ],
+       "px4": []
+      },
+      {
+       "key": "board.accel_filter",
+       "ardupilot": [
+        "INS_ACCEL_FILTER"
+       ],
+       "px4": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "rc",
+   "groups": [
+    {
+     "key": "rc_map",
+     "items": [
+      {
+       "key": "rc_map.roll",
+       "ardupilot": [
+        "RCMAP_ROLL"
+       ],
+       "px4": [
+        "RC_MAP_ROLL"
+       ]
+      },
+      {
+       "key": "rc_map.pitch",
+       "ardupilot": [
+        "RCMAP_PITCH"
+       ],
+       "px4": [
+        "RC_MAP_PITCH"
+       ]
+      },
+      {
+       "key": "rc_map.throttle",
+       "ardupilot": [
+        "RCMAP_THROTTLE"
+       ],
+       "px4": [
+        "RC_MAP_THROTTLE"
+       ]
+      },
+      {
+       "key": "rc_map.yaw",
+       "ardupilot": [
+        "RCMAP_YAW"
+       ],
+       "px4": [
+        "RC_MAP_YAW"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "rc_channels",
+     "items": [
+      {
+       "key": "rc_channel.1.min",
+       "ardupilot": [
+        "RC1_MIN"
+       ],
+       "px4": [
+        "RC1_MIN"
+       ]
+      },
+      {
+       "key": "rc_channel.1.max",
+       "ardupilot": [
+        "RC1_MAX"
+       ],
+       "px4": [
+        "RC1_MAX"
+       ]
+      },
+      {
+       "key": "rc_channel.1.trim",
+       "ardupilot": [
+        "RC1_TRIM"
+       ],
+       "px4": [
+        "RC1_TRIM"
+       ]
+      },
+      {
+       "key": "rc_channel.1.reversed",
+       "ardupilot": [
+        "RC1_REVERSED"
+       ],
+       "px4": [
+        "RC1_REV"
+       ]
+      },
+      {
+       "key": "rc_channel.1.deadzone",
+       "ardupilot": [
+        "RC1_DZ"
+       ],
+       "px4": [
+        "RC1_DZ"
+       ]
+      },
+      {
+       "key": "rc_channel.2.min",
+       "ardupilot": [
+        "RC2_MIN"
+       ],
+       "px4": [
+        "RC2_MIN"
+       ]
+      },
+      {
+       "key": "rc_channel.2.max",
+       "ardupilot": [
+        "RC2_MAX"
+       ],
+       "px4": [
+        "RC2_MAX"
+       ]
+      },
+      {
+       "key": "rc_channel.2.trim",
+       "ardupilot": [
+        "RC2_TRIM"
+       ],
+       "px4": [
+        "RC2_TRIM"
+       ]
+      },
+      {
+       "key": "rc_channel.2.reversed",
+       "ardupilot": [
+        "RC2_REVERSED"
+       ],
+       "px4": [
+        "RC2_REV"
+       ]
+      },
+      {
+       "key": "rc_channel.2.deadzone",
+       "ardupilot": [
+        "RC2_DZ"
+       ],
+       "px4": [
+        "RC2_DZ"
+       ]
+      },
+      {
+       "key": "rc_channel.3.min",
+       "ardupilot": [
+        "RC3_MIN"
+       ],
+       "px4": [
+        "RC3_MIN"
+       ]
+      },
+      {
+       "key": "rc_channel.3.max",
+       "ardupilot": [
+        "RC3_MAX"
+       ],
+       "px4": [
+        "RC3_MAX"
+       ]
+      },
+      {
+       "key": "rc_channel.3.trim",
+       "ardupilot": [
+        "RC3_TRIM"
+       ],
+       "px4": [
+        "RC3_TRIM"
+       ]
+      },
+      {
+       "key": "rc_channel.3.reversed",
+       "ardupilot": [
+        "RC3_REVERSED"
+       ],
+       "px4": [
+        "RC3_REV"
+       ]
+      },
+      {
+       "key": "rc_channel.3.deadzone",
+       "ardupilot": [
+        "RC3_DZ"
+       ],
+       "px4": [
+        "RC3_DZ"
+       ]
+      },
+      {
+       "key": "rc_channel.4.min",
+       "ardupilot": [
+        "RC4_MIN"
+       ],
+       "px4": [
+        "RC4_MIN"
+       ]
+      },
+      {
+       "key": "rc_channel.4.max",
+       "ardupilot": [
+        "RC4_MAX"
+       ],
+       "px4": [
+        "RC4_MAX"
+       ]
+      },
+      {
+       "key": "rc_channel.4.trim",
+       "ardupilot": [
+        "RC4_TRIM"
+       ],
+       "px4": [
+        "RC4_TRIM"
+       ]
+      },
+      {
+       "key": "rc_channel.4.reversed",
+       "ardupilot": [
+        "RC4_REVERSED"
+       ],
+       "px4": [
+        "RC4_REV"
+       ]
+      },
+      {
+       "key": "rc_channel.4.deadzone",
+       "ardupilot": [
+        "RC4_DZ"
+       ],
+       "px4": [
+        "RC4_DZ"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "rc_aux",
+     "items": [
+      {
+       "key": "rc_aux.5",
+       "ardupilot": [
+        "RC5_OPTION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_aux.6",
+       "ardupilot": [
+        "RC6_OPTION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_aux.7",
+       "ardupilot": [
+        "RC7_OPTION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_aux.8",
+       "ardupilot": [
+        "RC8_OPTION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_aux.9",
+       "ardupilot": [
+        "RC9_OPTION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_aux.10",
+       "ardupilot": [
+        "RC10_OPTION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_aux.11",
+       "ardupilot": [
+        "RC11_OPTION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_aux.12",
+       "ardupilot": [
+        "RC12_OPTION"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "flight_modes",
+     "items": [
+      {
+       "key": "flight_modes.channel",
+       "ardupilot": [
+        "FLTMODE_CH"
+       ],
+       "px4": [
+        "RC_MAP_FLTMODE"
+       ]
+      },
+      {
+       "key": "flight_modes.slot1",
+       "ardupilot": [
+        "FLTMODE1"
+       ],
+       "px4": [
+        "COM_FLTMODE1"
+       ]
+      },
+      {
+       "key": "flight_modes.slot2",
+       "ardupilot": [
+        "FLTMODE2"
+       ],
+       "px4": [
+        "COM_FLTMODE2"
+       ]
+      },
+      {
+       "key": "flight_modes.slot3",
+       "ardupilot": [
+        "FLTMODE3"
+       ],
+       "px4": [
+        "COM_FLTMODE3"
+       ]
+      },
+      {
+       "key": "flight_modes.slot4",
+       "ardupilot": [
+        "FLTMODE4"
+       ],
+       "px4": [
+        "COM_FLTMODE4"
+       ]
+      },
+      {
+       "key": "flight_modes.slot5",
+       "ardupilot": [
+        "FLTMODE5"
+       ],
+       "px4": [
+        "COM_FLTMODE5"
+       ]
+      },
+      {
+       "key": "flight_modes.slot6",
+       "ardupilot": [
+        "FLTMODE6"
+       ],
+       "px4": [
+        "COM_FLTMODE6"
+       ]
+      },
+      {
+       "key": "flight_modes.initial",
+       "ardupilot": [
+        "INITIAL_MODE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "flight_modes.simple",
+       "ardupilot": [
+        "SIMPLE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "flight_modes.super_simple",
+       "ardupilot": [
+        "SUPER_SIMPLE"
+       ],
+       "px4": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "safety",
+   "groups": [
+    {
+     "key": "arming",
+     "items": [
+      {
+       "key": "arming.checks",
+       "ardupilot": [
+        "ARMING_CHECK"
+       ],
+       "px4": []
+      },
+      {
+       "key": "arming.options",
+       "ardupilot": [
+        "ARMING_OPTIONS"
+       ],
+       "px4": []
+      },
+      {
+       "key": "arming.rudder",
+       "ardupilot": [
+        "ARMING_RUDDER"
+       ],
+       "px4": []
+      },
+      {
+       "key": "arming.accel_threshold",
+       "ardupilot": [
+        "ARMING_ACCTHRESH"
+       ],
+       "px4": []
+      },
+      {
+       "key": "arming.without_gps",
+       "ardupilot": [],
+       "px4": [
+        "COM_ARM_WO_GPS"
+       ]
+      },
+      {
+       "key": "arming.prearm_mode",
+       "ardupilot": [],
+       "px4": [
+        "COM_PREARM_MODE"
+       ]
+      },
+      {
+       "key": "arming.esc_check",
+       "ardupilot": [],
+       "px4": [
+        "COM_ARM_CHK_ESCS"
+       ]
+      },
+      {
+       "key": "arming.disarm_on_land",
+       "ardupilot": [],
+       "px4": [
+        "COM_DISARM_LAND"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "rc_failsafe",
+     "items": [
+      {
+       "key": "rc_failsafe.action",
+       "ardupilot": [
+        "FS_THR_ENABLE"
+       ],
+       "px4": [
+        "NAV_RCL_ACT"
+       ]
+      },
+      {
+       "key": "rc_failsafe.pwm_threshold",
+       "ardupilot": [
+        "FS_THR_VALUE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rc_failsafe.timeout",
+       "ardupilot": [
+        "RC_FS_TIMEOUT"
+       ],
+       "px4": [
+        "COM_RC_LOSS_T"
+       ]
+      },
+      {
+       "key": "rc_failsafe.options",
+       "ardupilot": [
+        "FS_OPTIONS"
+       ],
+       "px4": [
+        "COM_RCL_EXCEPT"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "gcs_failsafe",
+     "items": [
+      {
+       "key": "gcs_failsafe.action",
+       "ardupilot": [
+        "FS_GCS_ENABLE"
+       ],
+       "px4": [
+        "NAV_DLL_ACT"
+       ]
+      },
+      {
+       "key": "gcs_failsafe.timeout",
+       "ardupilot": [
+        "FS_GCS_TIMEOUT"
+       ],
+       "px4": [
+        "COM_DL_LOSS_T"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "battery_failsafe",
+     "items": [
+      {
+       "key": "battery_failsafe.low_action",
+       "ardupilot": [
+        "BATT_FS_LOW_ACT"
+       ],
+       "px4": [
+        "COM_LOW_BAT_ACT"
+       ]
+      },
+      {
+       "key": "battery_failsafe.critical_action",
+       "ardupilot": [
+        "BATT_FS_CRT_ACT"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_failsafe.low_voltage",
+       "ardupilot": [
+        "BATT_LOW_VOLT"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_failsafe.critical_voltage",
+       "ardupilot": [
+        "BATT_CRT_VOLT"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_failsafe.low_capacity",
+       "ardupilot": [
+        "BATT_LOW_MAH"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_failsafe.low_fraction",
+       "ardupilot": [],
+       "px4": [
+        "BAT_LOW_THR"
+       ]
+      },
+      {
+       "key": "battery_failsafe.critical_fraction",
+       "ardupilot": [],
+       "px4": [
+        "BAT_CRIT_THR"
+       ]
+      },
+      {
+       "key": "battery_failsafe.emergency_fraction",
+       "ardupilot": [],
+       "px4": [
+        "BAT_EMERGEN_THR"
+       ]
+      },
+      {
+       "key": "battery_failsafe.critical_capacity",
+       "ardupilot": [
+        "BATT_CRT_MAH"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_failsafe.voltage_source",
+       "ardupilot": [
+        "BATT_FS_VOLTSRC"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_failsafe.low_timer",
+       "ardupilot": [
+        "BATT_LOW_TIMER"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "ekf_failsafe",
+     "items": [
+      {
+       "key": "ekf_failsafe.action",
+       "ardupilot": [
+        "FS_EKF_ACTION"
+       ],
+       "px4": [
+        "COM_POSCTL_NAVL"
+       ]
+      },
+      {
+       "key": "ekf_failsafe.threshold",
+       "ardupilot": [
+        "FS_EKF_THRESH"
+       ],
+       "px4": [
+        "COM_POS_FS_DELAY"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "fence",
+     "items": [
+      {
+       "key": "fence.enable",
+       "ardupilot": [
+        "FENCE_ENABLE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "fence.action",
+       "ardupilot": [
+        "FENCE_ACTION"
+       ],
+       "px4": [
+        "GF_ACTION"
+       ]
+      },
+      {
+       "key": "fence.type",
+       "ardupilot": [
+        "FENCE_TYPE"
+       ],
+       "px4": [
+        "GF_SOURCE"
+       ]
+      },
+      {
+       "key": "fence.margin",
+       "ardupilot": [
+        "FENCE_MARGIN"
+       ],
+       "px4": []
+      },
+      {
+       "key": "fence.alt_max",
+       "ardupilot": [
+        "FENCE_ALT_MAX"
+       ],
+       "px4": [
+        "GF_MAX_VER_DIST"
+       ]
+      },
+      {
+       "key": "fence.alt_min",
+       "ardupilot": [
+        "FENCE_ALT_MIN"
+       ],
+       "px4": []
+      },
+      {
+       "key": "fence.radius",
+       "ardupilot": [
+        "FENCE_RADIUS"
+       ],
+       "px4": [
+        "GF_MAX_HOR_DIST"
+       ]
+      },
+      {
+       "key": "fence.autoenable",
+       "ardupilot": [
+        "FENCE_AUTOENABLE"
+       ],
+       "px4": [
+        "GF_PREDICT"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "crash",
+     "items": [
+      {
+       "key": "crash.check",
+       "ardupilot": [
+        "FS_CRASH_CHECK"
+       ],
+       "px4": []
+      },
+      {
+       "key": "crash.vibration",
+       "ardupilot": [
+        "FS_VIBE_ENABLE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "crash.dead_reckoning",
+       "ardupilot": [
+        "FS_DR_ENABLE"
+       ],
+       "px4": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "power",
+   "groups": [
+    {
+     "key": "battery_monitor",
+     "items": [
+      {
+       "key": "battery_monitor.type",
+       "ardupilot": [
+        "BATT_MONITOR"
+       ],
+       "px4": [
+        "BAT1_SOURCE"
+       ]
+      },
+      {
+       "key": "battery_monitor.capacity",
+       "ardupilot": [
+        "BATT_CAPACITY"
+       ],
+       "px4": [
+        "BAT1_CAPACITY"
+       ]
+      },
+      {
+       "key": "battery_monitor.cells",
+       "ardupilot": [],
+       "px4": [
+        "BAT1_N_CELLS"
+       ]
+      },
+      {
+       "key": "battery_monitor.arm_voltage",
+       "ardupilot": [
+        "BATT_ARM_VOLT"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_monitor.arm_capacity",
+       "ardupilot": [
+        "BATT_ARM_MAH"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "battery_calibration",
+     "items": [
+      {
+       "key": "battery_calibration.voltage_multiplier",
+       "ardupilot": [
+        "BATT_VOLT_MULT"
+       ],
+       "px4": [
+        "BAT1_V_DIV"
+       ]
+      },
+      {
+       "key": "battery_calibration.amps_per_volt",
+       "ardupilot": [
+        "BATT_AMP_PERVLT"
+       ],
+       "px4": [
+        "BAT1_A_PER_V"
+       ]
+      },
+      {
+       "key": "battery_calibration.amp_offset",
+       "ardupilot": [
+        "BATT_AMP_OFFSET"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_calibration.voltage_pin",
+       "ardupilot": [
+        "BATT_VOLT_PIN"
+       ],
+       "px4": []
+      },
+      {
+       "key": "battery_calibration.current_pin",
+       "ardupilot": [
+        "BATT_CURR_PIN"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "battery2",
+     "items": [
+      {
+       "key": "battery2.type",
+       "ardupilot": [
+        "BATT2_MONITOR"
+       ],
+       "px4": [
+        "BAT2_SOURCE"
+       ]
+      },
+      {
+       "key": "battery2.capacity",
+       "ardupilot": [
+        "BATT2_CAPACITY"
+       ],
+       "px4": [
+        "BAT2_CAPACITY"
+       ]
+      },
+      {
+       "key": "battery2.cells",
+       "ardupilot": [],
+       "px4": [
+        "BAT2_N_CELLS"
+       ]
+      },
+      {
+       "key": "battery2.voltage_multiplier",
+       "ardupilot": [
+        "BATT2_VOLT_MULT"
+       ],
+       "px4": [
+        "BAT2_V_DIV"
+       ]
+      },
+      {
+       "key": "battery2.amps_per_volt",
+       "ardupilot": [
+        "BATT2_AMP_PERVLT"
+       ],
+       "px4": [
+        "BAT2_A_PER_V"
+       ]
+      },
+      {
+       "key": "battery2.arm_voltage",
+       "ardupilot": [
+        "BATT2_ARM_VOLT"
+       ],
+       "px4": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "motors",
+   "groups": [
+    {
+     "key": "frame",
+     "items": [
+      {
+       "key": "frame.class",
+       "ardupilot": [
+        "FRAME_CLASS"
+       ],
+       "px4": [
+        "CA_AIRFRAME"
+       ]
+      },
+      {
+       "key": "frame.type",
+       "ardupilot": [
+        "FRAME_TYPE"
+       ],
+       "px4": [
+        "CA_ROTOR_COUNT"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "output_map",
+     "items": [
+      {
+       "key": "output_map.1",
+       "ardupilot": [
+        "SERVO1_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC1"
+       ]
+      },
+      {
+       "key": "output_map.2",
+       "ardupilot": [
+        "SERVO2_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC2"
+       ]
+      },
+      {
+       "key": "output_map.3",
+       "ardupilot": [
+        "SERVO3_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC3"
+       ]
+      },
+      {
+       "key": "output_map.4",
+       "ardupilot": [
+        "SERVO4_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC4"
+       ]
+      },
+      {
+       "key": "output_map.5",
+       "ardupilot": [
+        "SERVO5_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC5"
+       ]
+      },
+      {
+       "key": "output_map.6",
+       "ardupilot": [
+        "SERVO6_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC6"
+       ]
+      },
+      {
+       "key": "output_map.7",
+       "ardupilot": [
+        "SERVO7_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC7"
+       ]
+      },
+      {
+       "key": "output_map.8",
+       "ardupilot": [
+        "SERVO8_FUNCTION"
+       ],
+       "px4": [
+        "PWM_MAIN_FUNC8"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "esc_protocol",
+     "items": [
+      {
+       "key": "esc_protocol.type",
+       "ardupilot": [
+        "MOT_PWM_TYPE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "esc_protocol.pwm_min",
+       "ardupilot": [
+        "MOT_PWM_MIN"
+       ],
+       "px4": [
+        "PWM_MAIN_MIN1"
+       ]
+      },
+      {
+       "key": "esc_protocol.pwm_max",
+       "ardupilot": [
+        "MOT_PWM_MAX"
+       ],
+       "px4": [
+        "PWM_MAIN_MAX1"
+       ]
+      },
+      {
+       "key": "esc_protocol.dshot_rate",
+       "ardupilot": [
+        "SERVO_DSHOT_RATE"
+       ],
+       "px4": [
+        "DSHOT_MIN"
+       ]
+      },
+      {
+       "key": "esc_protocol.dshot_esc_type",
+       "ardupilot": [
+        "SERVO_DSHOT_ESC"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "motor_range",
+     "items": [
+      {
+       "key": "motor_range.spin_arm",
+       "ardupilot": [
+        "MOT_SPIN_ARM"
+       ],
+       "px4": []
+      },
+      {
+       "key": "motor_range.spin_min",
+       "ardupilot": [
+        "MOT_SPIN_MIN"
+       ],
+       "px4": []
+      },
+      {
+       "key": "motor_range.spin_max",
+       "ardupilot": [
+        "MOT_SPIN_MAX"
+       ],
+       "px4": []
+      },
+      {
+       "key": "motor_range.thrust_expo",
+       "ardupilot": [
+        "MOT_THST_EXPO"
+       ],
+       "px4": [
+        "THR_MDL_FAC"
+       ]
+      },
+      {
+       "key": "motor_range.batt_volt_max",
+       "ardupilot": [
+        "MOT_BAT_VOLT_MAX"
+       ],
+       "px4": []
+      },
+      {
+       "key": "motor_range.batt_volt_min",
+       "ardupilot": [
+        "MOT_BAT_VOLT_MIN"
+       ],
+       "px4": []
+      },
+      {
+       "key": "motor_range.spoolup_time",
+       "ardupilot": [],
+       "px4": [
+        "COM_SPOOLUP_TIME"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "esc_telemetry",
+     "items": [
+      {
+       "key": "esc_telemetry.blheli_auto",
+       "ardupilot": [
+        "SERVO_BLH_AUTO"
+       ],
+       "px4": []
+      },
+      {
+       "key": "esc_telemetry.blheli_mask",
+       "ardupilot": [
+        "SERVO_BLH_MASK"
+       ],
+       "px4": []
+      },
+      {
+       "key": "esc_telemetry.blheli_rate",
+       "ardupilot": [
+        "SERVO_BLH_TRATE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "esc_telemetry.blheli_output",
+       "ardupilot": [
+        "SERVO_BLH_OTYPE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "esc_telemetry.dshot_telemetry",
+       "ardupilot": [],
+       "px4": [
+        "DSHOT_TEL_CFG"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "airframe",
+   "groups": [
+    {
+     "key": "flight_speed",
+     "items": [
+      {
+       "key": "flight_speed.wp_speed",
+       "ardupilot": [
+        "WP_SPD",
+        "WPNAV_SPEED"
+       ],
+       "px4": [
+        "MPC_XY_CRUISE"
+       ]
+      },
+      {
+       "key": "flight_speed.wp_speed_up",
+       "ardupilot": [
+        "WP_SPD_UP",
+        "WPNAV_SPEED_UP"
+       ],
+       "px4": [
+        "MPC_Z_VEL_MAX_UP"
+       ]
+      },
+      {
+       "key": "flight_speed.wp_speed_down",
+       "ardupilot": [
+        "WP_SPD_DN",
+        "WPNAV_SPEED_DN"
+       ],
+       "px4": [
+        "MPC_Z_VEL_MAX_DN"
+       ]
+      },
+      {
+       "key": "flight_speed.wp_accel",
+       "ardupilot": [
+        "WP_ACC",
+        "WPNAV_ACCEL"
+       ],
+       "px4": [
+        "MPC_ACC_HOR"
+       ]
+      },
+      {
+       "key": "flight_speed.wp_radius",
+       "ardupilot": [
+        "WP_RADIUS_M",
+        "WPNAV_RADIUS"
+       ],
+       "px4": [
+        "NAV_ACC_RAD"
+       ]
+      },
+      {
+       "key": "flight_speed.max_speed",
+       "ardupilot": [],
+       "px4": [
+        "MPC_XY_VEL_MAX"
+       ]
+      },
+      {
+       "key": "flight_speed.lean_angle",
+       "ardupilot": [
+        "ATC_ANGLE_MAX",
+        "ANGLE_MAX"
+       ],
+       "px4": [
+        "MPC_TILTMAX_AIR"
+       ]
+      },
+      {
+       "key": "flight_speed.pilot_speed_up",
+       "ardupilot": [
+        "PILOT_SPD_UP",
+        "PILOT_SPEED_UP"
+       ],
+       "px4": []
+      },
+      {
+       "key": "flight_speed.pilot_speed_down",
+       "ardupilot": [
+        "PILOT_SPD_DN",
+        "PILOT_SPEED_DN"
+       ],
+       "px4": []
+      },
+      {
+       "key": "flight_speed.pilot_accel_z",
+       "ardupilot": [
+        "PILOT_ACC_Z",
+        "PILOT_ACCEL_Z"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "rtl",
+     "items": [
+      {
+       "key": "rtl.altitude",
+       "ardupilot": [
+        "RTL_ALT_M",
+        "RTL_ALT"
+       ],
+       "px4": [
+        "RTL_RETURN_ALT"
+       ]
+      },
+      {
+       "key": "rtl.altitude_type",
+       "ardupilot": [
+        "RTL_ALT_TYPE"
+       ],
+       "px4": [
+        "RTL_TYPE"
+       ]
+      },
+      {
+       "key": "rtl.final_altitude",
+       "ardupilot": [
+        "RTL_ALT_FINAL_M",
+        "RTL_ALT_FINAL"
+       ],
+       "px4": [
+        "RTL_DESCEND_ALT"
+       ]
+      },
+      {
+       "key": "rtl.loiter_time",
+       "ardupilot": [
+        "RTL_LOIT_TIME"
+       ],
+       "px4": [
+        "RTL_LAND_DELAY"
+       ]
+      },
+      {
+       "key": "rtl.speed",
+       "ardupilot": [
+        "RTL_SPEED_MS",
+        "RTL_SPEED"
+       ],
+       "px4": []
+      },
+      {
+       "key": "rtl.cone_slope",
+       "ardupilot": [
+        "RTL_CONE_SLOPE"
+       ],
+       "px4": [
+        "RTL_CONE_ANG"
+       ]
+      },
+      {
+       "key": "rtl.climb_min",
+       "ardupilot": [
+        "RTL_CLIMB_MIN_M",
+        "RTL_CLIMB_MIN"
+       ],
+       "px4": []
+      }
+     ]
+    },
+    {
+     "key": "landing",
+     "items": [
+      {
+       "key": "landing.speed",
+       "ardupilot": [
+        "LAND_SPD_MS",
+        "LAND_SPEED"
+       ],
+       "px4": [
+        "MPC_LAND_SPEED"
+       ]
+      },
+      {
+       "key": "landing.speed_high",
+       "ardupilot": [
+        "LAND_SPD_HIGH_MS",
+        "LAND_SPEED_HIGH"
+       ],
+       "px4": [
+        "MPC_LAND_ALT1"
+       ]
+      },
+      {
+       "key": "landing.alt_low",
+       "ardupilot": [
+        "LAND_ALT_LOW_M",
+        "LAND_ALT_LOW"
+       ],
+       "px4": [
+        "MPC_LAND_ALT2"
+       ]
+      },
+      {
+       "key": "landing.reposition",
+       "ardupilot": [
+        "LAND_REPOSITION"
+       ],
+       "px4": []
+      },
+      {
+       "key": "landing.precision",
+       "ardupilot": [
+        "PLND_ENABLED"
+       ],
+       "px4": [
+        "PLD_BTOUT"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "comms",
+   "groups": [
+    {
+     "key": "identity",
+     "items": [
+      {
+       "key": "identity.sysid",
+       "ardupilot": [
+        "MAV_SYSID",
+        "SYSID_THISMAV"
+       ],
+       "px4": [
+        "MAV_SYS_ID"
+       ]
+      },
+      {
+       "key": "identity.gcs_sysid",
+       "ardupilot": [
+        "MAV_GCS_SYSID",
+        "SYSID_MYGCS"
+       ],
+       "px4": [
+        "MAV_COMP_ID"
+       ]
+      },
+      {
+       "key": "identity.enforce_gcs",
+       "ardupilot": [
+        "SYSID_ENFORCE"
+       ],
+       "px4": []
+      },
+      {
+       "key": "identity.mavlink_version",
+       "ardupilot": [],
+       "px4": [
+        "MAV_PROTO_VER"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "serial",
+     "items": [
+      {
+       "key": "serial.0_protocol",
+       "ardupilot": [
+        "SERIAL0_PROTOCOL"
+       ],
+       "px4": [
+        "MAV_0_CONFIG"
+       ]
+      },
+      {
+       "key": "serial.0_baud",
+       "ardupilot": [
+        "SERIAL0_BAUD"
+       ],
+       "px4": [
+        "MAV_0_MODE"
+       ]
+      },
+      {
+       "key": "serial.1_protocol",
+       "ardupilot": [
+        "SERIAL1_PROTOCOL"
+       ],
+       "px4": [
+        "MAV_1_CONFIG"
+       ]
+      },
+      {
+       "key": "serial.1_baud",
+       "ardupilot": [
+        "SERIAL1_BAUD"
+       ],
+       "px4": [
+        "SER_TEL1_BAUD"
+       ]
+      },
+      {
+       "key": "serial.2_protocol",
+       "ardupilot": [
+        "SERIAL2_PROTOCOL"
+       ],
+       "px4": [
+        "MAV_2_CONFIG"
+       ]
+      },
+      {
+       "key": "serial.2_baud",
+       "ardupilot": [
+        "SERIAL2_BAUD"
+       ],
+       "px4": [
+        "SER_TEL2_BAUD"
+       ]
+      },
+      {
+       "key": "serial.3_protocol",
+       "ardupilot": [
+        "SERIAL3_PROTOCOL"
+       ],
+       "px4": []
+      },
+      {
+       "key": "serial.3_baud",
+       "ardupilot": [
+        "SERIAL3_BAUD"
+       ],
+       "px4": [
+        "SER_GPS1_BAUD"
+       ]
+      },
+      {
+       "key": "serial.4_protocol",
+       "ardupilot": [
+        "SERIAL4_PROTOCOL"
+       ],
+       "px4": []
+      },
+      {
+       "key": "serial.4_baud",
+       "ardupilot": [
+        "SERIAL4_BAUD"
+       ],
+       "px4": []
+      },
+      {
+       "key": "serial.5_protocol",
+       "ardupilot": [
+        "SERIAL5_PROTOCOL"
+       ],
+       "px4": []
+      },
+      {
+       "key": "serial.5_baud",
+       "ardupilot": [
+        "SERIAL5_BAUD"
+       ],
+       "px4": [
+        "SER_URT6_BAUD"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "telemetry_rate",
+     "items": [
+      {
+       "key": "telemetry_rate.position",
+       "ardupilot": [
+        "MAV2_POSITION",
+        "SR1_POSITION"
+       ],
+       "px4": [
+        "MAV_0_RATE"
+       ]
+      },
+      {
+       "key": "telemetry_rate.extra1",
+       "ardupilot": [
+        "MAV2_EXTRA1",
+        "SR1_EXTRA1"
+       ],
+       "px4": [
+        "MAV_1_RATE"
+       ]
+      },
+      {
+       "key": "telemetry_rate.startup_delay",
+       "ardupilot": [
+        "MAV_TELEM_DELAY",
+        "TELEM_DELAY"
+       ],
+       "px4": []
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

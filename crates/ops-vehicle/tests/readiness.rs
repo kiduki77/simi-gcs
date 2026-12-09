@@ -427,6 +427,13 @@ fn the_onboard_fence_check_claims_only_what_was_verified() {
             reason: "geofence_unknown"
         }
     );
+    assert_eq!(
+        fence(FenceStanding::ProfileUnresolved),
+        Outcome::Unknown {
+            cause: UnknownCause::Unreadable,
+            reason: "profile_unresolved"
+        }
+    );
 }
 
 #[derive(Debug, Clone, Copy)]

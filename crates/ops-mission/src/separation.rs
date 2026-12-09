@@ -7,10 +7,12 @@
 //! A leg is what one vehicle flies: a plan's head, one lane and its tail, or a plan without lanes.
 //! Only positions the plan names count: takeoff, landing and return happen around each vehicle's
 //! home. A survey counts its planned waypoints. Altitudes are above home; the vertical gap of two
-//! segments is measured between their altitude ranges.
+//! segments is measured between their altitude ranges. An altitude above sea level or above the
+//! ground has no height above home without the terrain, so its vertical gap is 0: only horizontal
+//! distance can separate it.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use simi_geo::{LonLat, Utmk, from_utmk, in_area, to_utmk};
 use utoipa::ToSchema;
 
@@ -91,7 +93,7 @@ struct Segment {
 }
 
 /// The approaches of every pair of legs of `plans`. Refused with the plans' issues when a leg
-/// cannot be measured: an unplanned survey, an altitude not above home, a point outside UTM-K, or
+/// cannot be measured: an unplanned survey, a point outside UTM-K, or
 /// more legs or points than the bounds.
 pub fn separation(
     plans: &[MissionPlan],
@@ -177,24 +179,22 @@ pub fn separation(
 }
 
 fn issue(code: PlanIssueCode, at: Option<&StepRef>, params: Value) -> PlanIssue {
-    PlanIssue {
+    PlanIssue::new(
         code,
-        slot: at.map(|at| at.slot.clone()),
-        step_index: at.map(|at| at.index),
-        params: match params {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        },
-    }
+        at.map(|at| at.slot.clone()),
+        at.map(|at| at.index),
+        params,
+    )
 }
 
-/// The points one leg flies through, on UTM-K, with their altitude.
+/// The points one leg flies through, on UTM-K, with their altitude above home when the plan says
+/// it.
 fn leg_points(
     plan: &MissionPlan,
     index: usize,
     lane: Option<&crate::plan::PlanLane>,
     issues: &mut Vec<PlanIssue>,
-) -> Vec<(Utmk, f64)> {
+) -> Vec<(Utmk, Option<f64>)> {
     let mut points = Vec::new();
     for (at, step) in plan.flight_order(lane) {
         let (positions, alt): (Vec<PlanPoint>, _) = match &step.item {
@@ -226,14 +226,10 @@ fn leg_points(
             },
             _ => continue,
         };
-        if alt.frame != AltitudeFrame::Relative {
-            issues.push(issue(
-                PlanIssueCode::AltitudeFrameUnsupported,
-                Some(&at),
-                json!({ "plan": index, "frame": alt.frame }),
-            ));
-            continue;
-        }
+        let alt = match alt.frame {
+            AltitudeFrame::Relative => Some(alt.m),
+            AltitudeFrame::Amsl | AltitudeFrame::Terrain => None,
+        };
         for p in positions {
             let ll = LonLat {
                 lon: p.lon_deg,
@@ -247,32 +243,45 @@ fn leg_points(
                 ));
                 break;
             }
-            points.push((to_utmk(ll), alt.m));
+            points.push((to_utmk(ll), alt));
         }
     }
     points
 }
 
-fn segments(points: &[(Utmk, f64)]) -> Vec<Segment> {
+/// An unknown altitude spans every height, so it overlaps any other segment vertically.
+fn span(alts: &[Option<f64>]) -> (f64, f64) {
+    alts.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(low, high), alt| match alt {
+            Some(alt) => (low.min(*alt), high.max(*alt)),
+            None => (f64::NEG_INFINITY, f64::INFINITY),
+        },
+    )
+}
+
+fn segments(points: &[(Utmk, Option<f64>)]) -> Vec<Segment> {
     if let [(p, alt)] = points {
+        let (low, high) = span(&[*alt]);
         return vec![Segment {
             shape: Shape::Point(*p),
-            low: *alt,
-            high: *alt,
+            low,
+            high,
         }];
     }
     points
         .windows(2)
         .map(|pair| {
             let ((a, a_alt), (b, b_alt)) = (pair[0], pair[1]);
+            let (low, high) = span(&[a_alt, b_alt]);
             Segment {
                 shape: if a == b {
                     Shape::Point(a)
                 } else {
                     Shape::Line(a, b)
                 },
-                low: a_alt.min(b_alt),
-                high: a_alt.max(b_alt),
+                low,
+                high,
             }
         })
         .collect()

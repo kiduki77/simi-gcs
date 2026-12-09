@@ -169,28 +169,32 @@ fn firmware_table_is_checked_per_item() {
 }
 
 #[test]
-fn altitude_frames_other_than_relative_are_refused_until_supported() {
-    for frame in ["amsl", "terrain"] {
-        let high = step(
+fn every_altitude_frame_passes_the_check_and_only_above_home_or_ground_is_capped() {
+    let at_alt = |m: f64, frame: &str| {
+        step(
             "w",
-            json!({ "kind": "waypoint", "at": at(36.351, 127.381), "alt": { "m": 80, "frame": frame },
+            json!({ "kind": "waypoint", "at": at(36.351, 127.381), "alt": { "m": m, "frame": frame },
                     "hold_s": 0, "accept_radius_m": 0 }),
-        );
-        let mission = plan(
-            vec![takeoff("t"), high],
+        )
+    };
+    let mission = |waypoint: Value| {
+        plan(
+            vec![takeoff("t"), waypoint],
             vec![],
             vec![step("end", json!({ "kind": "rtl" }))],
-        );
-        let issues = check(&mission);
+        )
+    };
+    for frame in ["relative", "amsl", "terrain"] {
+        assert_eq!(check(&mission(at_alt(80.0, frame))), [], "{frame}");
+    }
+    assert_eq!(check(&mission(at_alt(1_200.0, "amsl"))), []);
+    for frame in ["relative", "terrain"] {
+        let issues = check(&mission(at_alt(1_200.0, frame)));
         assert_eq!(
             codes(&issues),
-            [(
-                PlanIssueCode::AltitudeFrameUnsupported,
-                Some(SlotRef::Head),
-                Some(1)
-            )]
+            [(PlanIssueCode::ValueOutOfRange, Some(SlotRef::Head), Some(1))],
+            "{frame}"
         );
-        assert_eq!(issues[0].params["frame"], frame);
     }
 }
 
