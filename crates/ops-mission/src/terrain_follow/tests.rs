@@ -53,9 +53,13 @@ fn step(id: &str, item: Value) -> Value {
 }
 
 fn waypoint(id: &str, lat: f64, lon: f64, frame: &str) -> Value {
+    waypoint_at(id, lat, lon, HEIGHT, frame)
+}
+
+fn waypoint_at(id: &str, lat: f64, lon: f64, m: f64, frame: &str) -> Value {
     step(
         id,
-        json!({ "kind": "waypoint", "at": at(lat, lon), "alt": alt(HEIGHT, frame),
+        json!({ "kind": "waypoint", "at": at(lat, lon), "alt": alt(m, frame),
                 "hold_s": 0, "accept_radius_m": 0 }),
     )
 }
@@ -89,9 +93,13 @@ fn survey(frame: &str) -> Value {
 }
 
 fn plan(frame: &str, head: Vec<Value>) -> MissionPlan {
+    plan_from(HEIGHT, frame, head)
+}
+
+fn plan_from(m: f64, frame: &str, head: Vec<Value>) -> MissionPlan {
     let mut steps = vec![step(
         "takeoff",
-        json!({ "kind": "takeoff", "alt": alt(HEIGHT, frame) }),
+        json!({ "kind": "takeoff", "alt": alt(m, frame) }),
     )];
     steps.extend(head);
     serde_json::from_value(json!({
@@ -224,17 +232,19 @@ async fn follow_never_dips_below_ceiling() {
     }
 }
 
+/// No data in a band 127.49E to 127.51E, 100 m elsewhere.
+fn void_band(p: LonLat) -> f32 {
+    if (127.49..=127.51).contains(&p.lon) {
+        VOID
+    } else {
+        100.0
+    }
+}
+
 #[tokio::test]
 async fn unknown_sample_refuses_never_zero() {
     let dir = tempfile::tempdir().unwrap();
-    // No data in a band 127.49E to 127.51E.
-    let terrain = terrain(dir.path(), |p| {
-        if (127.49..=127.51).contains(&p.lon) {
-            VOID
-        } else {
-            100.0
-        }
-    });
+    let terrain = terrain(dir.path(), void_band);
     let home = planned_home(&terrain, 0.0).await;
     let config = FollowConfig::default();
 
@@ -270,19 +280,207 @@ async fn unknown_sample_refuses_never_zero() {
             .any(|issue| issue.step_index == Some(1) && issue.params["point"]["lon_deg"] == 127.5),
         "the waypoint in the void is named: {refused:?}"
     );
+}
 
-    // Above home the plan claims nothing about the ground, so the gap is unknown, not refused.
-    let relative = plan("relative", vec![waypoint("far", 37.5, 127.56, "relative")]);
-    let followed = follow(
-        &items(&relative, Firmware::ArduPilot),
+/// A mission with any altitude above sea level or above the ground is judged against the ground,
+/// so every stretch over unknown ground refuses it (appendix C-7), not only terrain-following
+/// ones.
+#[tokio::test]
+async fn unknown_ceiling_refuses_any_mission_that_names_the_ground() {
+    let dir = tempfile::tempdir().unwrap();
+    let terrain = terrain(dir.path(), void_band);
+    let home = planned_home(&terrain, 0.0).await;
+    let config = FollowConfig::default();
+
+    let amsl = plan_from(
+        300.0,
+        "amsl",
+        vec![waypoint_at("far", 37.5, 127.56, 300.0, "amsl")],
+    );
+    let refused = follow(&items(&amsl, Firmware::ArduPilot), &home, &terrain, &config)
+        .await
+        .unwrap_err();
+    assert_eq!(codes(&refused), [PlanIssueCode::TerrainUnknown]);
+    assert_eq!(refused[0].params["reason"], "void");
+
+    let mixed = plan("relative", vec![waypoint("far", 37.5, 127.56, "terrain")]);
+    let refused = follow(
+        &items(&mixed, Firmware::ArduPilot),
         &home,
         &terrain,
         &config,
     )
     .await
+    .unwrap_err();
+    assert_eq!(codes(&refused), [PlanIssueCode::TerrainUnknown]);
+    assert_eq!(
+        refused[0].step_index,
+        Some(0),
+        "named at the stretch's start"
+    );
+}
+
+/// Only a mission entirely above home claims nothing about the ground: its unknown ceiling is
+/// reported as unknown clearance.
+#[tokio::test]
+async fn an_all_relative_mission_leaves_unknown_clearance_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let terrain = terrain(dir.path(), void_band);
+    let home = planned_home(&terrain, 0.0).await;
+    let relative = plan("relative", vec![waypoint("far", 37.5, 127.56, "relative")]);
+    let followed = follow(
+        &items(&relative, Firmware::ArduPilot),
+        &home,
+        &terrain,
+        &FollowConfig::default(),
+    )
+    .await
     .unwrap();
     assert!(followed.added.is_empty());
     assert_eq!(followed.legs[0].clearance_m, None);
+    assert_eq!(followed.home, home, "the result names the home it used");
+}
+
+/// Two items at one place are a climb or descent in place: the ground right there still bounds
+/// the lower one.
+#[tokio::test]
+async fn a_descent_in_place_into_the_ground_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let terrain = terrain(dir.path(), |_| 100.0);
+    let home = planned_home(&terrain, 0.0).await;
+    let config = FollowConfig::default();
+    let down = |m: f64| {
+        plan_from(
+            300.0,
+            "amsl",
+            vec![
+                waypoint_at("high", 37.5, 127.45, 300.0, "amsl"),
+                waypoint_at("low", 37.5, 127.45, m, "amsl"),
+            ],
+        )
+    };
+    let refused = follow(
+        &items(&down(50.0), Firmware::ArduPilot),
+        &home,
+        &terrain,
+        &config,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(codes(&refused), [PlanIssueCode::TerrainClearance]);
+    assert!((refused[0].params["clearance_m"].as_f64().unwrap() + 50.0).abs() < 0.01);
+
+    follow(
+        &items(&down(150.0), Firmware::ArduPilot),
+        &home,
+        &terrain,
+        &config,
+    )
+    .await
+    .expect("50 m above the ground in place is clear");
+}
+
+#[tokio::test]
+async fn sea_level_altitudes_stay_finite_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let terrain = terrain(dir.path(), |_| 100.0);
+    let huge = plan_from(
+        300.0,
+        "amsl",
+        vec![waypoint_at("far", 37.5, 127.45, 1e39, "amsl")],
+    );
+    let refused = expand(&huge, Firmware::ArduPilot, None, LAUNCH).unwrap_err();
+    assert_eq!(codes(&refused), [PlanIssueCode::ValueOutOfRange]);
+
+    // Items built by hand skip the plan check; follow still never sends a non-finite altitude.
+    let plan = plan_from(
+        300.0,
+        "amsl",
+        vec![waypoint_at("far", 37.5, 127.45, 300.0, "amsl")],
+    );
+    let mut items = items(&plan, Firmware::ArduPilot);
+    items[1].item.z = f32::INFINITY;
+    let home = planned_home(&terrain, 0.0).await;
+    let refused = follow(&items, &home, &terrain, &FollowConfig::default())
+        .await
+        .unwrap_err();
+    assert_eq!(codes(&refused), [PlanIssueCode::ValueOutOfRange]);
+    assert_eq!(refused[0].step_index, Some(1));
+}
+
+#[tokio::test]
+async fn a_home_off_the_map_or_not_a_number_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let terrain = terrain(dir.path(), |_| 100.0);
+    for (position, above_ground_m) in [
+        (LAUNCH, f64::NAN),
+        (LAUNCH, f64::INFINITY),
+        (LAUNCH, 1e6),
+        (
+            PlanPoint {
+                lat_deg: 91.0,
+                lon_deg: 127.44,
+            },
+            0.0,
+        ),
+        (
+            PlanPoint {
+                lat_deg: 37.5,
+                lon_deg: f64::MAX,
+            },
+            0.0,
+        ),
+        (
+            PlanPoint {
+                lat_deg: f64::NAN,
+                lon_deg: 127.44,
+            },
+            0.0,
+        ),
+    ] {
+        let refused = home_ground(
+            &terrain,
+            position,
+            above_ground_m,
+            HomeSource::PlannedTakeoff,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.code,
+            PlanIssueCode::ValueOutOfRange,
+            "{position:?} {above_ground_m}"
+        );
+    }
+
+    let plan = plan("terrain", vec![survey("terrain")]);
+    for position in [
+        PlanPoint {
+            lat_deg: 37.5,
+            lon_deg: f64::MAX,
+        },
+        PlanPoint {
+            lat_deg: -100.0,
+            lon_deg: 127.44,
+        },
+    ] {
+        let preview = preview(
+            &terrain,
+            FollowPreviewRequest {
+                plan: plan.clone(),
+                lane_id: None,
+                home: Some(PreviewHome {
+                    position,
+                    above_ground_m: 0.0,
+                }),
+            },
+        )
+        .await;
+        let FollowPreview::Rejected { issues } = preview else {
+            panic!("rejected: {preview:?}");
+        };
+        assert_eq!(codes(&issues), [PlanIssueCode::ValueOutOfRange]);
+    }
 }
 
 #[tokio::test]

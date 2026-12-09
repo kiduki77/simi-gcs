@@ -343,9 +343,10 @@ const fn range(field: &'static str, min: f64, max: f64) -> Range {
 
 /// Above home or above the ground, as the old command catalog had it.
 const ALT: Range = range("alt", 1.0, 500.0);
-/// Above sea level any finite value: the ground decides what is high. The flight ceiling is the
-/// mission safety profile's (G4-22), not a fixed number here.
-const ALT_AMSL: Range = range("alt", f64::MIN, f64::MAX);
+/// Above sea level: the ground decides what is high, and the flight ceiling is the mission safety
+/// profile's (G4-22). These bounds only keep the value a number the wire's f32 carries to the
+/// centimetre, from below the Dead Sea shore to far above any multirotor.
+const ALT_AMSL: Range = range("alt", -1_000.0, 50_000.0);
 
 fn alt_range(alt: &PlanAltitude) -> (Range, f64) {
     match alt.frame {

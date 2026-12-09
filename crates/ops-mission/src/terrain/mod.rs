@@ -285,8 +285,12 @@ impl Terrain {
             .windows(2)
             .map(|pair| sample::Leg::new(pair[0], pair[1], max_spacing_m, ppd))
             .collect();
-        let samples = 1 + legs.iter().map(|leg| leg.steps).sum::<usize>();
-        let cells = legs.iter().map(sample::Leg::cell_count).sum::<usize>();
+        let samples = legs
+            .iter()
+            .fold(1usize, |sum, leg| sum.saturating_add(leg.steps));
+        let cells = legs
+            .iter()
+            .fold(0usize, |sum, leg| sum.saturating_add(leg.cell_count()));
         if samples > MAX_PATH_SAMPLES || cells > MAX_PATH_CELLS {
             return Err(TerrainRefusal::PathTooLong { samples, cells });
         }

@@ -26,7 +26,9 @@ const MOUNT_MODE_TARGETING: f32 = 2.0;
 const TRIGGER_TOLERANCE_M: f64 = 0.02;
 const PITCH_TOLERANCE_DEG: f64 = 0.5;
 
-/// What one vehicle receives for one lane.
+/// What one vehicle receives for one lane. Items above sea level or the ground keep their frame
+/// here; upload must send [`crate::terrain_follow::follow`]'s output instead, never these items,
+/// because the vehicle's own terrain frame is not used (MIS-35). QGC export keeps the frames.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderedMission {
     pub firmware: Firmware,

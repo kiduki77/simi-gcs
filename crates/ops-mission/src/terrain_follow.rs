@@ -11,26 +11,32 @@
 //!
 //! **Clearance.** Each stretch between two path points is read with the terrain's path profile.
 //! Its ceiling (the highest post of every cell it crosses) bounds the ground along the whole
-//! stretch, and the vehicle flies a straight line, so the lower end is the closest it comes.
+//! stretch, and the vehicle flies a straight line, so the lower end is the closest it comes. Two
+//! points at one place are a climb or descent in place, judged against the ground right there.
 //! Between two terrain-following points the lower end must stay `clearance_ratio` of the requested
 //! height above the ceiling at least. Where it does not, a point is added halfway, at the
 //! requested height above the ground there. A stretch no longer than the terrain's resolution
 //! that still dips is flown level at the requested height above its ceiling instead. Any other
 //! stretch that runs into the ceiling is refused with [`PlanIssueCode::TerrainClearance`].
 //!
-//! **Unknown.** A terrain-following point or stretch whose ground is unknown refuses the mission
-//! with [`PlanIssueCode::TerrainUnknown`] and the reason. It is never read as 0 m. A stretch
-//! between two points above home or sea level claims nothing about the ground, so an unknown
-//! ceiling there leaves its clearance unknown and is not an issue.
+//! **Unknown.** A mission with any altitude above sea level or above the ground is judged against
+//! the ground everywhere. A point or stretch of it whose ground is unknown refuses the mission with
+//! [`PlanIssueCode::TerrainUnknown`] and the reason (spec appendix C-7). It is never read as 0 m.
+//! Only a mission entirely above home claims nothing about the ground: an unknown ceiling there
+//! leaves its clearance unknown and is not an issue.
 //!
 //! **Jumps.** A jump flies back from the last point before it to its target, a stretch the
 //! path in order never has. It is judged the same way, but nothing can be added on it, so one
 //! that dips refuses the mission at the jump. A jump goes to the first waypoint added toward its
 //! target, so every lap flies the same climb.
 //!
+//! **Output.** Every altitude sent is a finite number above [`Followed::home`]. A position or
+//! height that is not a number, or off the map, is refused with [`PlanIssueCode::ValueOutOfRange`].
+//!
 //! No altitude cap is applied here. The flight ceiling belongs to the mission safety profile.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use axum::Json;
 use axum::extract::State;
@@ -52,6 +58,9 @@ pub const DEFAULT_CLEARANCE_RATIO: f64 = 0.2;
 /// Path samples for drawing. The ceiling, not the samples, decides clearance.
 pub const DEFAULT_MAX_SPACING_M: f64 = 30.0;
 pub const HOME_AMSL_TOLERANCE_M: f64 = 10.0;
+/// How far above or below the terrain surface a vehicle may stand at home. The surface includes
+/// trees and buildings, so a vehicle in a clearing can stand below it.
+pub const HOME_ABOVE_GROUND_M: RangeInclusive<f64> = -100.0..=1000.0;
 /// Halvings before every stretch still dipping is flown level. A 200 km stretch reaches GLO-30's
 /// resolution in 13.
 const MAX_ROUNDS: usize = 16;
@@ -101,6 +110,9 @@ impl Default for FollowConfig {
 /// A mission whose altitudes are all above home.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Followed {
+    /// The home every altitude in `items` is above. Upload and arm check the vehicle's home
+    /// against it before they send or arm (G4-09).
+    pub home: HomeGround,
     pub items: Vec<Expanded>,
     /// The indexes in `items` of the waypoints terrain following added.
     pub added: Vec<usize>,
@@ -125,13 +137,16 @@ pub struct LegClearance {
     pub follows_terrain: bool,
 }
 
-/// The ground under home. Unknown ground is [`PlanIssueCode::HomeUnknown`], never 0 m.
+/// The ground under home. Unknown ground is [`PlanIssueCode::HomeUnknown`], never 0 m. A position
+/// off the map or a height outside [`HOME_ABOVE_GROUND_M`] is
+/// [`PlanIssueCode::ValueOutOfRange`].
 pub async fn home_ground(
     terrain: &Terrain,
     position: PlanPoint,
     above_ground_m: f64,
     source: HomeSource,
 ) -> Result<HomeGround, PlanIssue> {
+    check_home(position, above_ground_m)?;
     match read_ground(terrain, &[lonlat(position)]).await.remove(0) {
         Ok(ground_amsl_m) => Ok(HomeGround {
             position,
@@ -146,6 +161,33 @@ pub async fn home_ground(
             json!({ "reason": reason, "point": position }),
         )),
     }
+}
+
+fn check_home(position: PlanPoint, above_ground_m: f64) -> Result<(), PlanIssue> {
+    let out_of_range = |field: &str, value: f64, min: f64, max: f64| {
+        let value = if value.is_finite() {
+            json!(value)
+        } else {
+            Value::Null
+        };
+        Err(PlanIssue::new(
+            PlanIssueCode::ValueOutOfRange,
+            None,
+            None,
+            json!({ "field": field, "min": min, "max": max, "value": value }),
+        ))
+    };
+    if !(-90.0..=90.0).contains(&position.lat_deg) {
+        return out_of_range("home.position.lat_deg", position.lat_deg, -90.0, 90.0);
+    }
+    if !(-180.0..=180.0).contains(&position.lon_deg) {
+        return out_of_range("home.position.lon_deg", position.lon_deg, -180.0, 180.0);
+    }
+    if !HOME_ABOVE_GROUND_M.contains(&above_ground_m) {
+        let (min, max) = HOME_ABOVE_GROUND_M.into_inner();
+        return out_of_range("home.above_ground_m", above_ground_m, min, max);
+    }
+    Ok(())
 }
 
 /// What an altitude is measured from, in metres.
@@ -217,7 +259,15 @@ pub async fn follow(
     terrain: &Terrain,
     config: &FollowConfig,
 ) -> Result<Followed, Vec<PlanIssue>> {
+    check_home(home.position, home.above_ground_m).map_err(|issue| vec![issue])?;
     let home_amsl = home.amsl_m();
+    // Any altitude above sea level or the ground: unknown ground anywhere refuses the mission.
+    let grounded = items.iter().any(|expanded| {
+        matches!(
+            target_of(&expanded.item),
+            Some(Target::Amsl(_) | Target::AboveGround(_))
+        )
+    });
     let mut issues = Vec::new();
     let mut path = Vec::new();
     // Items with a position that is not on the path: a region of interest.
@@ -251,7 +301,7 @@ pub async fn follow(
             return Err(issues);
         }
         let profile = read_path(terrain, &path, config.max_spacing_m).await;
-        let (legs, dips) = judge(&path, &profile, config, items, &mut issues);
+        let (legs, dips) = judge(&path, &profile, grounded, config, items, &mut issues);
         if !issues.is_empty() {
             return Err(issues);
         }
@@ -281,7 +331,7 @@ pub async fn follow(
         }
         round += 1;
     };
-    let issues = judge_jumps(items, &path, terrain, config).await;
+    let issues = judge_jumps(items, &path, terrain, grounded, config).await;
     if !issues.is_empty() {
         return Err(issues);
     }
@@ -303,7 +353,22 @@ pub async fn follow(
             }),
         ));
     }
-    let mut followed = assemble(items, &path, &fixed, &legs, home_amsl);
+    let mut followed = assemble(items, &path, &fixed, &legs, home);
+    let not_finite: Vec<PlanIssue> = followed
+        .items
+        .iter()
+        .filter(|expanded| target_of(&expanded.item).is_some() && !expanded.item.z.is_finite())
+        .map(|expanded| {
+            PlanIssue::at(
+                PlanIssueCode::ValueOutOfRange,
+                &expanded.from,
+                json!({ "field": "alt", "value": null }),
+            )
+        })
+        .collect();
+    if !not_finite.is_empty() {
+        return Err(not_finite);
+    }
     followed.warnings = warnings;
     Ok(followed)
 }
@@ -364,37 +429,60 @@ enum Verdict {
     IntoGround {
         clearance_m: f64,
     },
-    /// The stretch keeps a height above the ground and its ceiling is unknown.
+    /// The mission names the ground and the ground under the stretch is unknown.
     Unknown(Value),
 }
 
+/// `ground` is the stretch's ceiling, or for a climb or descent in place the ground there.
+/// `grounded`: the mission has an altitude above sea level or the ground.
 fn assess(
     a: &PathPoint,
     b: &PathPoint,
-    ceiling: &Result<f64, Value>,
+    ground: &Result<f64, Value>,
+    grounded: bool,
     config: &FollowConfig,
 ) -> Verdict {
-    // A climb or descent in place stays over the point it was judged at.
-    if a.at == b.at {
-        return Verdict::Clear;
-    }
-    let required = a.keeps.zip(b.keeps).map(|(ha, hb)| ha.min(hb));
+    let ground_m = match ground {
+        Ok(ground_m) => *ground_m,
+        Err(reason) if grounded => return Verdict::Unknown(reason.clone()),
+        Err(_) => return Verdict::Clear,
+    };
     let low = a.amsl().min(b.amsl());
-    match (ceiling, required) {
-        (Ok(ceiling_m), Some(above_ground_m))
-            if low < ceiling_m + above_ground_m * (1.0 - config.clearance_ratio) =>
+    // In place there is no stretch to lose height over, only the ground to stay above.
+    let required = if a.at == b.at {
+        None
+    } else {
+        a.keeps.zip(b.keeps).map(|(ha, hb)| ha.min(hb))
+    };
+    match required {
+        Some(above_ground_m)
+            if low < ground_m + above_ground_m * (1.0 - config.clearance_ratio) =>
         {
             Verdict::Dips {
-                ceiling_m: *ceiling_m,
+                ceiling_m: ground_m,
                 above_ground_m,
-                clearance_m: low - ceiling_m,
+                clearance_m: low - ground_m,
             }
         }
-        (Ok(ceiling_m), None) if low < *ceiling_m => Verdict::IntoGround {
-            clearance_m: low - ceiling_m,
+        None if low < ground_m => Verdict::IntoGround {
+            clearance_m: low - ground_m,
         },
-        (Err(reason), Some(_)) => Verdict::Unknown(reason.clone()),
         _ => Verdict::Clear,
+    }
+}
+
+/// What bounds the ground on stretch `leg` of `profile`: its ceiling, or for a stretch that stays
+/// in place the ground at its end.
+fn leg_ground(profile: &PathProfile, leg: usize, in_place: bool) -> Result<f64, Value> {
+    if in_place {
+        let end = profile
+            .samples
+            .iter()
+            .rfind(|sample| sample.leg as usize == leg)
+            .expect("every leg ends in a sample");
+        ceiling_of(end.elevation)
+    } else {
+        ceiling_of(profile.legs[leg].ceiling)
     }
 }
 
@@ -425,6 +513,7 @@ fn unknown_issue(step: &StepRef, at: LonLat, reason: &Value) -> PlanIssue {
 fn judge(
     path: &[PathPoint],
     profile: &Result<PathProfile, Value>,
+    grounded: bool,
     config: &FollowConfig,
     items: &[Expanded],
     issues: &mut Vec<PlanIssue>,
@@ -433,15 +522,16 @@ fn judge(
     let mut dips = Vec::new();
     for from in 0..path.len().saturating_sub(1) {
         let (a, b) = (&path[from], &path[from + 1]);
-        let (length_m, ceiling) = match profile {
+        let in_place = a.at == b.at;
+        let (length_m, ground) = match profile {
             Ok(profile) => (
                 profile.legs[from].length_m,
-                ceiling_of(profile.legs[from].ceiling),
+                leg_ground(profile, from, in_place),
             ),
             Err(reason) => (0.0, Err(reason.clone())),
         };
         let step = &items[a.item()].from;
-        match assess(a, b, &ceiling, config) {
+        match assess(a, b, &ground, grounded, config) {
             Verdict::Clear => {}
             Verdict::Dips {
                 ceiling_m,
@@ -458,15 +548,15 @@ fn judge(
             }
             Verdict::Unknown(reason) => issues.push(unknown_issue(step, a.at, &reason)),
         }
-        if a.at == b.at {
+        if in_place {
             continue;
         }
         legs.push(Leg {
             from,
             to: from + 1,
             length_m,
-            ceiling_m: ceiling.as_ref().ok().copied(),
-            clearance_m: ceiling
+            ceiling_m: ground.as_ref().ok().copied(),
+            clearance_m: ground
                 .as_ref()
                 .ok()
                 .map(|ceiling| a.amsl().min(b.amsl()) - ceiling),
@@ -483,6 +573,7 @@ async fn judge_jumps(
     items: &[Expanded],
     path: &[PathPoint],
     terrain: &Terrain,
+    grounded: bool,
     config: &FollowConfig,
 ) -> Vec<PlanIssue> {
     let mut issues = Vec::new();
@@ -498,11 +589,11 @@ async fn judge_jumps(
             continue;
         };
         let (a, b) = (&path[from], &path[to]);
-        let ceiling = match terrain.path(&[a.at, b.at], config.max_spacing_m).await {
-            Ok(profile) => ceiling_of(profile.legs[0].ceiling),
+        let ground = match terrain.path(&[a.at, b.at], config.max_spacing_m).await {
+            Ok(profile) => leg_ground(&profile, 0, a.at == b.at),
             Err(refusal) => Err(refusal_reason(refusal)),
         };
-        match assess(a, b, &ceiling, config) {
+        match assess(a, b, &ground, grounded, config) {
             Verdict::Clear => {}
             Verdict::Dips { clearance_m, .. } | Verdict::IntoGround { clearance_m } => {
                 issues.push(clearance_issue(&expanded.from, a.at, clearance_m));
@@ -561,8 +652,9 @@ fn assemble(
     path: &[PathPoint],
     fixed: &[PathPoint],
     legs: &[Leg],
-    home_amsl: f64,
+    home: &HomeGround,
 ) -> Followed {
+    let home_amsl = home.amsl_m();
     let mut added_before: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut amsl_of_item: BTreeMap<usize, f64> = BTreeMap::new();
     for (n, p) in path.iter().enumerate() {
@@ -618,6 +710,7 @@ fn assemble(
         }
     }
     Followed {
+        home: home.clone(),
         items: out,
         added,
         legs: legs
@@ -797,15 +890,12 @@ pub async fn preview(terrain: &Terrain, request: FollowPreviewRequest) -> Follow
     let lane_id = request.lane_id.as_deref();
     let order = plan.flight_order(lane_id.and_then(|id| plan.lane(id)));
     let (launch, above_ground_m) = match request.home {
-        Some(home) if !home.above_ground_m.is_finite() => {
-            return rejected(vec![PlanIssue::new(
-                PlanIssueCode::ValueOutOfRange,
-                None,
-                None,
-                json!({ "field": "home.above_ground_m", "value": null }),
-            )]);
+        Some(home) => {
+            if let Err(issue) = check_home(home.position, home.above_ground_m) {
+                return rejected(vec![issue]);
+            }
+            (home.position, home.above_ground_m)
         }
-        Some(home) => (home.position, home.above_ground_m),
         None => {
             let first = expand_order(&order, None).into_iter().find(|expanded| {
                 moves_vehicle(expanded.item.command)
