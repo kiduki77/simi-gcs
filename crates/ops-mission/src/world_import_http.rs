@@ -116,8 +116,9 @@ async fn receive(
         (status = 422, description = "`world_package_invalid` with `reason` (and `artifact_id` \
             where one is at fault), `world_package_checksum_mismatch` with `artifact_id`, \
             `world_package_profile_unsupported` with `profile`, `terrain_datum_unsupported` with \
-            `artifact_id` and `datum`, `terrain_crs_unsupported` or `terrain_unreadable` with \
-            `artifact_id`"),
+            `artifact_id` and `datum`, `terrain_crs_unsupported`, `terrain_unreadable` or \
+            `terrain_nodata_missing` with `artifact_id`. `reason` is `extent_invalid` when the \
+            extent is not a valid polygon in the UTM-K area"),
     ))]
 async fn import(
     actor: Actor,
