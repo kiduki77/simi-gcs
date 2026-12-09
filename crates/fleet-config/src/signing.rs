@@ -413,8 +413,15 @@ impl VehicleSignings {
         if stage_of(Some(&record), &self.observation(sysid)) >= Stage::FcSigning {
             return Ok(StepOutcome::Succeeded);
         }
-        self.publish().await.map_err(|_| "internal_error")?;
-        self.deliver(actor, sysid, &record).await?;
+        // A vehicle new to the table would be held by A-16 until its autopilot is verified, which
+        // it cannot be before it has the key. So the link key goes first, unsigned.
+        if record.delivery == Delivery::Link {
+            self.deliver(actor, sysid, &record).await?;
+            self.publish().await.map_err(|_| "internal_error")?;
+        } else {
+            self.publish().await.map_err(|_| "internal_error")?;
+            self.deliver(actor, sysid, &record).await?;
+        }
         self.wait_signing(sysid, record.key_version).await
     }
 

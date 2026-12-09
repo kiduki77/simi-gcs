@@ -116,7 +116,7 @@ def _run(gcs: Gcs, action: str, site: str) -> dict:
         return body["state"] != "running"
 
     _until(finished, RUN_S, f"{action} run ends")
-    assert ended["state"] == "succeeded", ended
+    assert ended["state"] == "succeeded", (ended["steps"], gcs._stderr())
     return ended
 
 
