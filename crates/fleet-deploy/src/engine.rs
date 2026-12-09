@@ -132,8 +132,7 @@ impl Engine {
     }
 
     /// Records a rollout with one queued job per target. Every artifact is
-    /// hashed first, so no ticket ever lets a vehicle download a file that
-    /// is not the bytes its sha256 names.
+    /// hashed first, and a file that does not match starts nothing.
     pub async fn start(&self, new: NewRollout) -> Result<RolloutId, StartError> {
         let inner = &self.inner;
         if !inner.kinds.contains_key(new.kind.as_str()) {
@@ -375,8 +374,15 @@ impl Inner {
         let inner = Arc::clone(inner);
         tokio::spawn(async move {
             let id = job.id.clone();
-            if let Err(error) = inner.run_job(job, start).await {
-                tracing::warn!(job = %id, %error, "deploy job task stopped");
+            let mut next = Some((job, start));
+            // A store failure must not leave a sent job without a task: the
+            // scheduler only starts queued ones.
+            while let Some((job, start)) = next.take() {
+                let Err(error) = inner.run_job(job, start).await else {
+                    break;
+                };
+                tracing::warn!(job = %id, %error, "deploy job task failed, watching again");
+                next = inner.still_sent(&id).await.map(|job| (job, Start::Watch));
             }
             inner.live.lock().expect("live lock").remove(&id);
             inner.wake.notify_one();
@@ -439,7 +445,27 @@ impl Inner {
         self.store.read(move |conn| store::job(conn, &id)).await
     }
 
+    /// The job once the store answers again, if it is still sent.
+    async fn still_sent(&self, id: &JobId) -> Option<Job> {
+        loop {
+            tokio::time::sleep(RESEND_AFTER).await;
+            match self.reload(id).await {
+                Ok(Some(job)) if matches!(job.state, JobState::Dispatching | JobState::Running) => {
+                    return Some(job);
+                }
+                Ok(_) => return None,
+                Err(error) => tracing::warn!(job = %id, %error, "deploy job unreadable"),
+            }
+        }
+    }
+
+    /// Puts a sent job back in the queue. The scheduler leaves it alone for
+    /// a while, so it never picks the job up while this task still holds it.
     async fn requeue(&self, job: &Job, hold: Option<HoldReason>) -> Result<(), StoreError> {
+        self.resend_at
+            .lock()
+            .expect("resend lock")
+            .insert(job.id.clone(), Instant::now() + RESEND_AFTER);
         self.step(job, Event::Requeue, |job| job.hold = hold)
             .await?;
         Ok(())
@@ -471,13 +497,10 @@ impl Inner {
             };
             let moved = match kind.dispatch(send).await {
                 Ok(progress) => self.progressed(&job, progress).await?,
-                Err(DispatchError::Unreachable) => {
-                    self.resend_at
-                        .lock()
-                        .expect("resend lock")
-                        .insert(job.id.clone(), Instant::now() + RESEND_AFTER);
-                    return self.requeue(&job, None).await;
-                }
+                // The request may have arrived and the vehicle may be using
+                // its ticket. The job stays sent; watching it finds out
+                // (`NotFound` puts it back in the queue).
+                Err(DispatchError::Unreachable) => None,
                 Err(DispatchError::Rejected { reason, detail }) => {
                     self.step(&job, Event::Rejected, |job| {
                         job.reason = Some(reason);

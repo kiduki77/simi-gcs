@@ -43,6 +43,10 @@ pub const TRANSFER_CONCURRENCY: usize = 4;
 pub const RETRY_AFTER_S: u64 = 5;
 const MAX_CONNECTIONS: usize = 64;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection that neither reads nor writes this long is closed, which
+/// also frees its download slot. A vehicle that lost its link without a
+/// reset would otherwise hold one until TCP gives up.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const REBIND_EVERY: Duration = Duration::from_secs(10);
 /// Docker Desktop's name for the host, which a sim companion on this PC
 /// uses to reach the listener.
@@ -663,10 +667,43 @@ impl<R: AsyncRead + Unpin> AsyncRead for Held<R> {
     }
 }
 
-/// One TLS connection, holding its share of the connection cap.
+/// One TLS connection, holding its share of the connection cap. Its reads
+/// and writes fail once it has been idle for [`IDLE_TIMEOUT`].
 struct Connection {
     stream: TlsStream<TcpStream>,
+    idle: Pin<Box<tokio::time::Sleep>>,
     _permit: OwnedSemaphorePermit,
+}
+
+impl Connection {
+    fn new(stream: TlsStream<TcpStream>, permit: OwnedSemaphorePermit) -> Connection {
+        Connection {
+            stream,
+            idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
+            _permit: permit,
+        }
+    }
+
+    fn settle<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        poll: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        match poll {
+            Poll::Ready(result) => {
+                let next = tokio::time::Instant::now() + IDLE_TIMEOUT;
+                self.idle.as_mut().reset(next);
+                Poll::Ready(result)
+            }
+            Poll::Pending => match self.idle.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "transfer connection idle",
+                ))),
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
 }
 
 impl AsyncRead for Connection {
@@ -675,7 +712,9 @@ impl AsyncRead for Connection {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_read(cx, buf)
+        let this = self.get_mut();
+        let poll = Pin::new(&mut this.stream).poll_read(cx, buf);
+        this.settle(cx, poll)
     }
 }
 
@@ -685,7 +724,9 @@ impl AsyncWrite for Connection {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write(cx, buf)
+        let this = self.get_mut();
+        let poll = Pin::new(&mut this.stream).poll_write(cx, buf);
+        this.settle(cx, poll)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -748,11 +789,7 @@ async fn serve_one(
             tokio::spawn(async move {
                 match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                     Ok(Ok(stream)) => {
-                        let connection = Connection {
-                            stream,
-                            _permit: permit,
-                        };
-                        let _ = handoff.send((connection, peer)).await;
+                        let _ = handoff.send((Connection::new(stream, permit), peer)).await;
                     }
                     Ok(Err(error)) => tracing::info!(%peer, %error, "transfer handshake refused"),
                     Err(_) => tracing::info!(%peer, "transfer handshake timed out"),

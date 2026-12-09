@@ -14,7 +14,7 @@ CREATE TABLE rollouts (
     -- Failures an admin accepted by resuming. The cap counts the rest.
     failures_acknowledged INTEGER NOT NULL DEFAULT 0,
     halted_at INTEGER,
-    halt_reason TEXT CHECK (halt_reason IN ('failure_cap')),
+    halt_reason TEXT CHECK (halt_reason IN ('failure_cap', 'canary_failed')),
     created_by TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     CHECK ((halted_at IS NULL) = (halt_reason IS NULL))

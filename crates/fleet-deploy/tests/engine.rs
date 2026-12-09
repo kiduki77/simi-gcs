@@ -282,3 +282,33 @@ async fn max_concurrent_caps_the_jobs_downloading_at_once() {
     assert_eq!(world.kind.sent_to().len(), 2);
     assert_eq!(view.jobs[2].state, JobState::Queued);
 }
+
+#[tokio::test]
+async fn a_lost_reply_to_a_send_does_not_fail_the_job() {
+    let world = World::new(&[6]).await;
+    world.kind.behave(6, Behavior::LoseReply);
+    let file = world.artifact(TransferRoute::AiBlob, "blob", b"model bytes");
+    let id = world
+        .engine
+        .start(rollout(
+            policy(Strategy::AllAtOnce, 0),
+            vec![target(6, vec![file])],
+        ))
+        .await
+        .unwrap();
+    let view = world.finished(&id).await;
+    assert_eq!(view.jobs[0].state, JobState::Succeeded);
+    assert_eq!(
+        world.kind.sent_to(),
+        [6],
+        "watching settled it without a resend"
+    );
+    assert!(
+        world
+            .kind
+            .downloaded
+            .lock()
+            .unwrap()
+            .contains_key(&(6, "blob".to_owned()))
+    );
+}

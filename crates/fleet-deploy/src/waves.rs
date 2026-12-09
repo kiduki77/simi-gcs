@@ -35,13 +35,25 @@ fn next_wave(rollout: &Rollout, jobs: &[Job]) -> Option<u32> {
         .min()
 }
 
+fn in_canary_wave(rollout: &Rollout) -> bool {
+    matches!(rollout.policy.strategy, Strategy::Canary { .. }) && rollout.released_wave == 0
+}
+
+/// Every canary ended and one of them did not succeed.
+fn canary_failed(rollout: &Rollout, jobs: &[Job]) -> bool {
+    let mut canaries = jobs.iter().filter(|job| job.wave == 0);
+    in_canary_wave(rollout)
+        && canaries.clone().all(|job| job.state.is_terminal())
+        && canaries.any(|job| job.state != JobState::Succeeded)
+}
+
 /// A canary wave holds the rest until all of it succeeded and `hold_s`
 /// passed since the last canary finished.
 fn canary_open(rollout: &Rollout, jobs: &[Job], now: i64) -> bool {
     let Strategy::Canary { hold_s, .. } = rollout.policy.strategy else {
         return true;
     };
-    if rollout.released_wave != 0 {
+    if !in_canary_wave(rollout) {
         return true;
     }
     let canaries: Vec<&Job> = jobs.iter().filter(|job| job.wave == 0).collect();
@@ -58,6 +70,9 @@ pub fn decide(rollout: &Rollout, jobs: &[Job], now: i64) -> WaveDecision {
     }
     if over_cap(rollout, jobs) {
         return WaveDecision::Halt(HaltReason::FailureCap);
+    }
+    if canary_failed(rollout, jobs) {
+        return WaveDecision::Halt(HaltReason::CanaryFailed);
     }
     match next_wave(rollout, jobs) {
         Some(wave)
@@ -209,7 +224,14 @@ mod tests {
             WaveDecision::Release(1)
         );
         let failed = jobs(&rollout, &[Failed, Queued]);
-        assert_eq!(decide(&rollout, &failed, i64::MAX), WaveDecision::Wait);
+        assert_eq!(
+            decide(&rollout, &failed, i64::MAX),
+            WaveDecision::Halt(HaltReason::CanaryFailed),
+            "a failed canary within the cap still stops the rest"
+        );
+        let mut resumed = rollout.clone();
+        resumed.released_wave = resume_wave(&rollout, &failed).unwrap();
+        assert_eq!(decide(&resumed, &failed, i64::MAX), WaveDecision::Wait);
     }
 
     #[test]

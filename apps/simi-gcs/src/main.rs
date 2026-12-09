@@ -431,10 +431,10 @@ fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The ports the system check watches. A port bound to loopback needs no firewall rule.
 /// The transfer listener binds the HTTP listen address. Real vehicles are
 /// told that address, or with a wildcard listen the first hostname that is
-/// an IP address. Port 0 turns it off.
+/// an IP address. A loopback listen tells them nothing: no vehicle reaches
+/// it. Port 0 turns the listener off.
 fn transfer_config(config: &GcsConfig) -> fleet_deploy::TransferConfig {
     if config.transfer_port == 0 {
         return fleet_deploy::TransferConfig {
@@ -446,9 +446,10 @@ fn transfer_config(config: &GcsConfig) -> fleet_deploy::TransferConfig {
         config
             .hostnames
             .iter()
-            .find_map(|name| name.parse::<std::net::IpAddr>().ok())
+            .filter_map(|name| name.parse::<std::net::IpAddr>().ok())
+            .find(|ip| !ip.is_loopback())
     } else {
-        Some(config.listen)
+        Some(config.listen).filter(|ip| !ip.is_loopback())
     };
     fleet_deploy::TransferConfig {
         binds: vec![SocketAddr::new(config.listen, config.transfer_port)],
@@ -456,6 +457,7 @@ fn transfer_config(config: &GcsConfig) -> fleet_deploy::TransferConfig {
     }
 }
 
+/// The ports the system check watches. A port bound to loopback needs no firewall rule.
 fn watched_ports(config: &GcsConfig) -> Vec<WatchedPort> {
     let single = |role, protocol, port, inbound| WatchedPort {
         role,

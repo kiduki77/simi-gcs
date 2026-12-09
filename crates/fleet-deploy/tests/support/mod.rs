@@ -104,6 +104,8 @@ pub enum Behavior {
     Fail,
     /// Takes the job and never finishes it.
     Hang,
+    /// Takes the job and succeeds, but the answer to the send is lost.
+    LoseReply,
 }
 
 #[derive(Debug, Clone)]
@@ -231,11 +233,16 @@ impl JobKindSpec for FakeKind {
                 self.downloaded.lock().unwrap().insert((id, name), bytes);
             }
             let end = match (verdict, behavior) {
-                (Ok(()), Behavior::Succeed) => done(Finish::Succeeded, "committed", None),
+                (Ok(()), Behavior::Succeed | Behavior::LoseReply) => {
+                    done(Finish::Succeeded, "committed", None)
+                }
                 (Ok(()), _) => done(Finish::Failed, "failed", Some("test_failed")),
                 (Err(reason), _) => done(Finish::Failed, "failed", Some(reason)),
             };
             Self::set(&vehicles, id, end);
+            if behavior == Behavior::LoseReply {
+                return Err(DispatchError::Unreachable);
+            }
             Ok(working)
         })
     }

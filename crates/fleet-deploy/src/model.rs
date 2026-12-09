@@ -146,6 +146,8 @@ words! {
     pub enum HaltReason {
         /// More vehicles failed than the rollout allows.
         FailureCap = "failure_cap",
+        /// A canary did not succeed. An admin decides whether the rest go.
+        CanaryFailed = "canary_failed",
     }
 }
 
