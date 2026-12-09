@@ -83,8 +83,10 @@ impl LinkManager {
         Ok(Downloaded { wire, decoded })
     }
 
+    /// Clears the vehicle's mission or fence. The firmware gate for missions applies.
     pub async fn clear_mission(&self, sysid: Sysid, kind: MissionKind) -> Result<(), MissionError> {
         let (tx, frames) = self.begin(sysid).await?;
+        MissionCodec::for_vehicle(tx.profile, tx.version).map_err(MissionError::Codec)?;
         drive(tx, frames, Clear { kind }).await
     }
 

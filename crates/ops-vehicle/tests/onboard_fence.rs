@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use ops_api::link::BoxFuture;
 use ops_api::{
-    ArmedGuard, Downloaded, FenceKind, FenceName, IdentityState, LinkAdminError, LinkControl,
-    LinkId, LinkSpec, LinkStatus, MissionError, MissionTransfer, Onboard, ParamError, ParamName,
-    ParamReading, SendError, Sysid, SystemClock, TargetComponent, VehicleStates,
+    ArmedGuard, Availability, Downloaded, FenceKind, FenceName, IdentityState, LinkAdminError,
+    LinkControl, LinkId, LinkSpec, LinkStatus, MissionError, MissionTransfer, Onboard, ParamError,
+    ParamName, ParamReading, RejectReason, SendError, Sysid, SystemClock, TargetComponent,
+    VehicleStates, Verb,
 };
 use ops_vehicle::Fences;
 use ops_vehicle::fence::{
@@ -582,25 +583,68 @@ async fn uploads_are_refused_before_anything_is_sent() {
     );
 }
 
+/// A disarmed HEARTBEAT in GUIDED from an airframe of `mavtype`.
+fn heartbeat_of(mavtype: MavType) -> MavMessage {
+    let MavMessage::HEARTBEAT(mut data) = heartbeat(GUIDED, false) else {
+        unreachable!("heartbeat() builds a HEARTBEAT")
+    };
+    data.mavtype = mavtype;
+    MavMessage::HEARTBEAT(data)
+}
+
 #[tokio::test]
 async fn an_unsupported_vehicle_gets_no_fence() {
     let gcs = gcs().await;
-    let MavMessage::HEARTBEAT(mut plane) = heartbeat(GUIDED, false) else {
-        unreachable!("heartbeat() builds a HEARTBEAT")
-    };
-    plane.mavtype = MavType::MAV_TYPE_FIXED_WING;
     gcs.rig.identity(1, IdentityState::Ok);
-    gcs.rig.send(L1, 1, MavMessage::HEARTBEAT(plane));
+    gcs.rig
+        .send(L1, 1, heartbeat_of(MavType::MAV_TYPE_FIXED_WING));
     settle().await;
     assert!(gcs.rig.snapshot(1).is_some(), "the plane is still shown");
+    let unsupported = OnboardError::VehicleUnsupported { mav_type: 1 };
     let refused = gcs
         .upload(&["field"], BreachAction::Rtl, None)
         .await
         .unwrap_err();
-    assert_eq!(refused, OnboardError::VehicleUnsupported { mav_type: 1 });
+    assert_eq!(refused, unsupported);
     assert_eq!(refused.code(), "vehicle_unsupported");
     assert_eq!(param(&refused, "mav_type"), 1);
+    assert_eq!(
+        gcs.onboard.verify(sysid(1), admin()).await.unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        gcs.onboard.clear(sysid(1), None, admin()).await,
+        Err(unsupported)
+    );
     assert!(gcs.vehicle.items().is_empty());
+    assert!(gcs.vehicle.untouched());
+}
+
+#[tokio::test]
+async fn a_quad_that_reports_a_plane_airframe_is_refused_from_then_on() {
+    let gcs = gcs().await;
+    gcs.vehicle_seen(false).await;
+    let preview = |gcs: &Gcs| {
+        gcs.rig
+            .snapshot(1)
+            .unwrap()
+            .availability
+            .get(Verb::Arm)
+            .clone()
+    };
+    assert_eq!(preview(&gcs), Availability::Allowed);
+
+    gcs.rig
+        .send(L1, 1, heartbeat_of(MavType::MAV_TYPE_FIXED_WING));
+    settle().await;
+    let unsupported = RejectReason::VehicleUnsupported { mav_type: 1 };
+    assert_eq!(preview(&gcs), Availability::Blocked(unsupported));
+    assert_eq!(
+        gcs.upload(&["field"], BreachAction::Rtl, None)
+            .await
+            .unwrap_err(),
+        OnboardError::VehicleUnsupported { mav_type: 1 }
+    );
     assert!(gcs.vehicle.untouched());
 }
 
@@ -987,6 +1031,45 @@ mod readiness {
                 .verified
         );
         assert_eq!(fence_outcome(&judge).await, Outcome::Pass);
+    }
+
+    #[tokio::test]
+    async fn the_onboard_fence_never_passes_for_a_vehicle_that_is_not_a_known_multirotor() {
+        let gcs = gcs().await;
+        let judge = gcs.judge();
+        let unresolved = Outcome::Unknown {
+            cause: UnknownCause::Unreadable,
+            reason: "profile_unresolved",
+        };
+        gcs.rig.identity(1, IdentityState::Ok);
+        gcs.rig.send(L1, 1, heartbeat_of(MavType::MAV_TYPE_GENERIC));
+        settle().await;
+        assert_eq!(fence_outcome(&judge).await, unresolved);
+
+        gcs.vehicle_seen(false).await;
+        gcs.upload(&["field"], BreachAction::Rtl, None)
+            .await
+            .unwrap();
+        assert_eq!(fence_outcome(&judge).await, Outcome::Pass);
+
+        gcs.rig
+            .send(L1, 1, heartbeat_of(MavType::MAV_TYPE_FIXED_WING));
+        settle().await;
+        assert_eq!(
+            fence_outcome(&judge).await,
+            Outcome::Unknown {
+                cause: UnknownCause::NotConfigured,
+                reason: "onboard_fence_unsupported"
+            }
+        );
+
+        gcs.rig.send(L1, 1, heartbeat_of(MavType::MAV_TYPE_GENERIC));
+        settle().await;
+        assert_eq!(
+            fence_outcome(&judge).await,
+            unresolved,
+            "an airframe nobody resolved is not known to carry the verified fence"
+        );
     }
 
     /// A port that never answers.
