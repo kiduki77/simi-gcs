@@ -7,6 +7,7 @@
 ## 사용자 결정 기록 (2026-12-09)
 
 - 첫 판의 미결 질문에 사용자가 답했고, 라이선스 전제를 바꿨다. 이 개정은 그 답을 아래처럼 반영한다.
+- 현장 GCS 노트북은 RTX 4060 8 GB, RAM 32 GB다. 현장 분석과 Pi3X 예측기는 이 기계를 기준으로 맞추고 잰다.
 
 | 질문 | 사용자 답 | 반영 |
 | --- | --- | --- |
@@ -348,7 +349,7 @@ struct EngineDecision { stage, tried: Vec<(EngineId, GateOutcome)>, chosen: Engi
   - Preview 정합. 판 고정한 COLMAP 4.x 실행 파일을 자식 프로세스로 부른다(특징 추출, 촬영 위치로 이웃을 좁힌 spatial 매칭, global mapper). 설치본은 CUDA 판과 CPU 판을 둘 다 싣고, 시작 때 GPU를 감지해 고른다.
   - GPU 없는 노트북. CPU 판 COLMAP, 사진 긴 변 1000 px, 매칭 이웃 수를 줄인다. GPU가 있으면 긴 변 1600 px. 시간 예산 기본값은 소티당 10분(배터리 교체 시간에 맞춘 제안 값, 설정 가능)이다. 처음 20장으로 처리율을 재서 예산을 넘을 것 같으면 `Geometry` 단계가 짚은 셀과 그 이웃의 사진만 정합한다. 그래도 넘으면 `Geometry`만으로 계획하고 그 사실을 기록과 API 응답에 적는다.
   - 자원 보호. 자동 실행은 `ArmedGuard(BackgroundDefer)`가 막는 동안 미룬다(지금 규칙). 다른 기체가 날고 있을 때 운용자가 직접 시작하면 낮은 우선순위, 코어 절반, GPU 미사용으로 돌고 그 결정이 감사 기록에 남는다. `GuardSite::FieldAnalysis`를 더한다.
-  - 현장 PC 요구(제안, 추정). 최소는 x86-64 8코어, RAM 32 GB, NVMe 여유 256 GB, Windows 11 또는 Ubuntu 24.04다. 이 기계는 GPU 없이 CPU 판 COLMAP으로 돌고 예측기 단계는 건너뛴다. 권장은 NVIDIA RTX 노트북 GPU 8 GB 이상(CUDA 12.8을 받는 드라이버), RAM 32~64 GB, NVMe 1 TB다. 권장 기계에서 예측기(G6-21)가 돈다. RAM 16 GB 기계는 `Geometry` 단계만 기본으로 켠다. 설치 문서와 시스템 점검(`CheckCode`)에 이 표를 싣는다.
+  - 현장 PC(사용자 답, 2026-12-09). 현장 팀의 기준 기계는 RTX 4060 노트북 GPU 8 GB, RAM 32 GB 노트북이다. 이 기계가 기본 사양이고 예측기(G6-21)가 켜진 채로 돈다. Pi3 계열은 약 1B 파라미터라 fp16 가중치가 약 2 GB로, 8 GB 안에 사진 묶음을 나눠 넣어 돈다(추정, G6-21 첫 PR에서 잰다). 시간 예산 10분은 이 기계에서 잰다. GPU 없는 기계는 예외 경로로 남긴다(CPU 판 COLMAP, 예측기 건너뜀). 설치 문서와 시스템 점검(`CheckCode`)에 이 표를 싣는다.
   - `POST /api/ops/v1/sorties/{key}/field-analysis`(다시 돌리기, 여러 소티 묶음), `GET .../field-analysis`(상태와 `QualityMap`), 스트림 `Records(FieldAnalysisProgress)`. 조립 코드가 `ops-records`의 `ReshootSink` 포트를 `ops-mission`의 `intake`로 구현한다. `ops-records`는 `ops-mission`에 기대지 않는다.
 - **라이선스.** 우리 코드. COLMAP 실행 파일은 BSD-3(정보).
 - **검증.** 계산과 안전·계약. `cpu_only_analysis_completes_within_budget`(GPU 없는 CI 기계, 120장 축소 소티), `falls_back_to_geometry_when_over_budget`, `geometry_result_available_before_sfm`, `auto_run_deferred_while_armed`, `manual_run_while_armed_is_throttled_and_audited`, `field_request_waits_for_operator_approval`. SITL e2e `field_reshoot_same_visit`(착륙 → 분석 → 요청 → 승인 → 업로드 → 두 번째 소티).
@@ -852,5 +853,4 @@ graph TD
 
 ### 미결 질문 (사용자 결정)
 
-1. 기준 현장 한 곳. 1 km² 규모, 건물이 있고, 재구성에 쓰지 않는 RTK 검사점 15개 이상을 둘 수 있는 곳이어야 한다. 정해지기 전에는 공개 데이터셋으로 벤치마크를 돌리고, 전체 규모 초기 목표와 건물 고리 시험은 미룬다.
-2. 현장 GCS 노트북 사양. 현장 팀이 들고 갈 기계에 NVIDIA GPU가 있는지, RAM이 얼마인지. GPU가 있으면 Pi3X 예측기(G6-21)가 현장에서 돌고, 없으면 기하·희소 SfM 단계까지만 돈다. 이 답으로 10분 시간 예산과 설치 문서의 최소 사양을 확정한다.
+1. 기준 현장 한 곳. 개발을 막지 않는다. 엔진 개발과 벤치마크는 공개 데이터셋으로 먼저 돈다. 기준 현장은 1 km²·약 2,000장 초기 목표와 건물 원형 촬영 고리를 실제 규모로 재기 위한 것이다. 공개 데이터셋은 작고 건물이 없어 이 둘을 잴 수 없다. 별도로 찍으러 갈 필요는 없고, 항우연 첫 실제 촬영 가운데 건물이 있고 RTK 검사점을 15개 이상 둔 현장을 기준 현장으로 지정하면 된다.
