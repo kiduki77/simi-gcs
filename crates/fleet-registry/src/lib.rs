@@ -33,6 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use design_api::{DesignId, VehicleDesignRef};
 use ops_api::Sysid;
+use ops_api::readiness::ReadinessBook;
 use serde_json::json;
 use simi_http::{Actor, EventKind, record_audit};
 use simi_store::rusqlite::{self, Row, Transaction, params};
@@ -294,11 +295,9 @@ impl Registry {
         routes::routes(self.clone())
     }
 
-    /// `GET /readiness`, for `/api/fleet/v1`. `readiness` comes from [`readiness::spawn`].
-    pub fn readiness_routes(
-        readiness: watch::Receiver<Arc<readiness::FleetReadiness>>,
-    ) -> simi_http::Routes {
-        routes::readiness_routes(readiness)
+    /// `GET /readiness`, for `/api/fleet/v1`. `readiness` is each vehicle's, from `ops-vehicle`.
+    pub fn readiness_routes(&self, readiness: watch::Receiver<ReadinessBook>) -> simi_http::Routes {
+        routes::readiness_routes(self.clone(), readiness)
     }
 
     /// `POST /enrollments`, for `/api/fleet/v1`. `pairing` reaches the drones.

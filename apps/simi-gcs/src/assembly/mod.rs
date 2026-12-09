@@ -59,6 +59,8 @@ pub struct Domains<'a> {
     pub profiles: &'a fleet_config::Profiles,
     /// Vehicle companion config previews, approvals, and pushes.
     pub configs: &'a fleet_config::VehicleConfigs,
+    /// Runs over many vehicles: profile fan-out.
+    pub runs: &'a fleet_config::Runs,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -84,6 +86,7 @@ pub fn assemble(
         models,
         profiles,
         configs,
+        runs,
         registry,
         agent,
         discovery,
@@ -119,8 +122,9 @@ pub fn assemble(
                     fences: ops.fences.subscribe(),
                     alerts: ops.alerts.subscribe(),
                     readiness: ops.readiness.subscribe(),
-                    fleet_readiness: fleet_readiness.clone(),
+                    fleet_readiness,
                     config_jobs: configs.subscribe_jobs(),
+                    runs: runs.subscribe(),
                 },
             ),
         )
@@ -128,7 +132,7 @@ pub fn assemble(
         .nest(FLEET_API, registry.routes())
         .nest(
             FLEET_API,
-            fleet_registry::Registry::readiness_routes(fleet_readiness),
+            registry.readiness_routes(ops.readiness.subscribe()),
         )
         .nest(FLEET_API, payloads.routes())
         .nest(FLEET_API, history)
@@ -149,6 +153,7 @@ pub fn assemble(
         .nest(FLEET_API, profiles.routes())
         .nest(FLEET_API, fleet::routes(profiles))
         .nest(FLEET_API, configs.routes())
+        .nest(FLEET_API, runs.routes())
         .nest(FLEET_API, agent.fleet_routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
