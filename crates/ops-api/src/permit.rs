@@ -33,11 +33,10 @@ impl std::error::Error for PermitError {}
 
 impl Permit {
     pub fn new(number: &str, note: Option<&str>) -> Result<Permit, PermitError> {
-        let number = checked("number", number, MAX_NUMBER_CHARS)?
-            .ok_or(PermitError {
-                field: "number",
-                reason: "empty",
-            })?;
+        let number = checked("number", number, MAX_NUMBER_CHARS)?.ok_or(PermitError {
+            field: "number",
+            reason: "empty",
+        })?;
         let note = match note {
             Some(note) => checked("note", note, MAX_NOTE_CHARS)?,
             None => None,

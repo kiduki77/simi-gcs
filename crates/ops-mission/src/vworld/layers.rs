@@ -21,7 +21,11 @@ pub enum LayerKind {
 /// until then readers keep the raw properties and use none of these meanings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownProperties {
-    /// The zone's upper altitude limit, for airspace layers.
+    /// The zone's label, such as `RK P73A`, for airspace layers.
+    pub zone_name: Option<&'static str>,
+    /// The zone's lower altitude limit label, such as `GND`, for airspace layers.
+    pub lower_limit: Option<&'static str>,
+    /// The zone's upper altitude limit label, such as `UNL`, for airspace layers.
     pub upper_limit: Option<&'static str>,
     /// Building height in metres.
     pub height_m: Option<&'static str>,
@@ -30,6 +34,8 @@ pub struct KnownProperties {
 }
 
 const UNCONFIRMED: KnownProperties = KnownProperties {
+    zone_name: None,
+    lower_limit: None,
     upper_limit: None,
     height_m: None,
     floors: None,
@@ -58,13 +64,45 @@ const fn layer(id: &'static str, name: &'static str, kind: LayerKind) -> VworldL
     }
 }
 
+/// An airspace layer whose label and limit property names a live answer showed (2026-12-09).
+const fn zone_layer(
+    id: &'static str,
+    name: &'static str,
+    zone_name: &'static str,
+    limits: Option<(&'static str, &'static str)>,
+) -> VworldLayer {
+    let (lower_limit, upper_limit) = match limits {
+        Some((lower, upper)) => (Some(lower), Some(upper)),
+        None => (None, None),
+    };
+    VworldLayer {
+        properties: KnownProperties {
+            zone_name: Some(zone_name),
+            lower_limit,
+            upper_limit,
+            ..UNCONFIRMED
+        },
+        ..layer(id, name, LayerKind::AirspaceBlocking)
+    }
+}
+
 /// Every ID here answered a live probe on 2026-12-09 with features or `NOT_FOUND`. V-World
 /// answers a valid ID with nothing in the box `NOT_FOUND` and an unknown ID `ERROR`
 /// `INVALID_RANGE`, so `NOT_FOUND` for these IDs means the box is empty.
 pub const LAYERS: [VworldLayer; 15] = [
-    layer("LT_C_AISPRHC", "비행금지구역", LayerKind::AirspaceBlocking),
-    layer("LT_C_AISRESC", "비행제한구역", LayerKind::AirspaceBlocking),
-    layer("LT_C_AISCTRC", "관제권", LayerKind::AirspaceBlocking),
+    zone_layer(
+        "LT_C_AISPRHC",
+        "비행금지구역",
+        "prh_lbl_1",
+        Some(("prh_lbl_3", "prh_lbl_2")),
+    ),
+    zone_layer(
+        "LT_C_AISRESC",
+        "비행제한구역",
+        "res_lbl_1",
+        Some(("res_lbl_3", "res_lbl_2")),
+    ),
+    zone_layer("LT_C_AISCTRC", "관제권", "ctr_lbl_1", None),
     layer("LT_C_AISDNGC", "위험구역", LayerKind::AirspaceBlocking),
     layer("LT_C_AISALTC", "경계구역", LayerKind::AirspaceAdvisory),
     layer(

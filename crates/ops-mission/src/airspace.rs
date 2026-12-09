@@ -17,8 +17,6 @@
 //! [`AirspaceRecord`] goes to the upload record, and an override goes to the audit with the actor
 //! and the vehicle's sysid ([`AirspaceRecord::audit`]).
 
-use std::collections::BTreeSet;
-
 use axum::http::StatusCode;
 use ops_api::Permit;
 use serde::{Serialize, Serializer};
@@ -160,10 +158,12 @@ fn parse_known(label: &str) -> Option<VerticalBound> {
     }
     let compact: String = upper.chars().filter(|c| !c.is_whitespace()).collect();
     if let Some(level) = compact.strip_prefix("FL") {
-        let all_digits = !level.is_empty() && level.len() <= 3;
-        return (all_digits && level.chars().all(|c| c.is_ascii_digit()))
-            .then(|| level.parse().ok().map(|level| VerticalBound::FlightLevel { level }))
-            .flatten();
+        let digits = (1..=3).contains(&level.len()) && level.bytes().all(|b| b.is_ascii_digit());
+        return level
+            .parse()
+            .ok()
+            .filter(|_| digits)
+            .map(|level| VerticalBound::FlightLevel { level });
     }
     let mut spaced = String::new();
     let mut previous: Option<char> = None;
@@ -282,22 +282,15 @@ impl Route {
     }
 
     fn bbox(&self) -> Option<Bbox> {
-        let first = self.stops.first()?;
-        let mut bbox = Bbox {
-            west: first.at.lon - POINT_PAD_DEG,
-            south: first.at.lat - POINT_PAD_DEG,
-            east: first.at.lon + POINT_PAD_DEG,
-            north: first.at.lat + POINT_PAD_DEG,
-        };
-        for stop in &self.stops {
-            bbox = bbox.union(Bbox {
+        self.stops
+            .iter()
+            .map(|stop| Bbox {
                 west: stop.at.lon - POINT_PAD_DEG,
                 south: stop.at.lat - POINT_PAD_DEG,
                 east: stop.at.lon + POINT_PAD_DEG,
                 north: stop.at.lat + POINT_PAD_DEG,
-            });
-        }
-        Some(bbox)
+            })
+            .reduce(Bbox::union)
     }
 
     fn judge(
@@ -309,16 +302,16 @@ impl Route {
     ) -> AirspaceVerdict {
         let mut hits = Vec::new();
         let mut unreadable = None;
-        let mut seen = BTreeSet::new();
         for row in features {
             let Some(layer) = LAYERS.iter().find(|layer| layer.id == row.layer) else {
                 continue;
             };
-            if !seen.insert((layer.id, row.feature_id.as_str())) {
-                continue;
-            }
             let Some(zone) = zone_polygons(&row.geometry) else {
-                tracing::warn!(layer = layer.id, feature_id = row.feature_id, "zone unreadable");
+                tracing::warn!(
+                    layer = layer.id,
+                    feature_id = row.feature_id,
+                    "zone unreadable"
+                );
                 if layer.kind == LayerKind::AirspaceBlocking && unreadable.is_none() {
                     unreadable = Some(UnverifiedReason::UnreadableZone {
                         layer: row.layer.clone(),
@@ -341,7 +334,10 @@ impl Route {
     /// In flight order, the first stop inside the zone, or the start of the first stretch that
     /// meets it.
     fn first_meeting(&self, zone: &[Vec<Vec<Utmk>>]) -> Option<usize> {
-        let inside = |s: usize| zone.iter().any(|polygon| covers(polygon, self.stops[s].plane));
+        let inside = |s: usize| {
+            zone.iter()
+                .any(|polygon| covers(polygon, self.stops[s].plane))
+        };
         if self.legs.is_empty() {
             return (!self.stops.is_empty() && inside(0)).then_some(0);
         }
@@ -396,7 +392,10 @@ impl Route {
     fn inside_boxes(&self, boxes: &[Bbox]) -> bool {
         let stops = self.stops.iter().all(|s| {
             boxes.iter().any(|b| {
-                b.west <= s.at.lon && s.at.lon <= b.east && b.south <= s.at.lat && s.at.lat <= b.north
+                b.west <= s.at.lon
+                    && s.at.lon <= b.east
+                    && b.south <= s.at.lat
+                    && s.at.lat <= b.north
             })
         });
         stops

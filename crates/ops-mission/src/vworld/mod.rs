@@ -151,7 +151,7 @@ impl LayerState {
     }
 }
 
-fn freshness(fetched_at: i64, now: Option<i64>, max_age_days: u32) -> Freshness {
+pub(crate) fn freshness(fetched_at: i64, now: Option<i64>, max_age_days: u32) -> Freshness {
     let Some(now) = now else {
         return Freshness::ClockUntrusted;
     };

@@ -84,9 +84,11 @@ impl Kept {
     }
 
     /// Every blocking layer complete and fetched a day ago, with `features` by layer.
-    async fn checked_region(&self, features: Vec<(&'static str, Feature)>) -> i64 {
+    async fn checked_region(&self, features: &[(&'static str, Feature)]) -> i64 {
         let region = self.region(REGION).await;
-        for layer in layers_of(LayerKind::AirspaceBlocking).chain(layers_of(LayerKind::AirspaceAdvisory)) {
+        for layer in
+            layers_of(LayerKind::AirspaceBlocking).chain(layers_of(LayerKind::AirspaceAdvisory))
+        {
             let mine = features
                 .iter()
                 .filter(|(id, _)| *id == layer.id)
@@ -100,12 +102,14 @@ impl Kept {
 
     async fn judge(&self, items: &[Expanded], now: Option<i64>) -> AirspaceVerdict {
         let path = ExpandedPath { start: None, items };
-        judge(&path, &self.spatial, MAX_AGE_DAYS, now).await.unwrap()
+        judge(&path, &self.spatial, MAX_AGE_DAYS, now)
+            .await
+            .unwrap()
     }
 }
 
 /// A square zone from (`west`, `south`) with sides `side` degrees long.
-fn zone(id: &str, west: f64, south: f64, side: f64, properties: Value) -> Feature {
+fn zone(id: &str, west: f64, south: f64, side: f64, properties: &Value) -> Feature {
     let (east, north) = (west + side, south + side);
     Feature {
         feature_id: id.into(),
@@ -130,7 +134,7 @@ fn p73a() -> Feature {
         127.02,
         37.01,
         0.01,
-        json!({ "prh_lbl_1": "RK P73A", "prh_lbl_2": "UNL", "prh_lbl_3": "GND" }),
+        &json!({ "prh_lbl_1": "RK P73A", "prh_lbl_2": "UNL", "prh_lbl_3": "GND" }),
     )
 }
 
@@ -140,7 +144,7 @@ fn r75() -> Feature {
         127.035,
         37.012,
         0.005,
-        json!({ "res_lbl_1": "R75", "res_lbl_2": "10 000 AMSL", "res_lbl_3": "SFC" }),
+        &json!({ "res_lbl_1": "R75", "res_lbl_2": "10 000 AMSL", "res_lbl_3": "SFC" }),
     )
 }
 
@@ -197,7 +201,7 @@ fn unverified_reason(verdict: &AirspaceVerdict) -> UnverifiedReason {
 #[tokio::test]
 async fn prohibited_point_and_crossing_leg_found() {
     let kept = kept().await;
-    kept.checked_region(vec![(PROHIBITED, p73a()), (RESTRICTED, r75())])
+    kept.checked_region(&[(PROHIBITED, p73a()), (RESTRICTED, r75())])
         .await;
     let items = vec![
         waypoint(0, 127.005, 37.005),
@@ -259,7 +263,7 @@ async fn prohibited_point_and_crossing_leg_found() {
 #[tokio::test]
 async fn a_jump_back_across_a_zone_is_found() {
     let kept = kept().await;
-    kept.checked_region(vec![(PROHIBITED, p73a())]).await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
     // Down the west side, east along the south, then a jump back to the first point flies
     // diagonally through RK P73A.
     let items = vec![
@@ -280,14 +284,8 @@ async fn a_jump_back_across_a_zone_is_found() {
 #[tokio::test]
 async fn advisory_does_not_block() {
     let kept = kept().await;
-    let alert = zone(
-        "alert",
-        127.0,
-        37.0,
-        0.02,
-        json!({ "name": "경계구역" }),
-    );
-    kept.checked_region(vec![(ALERT, alert)]).await;
+    let alert = zone("alert", 127.0, 37.0, 0.02, &json!({ "name": "경계구역" }));
+    kept.checked_region(&[(ALERT, alert)]).await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
 
     assert_eq!(verdict.hits.len(), 1);
@@ -322,8 +320,14 @@ async fn missing_layer_is_unverified_never_clear() {
     let region = kept.region(REGION).await;
     let blocking: Vec<&VworldLayer> = layers_of(LayerKind::AirspaceBlocking).collect();
     for layer in &blocking[..blocking.len() - 1] {
-        kept.keep(region, layer.id, NOW - DAY_MS, FetchStatus::Complete, Vec::new())
-            .await;
+        kept.keep(
+            region,
+            layer.id,
+            NOW - DAY_MS,
+            FetchStatus::Complete,
+            Vec::new(),
+        )
+        .await;
     }
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert!(verdict.hits.is_empty());
@@ -342,8 +346,14 @@ async fn missing_layer_is_unverified_never_clear() {
     assert_eq!(issues[0].params["reason"], "missing_layer");
 
     let last = blocking[blocking.len() - 1].id;
-    kept.keep(region, last, NOW - DAY_MS, FetchStatus::Complete, Vec::new())
-        .await;
+    kept.keep(
+        region,
+        last,
+        NOW - DAY_MS,
+        FetchStatus::Complete,
+        Vec::new(),
+    )
+    .await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(verified_at(&verdict), NOW - DAY_MS, "every layer kept");
 
@@ -359,7 +369,7 @@ async fn missing_layer_is_unverified_never_clear() {
 #[tokio::test]
 async fn two_regions_cover_a_path_between_them() {
     let kept = kept().await;
-    kept.checked_region(Vec::new()).await;
+    kept.checked_region(&[]).await;
     let east = kept
         .region(Bbox {
             west: 127.05,
@@ -369,8 +379,14 @@ async fn two_regions_cover_a_path_between_them() {
         })
         .await;
     for layer in layers_of(LayerKind::AirspaceBlocking) {
-        kept.keep(east, layer.id, NOW - 2 * DAY_MS, FetchStatus::Complete, Vec::new())
-            .await;
+        kept.keep(
+            east,
+            layer.id,
+            NOW - 2 * DAY_MS,
+            FetchStatus::Complete,
+            Vec::new(),
+        )
+        .await;
     }
     let across = vec![waypoint(0, 127.04, 37.02), waypoint(1, 127.06, 37.02)];
     let verdict = kept.judge(&across, Some(NOW)).await;
@@ -380,10 +396,16 @@ async fn two_regions_cover_a_path_between_them() {
 #[tokio::test]
 async fn stale_layer_is_unverified() {
     let kept = kept().await;
-    let region = kept.checked_region(Vec::new()).await;
+    let region = kept.checked_region(&[]).await;
     let stale_at = NOW - (i64::from(MAX_AGE_DAYS) + 1) * DAY_MS;
-    kept.keep(region, PROHIBITED, stale_at, FetchStatus::Complete, Vec::new())
-        .await;
+    kept.keep(
+        region,
+        PROHIBITED,
+        stale_at,
+        FetchStatus::Complete,
+        Vec::new(),
+    )
+    .await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(
         unverified_reason(&verdict),
@@ -397,17 +419,29 @@ async fn stale_layer_is_unverified() {
 #[tokio::test]
 async fn partial_or_untrusted_clock_is_unverified() {
     let kept = kept().await;
-    let region = kept.checked_region(Vec::new()).await;
-    kept.keep(region, RESTRICTED, NOW - DAY_MS, FetchStatus::Partial, Vec::new())
-        .await;
+    let region = kept.checked_region(&[]).await;
+    kept.keep(
+        region,
+        RESTRICTED,
+        NOW - DAY_MS,
+        FetchStatus::Partial,
+        Vec::new(),
+    )
+    .await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(
         unverified_reason(&verdict),
         UnverifiedReason::Partial { layer: RESTRICTED }
     );
 
-    kept.keep(region, RESTRICTED, NOW - DAY_MS, FetchStatus::Complete, Vec::new())
-        .await;
+    kept.keep(
+        region,
+        RESTRICTED,
+        NOW - DAY_MS,
+        FetchStatus::Complete,
+        Vec::new(),
+    )
+    .await;
     let verdict = kept.judge(&clear_path(), None).await;
     assert_eq!(
         unverified_reason(&verdict),
@@ -431,10 +465,10 @@ async fn partial_or_untrusted_clock_is_unverified() {
 async fn unreadable_blocking_zone_is_unverified() {
     let kept = kept().await;
     let mut broken = p73a();
-    broken.geometry = json!({ "type": "Polygon", "coordinates": [[[127.0, 37.0], [127.1, 37.0]]] })
-        .to_string();
+    broken.geometry =
+        json!({ "type": "Polygon", "coordinates": [[[127.0, 37.0], [127.1, 37.0]]] }).to_string();
     broken.bbox = REGION;
-    kept.checked_region(vec![(PROHIBITED, broken)]).await;
+    kept.checked_region(&[(PROHIBITED, broken)]).await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(
         unverified_reason(&verdict),
@@ -448,9 +482,15 @@ async fn unreadable_blocking_zone_is_unverified() {
 #[tokio::test]
 async fn permit_and_ack_pass_with_record() {
     let kept = kept().await;
-    let region = kept.checked_region(vec![(PROHIBITED, p73a())]).await;
-    kept.keep(region, RESTRICTED, NOW - DAY_MS, FetchStatus::Partial, Vec::new())
-        .await;
+    let region = kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    kept.keep(
+        region,
+        RESTRICTED,
+        NOW - DAY_MS,
+        FetchStatus::Partial,
+        Vec::new(),
+    )
+    .await;
     let through = vec![waypoint(0, 127.015, 37.015), waypoint(1, 127.035, 37.015)];
     let verdict = kept.judge(&through, Some(NOW)).await;
     let permit = Permit::new("서울청-2026-0142", Some("관제탑 협의")).unwrap();
@@ -484,7 +524,7 @@ async fn permit_and_ack_pass_with_record() {
 #[tokio::test]
 async fn operator_permit_accepted_and_audited() {
     let kept = kept().await;
-    kept.checked_region(vec![(PROHIBITED, p73a())]).await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
     let through = vec![waypoint(0, 127.015, 37.015), waypoint(1, 127.035, 37.015)];
     let verdict = kept.judge(&through, Some(NOW)).await;
     let permit = Permit::new("2026-0142", None).unwrap();
@@ -501,9 +541,8 @@ async fn operator_permit_accepted_and_audited() {
     let rows: Vec<(String, String, String, String)> = kept
         .store
         .read(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT actor, kind, target, params_json FROM audit_events ORDER BY id",
-            )?;
+            let mut statement = conn
+                .prepare("SELECT actor, kind, target, params_json FROM audit_events ORDER BY id")?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -527,12 +566,15 @@ async fn operator_permit_accepted_and_audited() {
 #[tokio::test]
 async fn clear_checked_path_writes_no_audit() {
     let kept = kept().await;
-    kept.checked_region(vec![(PROHIBITED, p73a())]).await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert!(verdict.hits.is_empty());
     let permit = Permit::new("unused", None).unwrap();
     let record = decide(&verdict, Some(&permit), true, &operator(), SYSID).unwrap();
-    assert_eq!(record.permit, None, "a permit nothing needed is not recorded");
+    assert_eq!(
+        record.permit, None,
+        "a permit nothing needed is not recorded"
+    );
     assert!(!record.overrides());
 }
 
@@ -553,7 +595,16 @@ fn altitude_labels_parse_or_stay_unknown() {
     for (label, bound) in cases {
         assert_eq!(parse_bound(label), bound, "{label}");
     }
-    for label in ["", "3000 FT", "1 00 AMSL", "10000 000 AMSL", "FL", "FL 1000", "NOTAM", "500 AGL AMSL"] {
+    for label in [
+        "",
+        "3000 FT",
+        "1 00 AMSL",
+        "10000 000 AMSL",
+        "FL",
+        "FL 1000",
+        "NOTAM",
+        "500 AGL AMSL",
+    ] {
         assert_eq!(
             parse_bound(label),
             VerticalBound::Unknown {
