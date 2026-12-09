@@ -5,11 +5,11 @@
 //! `Socket::run` ends a client that takes no frame for two seconds.
 //!
 //! The fence registry goes out whole as `fence_changed`, every vehicle's readiness whole as
-//! `readiness_changed`, and the enrollment candidates (spec FLT-01) whole as `fleet`: each once
-//! after the first snapshot and again whenever it changes. A client that missed a change still
-//! gets the newest one. Standing alerts ride in each snapshot (spec OPS-01). Each vehicle's latest
-//! config push job (spec FLT-21) goes out as `fleet` `config_job` once on connect and again
-//! whenever it moves.
+//! `readiness_changed`, and the enrollment candidates (spec FLT-01) and the fleet's readiness by
+//! team (FLT-10) whole as `fleet`: each once after the first snapshot and again whenever it
+//! changes. A client that missed a change still gets the newest one. Standing alerts ride in each
+//! snapshot (spec OPS-01). Each vehicle's latest config push job (spec FLT-21) goes out as
+//! `fleet` `config_job` once on connect and again whenever it moves.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -20,6 +20,7 @@ use axum::extract::ws::{Message, Utf8Bytes};
 use axum::response::Response;
 use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL};
 use fleet_config::{ConfigJob, ConfigJobs};
+use fleet_registry::readiness::FleetReadiness;
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
 use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
@@ -63,6 +64,8 @@ pub struct ReadinessList {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum FleetMessage {
     Candidates(CandidateList),
+    /// Every registered vehicle's readiness by team, after it changed.
+    Readiness(FleetReadiness),
     /// One vehicle's latest config push job, after it moved.
     ConfigJob(ConfigJob),
 }
@@ -113,14 +116,15 @@ pub struct VehicleLabel {
     pub visible: bool,
 }
 
-/// The newest serialized frame, the fence registry, every vehicle's readiness, and the newest
-/// candidate list.
+/// The newest serialized frame, the fence registry, every vehicle's readiness, the newest
+/// candidate list, and the fleet's readiness by team.
 #[derive(Clone)]
 struct Frames {
     snapshot: watch::Receiver<Utf8Bytes>,
     fences: watch::Receiver<Fences>,
     readiness: watch::Receiver<ReadinessBook>,
     candidates: watch::Receiver<Utf8Bytes>,
+    fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     config_jobs: watch::Receiver<ConfigJobs>,
 }
 
@@ -129,6 +133,7 @@ pub struct Feeds {
     pub fences: watch::Receiver<Fences>,
     pub alerts: watch::Receiver<AlertList>,
     pub readiness: watch::Receiver<ReadinessBook>,
+    pub fleet_readiness: watch::Receiver<Arc<FleetReadiness>>,
     pub config_jobs: watch::Receiver<ConfigJobs>,
 }
 
@@ -153,6 +158,7 @@ pub fn routes(
             registry.subscribe_devices(),
             registry.subscribe_hidden_candidates(),
         ),
+        fleet_readiness: feeds.fleet_readiness,
         config_jobs: feeds.config_jobs,
     };
     Routes::new()
@@ -370,8 +376,16 @@ fn readiness_text(book: &ReadinessBook) -> Utf8Bytes {
         .into()
 }
 
-/// The newest frame now, then each newer one, with the fence registry, the readiness, and the
-/// candidate list now and after each change. Frames published while the client was busy are
+fn fleet_readiness_text(fleet: &FleetReadiness) -> Utf8Bytes {
+    serde_json::to_string(&GcsStreamMessage::Fleet(FleetMessage::Readiness(
+        fleet.clone(),
+    )))
+    .expect("fleet readiness serializes")
+    .into()
+}
+
+/// The newest frame now, then each newer one, with the fence registry, the readiness, the
+/// candidate list and the fleet readiness now and after each change. Frames published while the client was busy are
 /// skipped. A frame that is ready goes before the other messages.
 fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
     let Frames {
@@ -379,12 +393,14 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut fences,
         mut readiness,
         mut candidates,
+        mut fleet_readiness,
         mut config_jobs,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
     readiness.mark_changed();
     candidates.mark_changed();
+    fleet_readiness.mark_changed();
     config_jobs.mark_changed();
     let snapshots = stream::unfold(snapshot, |mut snapshot| async move {
         snapshot.changed().await.ok()?;
@@ -406,13 +422,21 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         let text = candidates.borrow_and_update().clone();
         Some((Message::Text(text), candidates))
     });
+    let fleet_readiness = stream::unfold(fleet_readiness, |mut fleet| async move {
+        fleet.changed().await.ok()?;
+        let text = fleet_readiness_text(&fleet.borrow_and_update());
+        Some((Message::Text(text), fleet))
+    });
     Box::pin(stream::select_with_strategy(
         snapshots,
         stream::select(
             fences,
             stream::select(
                 readiness,
-                stream::select(candidates, config_job_messages(config_jobs)),
+                stream::select(
+                    candidates,
+                    stream::select(fleet_readiness, config_job_messages(config_jobs)),
+                ),
             ),
         ),
         |_: &mut ()| PollNext::Left,
@@ -545,7 +569,7 @@ mod tests {
         watch::channel(AlertList::from([])).1
     }
 
-    /// A connection to `snapshot` and `fences` whose readiness and candidate list never change.
+    /// A connection to `snapshot` and `fences` whose readiness and candidate lists never change.
     fn only(snapshot: watch::Receiver<Utf8Bytes>, fences: watch::Receiver<Fences>) -> Frames {
         let (candidates_tx, candidates) = watch::channel(candidates_text(
             &Candidates::default(),
@@ -555,6 +579,8 @@ mod tests {
         std::mem::forget(candidates_tx);
         let (readiness_tx, readiness) = watch::channel(ReadinessBook::default());
         std::mem::forget(readiness_tx);
+        let (fleet_tx, fleet_readiness) = watch::channel(Arc::new(FleetReadiness::default()));
+        std::mem::forget(fleet_tx);
         let (jobs_tx, config_jobs) = watch::channel(ConfigJobs::new());
         std::mem::forget(jobs_tx);
         Frames {
@@ -562,6 +588,7 @@ mod tests {
             fences,
             readiness,
             candidates,
+            fleet_readiness,
             config_jobs,
         }
     }
@@ -615,6 +642,7 @@ mod tests {
             paired_at: 0,
             released_at: released.then_some(1),
             key_change: None,
+            sim: false,
         }
     }
 
@@ -1332,6 +1360,32 @@ mod tests {
             (StatusCode::NOT_FOUND, Some("unknown_vehicle"))
         );
 
+        let (status, _, _) = call(
+            &served.router,
+            "PATCH",
+            "/api/fleet/v1/vehicles/3",
+            Some(&cookie),
+            Some(serde_json::json!({ "name": "Low" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, team) = call(
+            &served.router,
+            "POST",
+            "/api/fleet/v1/teams",
+            Some(&cookie),
+            Some(serde_json::json!({ "name": "Pier", "color": "red", "members": [3] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{team}");
+        let team = team["id"].as_str().unwrap().to_owned();
+        let fleet_path = format!("/api/fleet/v1/readiness?team={team}");
+        let by_team = until(&served.router, &cookie, &fleet_path, |body| {
+            body["teams"][0]["status"] == "not_ready"
+        })
+        .await;
+        assert_eq!(by_team["teams"][0]["vehicles"][0]["failed"][0], "battery");
+
         let mut client = open_stream(&served, &cookie).await;
         low.link = LinkState::Lost {
             since: Stamp::now(),
@@ -1345,9 +1399,9 @@ mod tests {
         fleet
             .0
             .send_replace(Arc::new(BTreeMap::from([(low.sysid, Arc::new(low))])));
-        let (mut alerted, mut unknown) = (false, false);
+        let (mut alerted, mut unknown, mut team_unknown) = (false, false, false);
         let waited = tokio::time::timeout(Duration::from_secs(5), async {
-            while !(alerted && unknown) {
+            while !(alerted && unknown && team_unknown) {
                 let Some(Ok(Frame::Text(text))) = client.next().await else {
                     panic!("the stream ended");
                 };
@@ -1366,6 +1420,10 @@ mod tests {
                             && vehicle["status"] == "unknown"
                             && vehicle["checks"][0]["cause"] == "unreachable";
                     }
+                    Some("fleet") if message["data"]["type"] == "readiness" => {
+                        let team = &message["data"]["data"]["teams"][0];
+                        team_unknown |= team["status"] == "unknown";
+                    }
                     _ => {}
                 }
             }
@@ -1373,7 +1431,7 @@ mod tests {
         .await;
         assert!(
             waited.is_ok(),
-            "link_loss alerted: {alerted}, readiness unknown: {unknown}"
+            "link_loss alerted: {alerted}, readiness unknown: {unknown}, team unknown:              {team_unknown}"
         );
     }
 }

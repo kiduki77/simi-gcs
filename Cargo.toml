@@ -16,6 +16,7 @@ members = [
     "crates/ops-mission",
     "crates/ops-records",
     "crates/ops-vehicle",
+    "crates/sim-api",
     "crates/simi-geo",
     "crates/simi-http",
     "crates/simi-identity",

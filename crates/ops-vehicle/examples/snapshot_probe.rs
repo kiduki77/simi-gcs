@@ -20,6 +20,7 @@ fn views(links: &VehicleLinks) -> LinkViews {
             let view = LinkView {
                 link: vehicle.link,
                 identity: vehicle.identity.clone(),
+                sim: vehicle.sim,
             };
             (*sysid, view)
         })

@@ -1,6 +1,8 @@
-//! `/api/fleet/v1/vehicles`, `/designs`, `/candidates` and `/enrollments`.
+//! `/api/fleet/v1/vehicles`, `/designs`, `/candidates`, `/enrollments`, `/teams` and `/readiness`.
 
 use std::sync::Arc;
+
+use tokio::sync::watch;
 
 use axum::Json;
 use axum::body::Body;
@@ -12,9 +14,10 @@ use serde::{Deserialize, Serialize};
 use simi_http::{Actor, AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
 use utoipa::ToSchema;
 
+use crate::readiness::FleetReadiness;
 use crate::{
     DesignImport, DesignInfo, DevicePairing, EnrollRequest, Enrollment, Registry, RegistryError,
-    RegistryPatch, RegistryVehicle, Removal, Unpaired, VehicleDeleted,
+    RegistryPatch, RegistryVehicle, Removal, Team, TeamId, TeamInput, Unpaired, VehicleDeleted,
 };
 
 const AUDITED_IN_TRANSACTION: &str = "audited in the change's own transaction with what was set, so \
@@ -39,7 +42,24 @@ pub fn routes(registry: Registry) -> Routes {
         .route(simi_http::handler!(get_vehicle_design), read)
         .route(simi_http::handler!(put_vehicle_design), write)
         .route(simi_http::handler!(hide_candidate), write)
+        .route(simi_http::handler!(list_teams), read)
+        .route(simi_http::handler!(create_team), write)
+        .route(simi_http::handler!(update_team), write)
+        .route(simi_http::handler!(delete_team), write)
         .with_state(registry)
+}
+
+pub fn readiness_routes(readiness: watch::Receiver<Arc<FleetReadiness>>) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(fleet_readiness),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .with_state(readiness)
 }
 
 #[derive(Clone)]
@@ -303,4 +323,116 @@ async fn put_vehicle_design(
         .transpose()
         .map_err(|_| RegistryError::InvalidContentHash)?;
     Ok(Json(registry.link_design(sysid, hash, actor).await?))
+}
+
+fn team_id(text: &str) -> Result<TeamId, RegistryError> {
+    TeamId::parse(text).ok_or(RegistryError::TeamNotFound)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TeamList {
+    /// By name, ignoring case.
+    pub teams: Vec<Team>,
+    /// The caller may change teams. Screens lock their edit controls when false.
+    pub can_edit: bool,
+}
+
+#[utoipa::path(get, path = "/teams", responses((status = 200, body = TeamList)))]
+async fn list_teams(actor: Actor, State(registry): State<Registry>) -> Json<TeamList> {
+    let mut teams: Vec<Team> = registry.teams().values().cloned().collect();
+    teams.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let can_edit = matches!(
+        actor,
+        Actor::User {
+            role: Role::Admin,
+            ..
+        }
+    );
+    Json(TeamList { teams, can_edit })
+}
+
+const TEAM_REFUSALS: &str = "`invalid_team_name`; `team_member_not_registered` with      `params.sysids`; `duplicate_team_member` with `params.sysid`";
+
+/// Creates a team with its name, color and members in one transaction. A vehicle in another
+/// team moves to this one.
+#[utoipa::path(post, path = "/teams", request_body = TeamInput,
+    responses(
+        (status = 200, body = Team),
+        (status = 409, description = "`team_name_taken`"),
+        (status = 422, description = TEAM_REFUSALS),
+    ))]
+async fn create_team(
+    actor: Actor,
+    State(registry): State<Registry>,
+    Json(body): Json<TeamInput>,
+) -> Result<Json<Team>, RegistryError> {
+    Ok(Json(registry.create_team(body, actor).await?))
+}
+
+/// Replaces a team's name, color and members in one transaction. A vehicle in another team
+/// moves to this one; a vehicle left out leaves it.
+#[utoipa::path(put, path = "/teams/{id}", params(("id" = String, Path)), request_body = TeamInput,
+    responses(
+        (status = 200, body = Team),
+        (status = 404, description = "`team_not_found`"),
+        (status = 409, description = "`team_name_taken`"),
+        (status = 422, description = TEAM_REFUSALS),
+    ))]
+async fn update_team(
+    actor: Actor,
+    State(registry): State<Registry>,
+    Path(id): Path<String>,
+    Json(body): Json<TeamInput>,
+) -> Result<Json<Team>, RegistryError> {
+    Ok(Json(
+        registry.update_team(&team_id(&id)?, body, actor).await?,
+    ))
+}
+
+/// Deletes a team and answers it as it was. Its vehicles stay registered, in no team.
+#[utoipa::path(delete, path = "/teams/{id}", params(("id" = String, Path)),
+    responses(
+        (status = 200, body = Team),
+        (status = 404, description = "`team_not_found`"),
+    ))]
+async fn delete_team(
+    actor: Actor,
+    State(registry): State<Registry>,
+    Path(id): Path<String>,
+) -> Result<Json<Team>, RegistryError> {
+    Ok(Json(registry.delete_team(&team_id(&id)?, actor).await?))
+}
+
+#[derive(Debug, Deserialize, ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ReadinessQuery {
+    /// Only this team.
+    team: Option<String>,
+}
+
+/// Every registered vehicle's readiness, by team, with one status per team. The same result the
+/// app stream sends as `fleet` `readiness` when it changes. A team is ready only when it has
+/// members and every one is ready; a vehicle that cannot be judged is `unknown`, never ready.
+#[utoipa::path(get, path = "/readiness", params(ReadinessQuery),
+    responses(
+        (status = 200, body = FleetReadiness),
+        (status = 404, description = "`team_not_found`"),
+    ))]
+async fn fleet_readiness(
+    State(readiness): State<watch::Receiver<Arc<FleetReadiness>>>,
+    Query(query): Query<ReadinessQuery>,
+) -> Result<Json<FleetReadiness>, RegistryError> {
+    let now = readiness.borrow().clone();
+    match query.team {
+        None => Ok(Json(FleetReadiness::clone(&now))),
+        Some(id) => now
+            .of_team(&team_id(&id)?)
+            .map(Json)
+            .ok_or(RegistryError::TeamNotFound),
+    }
 }

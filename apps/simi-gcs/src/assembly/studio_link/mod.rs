@@ -1,7 +1,7 @@
 //! Pairing with Simi Studio and the TLS listener Studio calls.
 //!
-//! The listener (8443) serves only `/api/studio-link/v1` here and the
-//! `sim` operations later (G5-20). It is not the browser's port: every
+//! The listener (8443) serves `/api/studio-link/v1` here and the `sim`
+//! operations of [`super::sim_host`]. It is not the browser's port: every
 //! connection presents a client certificate, and a service token works
 //! only from the certificate it was pinned to at pairing. Tokens therefore
 //! reach nothing on the HTTP listener, where no route accepts them.
@@ -17,7 +17,7 @@
 mod check;
 mod pair;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tls;
 
 use std::net::SocketAddr;
@@ -100,10 +100,12 @@ impl StudioLink {
     }
 
     /// The router the studio-link listener serves, behind the same gate
-    /// and audit table as the HTTP listener.
-    pub fn router(&self, ctx: ApiContext) -> Router {
+    /// and audit table as the HTTP listener. `sim` is nested at
+    /// [`sim_api::SIM_API`].
+    pub fn router(&self, ctx: ApiContext, sim: Routes) -> Router {
         let (router, _) = Api::new(ctx)
             .nest(STUDIO_LINK_API, self.link_routes())
+            .nest(sim_api::SIM_API, sim)
             .into_parts();
         router.layer(from_fn_with_state(self.clone(), require_pinned_peer))
     }

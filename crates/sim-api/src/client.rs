@@ -1,0 +1,215 @@
+//! The HTTP client of the sim operations. It writes the requests and reads the answers; the
+//! [`Transport`] Studio supplies carries them, with the GCS certificate pinned.
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::{
+    ATTACHMENT_NOT_FOUND, AttachRequest, AttachStep, Attachment, AttachmentId, BoxFuture, Refusal,
+    SIM_API, SimHostError, SimHostPort,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Delete,
+}
+
+/// One request. `body` is JSON when present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub method: Method,
+    /// Path from the listener's root, such as `/api/sim/v1/attachments`.
+    pub path: String,
+    /// The `Authorization` header value.
+    pub authorization: String,
+    pub body: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// Sends one request to the GCS studio-link listener and returns its answer, whatever the status.
+/// `Err` only when no answer came.
+pub trait Transport: Send + Sync {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>>;
+}
+
+/// The sim operations of one GCS, with the service token pairing gave.
+pub struct SimClient<T> {
+    transport: T,
+    authorization: String,
+}
+
+impl<T: Transport> SimClient<T> {
+    pub fn new(transport: T, token: &str) -> SimClient<T> {
+        SimClient {
+            transport,
+            authorization: format!("Bearer {token}"),
+        }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, SimHostError> {
+        self.transport
+            .send(Request {
+                method,
+                path,
+                authorization: self.authorization.clone(),
+                body,
+            })
+            .await
+            .map_err(SimHostError::Unreachable)
+    }
+}
+
+fn attachment_path(id: &AttachmentId) -> String {
+    format!("{SIM_API}/attachments/{id}")
+}
+
+fn success(response: &Response) -> bool {
+    (200..300).contains(&response.status)
+}
+
+fn parse<V: DeserializeOwned>(response: &Response) -> Result<V, SimHostError> {
+    serde_json::from_slice(&response.body)
+        .map_err(|error| SimHostError::BadResponse(format!("{}: {error}", response.status)))
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    code: String,
+    status: u16,
+    #[serde(default)]
+    params: serde_json::Map<String, serde_json::Value>,
+}
+
+fn refusal(response: &Response) -> SimHostError {
+    let Envelope {
+        code,
+        status,
+        mut params,
+    } = match parse(response) {
+        Ok(envelope) => envelope,
+        Err(error) => return error,
+    };
+    let step = params
+        .remove("step")
+        .and_then(|step| serde_json::from_value::<AttachStep>(step).ok());
+    SimHostError::Refused(Refusal {
+        status,
+        code,
+        step,
+        params,
+    })
+}
+
+impl<T: Transport> SimHostPort for SimClient<T> {
+    fn attach(&self, request: AttachRequest) -> BoxFuture<'_, Result<Attachment, SimHostError>> {
+        Box::pin(async move {
+            let body = serde_json::to_vec(&request).expect("an attach request serializes");
+            let path = format!("{SIM_API}/attachments");
+            let response = self.send(Method::Post, path, Some(body)).await?;
+            if success(&response) {
+                parse(&response)
+            } else {
+                Err(refusal(&response))
+            }
+        })
+    }
+
+    fn detach<'a>(&'a self, id: &'a AttachmentId) -> BoxFuture<'a, Result<(), SimHostError>> {
+        Box::pin(async move {
+            let response = self.send(Method::Delete, attachment_path(id), None).await?;
+            if success(&response) {
+                Ok(())
+            } else {
+                Err(refusal(&response))
+            }
+        })
+    }
+
+    fn attachment<'a>(
+        &'a self,
+        id: &'a AttachmentId,
+    ) -> BoxFuture<'a, Result<Option<Attachment>, SimHostError>> {
+        Box::pin(async move {
+            let response = self.send(Method::Get, attachment_path(id), None).await?;
+            if success(&response) {
+                return parse(&response).map(Some);
+            }
+            match refusal(&response) {
+                SimHostError::Refused(refusal) if refusal.code == ATTACHMENT_NOT_FOUND => Ok(None),
+                error => Err(error),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    struct Canned {
+        sent: Mutex<Vec<Request>>,
+        answer: Response,
+    }
+
+    impl Transport for Canned {
+        fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+            self.sent.lock().unwrap().push(request);
+            let answer = self.answer.clone();
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    fn client(status: u16, body: &str) -> SimClient<Canned> {
+        let transport = Canned {
+            sent: Mutex::new(Vec::new()),
+            answer: Response {
+                status,
+                body: body.as_bytes().to_vec(),
+            },
+        };
+        SimClient::new(transport, "secret")
+    }
+
+    #[tokio::test]
+    async fn a_failed_step_comes_back_named() {
+        let client = client(
+            502,
+            r#"{"code":"agent_unreachable","status":502,"params":{"step":"pair_companion","x":1}}"#,
+        );
+        let id = AttachmentId::new("a1".to_owned());
+        let Err(SimHostError::Refused(refusal)) = client.detach(&id).await else {
+            panic!("refused");
+        };
+        assert_eq!(refusal.code, "agent_unreachable");
+        assert_eq!(refusal.step, Some(AttachStep::PairCompanion));
+        assert_eq!(refusal.params.get("x"), Some(&serde_json::json!(1)));
+        let sent = client.transport.sent.lock().unwrap();
+        assert_eq!(sent[0].method, Method::Delete);
+        assert_eq!(sent[0].path, "/api/sim/v1/attachments/a1");
+        assert_eq!(sent[0].authorization, "Bearer secret");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_attachment_is_none() {
+        let client = client(
+            404,
+            r#"{"code":"attachment_not_found","status":404,"params":{}}"#,
+        );
+        let id = AttachmentId::new("gone".to_owned());
+        assert_eq!(client.attachment(&id).await, Ok(None));
+    }
+}

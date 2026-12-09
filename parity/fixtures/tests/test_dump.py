@@ -19,6 +19,7 @@ DUMPS = {
     "drone_release.py": ("drone_release.json",),
     "telemetry.py": ("merge.json",),
     "readiness.py": ("readiness.json",),
+    "fleet_readiness.py": ("fleet_readiness.json",),
 }
 
 

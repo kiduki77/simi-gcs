@@ -5,6 +5,8 @@
 //! each committed write, so the app stream and the link confirmations read names without a
 //! query.
 //!
+//! Teams are in `teams.rs`, and the fleet's readiness by team (FLT-10) in `readiness.rs`.
+//!
 //! Unpairing and deleting, and what a delete does with each thing kept about a vehicle, are in
 //! `remove.rs`.
 //!
@@ -18,8 +20,11 @@ mod error;
 mod mount;
 mod payload;
 mod payload_routes;
+pub mod readiness;
 mod remove;
 mod routes;
+mod sim;
+mod teams;
 mod vehicle;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,9 +54,10 @@ pub use payload::{
 pub use remove::{
     AgentNotice, DeviceUnpairing, ReleaseSite, Removal, Unpaired, VEHICLE_DELETE, VehicleDeleted,
 };
+pub use teams::{MAX_TEAM_NAME_CHARS, Team, TeamId, TeamInput, Teams};
 pub use vehicle::{
-    AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS, RegistryPatch,
-    RegistryVehicle, Tristate, VehicleColor, VehicleName,
+    AirframeKind, Hardware, LinkTransport, MAX_HARDWARE_TEXT_CHARS, MAX_NOTES_CHARS,
+    RegistryOrigin, RegistryPatch, RegistryVehicle, Tristate, VehicleColor, VehicleName,
 };
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
@@ -60,7 +66,9 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0001_registry_vehicles",
         "0002_vehicle_designs",
         "0003_devices",
-        "0004_payloads"
+        "0004_payloads",
+        "0005_vehicle_origin",
+        "0006_teams"
     ]
 );
 
@@ -85,6 +93,7 @@ struct Inner {
     vehicles: watch::Sender<RegisteredVehicles>,
     devices: watch::Sender<Devices>,
     hidden: watch::Sender<HiddenCandidates>,
+    teams: watch::Sender<Teams>,
     /// One write at a time, so the copies in memory take the writes in commit order.
     writes: Mutex<()>,
     /// Claims the drone accepted whose enrollment did not commit, by device id. The claim cannot be
@@ -92,9 +101,9 @@ struct Inner {
     pending: SyncMutex<BTreeMap<String, enroll::Pending>>,
 }
 
-const COLUMNS: &str = "sysid, name, color, visible, notes, hardware, registered_at, updated_at";
+const COLUMNS: &str = "sysid, name, color, visible, notes, hardware, registered_at, updated_at, sim_studio, sim_run_id";
 /// `COLUMNS` and the linked design's reference.
-const VEHICLE_SELECT: &str = "SELECT v.sysid, v.name, v.color, v.visible, v.notes, v.hardware,      v.registered_at, v.updated_at, d.content_hash, d.design_id, d.revision      FROM registry_vehicles v LEFT JOIN vehicle_designs d ON d.content_hash = v.design_hash";
+const VEHICLE_SELECT: &str = "SELECT v.sysid, v.name, v.color, v.visible, v.notes, v.hardware,      v.registered_at, v.updated_at, d.content_hash, d.design_id, d.revision, v.sim_studio,      v.sim_run_id FROM registry_vehicles v LEFT JOIN vehicle_designs d ON d.content_hash = v.design_hash";
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -124,6 +133,11 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
             })
         }
     };
+    let origin = match (row.get::<_, Option<String>>(11)?, row.get(12)?) {
+        (None, None) => RegistryOrigin::Real,
+        (Some(studio), Some(run_id)) => RegistryOrigin::Sim { studio, run_id },
+        _ => return Err(bad_column(11, "half a sim origin".to_owned())),
+    };
     Ok(RegistryVehicle {
         sysid: Sysid::new(sysid).ok_or_else(|| bad_column(0, format!("sysid {sysid}")))?,
         name: VehicleName::parse(&name).map_err(|_| bad_column(1, format!("name {name:?}")))?,
@@ -136,19 +150,25 @@ fn vehicle_row(row: &Row<'_>) -> rusqlite::Result<RegistryVehicle> {
         registered_at: row.get(6)?,
         updated_at: row.get(7)?,
         design,
+        origin,
     })
 }
 
 fn write_vehicle(tx: &Transaction<'_>, row: &RegistryVehicle) -> rusqlite::Result<()> {
     let hardware = serde_json::to_string(&row.hardware).expect("hardware serializes");
+    let (sim_studio, sim_run_id) = match &row.origin {
+        RegistryOrigin::Real => (None, None),
+        RegistryOrigin::Sim { studio, run_id } => (Some(studio.as_str()), Some(run_id.as_str())),
+    };
     tx.execute(
         &format!(
             "INSERT INTO registry_vehicles ({COLUMNS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT (sysid) DO UPDATE SET name = excluded.name, \
              color = excluded.color, visible = excluded.visible, \
              notes = excluded.notes, hardware = excluded.hardware, \
-             updated_at = excluded.updated_at"
+             updated_at = excluded.updated_at, sim_studio = excluded.sim_studio, \
+             sim_run_id = excluded.sim_run_id"
         ),
         params![
             row.sysid.get(),
@@ -159,6 +179,8 @@ fn write_vehicle(tx: &Transaction<'_>, row: &RegistryVehicle) -> rusqlite::Resul
             hardware,
             row.registered_at,
             row.updated_at,
+            sim_studio,
+            sim_run_id,
         ],
     )?;
     Ok(())
@@ -204,6 +226,7 @@ fn patched(
                 registered_at: current.registered_at,
                 updated_at: now,
                 design: current.design.clone(),
+                origin: current.origin.clone(),
             };
             (vehicle, UPDATE)
         }
@@ -220,6 +243,7 @@ fn patched(
                 registered_at: now,
                 updated_at: now,
                 design: None,
+                origin: RegistryOrigin::Real,
             };
             (vehicle, REGISTER)
         }
@@ -229,7 +253,7 @@ fn patched(
 impl Registry {
     /// `store` must have `MIGRATIONS` and `simi_http::MIGRATIONS` applied.
     pub async fn open(store: Store) -> Result<Registry, RegistryError> {
-        let (vehicles, devices, hidden) = store
+        let (vehicles, devices, hidden, teams) = store
             .read(|conn| {
                 let mut statement = conn.prepare(VEHICLE_SELECT)?;
                 let vehicles = statement
@@ -240,7 +264,8 @@ impl Registry {
                 let hidden = statement
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<BTreeSet<_>>>()?;
-                Ok::<_, StoreError>((vehicles, devices, hidden))
+                let teams = teams::load_teams(conn)?;
+                Ok::<_, StoreError>((vehicles, devices, hidden, teams))
             })
             .await?;
         let vehicles = vehicles
@@ -257,6 +282,7 @@ impl Registry {
                 vehicles: watch::Sender::new(Arc::new(vehicles)),
                 devices: watch::Sender::new(Arc::new(devices)),
                 hidden: watch::Sender::new(Arc::new(hidden)),
+                teams: watch::Sender::new(Arc::new(teams)),
                 writes: Mutex::new(()),
                 pending: SyncMutex::new(BTreeMap::new()),
             }),
@@ -266,6 +292,13 @@ impl Registry {
     /// The vehicle and candidate routes, for `/api/fleet/v1`.
     pub fn routes(&self) -> simi_http::Routes {
         routes::routes(self.clone())
+    }
+
+    /// `GET /readiness`, for `/api/fleet/v1`. `readiness` comes from [`readiness::spawn`].
+    pub fn readiness_routes(
+        readiness: watch::Receiver<Arc<readiness::FleetReadiness>>,
+    ) -> simi_http::Routes {
+        routes::readiness_routes(readiness)
     }
 
     /// `POST /enrollments`, for `/api/fleet/v1`. `pairing` reaches the drones.

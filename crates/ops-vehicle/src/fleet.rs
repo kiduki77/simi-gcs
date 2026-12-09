@@ -28,9 +28,20 @@ const EVENT_BUFFER: usize = 1_024;
 pub struct LinkView {
     pub link: LinkState,
     pub identity: IdentityState,
+    /// Only sim links ever heard it. The vehicle shows as a sim vehicle exactly while this holds.
+    pub sim: bool,
 }
 
 pub type LinkViews = BTreeMap<Sysid, LinkView>;
+
+/// The Studio run a sim vehicle is shown with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimRun {
+    pub studio: String,
+    pub run_id: String,
+}
+
+pub type SimRuns = BTreeMap<Sysid, SimRun>;
 
 /// Spec A-15. While the identity is open every link counts. In a conflict none does, because
 /// either board may be speaking. When one board is kept, only the links whose last
@@ -46,12 +57,19 @@ pub fn telemetry_counts(identity: &IdentityState, link: LinkId) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompanionQueueFull;
 
+#[derive(Debug)]
+enum RouterInput {
+    Vehicle(Sysid, Input),
+    Forget(Sysid),
+}
+
 /// The handle to every vehicle actor. Clones share the fleet; dropping the last one stops it.
 #[derive(Debug, Clone)]
 pub struct Fleet {
-    inputs: mpsc::Sender<(Sysid, Input)>,
+    inputs: mpsc::Sender<RouterInput>,
     snapshots: watch::Receiver<FleetSnapshot>,
     events: broadcast::Sender<VehicleEvent>,
+    runs: Arc<watch::Sender<SimRuns>>,
 }
 
 impl Fleet {
@@ -72,9 +90,11 @@ impl Fleet {
         let (snapshots_tx, snapshots) = watch::channel(FleetSnapshot::default());
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (views, _) = watch::channel(Arc::new(LinkViews::new()));
+        let runs = Arc::new(watch::Sender::new(SimRuns::new()));
         let router = Router {
             actors: BTreeMap::new(),
             views,
+            runs: runs.subscribe(),
             fleet: Arc::new(snapshots_tx),
             events: events.clone(),
             fences,
@@ -84,6 +104,7 @@ impl Fleet {
             inputs,
             snapshots,
             events,
+            runs,
         }
     }
 
@@ -100,7 +121,7 @@ impl Fleet {
             telemetry,
         };
         self.inputs
-            .try_send((sysid, Input::Companion(tagged)))
+            .try_send(RouterInput::Vehicle(sysid, Input::Companion(tagged)))
             .map_err(|_| CompanionQueueFull)
     }
 
@@ -110,16 +131,36 @@ impl Fleet {
         self.input(sysid, Input::TargetIntel(intel)).await;
     }
 
+    /// Names the Studio run a sim vehicle at `sysid` is shown with, or none. The vehicle shows as
+    /// sim only while its links say so ([`LinkView::sim`]); naming a run never makes a vehicle
+    /// another link hears a sim one. Name it before the sim link opens.
+    pub fn name_sim_run(&self, sysid: Sysid, run: Option<SimRun>) {
+        self.runs.send_if_modified(|runs| match run {
+            Some(run) => runs.insert(sysid, run.clone()).as_ref() != Some(&run),
+            None => runs.remove(&sysid).is_some(),
+        });
+    }
+
+    /// Drops the vehicle from the fleet. Only for a vehicle the link manager no longer lists, such
+    /// as a detached sim vehicle; a listed one joins again at once.
+    pub async fn forget(&self, sysid: Sysid) {
+        let _ = self.inputs.send(RouterInput::Forget(sysid)).await;
+    }
+
     /// Waits for room rather than dropping: these inputs are not repeated by the next telemetry.
     pub(crate) async fn input(&self, sysid: Sysid, input: Input) {
         // A closed queue means the fleet stopped; nobody reads the state any more.
-        let _ = self.inputs.send((sysid, input)).await;
+        let _ = self.inputs.send(RouterInput::Vehicle(sysid, input)).await;
     }
 
     /// For inputs that must keep the order they were made in: the caller holds its own lock, so
     /// this never waits. A full queue drops the input with a warning.
     pub(crate) fn try_input(&self, sysid: Sysid, input: Input) {
-        if self.inputs.try_send((sysid, input)).is_err() {
+        if self
+            .inputs
+            .try_send(RouterInput::Vehicle(sysid, input))
+            .is_err()
+        {
             tracing::warn!(
                 sysid = sysid.get(),
                 "fleet input queue full; sequencer state dropped"
@@ -145,6 +186,7 @@ impl VehicleStates for Fleet {
 struct Router {
     actors: BTreeMap<Sysid, mpsc::Sender<Input>>,
     views: watch::Sender<Arc<LinkViews>>,
+    runs: watch::Receiver<SimRuns>,
     fleet: Arc<watch::Sender<FleetSnapshot>>,
     events: broadcast::Sender<VehicleEvent>,
     fences: watch::Receiver<Fences>,
@@ -156,7 +198,7 @@ impl Router {
         mut frames: broadcast::Receiver<MavlinkFrame>,
         mut links: watch::Receiver<L>,
         view: fn(&L) -> LinkViews,
-        mut inputs: mpsc::Receiver<(Sysid, Input)>,
+        mut inputs: mpsc::Receiver<RouterInput>,
     ) where
         L: Send + Sync + 'static,
     {
@@ -184,7 +226,11 @@ impl Router {
                 },
                 input = inputs.recv() => match input {
                     None => return,
-                    Some((sysid, input)) => self.deliver(sysid, input),
+                    Some(RouterInput::Vehicle(sysid, input)) => self.deliver(sysid, input),
+                    // The actor drops its snapshot once its queue closes.
+                    Some(RouterInput::Forget(sysid)) => {
+                        self.actors.remove(&sysid);
+                    }
                 },
             }
         }
@@ -235,6 +281,7 @@ impl Router {
                 sysid,
                 rx,
                 self.views.subscribe(),
+                self.runs.clone(),
                 self.fences.clone(),
                 outputs,
             ));
