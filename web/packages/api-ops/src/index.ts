@@ -41,6 +41,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/basemap/downloads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keeps a new region and starts downloading its tiles, zoom 6 up to `max_zoom`. Tiles another
+         *     region already keeps are not fetched again. Progress is the app stream's `ops`
+         *     `basemap_download`.
+         */
+        post: operations["start_download"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/downloads/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Stops a download after the tiles in flight. Its region keeps what arrived and becomes
+         *     `partial`. A download that already ended has nothing to stop.
+         */
+        delete: operations["cancel_download"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/regions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The kept regions with their tiles and size, and the file's size and limit. */
+        get: operations["list_regions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/regions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forgets a region. Tiles another region holds stay. */
+        delete: operations["delete_region"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Places and road addresses from V-World search. Needs the internet and the map key. */
+        get: operations["search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/{layer}/{z}/{x}/{y}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One map tile, kept on this PC or, when V-World answers within 3 s, from V-World. The
+         *     `x-simi-tile-source` header says which. 404 when neither has it, so a missing tile is never
+         *     drawn as empty sea.
+         */
+        get: operations["tile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/events": {
         parameters: {
             query?: never;
@@ -996,6 +1109,98 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        /** @description The newest download, as the app stream's `ops` `basemap_download` sends it. */
+        BasemapDownload: {
+            /**
+             * Format: int64
+             * @description Kept already when the download started.
+             */
+            already_kept: number;
+            ended?: components["schemas"]["DownloadEnd"] | null;
+            /**
+             * Format: int64
+             * @description Fetched and kept by this download.
+             */
+            fetched: number;
+            /**
+             * Format: int64
+             * @description The region it keeps; `DELETE /basemap/downloads/{id}` cancels it.
+             */
+            id: number;
+            layers: components["schemas"]["TileLayer"][];
+            /**
+             * Format: int64
+             * @description Asked for, and V-World had none.
+             */
+            missing: number;
+            name: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            /**
+             * Format: int64
+             * @description Tiles wanted over every layer.
+             */
+            total: number;
+        };
+        BasemapRegion: {
+            bbox: components["schemas"]["Bbox"];
+            /**
+             * Format: int64
+             * @description Their size in bytes.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            created_by: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `None` while downloading.
+             */
+            ended_at?: number | null;
+            /** Format: int64 */
+            id: number;
+            layers: components["schemas"]["TileLayer"][];
+            /** Format: int32 */
+            max_zoom: number;
+            /** Format: int32 */
+            min_zoom: number;
+            /**
+             * Format: int64
+             * @description Tiles V-World had none of, such as open sea.
+             */
+            missing: number;
+            name: string;
+            status: components["schemas"]["BasemapRegionStatus"];
+            /**
+             * Format: int64
+             * @description Tiles this region holds, some shared with other regions.
+             */
+            tiles: number;
+        };
+        /** @enum {string} */
+        BasemapRegionStatus: "downloading" | "complete" | "partial";
+        BasemapRegions: {
+            /**
+             * Format: int64
+             * @description The file's size, with its write-ahead log.
+             */
+            file_bytes: number;
+            /**
+             * Format: int64
+             * @description No download starts at or above this size.
+             */
+            max_bytes: number;
+            /** @description The file on this PC. */
+            path: string;
+            /** @description Oldest first. */
+            regions: components["schemas"]["BasemapRegion"][];
+        };
         /** @description A lon/lat box in EPSG:4326 degrees. */
         Bbox: {
             /** Format: double */
@@ -1333,6 +1538,26 @@ export interface components {
             /** Format: int64 */
             unreleased_bytes: number;
         };
+        DownloadEnd: components["schemas"]["DownloadOutcome"] & {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at: number;
+        };
+        DownloadOutcome: {
+            /** @enum {string} */
+            outcome: "done";
+        } | {
+            /** @enum {string} */
+            outcome: "cancelled";
+        } | (components["schemas"]["FetchError"] & {
+            /** @enum {string} */
+            outcome: "failed";
+        }) | {
+            /** @enum {string} */
+            outcome: "not_saved";
+        };
         /** @description A ground height, or why there is none. */
         Elevation: {
             /**
@@ -1454,6 +1679,32 @@ export interface components {
              */
             updated_at_ms: number;
             updated_by: string;
+        };
+        /** @description Why a fetch failed. Carries no part of the request URL. */
+        FetchError: {
+            /** @enum {string} */
+            reason: "no_key";
+        } | {
+            /** @enum {string} */
+            reason: "key_rejected";
+        } | {
+            /** @enum {string} */
+            reason: "unreachable";
+        } | {
+            /** @enum {string} */
+            reason: "http_status";
+            /** Format: int32 */
+            status: number;
+        } | {
+            code: string;
+            /** @enum {string} */
+            reason: "refused";
+        } | {
+            /** @enum {string} */
+            reason: "malformed";
+        } | {
+            /** @enum {string} */
+            reason: "too_many_features";
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";
@@ -1977,6 +2228,19 @@ export interface components {
         MoveMission: {
             /** @description The folder to move to; `null` is the top level. */
             folder?: string | null;
+        };
+        /** @description What a download asks for. */
+        NewDownload: {
+            bbox: components["schemas"]["Bbox"];
+            /** @description One or both, no repeats. */
+            layers: components["schemas"]["TileLayer"][];
+            /**
+             * Format: int32
+             * @description 6 to 19. Tiles from zoom 6 up to this one.
+             */
+            max_zoom: number;
+            /** @description Trimmed, 1 to 100 characters. */
+            name: string;
         };
         NewLink: {
             endpoint: components["schemas"]["LinkEndpointBody"];
@@ -2650,6 +2914,23 @@ export interface components {
          *     as fields, so a version 1 document reads as "nothing set".
          */
         SafetyProfile: Record<string, unknown>;
+        SearchHit: {
+            /** @description The road address of a place, or the parcel address of an address. */
+            address?: string | null;
+            kind: components["schemas"]["SearchKind"];
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            /** @description The place's name, or the road address. */
+            title: string;
+        };
+        /** @enum {string} */
+        SearchKind: "place" | "address";
+        SearchResults: {
+            /** @description Places first, then addresses, each in V-World's order. */
+            hits: components["schemas"]["SearchHit"][];
+        };
         /** @description Below both of these, two legs are in conflict. */
         SeparationMinimum: {
             /** Format: double */
@@ -2930,6 +3211,8 @@ export interface components {
         };
         /** @enum {string} */
         TerrainSurface: "dsm";
+        /** @enum {string} */
+        TileLayer: "base" | "satellite";
         /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
@@ -3215,6 +3498,305 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AlertView"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDownload"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasemapDownload"];
+                };
+            };
+            /** @description `basemap_download_busy` with the running download's `id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_invalid_download` with `field` and `reason` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_full` with `file_bytes` and `max_bytes` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_unknown_region` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_regions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasemapRegions"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_region: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_unknown_region` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_download_busy`: this region is downloading */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    search: {
+        parameters: {
+            query: {
+                /** @description 1 to 100 characters. */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResults"];
+                };
+            };
+            /** @description `basemap_invalid_query` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_search_failed` with `reason` */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    tile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                layer: components["schemas"]["TileLayer"];
+                z: number;
+                x: number;
+                /** @description XYZ row, 0 in the north */
+                y: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tile: png or jpeg */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /** @description `basemap_tile_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

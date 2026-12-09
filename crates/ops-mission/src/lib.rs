@@ -11,9 +11,12 @@
 //! - [`file`] and [`qgc`]: mission files, Simi JSON v1 and QGroundControl `.plan`.
 //! - [`http`] and [`library_http`]: the routes under `/api/ops/v1/missions`.
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
+//! - [`basemap`]: background map tiles kept for offline use and place search, under
+//!   `/api/ops/v1/basemap`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
 //!   `/api/ops/v1/spatial`.
 
+pub mod basemap;
 pub mod expand;
 pub mod file;
 pub mod http;

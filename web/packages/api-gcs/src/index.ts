@@ -71,6 +71,42 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
+        /** @description The newest download, as the app stream's `ops` `basemap_download` sends it. */
+        BasemapDownload: {
+            /**
+             * Format: int64
+             * @description Kept already when the download started.
+             */
+            already_kept: number;
+            ended?: components["schemas"]["DownloadEnd"] | null;
+            /**
+             * Format: int64
+             * @description Fetched and kept by this download.
+             */
+            fetched: number;
+            /**
+             * Format: int64
+             * @description The region it keeps; `DELETE /basemap/downloads/{id}` cancels it.
+             */
+            id: number;
+            layers: components["schemas"]["TileLayer"][];
+            /**
+             * Format: int64
+             * @description Asked for, and V-World had none.
+             */
+            missing: number;
+            name: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            /**
+             * Format: int64
+             * @description Tiles wanted over every layer.
+             */
+            total: number;
+        };
         /** @description One device that beaconed. */
         Candidate: {
             device_id: string;
@@ -128,6 +164,26 @@ export interface components {
             sysid: number;
             /** Format: int64 */
             updated_at: number;
+        };
+        DownloadEnd: components["schemas"]["DownloadOutcome"] & {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at: number;
+        };
+        DownloadOutcome: {
+            /** @enum {string} */
+            outcome: "done";
+        } | {
+            /** @enum {string} */
+            outcome: "cancelled";
+        } | (components["schemas"]["FetchError"] & {
+            /** @enum {string} */
+            outcome: "failed";
+        }) | {
+            /** @enum {string} */
+            outcome: "not_saved";
         };
         /** @description The body of every error response. */
         ErrorEnvelope: {
@@ -699,6 +755,11 @@ export interface components {
             data: components["schemas"]["SpatialFetch"];
             /** @enum {string} */
             type: "spatial_fetch";
+        } | {
+            /** @description The newest basemap download, after it moved. */
+            data: components["schemas"]["BasemapDownload"];
+            /** @enum {string} */
+            type: "basemap_download";
         };
         /** @description `unknown` is never a pass. */
         OutcomeView: {
@@ -875,6 +936,8 @@ export interface components {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
+        /** @enum {string} */
+        TileLayer: "base" | "satellite";
         /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
