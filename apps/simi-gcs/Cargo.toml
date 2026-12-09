@@ -9,6 +9,7 @@ publish.workspace = true
 accounts = { path = "../../crates/accounts" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio", "ws"] }
 catalog = { path = "../../crates/catalog" }
+design-api = { path = "../../crates/design-api" }
 fleet-agent = { path = "../../crates/fleet-agent" }
 fleet-config = { path = "../../crates/fleet-config" }
 fleet-models = { path = "../../crates/fleet-models" }
@@ -36,6 +37,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1.20"
 sha2 = "0.11"
+sim-api = { path = "../../crates/sim-api" }
 simi-http = { path = "../../crates/simi-http" }
 simi-identity = { path = "../../crates/simi-identity" }
 simi-secrets = { path = "../../crates/simi-secrets" }
@@ -54,8 +56,9 @@ zeroize = "1"
 
 [dev-dependencies]
 base64 = "0.22"
-tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
+sim-api = { path = "../../crates/sim-api", features = ["client"] }
 simi-mavlink = { path = "../../crates/simi-mavlink" }
+tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
 

@@ -27,13 +27,14 @@ use super::*;
 
 const PASSWORD: &str = "correct horse battery";
 
-struct Gcs {
-    http: Router,
-    link_addr: SocketAddr,
-    cookie: String,
-    fingerprint: Fingerprint,
-    link: StudioLink,
-    ctx: ApiContext,
+pub(crate) struct Gcs {
+    pub http: Router,
+    pub link_addr: SocketAddr,
+    pub cookie: String,
+    pub fingerprint: Fingerprint,
+    pub link: StudioLink,
+    pub ctx: ApiContext,
+    pub store: Store,
     _dir: tempfile::TempDir,
 }
 
@@ -44,16 +45,32 @@ async fn start() -> Gcs {
         .migrate(&[simi_http::MIGRATIONS, accounts::MIGRATIONS])
         .await
         .unwrap();
-    let install_token = dir.path().join("install-token");
+    let accounts = accounts_on(&store, dir.path());
+    serve_gcs(dir, store, accounts, simi_http::Routes::new()).await
+}
+
+/// Accounts on `store` with an install token under `dir`. The store needs the accounts tables.
+pub(crate) fn accounts_on(store: &Store, dir: &std::path::Path) -> Accounts {
+    let install_token = dir.join("install-token");
     crate::install_token::ensure(&install_token).unwrap();
-    let accounts = Accounts::new(
+    Accounts::new(
         store.clone(),
         accounts::Config {
-            install_token: install_token.clone(),
+            install_token,
             secure_cookie: false,
             resync_every: accounts::RESYNC_EVERY,
         },
-    );
+    )
+}
+
+/// Serves the studio-link listener on loopback with `sim` nested, and makes the first admin.
+pub(crate) async fn serve_gcs(
+    dir: tempfile::TempDir,
+    store: Store,
+    accounts: Accounts,
+    sim: simi_http::Routes,
+) -> Gcs {
+    let install_token = dir.path().join("install-token");
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key")).unwrap();
     let link = StudioLink::new(&identity, accounts.clone());
     let ctx = ApiContext::new(store.clone(), Arc::new(accounts.clone()));
@@ -65,7 +82,7 @@ async fn start() -> Gcs {
     let listener = link.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let link_addr = listener.bound_to();
     tokio::spawn(serve(
-        link.router(ctx.clone()),
+        link.router(ctx.clone(), sim),
         listener,
         std::future::pending(),
     ));
@@ -86,6 +103,7 @@ async fn start() -> Gcs {
         fingerprint: link.fingerprint(),
         link,
         ctx,
+        store,
         _dir: dir,
     }
 }
@@ -133,14 +151,14 @@ async fn admin_call(
 }
 
 /// A Studio's certificate and key, made the way the GCS makes its own.
-struct Studio {
+pub(crate) struct Studio {
     certificate: CertificateDer<'static>,
     seed: [u8; 32],
     _dir: tempfile::TempDir,
 }
 
 impl Studio {
-    fn new() -> Studio {
+    pub(crate) fn new() -> Studio {
         let mut seed = [0u8; 32];
         getrandom::fill(&mut seed).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -180,30 +198,57 @@ impl Studio {
         bearer: Option<&str>,
         body: Option<Value>,
     ) -> (u16, Value, Fingerprint) {
-        let (mut stream, seen) = self.connect(gcs.link_addr).await;
-        let body = body.map(|body| body.to_string()).unwrap_or_default();
-        let auth = bearer
-            .map(|token| format!("Authorization: Bearer {token}\r\n"))
-            .unwrap_or_default();
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: gcs\r\nConnection: close\r\n{auth}\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut raw = Vec::new();
-        let _ = stream.read_to_end(&mut raw).await;
-        let raw = String::from_utf8(raw).unwrap();
-        let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+        let auth = bearer.map(|token| format!("Bearer {token}"));
+        let headers: Vec<(&str, &str)> = auth
+            .as_deref()
+            .map(|auth| ("Authorization", auth))
+            .into_iter()
+            .collect();
+        let body = body.map(|body| body.to_string().into_bytes());
+        let (status, body, seen) = self.send(gcs.link_addr, method, path, &headers, body).await;
         let fingerprint = seen
             .lock()
             .unwrap()
             .expect("the handshake saw a certificate");
         (
-            head[9..12].parse().unwrap(),
-            serde_json::from_str(body).unwrap_or(Value::Null),
+            status,
+            serde_json::from_slice(&body).unwrap_or(Value::Null),
             fingerprint,
         )
+    }
+
+    /// One HTTP/1.1 request over a fresh TLS connection to `addr`. Returns
+    /// the status, the body, and where the fingerprint of the certificate
+    /// the GCS presented landed. `headers` go out as given.
+    pub(crate) async fn send(
+        &self,
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> (u16, Vec<u8>, Arc<Mutex<Option<Fingerprint>>>) {
+        let (mut stream, seen) = self.connect(addr).await;
+        let body = body.unwrap_or_default();
+        let auth: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: gcs\r\nConnection: close\r\n{auth}\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw).await;
+        let split = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("a whole response");
+        let status = std::str::from_utf8(&raw[9..12]).unwrap().parse().unwrap();
+        (status, raw[split + 4..].to_vec(), seen)
     }
 
     /// A finished TLS handshake with the GCS at `addr`, and where the
@@ -320,7 +365,7 @@ async fn open_code(gcs: &Gcs) -> Value {
     body
 }
 
-async fn paired(gcs: &Gcs, studio: &Studio) -> String {
+pub(crate) async fn paired(gcs: &Gcs, studio: &Studio) -> String {
     let code = open_code(gcs).await;
     let (status, body) = studio
         .pair(gcs, code["code"].as_str().unwrap(), "studio-a")
@@ -500,7 +545,7 @@ async fn the_listener_caps_connections_and_closes_idle_ones() {
     let addr = tcp.local_addr().unwrap();
     let listener = StudioListener::with_limits(tcp, gcs.link.inner.tls.clone(), 1, idle).unwrap();
     tokio::spawn(serve(
-        gcs.link.router(gcs.ctx.clone()),
+        gcs.link.router(gcs.ctx.clone(), simi_http::Routes::new()),
         listener,
         std::future::pending(),
     ));

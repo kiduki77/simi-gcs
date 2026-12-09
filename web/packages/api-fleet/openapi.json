@@ -771,6 +771,10 @@
               "null"
             ]
           },
+          "sim": {
+            "description": "A sim companion a Studio attached. It leaves only with its attachment.",
+            "type": "boolean"
+          },
           "sysid": {
             "format": "int32",
             "maximum": 250,
@@ -785,7 +789,8 @@
           "sysid",
           "encryption_key",
           "encryption_key_epoch",
-          "paired_at"
+          "paired_at",
+          "sim"
         ],
         "type": "object"
       },
@@ -2161,6 +2166,49 @@
         ],
         "type": "object"
       },
+      "RegistryOrigin": {
+        "description": "Whether a vehicle flies or is simulated. Every screen marks a sim vehicle (spec OPS-28).",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "real"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A Studio attached it (spec FLT-07). It lives while the Studio keeps it attached.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "sim"
+                ],
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "studio": {
+                "description": "The Studio's name, as its service token is named.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "studio",
+              "run_id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "RegistryPatch": {
         "additionalProperties": false,
         "description": "A change to one vehicle. Absent fields stay as they are. A sysid with no row is registered,\nand then `name` is required and `color` defaults to the first free one.",
@@ -2234,6 +2282,9 @@
           "notes": {
             "type": "string"
           },
+          "origin": {
+            "$ref": "#/components/schemas/RegistryOrigin"
+          },
           "registered_at": {
             "description": "Unix milliseconds.",
             "format": "int64",
@@ -2263,7 +2314,8 @@
           "notes",
           "hardware",
           "registered_at",
-          "updated_at"
+          "updated_at",
+          "origin"
         ],
         "type": "object"
       },

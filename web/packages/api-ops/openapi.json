@@ -4782,6 +4782,14 @@
         ],
         "type": "object"
       },
+      "RecordOrigin": {
+        "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+        "enum": [
+          "real",
+          "sim"
+        ],
+        "type": "string"
+      },
       "RecordedEvent": {
         "properties": {
           "at_mono": {
@@ -4801,6 +4809,9 @@
           "kind": {
             "$ref": "#/components/schemas/EventKindName"
           },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
           "params": {
             "description": "Depends on `kind`.",
             "type": "object"
@@ -4818,6 +4829,7 @@
           "id",
           "at_wall",
           "at_mono",
+          "origin",
           "kind",
           "params"
         ],

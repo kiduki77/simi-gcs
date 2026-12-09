@@ -301,6 +301,11 @@ impl Identities {
     /// Keeps the sysids `heard` says some link still hears, and every kept board. A kept board
     /// outlives silence so that a radio outage on every link never hands the dropped board the
     /// vehicle; only an administrator moves it.
+    /// Drops every record of `sysid`, a kept board included.
+    pub fn forget(&mut self, sysid: Sysid) {
+        self.vehicles.remove(&sysid);
+    }
+
     pub fn retain(&mut self, heard: impl Fn(Sysid) -> bool) {
         self.vehicles
             .retain(|sysid, record| heard(*sysid) || matches!(record.phase, Phase::Kept { .. }));

@@ -32,7 +32,31 @@ const BATCH: usize = 256;
 pub struct GcsEvent {
     pub at: Stamp,
     pub sysid: Option<Sysid>,
+    pub origin: RecordOrigin,
     pub kind: EventKind,
+}
+
+/// Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordOrigin {
+    Real,
+    Sim,
+}
+
+impl RecordOrigin {
+    fn as_str(self) -> &'static str {
+        match self {
+            RecordOrigin::Real => "real",
+            RecordOrigin::Sim => "sim",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [RecordOrigin::Real, RecordOrigin::Sim]
+            .into_iter()
+            .find(|origin| origin.as_str() == text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -326,6 +350,7 @@ async fn write(store: &Store, epoch: Instant, dropped: &Dropped, batch: Batch) {
             events.push(GcsEvent {
                 at: now,
                 sysid: None,
+                origin: RecordOrigin::Real,
                 kind,
             });
         }
@@ -355,8 +380,8 @@ async fn write(store: &Store, epoch: Instant, dropped: &Dropped, batch: Batch) {
 
 fn insert(tx: &Transaction<'_>, epoch: Instant, events: &[GcsEvent]) -> rusqlite::Result<()> {
     let mut statement = tx.prepare_cached(
-        "INSERT INTO gcs_events (at_wall, at_mono, sysid, kind, params_json) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO gcs_events (at_wall, at_mono, sysid, kind, params_json, origin) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
     for event in events {
         statement.execute(params![
@@ -365,6 +390,7 @@ fn insert(tx: &Transaction<'_>, epoch: Instant, events: &[GcsEvent]) -> rusqlite
             event.sysid.map(Sysid::get),
             event.kind.name().as_str(),
             event.kind.params().to_string(),
+            event.origin.as_str(),
         ])?;
     }
     Ok(())
@@ -378,6 +404,7 @@ pub struct RecordedEvent {
     /// Microseconds on the recorder's monotonic clock.
     pub at_mono: i64,
     pub sysid: Option<u8>,
+    pub origin: RecordOrigin,
     pub kind: EventKindName,
     /// Depends on `kind`.
     #[schema(value_type = Object)]
@@ -431,7 +458,7 @@ fn select(
     limit: u32,
 ) -> Result<Vec<RecordedEvent>, StoreError> {
     let mut statement = conn.prepare_cached(
-        "SELECT id, at_wall, at_mono, sysid, kind, params_json FROM gcs_events \
+        "SELECT id, at_wall, at_mono, sysid, kind, params_json, origin FROM gcs_events \
          WHERE (?1 IS NULL OR at_wall >= ?1) AND (?2 IS NULL OR at_wall < ?2) \
          AND (?3 IS NULL OR kind = ?3) AND (?4 IS NULL OR sysid = ?4) \
          AND (?5 IS NULL OR id < ?5) ORDER BY id DESC LIMIT ?6",
@@ -449,11 +476,15 @@ fn select(
             |row| {
                 let kind: String = row.get(4)?;
                 let params: String = row.get(5)?;
+                let origin: String = row.get(6)?;
                 Ok(RecordedEvent {
                     id: row.get(0)?,
                     at_wall: row.get(1)?,
                     at_mono: row.get(2)?,
                     sysid: row.get(3)?,
+                    origin: RecordOrigin::parse(&origin).ok_or_else(|| {
+                        rusqlite::Error::InvalidColumnType(6, origin, rusqlite::types::Type::Text)
+                    })?,
                     kind: EventKindName::parse(&kind).ok_or_else(|| {
                         rusqlite::Error::InvalidColumnType(4, kind, rusqlite::types::Type::Text)
                     })?,
