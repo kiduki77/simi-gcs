@@ -25,78 +25,16 @@ use ops_api::{
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
+pub use ops_api::readiness::{
+    Check, Outcome, Readiness, ReadinessBook, ReadinessStatus, UnknownCause,
+};
+
 use crate::fence::{Fences, OnboardFences};
 use crate::fresh::fresh_value;
 use failsafe::{FailsafeParams, FailsafeReading};
 
 /// How often the published readiness of every vehicle is judged again.
 pub const PUBLISH_EVERY: Duration = Duration::from_secs(1);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum UnknownCause {
-    /// No link reaches the vehicle.
-    Unreachable,
-    /// The vehicle is reached, but the value is missing, stale, untrusted or could not be read.
-    Unreadable,
-    /// Nothing to judge against: the setting the check needs does not exist.
-    NotConfigured,
-}
-
-/// A failed or unknown outcome always says why.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Outcome {
-    Pass,
-    Fail {
-        reason: &'static str,
-    },
-    Unknown {
-        cause: UnknownCause,
-        reason: &'static str,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Check {
-    /// Snake case, unique within one readiness.
-    pub id: &'static str,
-    pub outcome: Outcome,
-    /// What the operator can do next, when there is one thing to do.
-    pub hint_code: Option<&'static str>,
-}
-
-impl Check {
-    const fn new(id: &'static str, outcome: Outcome) -> Self {
-        Self {
-            id,
-            outcome,
-            hint_code: None,
-        }
-    }
-
-    const fn hint(self, hint_code: &'static str) -> Self {
-        Self {
-            hint_code: Some(hint_code),
-            ..self
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadinessStatus {
-    /// Every check passed.
-    Ready,
-    /// A check failed.
-    NotReady,
-    /// The vehicle is unreachable, or no check failed but some could not be judged.
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Readiness {
-    pub sysid: Sysid,
-    pub status: ReadinessStatus,
-    pub checks: Vec<Check>,
-}
 
 /// How long one port may take to answer for one vehicle.
 pub const PORT_TIMEOUT: Duration = Duration::from_millis(250);
@@ -374,8 +312,6 @@ fn onboard_fence(facts: &Facts<'_>) -> Check {
         FenceStanding::StorageUnavailable => Check::new(ID, unreadable("storage_unavailable")),
     }
 }
-
-pub type ReadinessBook = Arc<BTreeMap<Sysid, Readiness>>;
 
 /// Judges readiness on request, and publishes every vehicle's readiness when it changes.
 /// Clones share one judge.

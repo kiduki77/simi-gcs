@@ -10,6 +10,8 @@
 //!
 //! What a delete does with each thing kept about the vehicle:
 //! - Its registry row goes, and with it the design link. Design files stay, as every import does.
+//! - It leaves its team, so a later vehicle under the same sysid starts in no team. The team
+//!   stays, and the delete's audit row names it.
 //! - Its paired device is released: the row stays with its last sysid (issue #435), so the same
 //!   board gets its number back. A pending claim of that device is dropped.
 //! - Open mounts close at the delete's audit time. Closed mounts and the payload units stay, so
@@ -34,14 +36,14 @@ use ops_api::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use simi_http::{Actor, BoxFuture, EventKind, record_audit};
-use simi_store::rusqlite::{self, Transaction, params};
+use simi_store::rusqlite::{self, OptionalExtension, Transaction, params};
 use simi_store::{Durability, StoreError};
 use utoipa::ToSchema;
 
 use crate::enroll::is_device_id;
 use crate::mount::{AuditRow, audit, close, open_mounts};
 use crate::payload::Written;
-use crate::{Device, Mount, Registry, RegistryError, RegistryVehicle, now_ms};
+use crate::{Device, Mount, Registry, RegistryError, RegistryVehicle, TeamId, now_ms};
 
 const UNPAIR: EventKind = EventKind::setting("fleet.device.unpair");
 /// The audit kind of a registry delete. A vehicle's history starts after the newest such row
@@ -98,6 +100,8 @@ pub struct VehicleDeleted {
     pub closed_mounts: Vec<Mount>,
     /// The site the vehicle was taken off.
     pub site_profile: Option<String>,
+    /// The team the vehicle left.
+    pub team: Option<TeamId>,
     /// Null when no device was paired.
     pub agent: Option<AgentNotice>,
     /// The delete's audit row. `GET /vehicles/{sysid}/history?deletion=` with it reads this
@@ -240,7 +244,7 @@ impl Registry {
             vehicle.name.as_str().to_owned(),
             device.as_ref().map(|device| device.device_id.clone()),
         );
-        let (closed_mounts, site_profile, deletion) = self
+        let (closed_mounts, site_profile, deletion, team) = self
             .inner
             .store
             .write(Durability::Normal, move |tx| {
@@ -257,6 +261,13 @@ impl Registry {
                 if let Some(id) = &device_id {
                     release_device(tx, id, now)?;
                 }
+                let left: Option<String> = tx
+                    .query_row(
+                        "DELETE FROM team_members WHERE sysid = ?1 RETURNING team_id",
+                        [sysid.get()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
                 tx.execute(
                     "DELETE FROM registry_vehicles WHERE sysid = ?1",
                     [sysid.get()],
@@ -270,6 +281,7 @@ impl Registry {
                     "device_id": device_id,
                     "mounts": open.iter().map(|mount| mount.id.as_str()).collect::<Vec<_>>(),
                     "site_profile": site,
+                    "team": left,
                 });
                 confirmation(&mut audited, "registry_delete", confirmed.as_ref());
                 let AuditRow { id, at, by } = audit(tx, &actor, VEHICLE_DELETE, &target, &audited)?;
@@ -277,7 +289,8 @@ impl Registry {
                     .iter()
                     .map(|mount| close(tx, &mount.id, &at, &by))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, StoreError>(Written::Done((closed, site, id)))
+                let team = left.as_deref().and_then(TeamId::parse);
+                Ok::<_, StoreError>(Written::Done((closed, site, id, team)))
             })
             .await?
             .into_result()?;
@@ -288,6 +301,7 @@ impl Registry {
         if let Some(device) = &device {
             self.commit_released(device);
         }
+        self.commit_left_team(sysid);
         self.inner.vehicles.send_modify(|vehicles| {
             Arc::make_mut(vehicles).remove(&sysid);
         });
@@ -301,6 +315,7 @@ impl Registry {
             device,
             closed_mounts,
             site_profile,
+            team,
             agent,
             deletion,
         })

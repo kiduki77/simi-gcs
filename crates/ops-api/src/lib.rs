@@ -8,6 +8,7 @@ pub mod guard;
 pub mod link;
 pub mod mission;
 pub mod pending;
+pub mod readiness;
 pub mod time;
 pub mod vehicle;
 

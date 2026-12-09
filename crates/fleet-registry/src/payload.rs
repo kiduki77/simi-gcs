@@ -62,7 +62,7 @@ macro_rules! uuid_id {
 
         impl $name {
             pub fn parse(text: &str) -> Option<$name> {
-                is_uuid(text).then(|| $name(text.to_owned()))
+                $crate::payload::is_uuid(text).then(|| $name(text.to_owned()))
             }
 
             pub fn as_str(&self) -> &str {
@@ -70,7 +70,7 @@ macro_rules! uuid_id {
             }
 
             pub(crate) fn generate() -> $name {
-                $name(random_uuid())
+                $name($crate::payload::random_uuid())
             }
         }
 
@@ -89,6 +89,8 @@ macro_rules! uuid_id {
         }
     };
 }
+
+pub(crate) use uuid_id;
 
 uuid_id!(PayloadUnitId);
 uuid_id!(MountId);
