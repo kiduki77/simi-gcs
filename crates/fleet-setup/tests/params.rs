@@ -10,9 +10,9 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use fleet_setup::params::Params;
 use ops_api::{
     Availabilities, Availability, FleetSnapshot, IdentityState, LinkAdminError, LinkControl,
-    LinkEpoch, LinkId, LinkSigning, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame,
-    ParamError, ParamName, ParamReading, Priority, RouteSummary, SendError, Stamp, Sysid,
-    TargetComponent, VehicleOrigin, VehicleSnapshot, VehicleStates,
+    LinkEpoch, LinkId, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame, ParamError,
+    ParamName, ParamReading, Priority, RouteSummary, SendError, Stamp, Sysid, TargetComponent,
+    VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use serde_json::Value;
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
@@ -76,14 +76,6 @@ impl LinkControl for FakeLink {
 
     fn link_statuses(&self) -> Vec<LinkStatus> {
         Vec::new()
-    }
-
-    fn set_link_signing(
-        &self,
-        _: LinkId,
-        _: Option<LinkSigning>,
-    ) -> BoxFuture<'_, Result<(), LinkAdminError>> {
-        unreachable!("not used by params")
     }
 
     fn send_command(
