@@ -4,9 +4,10 @@
 //! instead of falling behind, and a client that reconnects gets the newest frame at once.
 //! `Socket::run` ends a client that takes no frame for two seconds.
 //!
-//! The fence registry goes out whole as `fence_changed`, and the enrollment candidates (spec
-//! FLT-01) whole as `fleet`: each once after the first snapshot and again whenever it changes. A
-//! client that missed a change still gets the newest one.
+//! The fence registry goes out whole as `fence_changed`, every vehicle's readiness whole as
+//! `readiness_changed`, and the enrollment candidates (spec FLT-01) whole as `fleet`: each once
+//! after the first snapshot and again whenever it changes. A client that missed a change still
+//! gets the newest one. Standing alerts ride in each snapshot (spec OPS-01).
 
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -20,8 +21,12 @@ use futures_util::Stream;
 use futures_util::stream::{self, PollNext};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_vehicle::Fences;
+use ops_vehicle::alerts::AlertList;
+use ops_vehicle::alerts::http::AlertView;
 use ops_vehicle::fence::http::FenceRegistryView;
 use ops_vehicle::http::{Moment, Reader, Vehicle};
+use ops_vehicle::readiness::ReadinessBook;
+use ops_vehicle::readiness::http::ReadinessView;
 use serde::Serialize;
 use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
 use tokio::sync::watch;
@@ -38,8 +43,17 @@ pub enum GcsStreamMessage {
     Snapshot(OpsFrame),
     /// The whole fence registry, after it changed.
     FenceChanged(FenceRegistryView),
+    /// Every vehicle's readiness, after one changed.
+    ReadinessChanged(ReadinessList),
     Fleet(FleetMessage),
 }
+
+/// Every vehicle's readiness, by sysid.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReadinessList {
+    pub vehicles: Vec<ReadinessView>,
+}
+
 /// Fleet changes, sent when they happen and once when a client connects.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -71,6 +85,8 @@ pub struct CandidateRow {
 pub struct OpsFrame {
     pub server_time: Moment,
     pub vehicles: Vec<FrameVehicle>,
+    /// Every standing alert, critical first.
+    pub alerts: Vec<AlertView>,
 }
 
 /// One vehicle's state and what the registry calls it.
@@ -91,12 +107,21 @@ pub struct VehicleLabel {
     pub visible: bool,
 }
 
-/// The newest serialized frame, the fence registry, and the newest candidate list.
+/// The newest serialized frame, the fence registry, every vehicle's readiness, and the newest
+/// candidate list.
 #[derive(Clone)]
 struct Frames {
     snapshot: watch::Receiver<Utf8Bytes>,
     fences: watch::Receiver<Fences>,
+    readiness: watch::Receiver<ReadinessBook>,
     candidates: watch::Receiver<Utf8Bytes>,
+}
+
+/// What the stream reads from operations besides the fleet.
+pub struct Feeds {
+    pub fences: watch::Receiver<Fences>,
+    pub alerts: watch::Receiver<AlertList>,
+    pub readiness: watch::Receiver<ReadinessBook>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -108,12 +133,13 @@ pub fn routes(
     registry: &Registry,
     discovery: &Arc<Discovery>,
     reader: Reader,
-    fences: watch::Receiver<Fences>,
+    feeds: Feeds,
 ) -> Routes {
     spawn_sweeps(Arc::downgrade(discovery));
     let frames = Frames {
-        snapshot: spawn_frames(states, registry.subscribe(), reader),
-        fences,
+        snapshot: spawn_frames(states, registry.subscribe(), feeds.alerts, reader),
+        fences: feeds.fences,
+        readiness: feeds.readiness,
         candidates: spawn_candidates(
             discovery.subscribe(),
             registry.subscribe_devices(),
@@ -146,10 +172,16 @@ async fn stream_route(State(frames): State<Frames>, ws: WsUpgrade) -> Response {
 fn spawn_frames(
     states: &dyn VehicleStates,
     registered: Registered,
+    alerts: watch::Receiver<AlertList>,
     reader: Reader,
 ) -> watch::Receiver<Utf8Bytes> {
     let fleet = states.subscribe();
-    let first = frame_text(&fleet.borrow().clone(), &registered.borrow(), &reader);
+    let first = frame_text(
+        &fleet.borrow().clone(),
+        &registered.borrow(),
+        &alerts.borrow(),
+        &reader,
+    );
     let (tx, rx) = watch::channel(first);
     let mut ticks =
         tokio::time::interval_at(tokio::time::Instant::now() + FRAME_EVERY, FRAME_EVERY);
@@ -159,7 +191,11 @@ fn spawn_frames(
             ticks.tick().await;
             let snapshot = fleet.borrow().clone();
             let names = registered.borrow().clone();
-            if tx.send(frame_text(&snapshot, &names, &reader)).is_err() {
+            let standing = alerts.borrow().clone();
+            if tx
+                .send(frame_text(&snapshot, &names, &standing, &reader))
+                .is_err()
+            {
                 return;
             }
         }
@@ -258,6 +294,7 @@ fn candidates_text(
 fn frame_text(
     fleet: &FleetSnapshot,
     registered: &RegisteredVehicles,
+    alerts: &AlertList,
     reader: &Reader,
 ) -> Utf8Bytes {
     let now = reader.now();
@@ -275,6 +312,7 @@ fn frame_text(
     let message = GcsStreamMessage::Snapshot(OpsFrame {
         server_time: reader.moment(now),
         vehicles,
+        alerts: reader.alerts(alerts),
     });
     serde_json::to_string(&message)
         .expect("a frame serializes")
@@ -289,17 +327,28 @@ fn fence_text(fences: &Fences) -> Utf8Bytes {
     .into()
 }
 
-/// The newest frame now, then each newer one, with the fence registry and the candidate list now
-/// and after each change. Frames published while the client was busy are skipped. A frame that is
-/// ready goes before the other messages.
+fn readiness_text(book: &ReadinessBook) -> Utf8Bytes {
+    let list = ReadinessList {
+        vehicles: book.values().map(ReadinessView::from).collect(),
+    };
+    serde_json::to_string(&GcsStreamMessage::ReadinessChanged(list))
+        .expect("readiness serializes")
+        .into()
+}
+
+/// The newest frame now, then each newer one, with the fence registry, the readiness, and the
+/// candidate list now and after each change. Frames published while the client was busy are
+/// skipped. A frame that is ready goes before the other messages.
 fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
     let Frames {
         mut snapshot,
         mut fences,
+        mut readiness,
         mut candidates,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
+    readiness.mark_changed();
     candidates.mark_changed();
     let snapshots = stream::unfold(snapshot, |mut snapshot| async move {
         snapshot.changed().await.ok()?;
@@ -311,6 +360,11 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         let text = fence_text(&fences.borrow_and_update());
         Some((Message::Text(text), fences))
     });
+    let readiness = stream::unfold(readiness, |mut readiness| async move {
+        readiness.changed().await.ok()?;
+        let text = readiness_text(&readiness.borrow_and_update());
+        Some((Message::Text(text), readiness))
+    });
     let candidates = stream::unfold(candidates, |mut candidates| async move {
         candidates.changed().await.ok()?;
         let text = candidates.borrow_and_update().clone();
@@ -318,7 +372,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
     });
     Box::pin(stream::select_with_strategy(
         snapshots,
-        stream::select(fences, candidates),
+        stream::select(fences, stream::select(readiness, candidates)),
         |_: &mut ()| PollNext::Left,
     ))
 }
@@ -433,6 +487,7 @@ mod tests {
             GpsFix {
                 fix: FixType::RtkFixed,
                 satellites: Some(18),
+                hdop: ops_api::Hdop::from_eph(70),
             },
             at,
         );
@@ -444,7 +499,11 @@ mod tests {
         watch::channel(Fences::NotLoaded).1
     }
 
-    /// A connection to `snapshot` and `fences` whose candidate list never changes.
+    fn no_alerts() -> watch::Receiver<AlertList> {
+        watch::channel(AlertList::from([])).1
+    }
+
+    /// A connection to `snapshot` and `fences` whose readiness and candidate list never change.
     fn only(snapshot: watch::Receiver<Utf8Bytes>, fences: watch::Receiver<Fences>) -> Frames {
         let (candidates_tx, candidates) = watch::channel(candidates_text(
             &Candidates::default(),
@@ -452,9 +511,12 @@ mod tests {
             &HiddenCandidates::default(),
         ));
         std::mem::forget(candidates_tx);
+        let (readiness_tx, readiness) = watch::channel(ReadinessBook::default());
+        std::mem::forget(readiness_tx);
         Frames {
             snapshot,
             fences,
+            readiness,
             candidates,
         }
     }
@@ -480,6 +542,16 @@ mod tests {
             let text = next_any(connection).await;
             if parse(&text)["type"] == "snapshot" {
                 return text;
+            }
+        }
+    }
+
+    /// The next message of type `kind`, past any other.
+    async fn next_of(connection: &mut (impl Stream<Item = Message> + Unpin), kind: &str) -> Value {
+        loop {
+            let message = parse(&next_any(connection).await);
+            if message["type"] == kind {
+                return message;
             }
         }
     }
@@ -559,7 +631,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stream_shares_one_serialization() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
         let mut first = connection(only(frames.clone(), no_fences()));
         let mut second = connection(only(frames.clone(), no_fences()));
 
@@ -596,7 +673,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn slow_or_new_connections_get_the_newest_frame_not_a_backlog() {
         let fleet = fleet_of([]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
         let mut slow = connection(only(frames.clone(), no_fences()));
         let first = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
@@ -620,7 +702,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_vehicle_that_goes_silent_turns_stale_in_later_frames() {
         let fleet = fleet_of([observed_vehicle(1, TokioClock.now())]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
         let mut connection = connection(only(frames.clone(), no_fences()));
         let fresh = parse(&next_text(&mut connection).await);
         assert_eq!(fresh["data"]["vehicles"][0]["position"]["state"], "fresh");
@@ -640,18 +727,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_fence_registry_follows_the_first_snapshot_and_every_change() {
         let fleet = fleet_of([]);
-        let frames = spawn_frames(&fleet, unregistered(), Reader::new(Arc::new(TokioClock)));
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
         let (fences, fences_rx) = watch::channel(Fences::NotLoaded);
         let mut connection = connection(only(frames.clone(), fences_rx));
 
         assert_eq!(parse(&next_any(&mut connection).await)["type"], "snapshot");
-        let first = parse(&next_any(&mut connection).await);
-        assert_eq!(first["type"], "fence_changed");
+        let first = next_of(&mut connection, "fence_changed").await;
         assert_eq!(first["data"], serde_json::json!({ "state": "not_loaded" }));
 
         fences.send_replace(Fences::Loaded(Arc::default()));
-        let changed = parse(&next_any(&mut connection).await);
-        assert_eq!(changed["type"], "fence_changed");
+        let changed = next_of(&mut connection, "fence_changed").await;
         assert_eq!(
             changed["data"],
             serde_json::json!({ "state": "loaded", "fences": [] })
@@ -668,7 +758,13 @@ mod tests {
         let started = Instant::now();
         let mut bytes = 0;
         for _ in 0..rounds {
-            bytes += frame_text(&snapshot, &RegisteredVehicles::default(), &reader).len();
+            bytes += frame_text(
+                &snapshot,
+                &RegisteredVehicles::default(),
+                &AlertList::from([]),
+                &reader,
+            )
+            .len();
         }
         let per_frame = started.elapsed() / rounds;
         println!("frame of 10 vehicles: {per_frame:?}, {} bytes", bytes / 200);
@@ -676,6 +772,7 @@ mod tests {
             parse(&frame_text(
                 &snapshot,
                 &RegisteredVehicles::default(),
+                &AlertList::from([]),
                 &reader
             ))["data"]["vehicles"]
                 .as_array()
@@ -698,7 +795,7 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    async fn serve(fleet: Fleet) -> Served {
+    async fn serve(fleet: Arc<Fleet>) -> Served {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("gcs.db")).unwrap();
         store
@@ -728,7 +825,22 @@ mod tests {
         )
         .await
         .unwrap();
-        ops.vehicles = Arc::new(fleet);
+        let vehicles: Arc<dyn VehicleStates> = fleet;
+        ops.alerts = ops_vehicle::Alerts::spawn(
+            vehicles.as_ref(),
+            Vec::new(),
+            Arc::new(ops_api::SystemClock),
+        );
+        ops.readiness = ops_vehicle::ReadinessJudge::spawn(ops_vehicle::readiness::Sources {
+            states: Arc::clone(&vehicles),
+            link: Arc::new(ops.manager.clone()),
+            onboard: ops.onboard.clone(),
+            fences: ops.fences.subscribe(),
+            ports: Vec::new(),
+            clock: Arc::new(ops_api::SystemClock),
+            thresholds: ops_vehicle::Thresholds::default(),
+        });
+        ops.vehicles = vehicles;
         let install_token = dir.path().join("install-token");
         crate::install_token::ensure(&install_token).unwrap();
         let accounts = Accounts::new(
@@ -911,7 +1023,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn registry_color_in_snapshot() {
-        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
+        let served = serve(Arc::new(fleet_of([observed_vehicle(3, Stamp::now())]))).await;
         let cookie = login(&served.router).await;
         let mut client = open_stream(&served, &cookie).await;
         registry_of_3_becomes(&mut client, &Value::Null).await;
@@ -948,7 +1060,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn stream_closes_4401_on_logout() {
-        let served = serve(fleet_of([observed_vehicle(3, Stamp::now())])).await;
+        let served = serve(Arc::new(fleet_of([observed_vehicle(3, Stamp::now())]))).await;
         let cookie = login(&served.router).await;
         let mut client = open_stream(&served, &cookie).await;
 
@@ -959,10 +1071,9 @@ mod tests {
                 panic!("expected a snapshot frame, got {next:?}");
             };
             let message = parse(&text);
-            if message["type"] == "fence_changed" || message["type"] == "fleet" {
+            if message["type"] != "snapshot" {
                 continue;
             }
-            assert_eq!(message["type"], "snapshot");
             assert_eq!(message["data"]["vehicles"][0]["sysid"], 3);
             snapshots += 1;
         }
@@ -993,10 +1104,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn vehicles_are_read_by_sysid_over_http() {
-        let served = serve(fleet_of([
+        let served = serve(Arc::new(fleet_of([
             observed_vehicle(3, Stamp::now()),
             observed_vehicle(1, Stamp::now()),
-        ]))
+        ])))
         .await;
         let cookie = login(&served.router).await;
 
@@ -1046,5 +1157,164 @@ mod tests {
 
         let (status, _, _) = call(&served.router, "GET", "/api/ops/v1/vehicles", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Polls `path` until `ready` accepts the body, for at most three seconds.
+    async fn until(
+        router: &Router,
+        cookie: &str,
+        path: &str,
+        ready: impl Fn(&Value) -> bool,
+    ) -> Value {
+        for _ in 0..30 {
+            let (status, _, body) = call(router, "GET", path, Some(cookie), None).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            if ready(&body) {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{path} never became ready");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn alerts_and_readiness_over_http_and_the_stream() {
+        let mut low = observed_vehicle(3, Stamp::now());
+        low.battery = Fresh::observed(
+            Battery {
+                voltage_v: Some(14.0),
+                remaining_pct: Some(10.0),
+                current_a: None,
+            },
+            Stamp::now(),
+        );
+        let fleet = Arc::new(fleet_of([low.clone()]));
+        let served = serve(Arc::clone(&fleet)).await;
+        let cookie = login(&served.router).await;
+
+        let listed = until(&served.router, &cookie, "/api/ops/v1/alerts", |body| {
+            body["alerts"].as_array().is_some_and(|a| !a.is_empty())
+        })
+        .await;
+        let alert = &listed["alerts"][0];
+        assert_eq!(alert["kind"], "low_battery");
+        assert_eq!(alert["severity"], "critical");
+        assert_eq!(alert["sysid"], 3);
+        assert_eq!(alert["params"]["remaining_pct"], 10.0);
+        assert_eq!(alert["acknowledged"], Value::Null);
+
+        let id = alert["id"].as_u64().unwrap();
+        let (status, _, acked) = call(
+            &served.router,
+            "POST",
+            &format!("/api/ops/v1/alerts/{id}/ack"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{acked}");
+        assert_eq!(acked["acknowledged"]["by"], "admin");
+        let (_, _, again) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/alerts",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(
+            again["alerts"][0]["id"], id,
+            "an acknowledged alert stays listed"
+        );
+        assert_eq!(again["alerts"][0]["acknowledged"]["by"], "admin");
+        let (status, _, missing) = call(
+            &served.router,
+            "POST",
+            "/api/ops/v1/alerts/999999/ack",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, missing["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("unknown_alert"))
+        );
+
+        let (status, _, readiness) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/vehicles/3/readiness",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{readiness}");
+        let readiness = &readiness["readiness"];
+        assert_eq!(readiness["status"], "not_ready");
+        let battery = &readiness["checks"][0];
+        assert_eq!(
+            (&battery["id"], &battery["outcome"], &battery["reason_code"]),
+            (
+                &Value::from("battery"),
+                &Value::from("fail"),
+                &Value::from("battery_low")
+            )
+        );
+        let (status, _, error) = call(
+            &served.router,
+            "GET",
+            "/api/ops/v1/vehicles/9/readiness",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("unknown_vehicle"))
+        );
+
+        let mut client = open_stream(&served, &cookie).await;
+        low.link = LinkState::Lost {
+            since: Stamp::now(),
+            last_route: RouteSummary {
+                link: LinkId::new(1),
+                autopilot_component: 1,
+                priority: Priority(0),
+                signed: false,
+            },
+        };
+        fleet
+            .0
+            .send_replace(Arc::new(BTreeMap::from([(low.sysid, Arc::new(low))])));
+        let (mut alerted, mut unknown) = (false, false);
+        let waited = tokio::time::timeout(Duration::from_secs(5), async {
+            while !(alerted && unknown) {
+                let Some(Ok(Frame::Text(text))) = client.next().await else {
+                    panic!("the stream ended");
+                };
+                let message = parse(&text);
+                match message["type"].as_str() {
+                    Some("snapshot") => {
+                        alerted |= message["data"]["alerts"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|a| a["kind"] == "link_loss" && a["sysid"] == 3);
+                    }
+                    Some("readiness_changed") => {
+                        let vehicle = &message["data"]["vehicles"][0];
+                        unknown |= vehicle["sysid"] == 3
+                            && vehicle["status"] == "unknown"
+                            && vehicle["checks"][0]["cause"] == "unreachable";
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(
+            waited.is_ok(),
+            "link_loss alerted: {alerted}, readiness unknown: {unknown}"
+        );
     }
 }

@@ -21,7 +21,7 @@ class FakeSocket {
   }
 }
 
-const frame: OpsFrame = { server_time: { mono_ms: 1, wall_ms: 1 }, vehicles: [] }
+const frame: OpsFrame = { server_time: { mono_ms: 1, wall_ms: 1 }, vehicles: [], alerts: [] }
 
 let sockets: FakeSocket[] = []
 const onUnauthorized = vi.fn()

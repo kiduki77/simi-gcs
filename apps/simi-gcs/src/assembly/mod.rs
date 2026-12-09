@@ -109,7 +109,11 @@ pub fn assemble(
                 registry,
                 discovery,
                 reader.clone(),
-                ops.fences.subscribe(),
+                stream::Feeds {
+                    fences: ops.fences.subscribe(),
+                    alerts: ops.alerts.subscribe(),
+                    readiness: ops.readiness.subscribe(),
+                },
             ),
         )
         .nest(FLEET_API, models.routes())
@@ -145,6 +149,14 @@ pub fn assemble(
         .nest(
             OPS_API,
             ops_vehicle::fence::onboard_http::routes(ops.onboard.clone()),
+        )
+        .nest(
+            OPS_API,
+            ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),
+        )
+        .nest(
+            OPS_API,
+            ops_vehicle::readiness::http::routes(ops.readiness.clone(), reader.clone()),
         )
         .nest(OPS_API, ops_vehicle::http::routes(vehicles, reader))
         .nest(

@@ -299,3 +299,51 @@ async fn a_vehicle_is_sim_exactly_while_only_sim_links_heard_it() {
     settle().await;
     assert_eq!(rig.vehicle(2).origin, ops_api::VehicleOrigin::Real);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_new_link_epoch_begins_when_the_link_or_the_trusted_board_goes() {
+    let rig = Rig::new();
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    settle().await;
+    let first = rig.vehicle(1).link_epoch;
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    rig.identity(1, IdentityState::Ok);
+    settle().await;
+    assert_eq!(rig.vehicle(1).link_epoch, first, "heard on, same epoch");
+
+    rig.lost(1);
+    settle().await;
+    let lost = rig.vehicle(1).link_epoch;
+    assert_ne!(lost, first, "lost ends the epoch");
+    rig.identity(1, IdentityState::Ok);
+    settle().await;
+    let back = rig.vehicle(1).link_epoch;
+    assert_eq!(back, lost, "the epoch the vehicle came back in");
+
+    rig.identity(
+        1,
+        IdentityState::Conflict {
+            links: vec![L1, L2],
+        },
+    );
+    settle().await;
+    rig.identity(1, restricted(vec![L1]));
+    settle().await;
+    let kept = rig.vehicle(1).link_epoch;
+    assert_ne!(kept, back, "a conflict ends the epoch");
+
+    rig.identity(
+        1,
+        IdentityState::Restricted {
+            kept: BoardId::Uid(2),
+            routable: vec![L1],
+        },
+    );
+    settle().await;
+    assert_ne!(
+        rig.vehicle(1).link_epoch,
+        kept,
+        "another kept board ends the epoch"
+    );
+}

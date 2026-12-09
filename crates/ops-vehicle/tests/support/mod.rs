@@ -76,6 +76,26 @@ impl Rig {
         });
     }
 
+    /// The link manager loses `id`.
+    pub fn lost(&self, id: u8) {
+        let LinkState::Alive { route, .. } = alive() else {
+            unreachable!("alive() is alive")
+        };
+        self.links.send_modify(|views| {
+            views.insert(
+                sysid(id),
+                LinkView {
+                    link: LinkState::Lost {
+                        since: now(),
+                        last_route: route,
+                    },
+                    identity: IdentityState::Ok,
+                    sim: false,
+                },
+            );
+        });
+    }
+
     pub fn send(&self, link: LinkId, id: u8, message: MavMessage) {
         self.send_from(link, id, 1, message);
     }
