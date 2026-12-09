@@ -1,4 +1,5 @@
-//! `/api/fleet/v1/site-profiles`, `/rtk-profiles`, and `/vehicles/{sysid}/site-profile`.
+//! `/api/fleet/v1/site-profiles`, `/rtk-profiles`, `/vehicles/{sysid}/site-profile`, and
+//! `/vehicles/{sysid}/config`.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -8,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use simi_http::{Actor, AssistantClass, Audit, Auth, EventKind, Role, RouteSpec, Routes};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::approval::ApprovalView;
+use crate::error::ConfigPushError;
+use crate::job::ConfigJob;
+use crate::push::{ApproveRequest, ConfigPreview, ConfigStatus, PushRequest, VehicleConfigs};
 use crate::{
     ProfileError, Profiles, RtkDeleted, RtkProfile, RtkProfileDraft, RtkProfileId, SiteDeleted,
     SiteProfile, SiteProfileDraft, SiteProfileId, VehicleSite, VehiclesGo,
@@ -254,5 +259,97 @@ async fn delete_rtk(
         profiles
             .delete_rtk(&rtk_id(&id)?, query.release_sites)
             .await?,
+    ))
+}
+
+/// Approvals and pushes write their audit row in the transaction that saves them, with the digest.
+const AUDITED_IN_TRANSACTION: &str = "audited in the transaction that saves it, with the digest";
+
+fn vehicle(sysid: u8) -> Result<Sysid, ConfigPushError> {
+    Sysid::new(sysid).ok_or(ConfigPushError::InvalidSysid)
+}
+
+/// `/api/fleet/v1/vehicles/{sysid}/config`, `/config/preview`, `/config/push`, `/config/approve`.
+pub(crate) fn config_routes(configs: VehicleConfigs) -> Routes {
+    Routes::new()
+        .route(simi_http::handler!(config_status), READ)
+        .route(
+            simi_http::handler!(config_preview),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: asks the agent and changes nothing"),
+                assistant: AssistantClass::Proposal,
+            },
+        )
+        .route(
+            simi_http::handler!(config_push),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(config_approve),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(configs)
+}
+
+/// The vehicle's last config job and approval, without asking the vehicle.
+#[utoipa::path(get, path = "/vehicles/{sysid}/config", params(("sysid" = u8, Path)),
+    responses((status = 200, body = ConfigStatus)))]
+async fn config_status(
+    State(configs): State<VehicleConfigs>,
+    Path(sysid): Path<u8>,
+) -> Result<Json<ConfigStatus>, ConfigPushError> {
+    Ok(Json(configs.status(vehicle(sysid)?).await?))
+}
+
+/// Reads the vehicle's config from its agent and shows what a push would change: the diff, the
+/// secrets it would deliver, the services it restarts, whether appendix B allows it now, and
+/// whether the caller needs an admin's approval. The `token` confirms this preview in the push.
+#[utoipa::path(post, path = "/vehicles/{sysid}/config/preview", params(("sysid" = u8, Path)),
+    responses((status = 200, body = ConfigPreview)))]
+async fn config_preview(
+    actor: Actor,
+    State(configs): State<VehicleConfigs>,
+    Path(sysid): Path<u8>,
+) -> Result<Json<ConfigPreview>, ConfigPushError> {
+    Ok(Json(configs.preview(&actor, vehicle(sysid)?).await?))
+}
+
+/// Pushes the previewed document. Refused with 409 `preview_stale` when anything changed since
+/// the preview, 403 `config_approval_required` for an operator without an admin's approval, and
+/// 409 `vehicle_armed` when the vehicle is armed or its state unknown and the push changes paths
+/// outside `ai.` and `payload.camera.`. The job streams as `Fleet(ConfigJob)` until it is
+/// `applied`, `not_applied`, or `unknown`.
+#[utoipa::path(post, path = "/vehicles/{sysid}/config/push", params(("sysid" = u8, Path)),
+    request_body = PushRequest, responses((status = 202, body = ConfigJob)))]
+async fn config_push(
+    actor: Actor,
+    State(configs): State<VehicleConfigs>,
+    Path(sysid): Path<u8>,
+    Json(request): Json<PushRequest>,
+) -> Result<(StatusCode, Json<ConfigJob>), ConfigPushError> {
+    let job = configs.push(&actor, vehicle(sysid)?, request).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Approves the previewed document for operators. 409 `approval_stale` when it changed since.
+#[utoipa::path(post, path = "/vehicles/{sysid}/config/approve", params(("sysid" = u8, Path)),
+    request_body = ApproveRequest, responses((status = 200, body = ApprovalView)))]
+async fn config_approve(
+    actor: Actor,
+    State(configs): State<VehicleConfigs>,
+    Path(sysid): Path<u8>,
+    Json(request): Json<ApproveRequest>,
+) -> Result<Json<ApprovalView>, ConfigPushError> {
+    Ok(Json(
+        configs.approve(&actor, vehicle(sysid)?, request).await?,
     ))
 }

@@ -13,6 +13,7 @@ DUMPS = {
     "jcs.py": ("jcs.json",),
     "mavlink.py": ("modes.json", "commands.json", "params.json"),
     "mission.py": ("mission_codec.json",),
+    "mission_plan.py": ("plan_expand.json", "plan_validate.json"),
     "accounts.py": ("scrypt.json",),
     "drone_release.py": ("drone_release.json",),
     "telemetry.py": ("merge.json",),

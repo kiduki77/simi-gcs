@@ -189,6 +189,14 @@
         ],
         "type": "object"
       },
+      "AltitudeFrame": {
+        "enum": [
+          "relative",
+          "amsl",
+          "terrain"
+        ],
+        "type": "string"
+      },
       "ArmedBasis": {
         "description": "An arm or disarm ACK shows at once; the next telemetry wins.",
         "enum": [
@@ -1518,6 +1526,41 @@
         ],
         "type": "string"
       },
+      "FirmwareSupport": {
+        "description": "The MAV_CMD numbers one firmware accepts in a mission.",
+        "properties": {
+          "commands": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/MissionFirmware"
+          }
+        },
+        "required": [
+          "firmware",
+          "commands"
+        ],
+        "type": "object"
+      },
+      "FirmwareSupportTable": {
+        "properties": {
+          "firmwares": {
+            "items": {
+              "$ref": "#/components/schemas/FirmwareSupport"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "firmwares"
+        ],
+        "type": "object"
+      },
       "FixType": {
         "description": "MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list.",
         "oneOf": [
@@ -1589,6 +1632,13 @@
             "type": "object"
           }
         ]
+      },
+      "Georeferencing": {
+        "enum": [
+          "gcp",
+          "rtk_no_gcp"
+        ],
+        "type": "string"
       },
       "GimbalPointing": {
         "oneOf": [
@@ -2280,6 +2330,506 @@
         },
         "required": [
           "messages"
+        ],
+        "type": "object"
+      },
+      "MissionFirmware": {
+        "enum": [
+          "ardupilot",
+          "px4"
+        ],
+        "type": "string"
+      },
+      "MissionIntent": {
+        "description": "What the operator asked for when a step is a pattern rather than one command. Each kind\nexpands to items of its own.",
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SurveyIntent"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "survey"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        ]
+      },
+      "MissionItem": {
+        "description": "One command of a plan. `at` is `null` while the editor has no position for it.",
+        "oneOf": [
+          {
+            "description": "Climbs from where the vehicle stands.",
+            "properties": {
+              "alt": {
+                "$ref": "#/components/schemas/PlanAltitude"
+              },
+              "kind": {
+                "enum": [
+                  "takeoff"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "accept_radius_m": {
+                "description": "0 is the vehicle's default.",
+                "format": "double",
+                "type": "number"
+              },
+              "alt": {
+                "$ref": "#/components/schemas/PlanAltitude"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanPoint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hold_s": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "waypoint"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt",
+              "hold_s",
+              "accept_radius_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alt": {
+                "$ref": "#/components/schemas/PlanAltitude"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanPoint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "loiter_time"
+                ],
+                "type": "string"
+              },
+              "time_s": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "alt",
+              "time_s",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alt": {
+                "$ref": "#/components/schemas/PlanAltitude"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanPoint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "loiter_turns"
+                ],
+                "type": "string"
+              },
+              "radius_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "turns": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "alt",
+              "turns",
+              "radius_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Ends the mission: the vehicle stays there.",
+            "properties": {
+              "alt": {
+                "$ref": "#/components/schemas/PlanAltitude"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanPoint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "loiter_unlimited"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alt": {
+                "$ref": "#/components/schemas/PlanAltitude"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanPoint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "heading_required": {
+                "type": "boolean"
+              },
+              "kind": {
+                "enum": [
+                  "loiter_to_alt"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt",
+              "heading_required",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Ends the mission where the last positioned item was.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "land"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Ends the mission at home.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "rtl"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "delay_s": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "delay"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "delay_s",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "change_speed"
+                ],
+                "type": "string"
+              },
+              "speed_mps": {
+                "format": "double",
+                "type": "number"
+              },
+              "speed_type": {
+                "$ref": "#/components/schemas/SpeedType"
+              }
+            },
+            "required": [
+              "speed_type",
+              "speed_mps",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "angle_deg": {
+                "format": "double",
+                "type": "number"
+              },
+              "direction": {
+                "$ref": "#/components/schemas/YawDirection"
+              },
+              "kind": {
+                "enum": [
+                  "condition_yaw"
+                ],
+                "type": "string"
+              },
+              "rate_deg_s": {
+                "description": "0 is the vehicle's default.",
+                "format": "double",
+                "type": "number"
+              },
+              "relative": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "angle_deg",
+              "rate_deg_s",
+              "direction",
+              "relative",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alt": {
+                "$ref": "#/components/schemas/PlanAltitude"
+              },
+              "at": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanPoint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "set_roi"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "clear_roi"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Goes back to the step with id `target`, `repeat` times.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "jump"
+                ],
+                "type": "string"
+              },
+              "repeat": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "target",
+              "repeat",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "gimbal"
+                ],
+                "type": "string"
+              },
+              "pitch_deg": {
+                "description": "−90 looks down, 0 ahead.",
+                "format": "double",
+                "type": "number"
+              },
+              "yaw_deg": {
+                "description": "From the nose, positive to the right.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "pitch_deg",
+              "yaw_deg",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A pattern the server plans into items.",
+            "properties": {
+              "intent": {
+                "$ref": "#/components/schemas/MissionIntent"
+              },
+              "kind": {
+                "enum": [
+                  "intent"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "intent",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MissionPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "fences": {
+            "description": "Registered fences (`/fences`) this plan is flown under, by name. Fences for every vehicle\napply without being named.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "head": {
+            "description": "Flown first by every lane.",
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            },
+            "type": "array"
+          },
+          "lanes": {
+            "description": "One per vehicle. Empty when the plan is the head and tail alone.",
+            "items": {
+              "$ref": "#/components/schemas/PlanLane"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "safety": {
+            "$ref": "#/components/schemas/SafetyProfile"
+          },
+          "tail": {
+            "description": "Flown last by every lane.",
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "name",
+          "head",
+          "lanes",
+          "tail",
+          "fences",
+          "safety"
         ],
         "type": "object"
       },
@@ -3496,6 +4046,217 @@
         },
         "type": "object"
       },
+      "PhotoTrigger": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A photo every `m` metres along the lines.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "distance"
+                ],
+                "type": "string"
+              },
+              "m": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "m",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PlanAltitude": {
+        "additionalProperties": false,
+        "description": "An altitude and what it is measured from. Every altitude names its frame.",
+        "properties": {
+          "frame": {
+            "$ref": "#/components/schemas/AltitudeFrame"
+          },
+          "m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "m",
+          "frame"
+        ],
+        "type": "object"
+      },
+      "PlanCheck": {
+        "description": "A check that ran. One that did not run cannot be reported as passed.",
+        "enum": [
+          "plan",
+          "firmware_support",
+          "fences"
+        ],
+        "type": "string"
+      },
+      "PlanIssue": {
+        "description": "One issue. `slot` and `step_index` place it; an issue of a whole lane has a slot and no index,\none of the whole plan neither.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/PlanIssueCode"
+          },
+          "params": {
+            "type": "object"
+          },
+          "slot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SlotRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step_index": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ],
+        "type": "object"
+      },
+      "PlanIssueCode": {
+        "description": "Why a plan cannot fly as it is. Closed: a new check adds a code here.",
+        "enum": [
+          "duplicate_step_id",
+          "duplicate_lane_id",
+          "unknown_lane",
+          "empty_mission",
+          "too_many_items",
+          "after_end",
+          "end_missing",
+          "takeoff_missing",
+          "takeoff_not_first",
+          "needs_position",
+          "invalid_position",
+          "value_out_of_range",
+          "land_needs_position",
+          "jump_target_missing",
+          "jump_self",
+          "jump_after_end",
+          "survey_not_planned",
+          "survey_photo_distance",
+          "altitude_frame_unsupported",
+          "firmware_unsupported",
+          "fence_unknown",
+          "fences_unknown",
+          "outside_fence_area",
+          "outside_keep_in",
+          "inside_keep_out",
+          "path_leaves_keep_in",
+          "path_crosses_keep_out"
+        ],
+        "type": "string"
+      },
+      "PlanLane": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "PlanPoint": {
+        "additionalProperties": false,
+        "description": "A WGS84 position.",
+        "properties": {
+          "lat_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon_deg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat_deg",
+          "lon_deg"
+        ],
+        "type": "object"
+      },
+      "PlanStep": {
+        "additionalProperties": false,
+        "description": "One entry of a slot. `id` is unique in the plan and is what a jump names.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/MissionItem"
+          }
+        },
+        "required": [
+          "id",
+          "item"
+        ],
+        "type": "object"
+      },
+      "PlanValidation": {
+        "properties": {
+          "checked": {
+            "items": {
+              "$ref": "#/components/schemas/PlanCheck"
+            },
+            "type": "array"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/PlanIssue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "issues",
+          "checked"
+        ],
+        "type": "object"
+      },
       "Position": {
         "description": "WGS84 degrees.",
         "properties": {
@@ -3805,6 +4566,11 @@
         ],
         "type": "object"
       },
+      "SafetyProfile": {
+        "additionalProperties": false,
+        "description": "Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it\nas fields, so a version 1 document reads as \"nothing set\".",
+        "type": "object"
+      },
       "SerialPortView": {
         "properties": {
           "description": {
@@ -3880,6 +4646,57 @@
         ],
         "type": "string"
       },
+      "SlotRef": {
+        "description": "Where a step sits in the plan.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "head"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "lane"
+                ],
+                "type": "string"
+              },
+              "lane": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lane",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "tail"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SourceKind": {
         "enum": [
           "companion",
@@ -3901,6 +4718,13 @@
           "at"
         ],
         "type": "object"
+      },
+      "SpeedType": {
+        "enum": [
+          "airspeed",
+          "groundspeed"
+        ],
+        "type": "string"
       },
       "StreamRatesBody": {
         "additionalProperties": false,
@@ -3971,6 +4795,221 @@
           "name",
           "status",
           "reason"
+        ],
+        "type": "object"
+      },
+      "SurveyBasis": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyCamera"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "front_overlap": {
+            "format": "double",
+            "type": "number"
+          },
+          "georeferencing": {
+            "$ref": "#/components/schemas/Georeferencing"
+          },
+          "gimbal_pitch_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "line_first": {
+            "description": "The lines this plan flies, from 1, inclusive.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_last": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_total": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "side_overlap": {
+            "format": "double",
+            "type": "number"
+          },
+          "survey_id": {
+            "type": "string"
+          },
+          "target_gsd_m_per_px": {
+            "format": "double",
+            "type": "number"
+          },
+          "trigger_distance_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "survey_id",
+          "target_gsd_m_per_px",
+          "front_overlap",
+          "side_overlap",
+          "gimbal_pitch_deg",
+          "trigger_distance_m",
+          "line_first",
+          "line_last",
+          "line_total",
+          "georeferencing"
+        ],
+        "type": "object"
+      },
+      "SurveyCamera": {
+        "additionalProperties": false,
+        "properties": {
+          "focal_length_mm": {
+            "format": "double",
+            "type": "number"
+          },
+          "image_height_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "image_width_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "sensor_height_mm": {
+            "format": "double",
+            "type": "number"
+          },
+          "sensor_width_mm": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "sensor_width_mm",
+          "sensor_height_mm",
+          "focal_length_mm",
+          "image_width_px",
+          "image_height_px"
+        ],
+        "type": "object"
+      },
+      "SurveyCapture": {
+        "additionalProperties": false,
+        "properties": {
+          "photo": {
+            "$ref": "#/components/schemas/PhotoTrigger"
+          },
+          "video": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "photo",
+          "video"
+        ],
+        "type": "object"
+      },
+      "SurveyGeometry": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "$ref": "#/components/schemas/PlanAltitude"
+          },
+          "angle_deg": {
+            "description": "Line heading, degrees clockwise from true north.",
+            "format": "double",
+            "type": "number"
+          },
+          "area": {
+            "description": "The polygon ring as drawn, not closed.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "area",
+          "alt",
+          "line_spacing_m",
+          "angle_deg"
+        ],
+        "type": "object"
+      },
+      "SurveyIntent": {
+        "additionalProperties": false,
+        "description": "An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says.",
+        "properties": {
+          "basis": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyBasis",
+                "description": "What the survey was planned to achieve. `null` for a hand-made or replanned survey."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "capture": {
+            "$ref": "#/components/schemas/SurveyCapture"
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/SurveyGeometry"
+          },
+          "path": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyPath",
+                "description": "The planner's lines. `null` until planned; a path planned for other geometry is stale."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "geometry",
+          "capture"
+        ],
+        "type": "object"
+      },
+      "SurveyPath": {
+        "additionalProperties": false,
+        "properties": {
+          "planned_for": {
+            "$ref": "#/components/schemas/SurveyGeometry",
+            "description": "The geometry the planner was given."
+          },
+          "waypoints": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "planned_for",
+          "waypoints"
         ],
         "type": "object"
       },
@@ -4101,6 +5140,40 @@
             "type": "object"
           }
         ]
+      },
+      "ValidatePlan": {
+        "additionalProperties": false,
+        "properties": {
+          "firmware": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MissionFirmware",
+                "description": "Checks every lane against this firmware's table. Left out, the table is not checked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "launch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint",
+                "description": "Where the vehicle takes off. Left out, fences judge the path from the first positioned step."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan": {
+            "$ref": "#/components/schemas/MissionPlan"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
       },
       "Vehicle": {
         "description": "One vehicle as the server read it at one moment.",
@@ -4735,6 +5808,14 @@
           "peer_unknown"
         ],
         "type": "string"
+      },
+      "YawDirection": {
+        "enum": [
+          "counter_clockwise",
+          "shortest",
+          "clockwise"
+        ],
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -5359,6 +6440,100 @@
           }
         ],
         "summary": "Stops accepting and using the link's retired signing key if its version is `version` or\nolder. Retire it once `signing.behind` is empty."
+      }
+    },
+    "/api/ops/v1/missions/firmware-support": {
+      "get": {
+        "operationId": "firmware_support",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirmwareSupportTable"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Which mission commands each firmware accepts. Fixed for this GCS build."
+      }
+    },
+    "/api/ops/v1/missions/validate": {
+      "post": {
+        "operationId": "validate_plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidatePlan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanValidation"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Checks a plan, each lane as its vehicle flies it, against the registered fences that apply to\nit: those the plan names and those for every vehicle. Issues come back as data; a plan with\nissues is still a 200."
       }
     },
     "/api/ops/v1/pad-orders": {

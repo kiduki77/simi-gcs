@@ -192,6 +192,77 @@
           }
         ]
       },
+      "ConfigJob": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JobState"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": "string"
+              },
+              "changed": {
+                "description": "The paths the push changes.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "digest": {
+                "description": "The digest of the pushed document.",
+                "type": "string"
+              },
+              "dry_run": {
+                "type": "boolean"
+              },
+              "from_digest": {
+                "description": "The digest the vehicle reported when the push started.",
+                "type": "string"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "request_id": {
+                "description": "The idempotency key the agent knows the push by.",
+                "type": "string"
+              },
+              "restart": {
+                "type": "boolean"
+              },
+              "started_at": {
+                "description": "Unix milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "updated_at": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "job_id",
+              "sysid",
+              "request_id",
+              "digest",
+              "from_digest",
+              "dry_run",
+              "restart",
+              "changed",
+              "by",
+              "started_at",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "One push to one vehicle."
+      },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
         "properties": {
@@ -456,6 +527,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "One vehicle's latest config push job, after it moved.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ConfigJob",
+                "description": "One vehicle's latest config push job, after it moved."
+              },
+              "type": {
+                "enum": [
+                  "config_job"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -684,6 +775,15 @@
         ],
         "type": "object"
       },
+      "GuardReason": {
+        "enum": [
+          "armed",
+          "armed_unknown",
+          "stale",
+          "link_lost"
+        ],
+        "type": "string"
+      },
       "Home": {
         "description": "The altitude is above mean sea level.",
         "properties": {
@@ -700,6 +800,112 @@
           "amsl_m"
         ],
         "type": "object"
+      },
+      "JobState": {
+        "oneOf": [
+          {
+            "description": "Saved, the request not answered yet.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "sending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The agent took the push and is applying it, or restarting after it.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "applying"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The agent reports the pushed digest as its document's.",
+            "properties": {
+              "restart_deferred": {
+                "description": "The agent said it put off restarting the companion services because it could not\ntell the vehicle was landed and disarmed. They pick the document up at the next restart.",
+                "type": "boolean"
+              },
+              "state": {
+                "enum": [
+                  "applied"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "restart_deferred",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A dry run the agent accepted. Nothing changed on the vehicle.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "rehearsed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/NotApplied"
+              },
+              "state": {
+                "enum": [
+                  "not_applied"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The GCS cannot tell whether the vehicle runs the document. Preview it again to see.",
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/UnknownReason"
+              },
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "LandHereWait": {
         "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
@@ -788,6 +994,97 @@
           "mono_ms"
         ],
         "type": "object"
+      },
+      "NotApplied": {
+        "oneOf": [
+          {
+            "description": "Appendix B refused it right before sending. Nothing was sent.",
+            "properties": {
+              "guard": {
+                "$ref": "#/components/schemas/GuardReason"
+              },
+              "kind": {
+                "enum": [
+                  "vehicle_armed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "guard",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The request never reached the agent.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "not_sent"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The agent has no record of the request.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "not_received"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The agent refused the request; `code` is the drone's word for why.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The agent took the request and its apply failed.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "Observed_Altitude": {
         "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
@@ -2056,6 +2353,17 @@
           "unreachable",
           "unreadable",
           "not_configured"
+        ],
+        "type": "string"
+      },
+      "UnknownReason": {
+        "enum": [
+          "agent_unreachable",
+          "timeout",
+          "digest_disagrees",
+          "dry_run_mismatch",
+          "record_lost",
+          "changed_after_failure"
         ],
         "type": "string"
       },
