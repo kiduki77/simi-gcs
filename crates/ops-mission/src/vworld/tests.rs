@@ -73,6 +73,8 @@ struct FakeState {
     total_extra: usize,
     /// Rows per page at most, whatever `size` asked for.
     page_cap: Option<usize>,
+    /// Every page answers with page 1's rows, as an unstable offset ordering can.
+    repeat_first_page: bool,
     requests: Vec<HashMap<String, String>>,
     mode: Option<Mode>,
 }
@@ -95,6 +97,10 @@ impl FakeVworld {
 
     fn set_page_cap(&self, cap: usize) {
         self.0.lock().unwrap().page_cap = Some(cap);
+    }
+
+    fn set_repeat_first_page(&self) {
+        self.0.lock().unwrap().repeat_first_page = true;
     }
 
     fn set_mode(&self, mode: Mode) {
@@ -157,7 +163,11 @@ async fn answer(
     }
     let asked: usize = query["size"].parse().unwrap();
     let size = state.page_cap.map_or(asked, |cap| cap.min(asked));
-    let page: usize = query["page"].parse().unwrap();
+    let page: usize = if state.repeat_first_page {
+        1
+    } else {
+        query["page"].parse().unwrap()
+    };
     let rows: Vec<&Value> = meeting
         .iter()
         .skip((page - 1) * size)
@@ -635,6 +645,24 @@ async fn short_page_count_is_partial() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn repeated_page_is_short_not_complete() {
+    // V-World counts 2500 but answers every page with the same 1000 rows.
+    let fake = FakeVworld::default();
+    fake.with("LT_C_SPBD", buildings(1000));
+    fake.set_total_extra(1500);
+    fake.set_repeat_first_page();
+    assert_eq!(
+        fetch_one_box(&fake, "LT_C_SPBD").await,
+        (BoxFetch::Short, 1000)
+    );
+    assert_eq!(
+        fake.requests("LT_C_SPBD").len(),
+        2,
+        "stops at the first page that brings nothing new"
+    );
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 //! [`MAX_BOX_M2`], every page of [`PAGE_SIZE`]. The key goes only into the request URL; errors
 //! and log lines name what went wrong by kind, never the URL.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -112,7 +112,7 @@ pub enum BoxFetch {
     Complete,
     /// The first page answered `NOT_FOUND`.
     NotFound,
-    /// A page came back empty before every counted feature arrived.
+    /// A page brought no feature new to this box before every counted feature arrived.
     Short,
     /// Cancelled between pages. What arrived is kept.
     Cancelled,
@@ -223,8 +223,9 @@ impl VworldClient {
     }
 
     /// Every feature of `layer` in `bbox` into `into`, keyed by feature ID. Pages on until the
-    /// features received reach `total`, whatever page size V-World used. Stops between pages
-    /// when `cancel` is set.
+    /// distinct features of this box reach `total`, whatever page size V-World used, so a
+    /// repeated page cannot pass for the rest of the box. Stops between pages when `cancel`
+    /// is set.
     pub async fn fetch_box(
         &self,
         key: &ApiKey,
@@ -233,7 +234,7 @@ impl VworldClient {
         cancel: &AtomicBool,
         into: &mut BTreeMap<String, Feature>,
     ) -> Result<BoxFetch, FetchError> {
-        let mut received = 0u64;
+        let mut seen = BTreeSet::new();
         let mut total = 0u64;
         for page in 1..=MAX_PAGES_PER_BOX {
             if cancel.load(Ordering::Relaxed) {
@@ -247,19 +248,18 @@ impl VworldClient {
                     found.features
                 }
             };
-            if features.is_empty() {
-                return Ok(if received >= total {
-                    BoxFetch::Complete
-                } else {
-                    BoxFetch::Short
-                });
-            }
-            received += features.len() as u64;
+            let mut fresh = 0usize;
             for feature in features {
+                if seen.insert(feature.feature_id.clone()) {
+                    fresh += 1;
+                }
                 into.entry(feature.feature_id.clone()).or_insert(feature);
             }
-            if received >= total {
+            if seen.len() as u64 >= total {
                 return Ok(BoxFetch::Complete);
+            }
+            if fresh == 0 {
+                return Ok(BoxFetch::Short);
             }
         }
         Err(FetchError::TooManyFeatures)
