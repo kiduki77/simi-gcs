@@ -2,7 +2,7 @@
 //! [`MAX_BOX_M2`], every page of [`PAGE_SIZE`]. The key goes only into the request URL; errors
 //! and log lines name what went wrong by kind, never the URL.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -63,6 +63,9 @@ pub enum FetchError {
     Malformed,
     /// A box needs more than [`MAX_PAGES_PER_BOX`] pages.
     TooManyFeatures,
+    /// Every box of a blocking airspace layer answered `NOT_FOUND`, and no answer has confirmed
+    /// the layer ID.
+    UnconfirmedNotFound,
 }
 
 impl FetchError {
@@ -87,6 +90,14 @@ pub struct Feature {
     pub bbox: Bbox,
 }
 
+/// One `GetFeature` answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    Found(Page),
+    /// The layer has nothing in the box. An unknown layer ID is `ERROR` `INVALID_RANGE`.
+    NotFound,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     /// `record.total`: features in the whole box.
@@ -97,7 +108,12 @@ pub struct Page {
 /// How a box fetch ended.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoxFetch {
+    /// Every feature V-World counted arrived.
     Complete,
+    /// The first page answered `NOT_FOUND`.
+    NotFound,
+    /// A page brought no feature new to this box before every counted feature arrived.
+    Short,
     /// Cancelled between pages. What arrived is kept.
     Cancelled,
 }
@@ -145,7 +161,7 @@ impl VworldClient {
         layer: &str,
         bbox: Bbox,
         page: u32,
-    ) -> Result<Page, FetchError> {
+    ) -> Result<Reply, FetchError> {
         let filter = format!(
             "BOX({},{},{},{})",
             bbox.west, bbox.south, bbox.east, bbox.north
@@ -206,8 +222,10 @@ impl VworldClient {
         parse_page(&body)
     }
 
-    /// Every feature of `layer` in `bbox` into `into`, keyed by feature ID. Stops between pages
-    /// when `cancel` is set.
+    /// Every feature of `layer` in `bbox` into `into`, keyed by feature ID. Pages on until the
+    /// distinct features of this box reach `total`, whatever page size V-World used, so a
+    /// repeated page cannot pass for the rest of the box. Stops between pages when `cancel`
+    /// is set.
     pub async fn fetch_box(
         &self,
         key: &ApiKey,
@@ -216,17 +234,32 @@ impl VworldClient {
         cancel: &AtomicBool,
         into: &mut BTreeMap<String, Feature>,
     ) -> Result<BoxFetch, FetchError> {
+        let mut seen = BTreeSet::new();
+        let mut total = 0u64;
         for page in 1..=MAX_PAGES_PER_BOX {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(BoxFetch::Cancelled);
             }
-            let Page { total, features } = self.page(key, layer, bbox, page).await?;
-            let empty = features.is_empty();
+            let features = match self.page(key, layer, bbox, page).await? {
+                Reply::NotFound if page == 1 => return Ok(BoxFetch::NotFound),
+                Reply::NotFound => Vec::new(),
+                Reply::Found(found) => {
+                    total = total.max(found.total);
+                    found.features
+                }
+            };
+            let mut fresh = 0usize;
             for feature in features {
+                if seen.insert(feature.feature_id.clone()) {
+                    fresh += 1;
+                }
                 into.entry(feature.feature_id.clone()).or_insert(feature);
             }
-            if empty || u64::from(page) * u64::from(PAGE_SIZE) >= total {
+            if seen.len() as u64 >= total {
                 return Ok(BoxFetch::Complete);
+            }
+            if fresh == 0 {
+                return Ok(BoxFetch::Short);
             }
         }
         Err(FetchError::TooManyFeatures)
@@ -283,17 +316,12 @@ fn size_m(bbox: Bbox) -> (f64, f64) {
     )
 }
 
-pub(super) fn parse_page(body: &[u8]) -> Result<Page, FetchError> {
+pub(super) fn parse_page(body: &[u8]) -> Result<Reply, FetchError> {
     let reply: Value = serde_json::from_slice(body).map_err(|_| FetchError::Malformed)?;
     let response = reply.get("response").ok_or(FetchError::Malformed)?;
     match response.get("status").and_then(Value::as_str) {
         Some("OK") => {}
-        Some("NOT_FOUND") => {
-            return Ok(Page {
-                total: 0,
-                features: Vec::new(),
-            });
-        }
+        Some("NOT_FOUND") => return Ok(Reply::NotFound),
         Some("ERROR") => {
             let code: String = response
                 .pointer("/error/code")
@@ -323,7 +351,7 @@ pub(super) fn parse_page(body: &[u8]) -> Result<Page, FetchError> {
         .iter()
         .map(parse_feature)
         .collect::<Result<_, _>>()?;
-    Ok(Page { total, features })
+    Ok(Reply::Found(Page { total, features }))
 }
 
 fn parse_feature(raw: &Value) -> Result<Feature, FetchError> {

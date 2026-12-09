@@ -122,9 +122,10 @@ impl From<AgentError> for CaptureError {
             AgentError::TlsPinMismatch(_) | AgentError::ResponseSignatureInvalid(_) => {
                 Self::CompanionUnverified
             }
-            AgentError::Tls(_) | AgentError::Protocol(_) | AgentError::Unsignable(_) => {
-                Self::CompanionUnreadable
-            }
+            AgentError::Tls(_)
+            | AgentError::Protocol(_)
+            | AgentError::Unsignable(_)
+            | AgentError::ResponseTooLarge { .. } => Self::CompanionUnreadable,
         }
     }
 }

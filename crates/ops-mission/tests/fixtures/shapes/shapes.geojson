@@ -1,0 +1,77 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "구역 A",
+    "kind": "polygon"
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       127.38,
+       36.35
+      ],
+      [
+       127.38,
+       36.352
+      ],
+      [
+       127.383,
+       36.352
+      ],
+      [
+       127.383,
+       36.35
+      ],
+      [
+       127.38,
+       36.35
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "선 1",
+    "kind": "polyline"
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      127.379,
+      36.349
+     ],
+     [
+      127.3812,
+      36.3531
+     ],
+     [
+      127.3845,
+      36.3544
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "점 1",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     127.3815,
+     36.351
+    ]
+   }
+  }
+ ]
+}

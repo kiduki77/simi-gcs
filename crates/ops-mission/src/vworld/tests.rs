@@ -20,6 +20,8 @@ const FIXTURE_BAD_KEY: &str =
     include_str!("../../tests/fixtures/vworld/getfeature_incorrect_key.json");
 const FIXTURE_NOT_FOUND: &str =
     include_str!("../../tests/fixtures/vworld/getfeature_not_found.json");
+const FIXTURE_INVALID_RANGE: &str =
+    include_str!("../../tests/fixtures/vworld/getfeature_invalid_range.json");
 
 /// About 1.8 km by 1.1 km near Seoul: two boxes.
 const SMALL: Bbox = Bbox {
@@ -67,8 +69,17 @@ enum Mode {
 
 #[derive(Default)]
 struct FakeState {
-    /// By layer ID. Any other layer answers `NOT_FOUND`.
+    /// By layer ID. A layer of [`LAYERS`] missing here, or a box meeting none, answers
+    /// `NOT_FOUND`; an ID outside [`LAYERS`] answers `INVALID_RANGE`, as V-World does.
     features: HashMap<String, Vec<Value>>,
+    /// Layers answered `INVALID_RANGE` whatever the box, as V-World answers a box too big.
+    out_of_range: Vec<String>,
+    /// Added to every `record.total`, as if V-World counted features it then never sent.
+    total_extra: usize,
+    /// Rows per page at most, whatever `size` asked for.
+    page_cap: Option<usize>,
+    /// Every page answers with page 1's rows, as an unstable offset ordering can.
+    repeat_first_page: bool,
     requests: Vec<HashMap<String, String>>,
     mode: Option<Mode>,
 }
@@ -83,6 +94,22 @@ impl FakeVworld {
             .unwrap()
             .features
             .insert(layer.to_owned(), features);
+    }
+
+    fn set_total_extra(&self, extra: usize) {
+        self.0.lock().unwrap().total_extra = extra;
+    }
+
+    fn set_page_cap(&self, cap: usize) {
+        self.0.lock().unwrap().page_cap = Some(cap);
+    }
+
+    fn set_out_of_range(&self, layer: &str) {
+        self.0.lock().unwrap().out_of_range.push(layer.to_owned());
+    }
+
+    fn set_repeat_first_page(&self) {
+        self.0.lock().unwrap().repeat_first_page = true;
     }
 
     fn set_mode(&self, mode: Mode) {
@@ -123,7 +150,11 @@ async fn answer(
         Mode::Http500 => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         Mode::Serve => {}
     }
-    let Some(features) = state.features.get(&query["data"]) else {
+    let layer = &query["data"];
+    if !LAYERS.iter().any(|known| known.id == layer) || state.out_of_range.contains(layer) {
+        return FIXTURE_INVALID_RANGE.into_response();
+    }
+    let Some(features) = state.features.get(layer) else {
         return FIXTURE_NOT_FOUND.into_response();
     };
     let filter = query["geomFilter"]
@@ -140,8 +171,16 @@ async fn answer(
                 && f.south <= bbox.north
         })
         .collect();
-    let size: usize = query["size"].parse().unwrap();
-    let page: usize = query["page"].parse().unwrap();
+    if meeting.is_empty() {
+        return FIXTURE_NOT_FOUND.into_response();
+    }
+    let asked: usize = query["size"].parse().unwrap();
+    let size = state.page_cap.map_or(asked, |cap| cap.min(asked));
+    let page: usize = if state.repeat_first_page {
+        1
+    } else {
+        query["page"].parse().unwrap()
+    };
     let rows: Vec<&Value> = meeting
         .iter()
         .skip((page - 1) * size)
@@ -150,7 +189,7 @@ async fn answer(
         .collect();
     json!({ "response": {
         "status": "OK",
-        "record": { "total": meeting.len().to_string(), "current": rows.len().to_string() },
+        "record": { "total": (meeting.len() + state.total_extra).to_string(), "current": rows.len().to_string() },
         "result": { "featureCollection": { "type": "FeatureCollection", "features": rows } },
     }})
     .to_string()
@@ -316,13 +355,21 @@ async fn paging_stops_at_total() {
     assert_eq!(fake.requests("LT_C_AISPRHC").len(), 1);
 
     // The recorded reply: an `id` is kept, a feature without one gets a stable hash.
-    let page = client::parse_page(FIXTURE_OK.as_bytes()).unwrap();
+    let found = |body: &str| match client::parse_page(body.as_bytes()).unwrap() {
+        client::Reply::Found(page) => page,
+        client::Reply::NotFound => panic!("found"),
+    };
+    let page = found(FIXTURE_OK);
     assert_eq!(page.total, 2);
     assert_eq!(page.features[0].feature_id, "LT_C_AISPRHC.1");
     assert!(page.features[1].feature_id.starts_with("sha256:"));
     assert_eq!(
         page.features[1].feature_id,
-        client::parse_page(FIXTURE_OK.as_bytes()).unwrap().features[1].feature_id
+        found(FIXTURE_OK).features[1].feature_id
+    );
+    assert_eq!(
+        client::parse_page(FIXTURE_NOT_FOUND.as_bytes()),
+        Ok(client::Reply::NotFound)
     );
 }
 
@@ -433,15 +480,15 @@ async fn stale_after_max_age() {
         LayerState::NotFetched => panic!("fetched"),
     };
     assert_eq!(
-        freshness_at(spatial.regions_at(at(28, 0)).await.unwrap()),
+        freshness_at(spatial.regions_at(Some(at(28, 0))).await.unwrap()),
         Freshness::Fresh
     );
     assert_eq!(
-        freshness_at(spatial.regions_at(at(28, 1)).await.unwrap()),
+        freshness_at(spatial.regions_at(Some(at(28, 1))).await.unwrap()),
         Freshness::Stale
     );
     let features = spatial
-        .features_at(LayerKind::AirspaceBlocking, SMALL, at(28, 1))
+        .features_at(LayerKind::AirspaceBlocking, SMALL, Some(at(28, 1)))
         .await
         .unwrap();
     assert_eq!(features.features[0].freshness, Freshness::Stale);
@@ -449,18 +496,350 @@ async fn stale_after_max_age() {
 
     host.max_age_days.store(7, Ordering::Relaxed);
     assert_eq!(
-        freshness_at(spatial.regions_at(at(7, 1)).await.unwrap()),
+        freshness_at(spatial.regions_at(Some(at(7, 1))).await.unwrap()),
         Freshness::Stale
     );
 
     // A layer V-World had nothing for is fetched with no features, not unknown.
     assert!(matches!(
-        layer_state(&spatial.regions().await.unwrap().regions[0], "LT_C_AISRESC"),
+        layer_state(&spatial.regions().await.unwrap().regions[0], "LT_C_AISALTC"),
         LayerState::Fetched {
             feature_count: 0,
+            status: FetchStatus::Complete,
             ..
         }
     ));
+}
+
+/// One region of SMALL fetched with `LT_C_AISPRHC` holding one zone, and that layer's fetch time.
+async fn fetched_once() -> (TempDir, Spatial, i64) {
+    let fake = FakeVworld::default();
+    fake.with("LT_C_AISPRHC", vec![square("p", SMALL)]);
+    let (dir, store) = store().await;
+    let spatial = Spatial::new(store, FakeHost::new(), &fake.serve().await);
+    let mut progress = spatial.subscribe();
+    spatial
+        .create_region("small", SMALL, "admin".into())
+        .await
+        .unwrap();
+    ended(&mut progress, 0).await;
+    let LayerState::Fetched { fetched_at, .. } =
+        layer_state(&spatial.regions().await.unwrap().regions[0], "LT_C_AISPRHC")
+    else {
+        panic!("fetched");
+    };
+    (dir, spatial, fetched_at)
+}
+
+async fn freshness_seen(spatial: &Spatial, now: Option<i64>) -> (Freshness, Freshness) {
+    let region = match layer_state(
+        &spatial.regions_at(now).await.unwrap().regions[0],
+        "LT_C_AISPRHC",
+    ) {
+        LayerState::Fetched { freshness, .. } => freshness,
+        LayerState::NotFetched => panic!("fetched"),
+    };
+    let feature = spatial
+        .features_at(LayerKind::AirspaceBlocking, SMALL, now)
+        .await
+        .unwrap()
+        .features[0]
+        .freshness;
+    (region, feature)
+}
+
+#[tokio::test]
+async fn future_fetched_at_is_not_fresh() {
+    let (_dir, spatial, fetched_at) = fetched_once().await;
+    // A field PC whose dead RTC booted it in 2000 reads the 2026 fetch as from the future.
+    let year_2000 = 946_684_800_000;
+    assert_eq!(
+        freshness_seen(&spatial, Some(year_2000)).await,
+        (Freshness::ClockUntrusted, Freshness::ClockUntrusted)
+    );
+    assert_eq!(
+        freshness_seen(&spatial, Some(fetched_at - CLOCK_SKEW_MS - 1)).await,
+        (Freshness::ClockUntrusted, Freshness::ClockUntrusted)
+    );
+    // Ordinary drift between two clocks is not a dead RTC.
+    assert_eq!(
+        freshness_seen(&spatial, Some(fetched_at - CLOCK_SKEW_MS)).await,
+        (Freshness::Fresh, Freshness::Fresh)
+    );
+    assert_eq!(
+        serde_json::to_value(Freshness::ClockUntrusted).unwrap(),
+        "clock_untrusted"
+    );
+}
+
+#[tokio::test]
+async fn clock_read_failure_is_not_fresh() {
+    let (_dir, spatial, _) = fetched_once().await;
+    assert_eq!(
+        freshness_seen(&spatial, None).await,
+        (Freshness::ClockUntrusted, Freshness::ClockUntrusted)
+    );
+}
+
+async fn fetch_one_box(fake: &FakeVworld, layer: &str) -> (BoxFetch, usize) {
+    let client = VworldClient::new(&fake.serve().await);
+    let mut into = BTreeMap::new();
+    let box_ = Bbox {
+        west: 127.0,
+        south: 37.0,
+        east: 127.01,
+        north: 37.01,
+    };
+    let fetched = client
+        .fetch_box(
+            &ApiKey::new(KEY.into()),
+            layer,
+            box_,
+            &AtomicBool::new(false),
+            &mut into,
+        )
+        .await
+        .unwrap();
+    (fetched, into.len())
+}
+
+fn buildings(count: usize) -> Vec<Value> {
+    let inside = Bbox {
+        west: 127.001,
+        south: 37.001,
+        east: 127.002,
+        north: 37.002,
+    };
+    (0..count)
+        .map(|i| square(&format!("b{i}"), inside))
+        .collect()
+}
+
+#[tokio::test]
+async fn short_page_count_is_partial() {
+    // V-World counts 1500 but sends 1000, then an empty page 2.
+    let fake = FakeVworld::default();
+    fake.with("LT_C_SPBD", buildings(1000));
+    fake.set_total_extra(500);
+    assert_eq!(
+        fetch_one_box(&fake, "LT_C_SPBD").await,
+        (BoxFetch::Short, 1000)
+    );
+    let pages: Vec<String> = fake
+        .requests("LT_C_SPBD")
+        .iter()
+        .map(|r| r["page"].clone())
+        .collect();
+    assert_eq!(pages, ["1", "2"]);
+
+    // A blocking layer short of its total is kept as partial, never complete.
+    let fake = FakeVworld::default();
+    fake.with("LT_C_AISPRHC", vec![square("p", SMALL)]);
+    fake.set_total_extra(1);
+    let (_dir, store) = store().await;
+    let spatial = Spatial::new(store, FakeHost::new(), &fake.serve().await);
+    let mut progress = spatial.subscribe();
+    spatial
+        .create_region("small", SMALL, "admin".into())
+        .await
+        .unwrap();
+    let job = ended(&mut progress, 0).await;
+    assert_eq!(
+        *layer_run(&job, "LT_C_AISPRHC"),
+        LayerRun::Kept {
+            status: FetchStatus::Partial,
+            features: 1
+        }
+    );
+    assert!(matches!(
+        layer_state(&spatial.regions().await.unwrap().regions[0], "LT_C_AISPRHC"),
+        LayerState::Fetched {
+            status: FetchStatus::Partial,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn repeated_page_is_short_not_complete() {
+    // V-World counts 2500 but answers every page with the same 1000 rows.
+    let fake = FakeVworld::default();
+    fake.with("LT_C_SPBD", buildings(1000));
+    fake.set_total_extra(1500);
+    fake.set_repeat_first_page();
+    assert_eq!(
+        fetch_one_box(&fake, "LT_C_SPBD").await,
+        (BoxFetch::Short, 1000)
+    );
+    assert_eq!(
+        fake.requests("LT_C_SPBD").len(),
+        2,
+        "stops at the first page that brings nothing new"
+    );
+}
+
+#[tokio::test]
+async fn server_smaller_page_size_still_pages_to_total() {
+    let fake = FakeVworld::default();
+    fake.with("LT_C_SPBD", buildings(2500));
+    fake.set_page_cap(300);
+    assert_eq!(
+        fetch_one_box(&fake, "LT_C_SPBD").await,
+        (BoxFetch::Complete, 2500)
+    );
+    assert_eq!(fake.requests("LT_C_SPBD").len(), 9, "300 a page up to 2500");
+}
+
+#[tokio::test]
+async fn not_found_on_confirmed_blocking_layer_is_empty_complete() {
+    let fake = FakeVworld::default();
+    // `LT_C_AISRESC` has a zone in the west box only; the east box answers NOT_FOUND.
+    fake.with(
+        "LT_C_AISRESC",
+        vec![square(
+            "west",
+            Bbox {
+                east: 127.005,
+                ..SMALL
+            },
+        )],
+    );
+    let (_dir, store) = store().await;
+    let spatial = Spatial::new(store, FakeHost::new(), &fake.serve().await);
+    let mut progress = spatial.subscribe();
+    spatial
+        .create_region("small", SMALL, "admin".into())
+        .await
+        .unwrap();
+    let job = ended(&mut progress, 0).await;
+    assert_eq!(job.ended.as_ref().unwrap().outcome, JobOutcome::Done);
+    // A confirmed ID answering NOT_FOUND everywhere is an empty layer.
+    assert_eq!(
+        *layer_run(&job, "LT_C_AISPRHC"),
+        LayerRun::Kept {
+            status: FetchStatus::Complete,
+            features: 0
+        }
+    );
+    assert_eq!(
+        *layer_run(&job, "LT_C_AISRESC"),
+        LayerRun::Kept {
+            status: FetchStatus::Complete,
+            features: 1
+        }
+    );
+    // An advisory layer never blocks, so NOT_FOUND is kept as empty.
+    assert_eq!(
+        *layer_run(&job, "LT_C_AISALTC"),
+        LayerRun::Kept {
+            status: FetchStatus::Complete,
+            features: 0
+        }
+    );
+}
+
+#[tokio::test]
+async fn not_found_on_unconfirmed_blocking_layer_is_never_clear() {
+    let fake = FakeVworld::default();
+    let (_dir, store) = store().await;
+    let spatial = Spatial::new(store, FakeHost::new(), &fake.serve().await);
+    let unconfirmed = VworldLayer {
+        id_confirmed: false,
+        ..LAYERS[0]
+    };
+    let mut progress = SpatialFetch {
+        job: 1,
+        region_id: 1,
+        started_at: 0,
+        ended: None,
+        layers: vec![LayerProgress {
+            layer: unconfirmed.id,
+            kind: unconfirmed.kind,
+            run: LayerRun::Waiting,
+        }],
+    };
+    let fetched = fetch_layer(
+        &spatial.inner,
+        &unconfirmed,
+        &split_box(SMALL),
+        &AtomicBool::new(false),
+        &mut progress,
+        0,
+    )
+    .await;
+    assert_eq!(
+        fetched.map(|(status, features)| (status, features.len())),
+        Err(FetchError::UnconfirmedNotFound)
+    );
+}
+
+#[tokio::test]
+async fn invalid_range_is_a_failure_never_empty() {
+    let fake = FakeVworld::default();
+    let client = VworldClient::new(&fake.serve().await);
+    let invalid_range = FetchError::Refused {
+        code: "INVALID_RANGE".into(),
+    };
+    assert_eq!(
+        client
+            .fetch_box(
+                &ApiKey::new(KEY.into()),
+                "LT_C_NO_SUCH_LAYER",
+                SMALL,
+                &AtomicBool::new(false),
+                &mut BTreeMap::new(),
+            )
+            .await,
+        Err(invalid_range.clone())
+    );
+
+    // A blocking layer refused as out of range fails and is not kept.
+    fake.set_out_of_range("LT_C_AISPRHC");
+    let (_dir, store) = store().await;
+    let spatial = Spatial::new(store, FakeHost::new(), &fake.serve().await);
+    let mut progress = spatial.subscribe();
+    spatial
+        .create_region("small", SMALL, "admin".into())
+        .await
+        .unwrap();
+    let job = ended(&mut progress, 0).await;
+    assert_eq!(
+        *layer_run(&job, "LT_C_AISPRHC"),
+        LayerRun::Failed {
+            error: invalid_range
+        }
+    );
+    let region = &spatial.regions().await.unwrap().regions[0];
+    assert_eq!(layer_state(region, "LT_C_AISPRHC"), LayerState::NotFetched);
+}
+
+#[tokio::test]
+async fn unparseable_geometry_is_an_error() {
+    let fake = FakeVworld::default();
+    fake.with("LT_C_AISPRHC", vec![square("p", SMALL)]);
+    let (_dir, store) = store().await;
+    let spatial = Spatial::new(store.clone(), FakeHost::new(), &fake.serve().await);
+    let mut progress = spatial.subscribe();
+    spatial
+        .create_region("small", SMALL, "admin".into())
+        .await
+        .unwrap();
+    ended(&mut progress, 0).await;
+    store
+        .write(simi_store::Durability::Normal, |tx| {
+            tx.execute("UPDATE spatial_features SET geometry = '{not json'", [])
+                .map(drop)
+                .map_err(simi_store::StoreError::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        spatial
+            .features(LayerKind::AirspaceBlocking, SMALL)
+            .await
+            .unwrap_err(),
+        SpatialError::Storage
+    );
 }
 
 /// Every log line written.
@@ -763,7 +1142,8 @@ async fn one_job_at_a_time_cancel_keeps_partial_and_regions_are_checked() {
 
 /// Opt-in, never in CI: `SIMI_VWORLD_LIVE_KEY=<key> cargo test -p ops-mission vworld_live_smoke
 /// -- --nocapture` asks the real V-World for one small box of every layer near Gimpo airport and
-/// prints each layer's total and the property names of its first feature.
+/// prints each layer's total (or NOT_FOUND) and the property names of its first feature. Features
+/// or NOT_FOUND mean a valid ID; `Refused { code: "INVALID_RANGE" }` means an unknown one.
 #[tokio::test]
 async fn vworld_live_smoke() {
     let Ok(key) = std::env::var("SIMI_VWORLD_LIVE_KEY") else {
@@ -781,7 +1161,8 @@ async fn vworld_live_smoke() {
             .page(&ApiKey::new(key.clone()), layer.id, gimpo, 1)
             .await
         {
-            Ok(page) => {
+            Ok(client::Reply::NotFound) => println!("{} NOT_FOUND", layer.id),
+            Ok(client::Reply::Found(page)) => {
                 let names: Vec<String> = page
                     .features
                     .first()

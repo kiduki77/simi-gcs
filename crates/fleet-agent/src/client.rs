@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::header::HOST;
 use hyper::{Request, Uri};
@@ -80,7 +80,19 @@ impl AgentClient {
 
     /// A signed `GET`. `path_and_query` goes on the wire and into the signature byte for byte.
     pub async fn get(&self, path_and_query: &str) -> Result<VerifiedBody, AgentError> {
-        self.send("GET", path_and_query, "", Vec::new()).await
+        self.send("GET", path_and_query, "", Vec::new(), MAX_RESPONSE_BYTES)
+            .await
+    }
+
+    /// A signed `GET` whose answer may be up to `max_bytes`, not the usual 4 MiB. A longer body is
+    /// [`AgentError::ResponseTooLarge`], refused without reading past `max_bytes`.
+    pub async fn get_limited(
+        &self,
+        path_and_query: &str,
+        max_bytes: usize,
+    ) -> Result<VerifiedBody, AgentError> {
+        self.send("GET", path_and_query, "", Vec::new(), max_bytes)
+            .await
     }
 
     pub async fn post_json(
@@ -88,12 +100,14 @@ impl AgentClient {
         path_and_query: &str,
         body: Vec<u8>,
     ) -> Result<VerifiedBody, AgentError> {
-        self.send("POST", path_and_query, JSON, body).await
+        self.send("POST", path_and_query, JSON, body, MAX_RESPONSE_BYTES)
+            .await
     }
 
     /// A signed `DELETE` without a body.
     pub async fn delete(&self, path_and_query: &str) -> Result<VerifiedBody, AgentError> {
-        self.send("DELETE", path_and_query, "", Vec::new()).await
+        self.send("DELETE", path_and_query, "", Vec::new(), MAX_RESPONSE_BYTES)
+            .await
     }
 
     /// A signed `GET` for a file the agent streams from its disk and does not sign
@@ -157,6 +171,7 @@ impl AgentClient {
         path_and_query: &str,
         content_type: &str,
         body: Vec<u8>,
+        max_bytes: usize,
     ) -> Result<VerifiedBody, AgentError> {
         within_timeout(async {
             let uri = relative_uri(path_and_query)?;
@@ -185,10 +200,16 @@ impl AgentClient {
                 .headers()
                 .get(HEADER_DEVICE_SIGNATURE)
                 .map(|value| value.to_str().unwrap_or_default().to_owned());
-            let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
+            let body = Limited::new(response.into_body(), max_bytes)
                 .collect()
                 .await
-                .map_err(|error| AgentError::Protocol(error.to_string()))?
+                .map_err(|error| {
+                    if error.is::<LengthLimitError>() {
+                        AgentError::ResponseTooLarge { limit: max_bytes }
+                    } else {
+                        AgentError::Protocol(error.to_string())
+                    }
+                })?
                 .to_bytes()
                 .to_vec();
             drop(connection);
@@ -259,6 +280,10 @@ pub enum AgentError {
     /// Not an HTTP or WebSocket exchange this client reads.
     Protocol(String),
     Unsignable(UnsignableField),
+    /// The response body is longer than the exchange allows. Its signature was not checked.
+    ResponseTooLarge {
+        limit: usize,
+    },
     /// The response was not signed by the paired key. Its body was not read.
     ResponseSignatureInvalid(ResponseRejected),
 }
@@ -271,6 +296,7 @@ impl fmt::Display for AgentError {
             Self::Tls(error) => write!(f, "TLS: {error}"),
             Self::Protocol(reason) => write!(f, "agent protocol: {reason}"),
             Self::Unsignable(field) => field.fmt(f),
+            Self::ResponseTooLarge { limit } => write!(f, "agent answer over {limit} bytes"),
             Self::ResponseSignatureInvalid(rejected) => rejected.fmt(f),
         }
     }
