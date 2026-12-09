@@ -140,8 +140,7 @@ impl RouteTable {
     }
 
     /// True when a configured link has ever heard the vehicle. Discovery never serves such a
-    /// vehicle. Discovered links are never signed, so this covers a vehicle whose route, live or
-    /// last, was signed.
+    /// vehicle.
     pub fn known_elsewhere(&self, sysid: Sysid) -> bool {
         self.vehicles
             .get(&sysid)

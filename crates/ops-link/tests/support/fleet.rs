@@ -5,8 +5,8 @@ use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 
 use ops_api::{
-    Host, IdentityState, LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkSigning, LinkSpec,
-    LinkState, Sysid,
+    Host, IdentityState, LinkEndpoint, LinkId, LinkOrigin, LinkRole, LinkSpec, LinkState,
+    SigningKey, SigningObservation, SigningTable, Sysid, VehicleSigning, VersionedKey,
 };
 use ops_link::{DiscoveryInput, LinkManager, ManagerConfig, MemorySigningTimestamps, VehicleLink};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
@@ -62,13 +62,53 @@ pub fn endpoint(host: &str, port_number: u16) -> LinkEndpoint {
     }
 }
 
-pub fn spec(endpoint: LinkEndpoint, role: LinkRole, signing: Option<LinkSigning>) -> LinkSpec {
+pub fn spec(endpoint: LinkEndpoint, role: LinkRole) -> LinkSpec {
     LinkSpec {
         endpoint,
         role,
         origin: LinkOrigin::Manual,
-        signing,
     }
+}
+
+pub fn versioned(key: [u8; 32], version: u32) -> VersionedKey {
+    VersionedKey {
+        key: SigningKey(key),
+        version,
+    }
+}
+
+/// One vehicle's signing keys: `current` is version 1, `pending` version 2.
+pub fn vehicle_keys(
+    current: [u8; 32],
+    pending: Option<[u8; 32]>,
+    enforce_inbound: bool,
+) -> VehicleSigning {
+    VehicleSigning {
+        current: versioned(current, 1),
+        pending: pending.map(|key| versioned(key, 2)),
+        enforce_inbound,
+        require_signed_beacon: false,
+    }
+}
+
+pub fn signing_table(vehicles: &[(u8, VehicleSigning)]) -> SigningTable {
+    vehicles
+        .iter()
+        .map(|(vehicle, keys)| (sysid(*vehicle), keys.clone()))
+        .collect()
+}
+
+/// Makes `vehicles` the signed vehicles of every link.
+pub async fn sign_vehicles(manager: &LinkManager, vehicles: &[(u8, VehicleSigning)]) {
+    manager.set_signing(signing_table(vehicles)).await.unwrap();
+    settle_all().await;
+}
+
+/// What the links saw of a signed vehicle's frames, as last published.
+pub fn observed(manager: &LinkManager, vehicle: u8) -> SigningObservation {
+    let seen = manager.signing_observations();
+    let seen = seen.borrow();
+    seen.get(&sysid(vehicle)).copied().unwrap_or_default()
 }
 
 /// Lets the manager and its link tasks handle everything already delivered.
