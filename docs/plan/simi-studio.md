@@ -1285,6 +1285,17 @@ struct Job {
 - **검증.** 단계 끝 수준. skip 0. 사용자에게 화면 시연.
 - **끝.** 재생 바람에서 기체 바람 추정이 같은 경향을 보인다는 수치가 기준 파일로 남는다.
 
+#### S3-09 GCS 리허설 요청 실행
+
+- **기능.** MIS-44.
+- **의존.** S3-05, S2-03, S1-12.
+- **만든다.**
+  - `sim_core::rehearsal`. GCS가 보낸 `sim_api::RehearsalRequest`(GCS G4-27)를 받는 연산 `POST /api/studio/v1/rehearsals`. 짝지은 GCS 인증서만 받는다(상호 TLS). 진행과 결과는 `GET /api/studio/v1/rehearsals/{id}`.
+  - 실행. 월드는 요청의 패키지 id가 Studio에 있으면 그것, 없으면 `world::base::build(extent)`(S2-03)다. 기체는 `design_ref`의 설계와 같은 펌웨어 SITL이다. wire 항목과 안전 설정을 그대로 올리고 S3-05 실행기로 무인 시작한다. GCS에 붙이지 않는다.
+  - 결과. 지상진실 궤적과 월드 지형·건물 사이 최소 여유, 요청에 실린 펜스·공역 도형 침범, 착륙 때 배터리 잔량, 실패 사건을 `RehearsalResult`로 돌려준다.
+- **검증.** 운용 PR 수준. e2e `rehearsal_reports_terrain_clearance`(능선 월드), `rehearsal_failure_reported`(배터리 부족 시나리오).
+- **끝.** GCS가 보낸 지형 추종 임무를 Studio가 날리고 최소 여유와 결과를 돌려준다.
+
 ## S4. 비행 기록 들여오기, 지상진실, 검증 기록, 재현 비행, 실행 보기
 
 ### 목표
@@ -1848,8 +1859,9 @@ struct Job {
 | GCS 계획: 연결 점검 응답(HEARTBEAT·동반·RTSP 수신을 API로 되돌림, GCS PC의 Windows 네트워크 프로필 보고)과 시계 왕복 | `sim-host-http::check`, 원인 분류, 시계 차이 | S1-13 | G5-19 |
 | GCS 계획: 시뮬 기체 표시(OPS-28) | 붙인 기체에 시뮬 표시가 뜨는지 e2e가 본다 | S1-14 | G5-20 |
 | GCS 계획: `simi-geo`의 수직 datum 계약 타입(타원체고, KNGeoid18 정표고, 고도 기준) | 월드 모든 층과 원점이 싣는다 | S2-01 | G2-16 |
-| GCS 계획: 지형 래스터 읽기 `simi-geo::raster`. VWorld 건물 조회는 Studio `world`가 맡는다 | W1 바탕, WorldPackage 지형 층 | S2-03 | G4-05 |
-| GCS 계획: 월드 캡처 임무(MIS-34). 사진마다 위치, 짐벌 자세, 시각이 소티 아카이브에 실림 | 재구성 입력 | S2-06 | G4-08 |
+| GCS 계획: 지형 래스터 읽기 `simi-geo::raster`. W1 바탕의 VWorld 건물 조회는 Studio `world`가 맡는다. GCS도 월드 캡처 고리 계획용으로 V-World 건물 층을 받는다(G4-20) | W1 바탕, WorldPackage 지형 층 | S2-03 | G4-05 |
+| GCS 계획: 월드 캡처 임무(MIS-34, MIS-39). 사진마다 위치, RTK 상태, 짐벌 자세, 시각, 노출 값과 촬영 명세(`CaptureManifest`, 촬영 품질 보고)가 소티 아카이브에 실림 | 재구성 입력 | S2-06 | G4-08, G4-23 |
+| GCS 계획: 리허설 연산 `sim-api::rehearsal`과 GCS 요청(MIS-44) | Studio가 요청을 받아 실행한다 | S3-09 | G4-27 |
 | GCS 계획: `WorldPackage` 형식(`world-api`, 시나리오는 불투명 항목)과 GCS 들여오기(MIS-29) | Studio가 패키지를 만든다 | S2-15 | G4-06 |
 | GCS 계획: 비행 기록(`record-api` 소티 아카이브 형식, 내보내기 REC-23), 시뮬 소티 구분(REC-05) | 비행 기록 들여오기, 재현 | S4-03 | G6-11, G6-04 |
 | GCS 계획: 모델 파일 내려받기(DEP-06)와 목록의 sha256 | AI 모델 들여오기 | S7-02 | G5-21, G5-23 |
@@ -1859,7 +1871,7 @@ struct Job {
 
 ## 부록 A. 기능 덮기
 
-- Studio 기능 56개와 GCS·Studio 기능 7개다. PR 칸은 그 기능을 끝내는 PR이다. 기능의 다른 부분을 맡는 PR은 부록 B에 있다.
+- Studio 기능 56개와 GCS·Studio 기능 8개다. PR 칸은 그 기능을 끝내는 PR이다. 기능의 다른 부분을 맡는 PR은 부록 B에 있다.
 - STU-35(시뮬 기체 만들기 마법사)는 제품이 GCS인 폐기 기능이라 GCS 계획이 덮는다. Studio에서는 실행을 설계·월드·출발점으로 만들고(S1-08) GCS 등록부 항목은 붙일 때 생기므로(S1-14) 이 마법사가 필요 없다.
 
 | ID | 기능 | 단계 | PR |
@@ -1871,6 +1883,7 @@ struct Job {
 | PLT-05 | 내 비밀번호 변경과 강제 변경 | S0 | S0-04 |
 | PLT-08 | 서버 CLI 비밀번호 재설정 | S0 | S0-03 |
 | PLT-40 | API 오류 표시와 재시도 | S0 | S0-04 |
+| MIS-44 | 비행 전 시뮬 리허설 | S3 | S3-09 |
 | STU-01 | 부품 종류와 입력 항목표 | S0 | S0-06 |
 | STU-02 | 부품 목록과 상세 | S0 | S0-11 |
 | STU-03 | 사용자 부품 등록·이름 변경·삭제 | S0 | S0-11 |

@@ -11,6 +11,7 @@
 3. 관문. `survey_camera_refusal(...) or capture_refusal(...)`(`:200`). 첫 거부가 409 `api_error(409, code, **facts)`(`:203`)로 나간다. 사실 값은 `detail.params`에 실린다.
 4. 코덱 인코딩(A-24). 그 뒤 송신(A-17 임무 단일 비행).
 
+- 새 판은 3과 4 사이에 C-6~C-8을 더한다. 순서는 지형 추종 펼치기(C-7), 공역 판정(C-6), 안전 설정 올리기와 대조(C-8), 임무 송신이다. C-6~C-8은 옛 관문에 없던 규칙이라 옛 출처가 없다. 사용자 결정(2026-12-09)으로 업로드를 내보내기 전에 넣는다.
 - 관문에는 비행 상태 검사가 없다. 옛 서버는 업로드(`:174-244`)에서 armed와 고도를 읽지 않고, 지우기(`DELETE`, `:306-312`)도 바로 지운다. 비행 중 업로드는 화면만 막았다(`frontend/src/plan/use_plan_upload.ts:110-112`, 비행·복귀 중). 서버가 막을지는 명세 README 결정 2이고, `mis.md`는 `vehicle_airborne` 거부를 안으로 적었다. 이 부록은 그 결정을 다시 정하지 않는다.
 
 ### C-1 측량 카메라 불일치(`survey_camera_mismatch`)
@@ -60,3 +61,28 @@
 - 옛 시험: `tests/missions/test_survey_intent.py`(C-1과 같은 묶음).
 - 시험: `c5_camera_unknown_does_not_block`
 - PR: G5-30
+
+### C-6 공역(`airspace_prohibited`, `airspace_unverified`)
+
+- 규칙: 업로드 때 서버가 펼친 경로를 받아 둔 V-World 공역 자료(MIS-36)로 다시 판정한다. 막는 층(비행금지구역 `LT_C_AISPRHC`, 비행제한구역 `LT_C_AISRESC`, 관제권 `LT_C_AISCTRC`, 위험구역 `LT_C_AISDNGC`) 도형 안의 점이나 그 도형을 지나는 구간이 있으면 409 `airspace_prohibited { zones }`로 거부한다. 요청에 운용자가 적은 비행 승인 번호가 있으면 올리고, 번호를 감사와 업로드 기록에 남긴다.
+- 계획 영역을 덮는 자료가 없거나, 막는 층 하나라도 받지 않았거나, 받은 지 정한 날수(기본 28일)가 지났으면 409 `airspace_unverified { reason, fetched_at }`로 거부한다. 요청이 확인 못 함을 명시하면 올리고, 그 사실을 감사와 업로드 기록에 남긴다. 조용히 통과하는 길은 없다.
+- 알리는 층에 걸리면 막지 않고 걸린 구역을 업로드 기록에 남긴다.
+- 이유: 공역 판정이 없으면 금지 공역 임무가 그대로 올라간다. 자료가 없을 때 통과시키면 오프라인 현장에서 판정이 조용히 사라진다. 실제 운용에는 승인받은 관제권 비행이 있어 승인 번호로 넘길 길을 둔다(사용자 결정 2026-12-09, 조정자 기본값).
+- 시험: `c6_airspace_prohibited_refused`, `c6_airspace_permit_recorded`, `c6_airspace_unverified_needs_ack`, `c6_airspace_advisory_recorded`
+- PR: G4-09(판정과 정책 함수는 G4-21)
+
+### C-7 지형 모름(`terrain_unknown`, `home_unknown`)
+
+- 규칙: 지형 기준이나 AMSL 고도가 있는 임무는 업로드 때 home 상대 고도로 펼친다(MIS-35). 경로 표본 하나라도 지형이 모르면 409 `terrain_unknown { reason, point }`, 기체의 신선한 HOME_POSITION이 없으면 409 `home_unknown`으로 거부한다. 우회는 없다. 모르는 표고를 0 m로 채우지 않는다.
+- 펼친 구간이 지형 ceiling 위 여유를 지키지 못하면 `terrain_clearance { point, clearance_m }`로 거부한다.
+- 이유: 지형을 모른 채 지형 추종 임무를 올리면 기체가 언덕에 닿는다.
+- 시험: `c7_terrain_unknown_refuses_never_zero`, `c7_home_unknown_refuses`, `c7_clearance_below_ceiling_refuses`
+- PR: G4-09(펼치기 함수는 G4-19)
+
+### C-8 안전 설정 대조(`safety_not_verified`)
+
+- 규칙: 임무 안전 설정(MIS-38)이 있는 업로드는 안전 파라미터, 집결점, 온보드 펜스를 임무보다 먼저 올리고, 끝난 뒤 모두 다시 읽어 대조한다. 하나라도 다르면 업로드는 실패 `safety_not_verified { item, wanted, read }`다. 안전 설정을 다 올리지 못하면 임무를 보내지 않는다.
+- 쓰기는 `ArmedGuard(MissionSafetyPush)`를 지난다(부록 B). 시동 중이거나 시동 상태를 모르면 409 `maintenance_blocked`다.
+- 이유: 쓴 값을 읽어 보지 않으면 기체가 어떤 복귀 고도와 페일세이프로 나는지 알 수 없다.
+- 시험: `c8_safety_readback_mismatch_fails_upload`, `c8_safety_push_skips_equal_values`, `c8_mission_not_sent_after_safety_failure`
+- PR: G4-09(올리기 함수는 G4-22)
