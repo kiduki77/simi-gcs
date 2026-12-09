@@ -797,7 +797,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Connection<S> {
     }
 }
 
-/// Serves HTTP/1 on one connection until it closes.
+/// Serves one HTTP/1 request on one connection. Without keep-alive, a
+/// client that sends a cheap request every few seconds cannot hold a
+/// connection past the header timeout.
 async fn serve_connection<S>(connection: Connection<S>, router: Router)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -805,6 +807,7 @@ where
     let served = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
+        .keep_alive(false)
         .serve_connection(TokioIo::new(connection), TowerToHyperService::new(router))
         .await;
     if let Err(error) = served {
@@ -942,6 +945,26 @@ Host: gcs
         assert!(!released(&cap), "an idle connection lives up to 60 s");
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(released(&cap), "an idle connection is released after 60 s");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_closes_after_one_response() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut client, cap) = served(Router::new().route("/", get(|| async { "ok" })));
+        let started = tokio::time::Instant::now();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 200"));
+        tokio::task::yield_now().await;
+        assert!(
+            released(&cap),
+            "a connection stays open for another request"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     fn artifact_on_disk(dir: &Path, bytes: &[u8]) -> Artifact {
