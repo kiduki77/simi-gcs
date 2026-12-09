@@ -55,7 +55,7 @@ export interface paths {
          *     region already keeps are not fetched again. Progress is the app stream's `ops`
          *     `basemap_download`.
          */
-        post: operations["start_download"];
+        post: operations["start_basemap_download"];
         delete?: never;
         options?: never;
         head?: never;
@@ -76,7 +76,7 @@ export interface paths {
          * Stops a download after the tiles in flight. Its region keeps what arrived and becomes
          *     `partial`. A download that already ended has nothing to stop.
          */
-        delete: operations["cancel_download"];
+        delete: operations["cancel_basemap_download"];
         options?: never;
         head?: never;
         patch?: never;
@@ -90,7 +90,7 @@ export interface paths {
             cookie?: never;
         };
         /** The kept regions with their tiles and size, and the file's size and limit. */
-        get: operations["list_regions"];
+        get: operations["list_basemap_regions"];
         put?: never;
         post?: never;
         delete?: never;
@@ -110,7 +110,7 @@ export interface paths {
         put?: never;
         post?: never;
         /** Forgets a region. Tiles another region holds stay. */
-        delete: operations["delete_region"];
+        delete: operations["delete_basemap_region"];
         options?: never;
         head?: never;
         patch?: never;
@@ -124,7 +124,7 @@ export interface paths {
             cookie?: never;
         };
         /** Places and road addresses from V-World search. Needs the internet and the map key. */
-        get: operations["search"];
+        get: operations["search_places"];
         put?: never;
         post?: never;
         delete?: never;
@@ -145,7 +145,7 @@ export interface paths {
          *     `x-simi-tile-source` header says which. 404 when neither has it, so a missing tile is never
          *     drawn as empty sea.
          */
-        get: operations["tile"];
+        get: operations["basemap_tile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3519,7 +3519,7 @@ export interface operations {
             };
         };
     };
-    start_download: {
+    start_basemap_download: {
         parameters: {
             query?: never;
             header?: never;
@@ -3581,7 +3581,7 @@ export interface operations {
             };
         };
     };
-    cancel_download: {
+    cancel_basemap_download: {
         parameters: {
             query?: never;
             header?: never;
@@ -3625,7 +3625,7 @@ export interface operations {
             };
         };
     };
-    list_regions: {
+    list_basemap_regions: {
         parameters: {
             query?: never;
             header?: never;
@@ -3662,7 +3662,7 @@ export interface operations {
             };
         };
     };
-    delete_region: {
+    delete_basemap_region: {
         parameters: {
             query?: never;
             header?: never;
@@ -3713,7 +3713,7 @@ export interface operations {
             };
         };
     };
-    search: {
+    search_places: {
         parameters: {
             query: {
                 /** @description 1 to 100 characters. */
@@ -3767,7 +3767,7 @@ export interface operations {
             };
         };
     };
-    tile: {
+    basemap_tile: {
         parameters: {
             query?: never;
             header?: never;

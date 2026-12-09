@@ -32,29 +32,29 @@ pub fn routes(basemap: Basemap) -> Routes {
     };
     Routes::new()
         .route(
-            simi_http::handler!(tile),
+            simi_http::handler!(basemap_tile),
             RouteSpec {
                 assistant: AssistantClass::Forbidden,
                 ..read
             },
         )
         .route(
-            simi_http::handler!(start_download),
+            simi_http::handler!(start_basemap_download),
             operate("ops.basemap.download.start"),
         )
         .route(
-            simi_http::handler!(cancel_download),
+            simi_http::handler!(cancel_basemap_download),
             operate("ops.basemap.download.cancel"),
         )
-        .route(simi_http::handler!(list_regions), read)
+        .route(simi_http::handler!(list_basemap_regions), read)
         .route(
-            simi_http::handler!(delete_region),
+            simi_http::handler!(delete_basemap_region),
             RouteSpec {
                 auth: Auth::Session(Role::Admin),
                 ..operate("ops.basemap.region.delete")
             },
         )
-        .route(simi_http::handler!(search), read)
+        .route(simi_http::handler!(search_places), read)
         .with_state(basemap)
 }
 
@@ -72,7 +72,7 @@ pub fn routes(basemap: Basemap) -> Routes {
         (status = 200, description = "The tile: png or jpeg", content_type = "image/*"),
         (status = 404, description = "`basemap_tile_not_found`"),
     ))]
-async fn tile(
+async fn basemap_tile(
     State(basemap): State<Basemap>,
     Path((layer, z, x, y)): Path<(TileLayer, u8, u32, u32)>,
 ) -> Result<Response, BasemapError> {
@@ -109,7 +109,7 @@ async fn tile(
         (status = 422, description = "`basemap_invalid_download` with `field` and `reason`"),
         (status = 507, description = "`basemap_full` with `file_bytes` and `max_bytes`"),
     ))]
-async fn start_download(
+async fn start_basemap_download(
     actor: Actor,
     State(basemap): State<Basemap>,
     Json(body): Json<NewDownload>,
@@ -126,7 +126,7 @@ async fn start_download(
         (status = 202),
         (status = 404, description = "`basemap_unknown_region`"),
     ))]
-async fn cancel_download(
+async fn cancel_basemap_download(
     State(basemap): State<Basemap>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, BasemapError> {
@@ -136,7 +136,7 @@ async fn cancel_download(
 
 /// The kept regions with their tiles and size, and the file's size and limit.
 #[utoipa::path(get, path = "/basemap/regions", responses((status = 200, body = BasemapRegions)))]
-async fn list_regions(
+async fn list_basemap_regions(
     State(basemap): State<Basemap>,
 ) -> Result<Json<BasemapRegions>, BasemapError> {
     Ok(Json(basemap.regions().await?))
@@ -149,7 +149,7 @@ async fn list_regions(
         (status = 404, description = "`basemap_unknown_region`"),
         (status = 409, description = "`basemap_download_busy`: this region is downloading"),
     ))]
-async fn delete_region(
+async fn delete_basemap_region(
     State(basemap): State<Basemap>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, BasemapError> {
@@ -171,7 +171,7 @@ pub struct SearchQuery {
         (status = 422, description = "`basemap_invalid_query`"),
         (status = 502, description = "`basemap_search_failed` with `reason`"),
     ))]
-async fn search(
+async fn search_places(
     State(basemap): State<Basemap>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<SearchResults>, BasemapError> {

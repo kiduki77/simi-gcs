@@ -8214,7 +8214,7 @@
     },
     "/api/ops/v1/basemap/downloads": {
       "post": {
-        "operationId": "start_download",
+        "operationId": "start_basemap_download",
         "requestBody": {
           "content": {
             "application/json": {
@@ -8275,7 +8275,7 @@
     },
     "/api/ops/v1/basemap/downloads/{id}": {
       "delete": {
-        "operationId": "cancel_download",
+        "operationId": "cancel_basemap_download",
         "parameters": [
           {
             "in": "path",
@@ -8323,7 +8323,7 @@
     },
     "/api/ops/v1/basemap/regions": {
       "get": {
-        "operationId": "list_regions",
+        "operationId": "list_basemap_regions",
         "responses": {
           "200": {
             "content": {
@@ -8365,7 +8365,7 @@
     },
     "/api/ops/v1/basemap/regions/{id}": {
       "delete": {
-        "operationId": "delete_region",
+        "operationId": "delete_basemap_region",
         "parameters": [
           {
             "in": "path",
@@ -8416,7 +8416,7 @@
     },
     "/api/ops/v1/basemap/search": {
       "get": {
-        "operationId": "search",
+        "operationId": "search_places",
         "parameters": [
           {
             "description": "1 to 100 characters.",
@@ -8475,7 +8475,7 @@
     },
     "/api/ops/v1/basemap/{layer}/{z}/{x}/{y}": {
       "get": {
-        "operationId": "tile",
+        "operationId": "basemap_tile",
         "parameters": [
           {
             "in": "path",
