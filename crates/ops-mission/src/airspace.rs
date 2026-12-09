@@ -2,15 +2,18 @@
 //!
 //! [`judge`] reads an expanded path against the V-World airspace layers kept in `gcs.db` (MIS-36).
 //! A point inside a zone, or a straight stretch that meets one, is a [`ZoneHit`]. The test is
-//! horizontal, on the UTM-K plane, and a touch counts. Every zone reaches from the ground to
-//! unlimited height: its altitude labels are parsed and shown ([`VerticalLimits`]) but never narrow
-//! a hit, because the label formats are not all confirmed against live V-World data yet.
+//! horizontal, on the UTM-K plane, and coming within [`SAFETY_BUFFER_M`] counts. A loiter is the
+//! disc it circles, and a return to launch flies back from its last point to the start. Every zone
+//! reaches from the ground to unlimited height: its altitude labels are parsed and shown
+//! ([`VerticalLimits`]) but never narrow a hit, because the label formats are not all confirmed
+//! against live V-World data yet.
 //!
 //! **Coverage.** Hits alone never mean clear. A path is [`Coverage::Verified`] only when every
-//! blocking layer is kept complete and fresh in regions whose boxes hold the whole path. A layer
-//! never fetched, partial, stale or dated by an untrusted clock leaves it
-//! [`Coverage::Unverified`], and so does a blocking zone whose geometry cannot be read. No feature
-//! in an unchecked place says nothing.
+//! blocking layer is kept complete and fresh in regions whose boxes hold the whole path, widened
+//! by every loiter's radius and the buffer. A layer never fetched, partial, stale or dated by an
+//! untrusted clock leaves it [`Coverage::Unverified`], and so does a blocking zone whose geometry
+//! cannot be read, a return to an unknown home, or a loiter of unknown radius. Every cause is
+//! reported. No feature in an unchecked place says nothing.
 //!
 //! **Policy.** [`decide`] passes a blocking hit only with an approval [`Permit`] and an unverified
 //! path only with the operator's explicit acknowledgement. Any operator may give either. The
@@ -21,9 +24,9 @@ use axum::http::StatusCode;
 use ops_api::Permit;
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
-use simi_geo::polygon::TOUCH_M;
-use simi_geo::{LonLat, Spans, Utmk, to_utmk};
+use simi_geo::{LonLat, Utmk, to_utmk};
 use simi_http::{Actor, DomainError, EventKind, Params, record_audit};
+use simi_mavlink::WireItem;
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavCmd;
 use simi_store::StoreError;
 use simi_store::rusqlite::{self, Transaction};
@@ -39,17 +42,30 @@ use crate::vworld::{Bbox, Freshness, freshness};
 
 /// The audit row of an upload that passed a blocking zone with a permit or unverified airspace
 /// with the operator's acknowledgement.
+// `setting` is the only constructor that refuses to proceed without its audit row, which an
+// override needs.
 pub const AIRSPACE_OVERRIDE: EventKind = EventKind::setting("ops.mission.airspace_override");
 
-const FEET_TO_M: f64 = 0.3048;
-/// Pads a one-point path to a box the store can search.
-const POINT_PAD_DEG: f64 = 1e-6;
+/// How near a zone a path may pass before it meets the zone, and how far inside a region's box
+/// it must stay. A straight stretch on the lon/lat plane and on UTM-K part by a few metres on a
+/// long stretch, so a path that close to an edge fails safe.
+pub const SAFETY_BUFFER_M: f64 = 5.0;
 
-/// What a vehicle flies: from `start` (its home, when known) through the positions of `items`.
+const FEET_TO_M: f64 = 0.3048;
+/// The fewest metres in a degree of latitude, and in a degree of longitude at the equator. Both
+/// make a distance in degrees no shorter than the metres it stands for.
+const MIN_M_PER_DEG_LAT: f64 = 110_574.0;
+const M_PER_DEG_LON_EQUATOR: f64 = 111_320.0;
+
+/// What a vehicle flies: from `start` (its home, when known) through the positions of `items`,
+/// and back to `start` on a return to launch.
 #[derive(Debug, Clone, Copy)]
 pub struct ExpandedPath<'a> {
     pub start: Option<PlanPoint>,
     pub items: &'a [Expanded],
+    /// The vehicle's `WP_LOITER_RAD` when read from it. A loiter without a radius of its own
+    /// circles at this one.
+    pub loiter_radius_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -84,8 +100,8 @@ pub enum Coverage {
         oldest_fetch: i64,
     },
     Unverified {
-        #[serde(flatten)]
-        reason: UnverifiedReason,
+        /// Every cause, never empty.
+        reasons: Vec<UnverifiedReason>,
     },
 }
 
@@ -113,6 +129,13 @@ pub enum UnverifiedReason {
     UnreadableZone {
         layer: String,
         feature_id: String,
+    },
+    /// The path returns to launch and its home is unknown, so the way back is not checked.
+    HomeUnknown,
+    /// A loiter has no radius of its own and the vehicle's `WP_LOITER_RAD` is unknown. Only its
+    /// centre is checked.
+    LoiterRadiusUnknown {
+        point_index: usize,
     },
 }
 
@@ -209,11 +232,11 @@ pub async fn judge(
 ) -> Result<AirspaceVerdict, StoreError> {
     let route = Route::of(path);
     let Some(bbox) = route.bbox() else {
+        let mut reasons = route.unknowns;
+        reasons.push(UnverifiedReason::NoData);
         return Ok(AirspaceVerdict {
             hits: Vec::new(),
-            coverage: Coverage::Unverified {
-                reason: UnverifiedReason::NoData,
-            },
+            coverage: Coverage::Unverified { reasons },
         });
     };
     let regions = store.regions().await?;
@@ -227,8 +250,10 @@ pub async fn judge(
 /// The path as stops on both planes and the stretches between them.
 struct Route {
     stops: Vec<Stop>,
-    /// Indexes in `stops`, in flight order, jumps last.
+    /// Indexes in `stops`, in flight order, then jumps, then returns to launch.
     legs: Vec<(usize, usize)>,
+    /// What the path leaves unchecked whatever the data.
+    unknowns: Vec<UnverifiedReason>,
 }
 
 struct Stop {
@@ -236,10 +261,13 @@ struct Stop {
     plane: Utmk,
     /// The index in the path's items and its step. `None` for the start.
     item: Option<(usize, StepRef)>,
+    /// The radius of the circle a loiter flies about `at`. 0 for any other stop.
+    radius_m: f64,
 }
 
 impl Route {
     fn of(path: &ExpandedPath<'_>) -> Route {
+        let mut unknowns = Vec::new();
         let mut stops: Vec<Stop> = path
             .start
             .map(|p| {
@@ -249,6 +277,7 @@ impl Route {
                         lat: p.lat_deg,
                     },
                     None,
+                    0.0,
                 )
             })
             .into_iter()
@@ -256,39 +285,62 @@ impl Route {
         for (index, expanded) in path.items.iter().enumerate() {
             let item = &expanded.item;
             if moves_vehicle(item.command) && (item.x, item.y) != (0, 0) {
+                let radius_m = loiter_radius(item, path.loiter_radius_m).unwrap_or_else(|| {
+                    unknowns.push(UnverifiedReason::LoiterRadiusUnknown { point_index: index });
+                    0.0
+                });
                 stops.push(stop(
                     item_lonlat(item),
                     Some((index, expanded.from.clone())),
+                    radius_m,
                 ));
             }
         }
+        let last_before = |stops: &[Stop], index: usize| {
+            stops
+                .iter()
+                .rposition(|s| s.item.as_ref().is_some_and(|(i, _)| *i < index))
+        };
         let mut legs: Vec<(usize, usize)> = (1..stops.len()).map(|to| (to - 1, to)).collect();
         for (jump, expanded) in path.items.iter().enumerate() {
             if expanded.item.command != MavCmd::MAV_CMD_DO_JUMP {
                 continue;
             }
             let target = expanded.item.params[0] as usize;
-            let from = stops
-                .iter()
-                .rposition(|s| s.item.as_ref().is_some_and(|(i, _)| *i < jump));
             let to = stops
                 .iter()
                 .position(|s| s.item.as_ref().is_some_and(|(i, _)| *i >= target));
-            if let (Some(from), Some(to)) = (from, to) {
+            if let (Some(from), Some(to)) = (last_before(&stops, jump), to) {
                 legs.push((from, to));
             }
         }
-        Route { stops, legs }
+        let returns: Vec<usize> = (0..path.items.len())
+            .filter(|&i| path.items[i].item.command == MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH)
+            .collect();
+        if path.start.is_some() {
+            let back = returns.iter().filter_map(|&rtl| last_before(&stops, rtl));
+            legs.extend(back.map(|from| (from, 0)));
+        } else if !returns.is_empty() {
+            unknowns.push(UnverifiedReason::HomeUnknown);
+        }
+        Route {
+            stops,
+            legs,
+            unknowns,
+        }
     }
 
     fn bbox(&self) -> Option<Bbox> {
         self.stops
             .iter()
-            .map(|stop| Bbox {
-                west: stop.at.lon - POINT_PAD_DEG,
-                south: stop.at.lat - POINT_PAD_DEG,
-                east: stop.at.lon + POINT_PAD_DEG,
-                north: stop.at.lat + POINT_PAD_DEG,
+            .map(|stop| {
+                let (dlon, dlat) = pad_deg(stop.at.lat, reach(stop));
+                Bbox {
+                    west: stop.at.lon - dlon,
+                    south: stop.at.lat - dlat,
+                    east: stop.at.lon + dlon,
+                    north: stop.at.lat + dlat,
+                }
             })
             .reduce(Bbox::union)
     }
@@ -301,7 +353,7 @@ impl Route {
         now: Option<i64>,
     ) -> AirspaceVerdict {
         let mut hits = Vec::new();
-        let mut unreadable = None;
+        let mut reasons = self.unknowns.clone();
         for row in features {
             let Some(layer) = LAYERS.iter().find(|layer| layer.id == row.layer) else {
                 continue;
@@ -312,8 +364,8 @@ impl Route {
                     feature_id = row.feature_id,
                     "zone unreadable"
                 );
-                if layer.kind == LayerKind::AirspaceBlocking && unreadable.is_none() {
-                    unreadable = Some(UnverifiedReason::UnreadableZone {
+                if layer.kind == LayerKind::AirspaceBlocking {
+                    reasons.push(UnverifiedReason::UnreadableZone {
                         layer: row.layer.clone(),
                         feature_id: row.feature_id.clone(),
                     });
@@ -324,9 +376,13 @@ impl Route {
                 hits.push(zone_hit(layer, row, &self.stops[first]));
             }
         }
-        let coverage = match unreadable {
-            Some(reason) => Coverage::Unverified { reason },
-            None => self.coverage(regions, max_age_days, now),
+        let coverage = match self.coverage(regions, max_age_days, now) {
+            Ok(oldest_fetch) if reasons.is_empty() => Coverage::Verified { oldest_fetch },
+            Ok(_) => Coverage::Unverified { reasons },
+            Err(gaps) => {
+                reasons.extend(gaps);
+                Coverage::Unverified { reasons }
+            }
         };
         AirspaceVerdict { hits, coverage }
     }
@@ -335,8 +391,9 @@ impl Route {
     /// meets it.
     fn first_meeting(&self, zone: &[Vec<Vec<Utmk>>]) -> Option<usize> {
         let inside = |s: usize| {
+            let stop = &self.stops[s];
             zone.iter()
-                .any(|polygon| covers(polygon, self.stops[s].plane))
+                .any(|polygon| covers(polygon, stop.plane, reach(stop)))
         };
         if self.legs.is_empty() {
             return (!self.stops.is_empty() && inside(0)).then_some(0);
@@ -347,17 +404,23 @@ impl Route {
             } else if inside(b) {
                 Some(b)
             } else {
-                let (pa, pb) = (self.stops[a].plane, self.stops[b].plane);
+                let (sa, sb) = (&self.stops[a], &self.stops[b]);
                 zone.iter()
-                    .any(|polygon| crosses(polygon, pa, pb))
+                    .any(|polygon| crosses(polygon, sa, sb))
                     .then_some(a)
             }
         })
     }
 
-    fn coverage(&self, regions: &[RegionRow], max_age_days: u32, now: Option<i64>) -> Coverage {
+    /// The oldest fetch judged, or every reason the blocking layers leave the path unchecked.
+    fn coverage(
+        &self,
+        regions: &[RegionRow],
+        max_age_days: u32,
+        now: Option<i64>,
+    ) -> Result<i64, Vec<UnverifiedReason>> {
         let Some(bbox) = self.bbox() else {
-            return unverified(UnverifiedReason::NoData);
+            return Err(vec![UnverifiedReason::NoData]);
         };
         let meeting: Vec<&RegionRow> = regions
             .iter()
@@ -365,60 +428,155 @@ impl Route {
             .filter(|r| r.bbox.south <= bbox.north && bbox.south <= r.bbox.north)
             .collect();
         if meeting.is_empty() {
-            return unverified(UnverifiedReason::NoData);
+            return Err(vec![UnverifiedReason::NoData]);
         }
         let mut oldest_fetch = i64::MAX;
+        let mut gaps = Vec::new();
         for layer in layers_of(LayerKind::AirspaceBlocking) {
             let mut kept = Vec::new();
-            let mut refused = None;
+            let mut refused = Vec::new();
             for region in &meeting {
                 match passable(layer, region.fetches.get(layer.id), max_age_days, now) {
                     Ok(fetched_at) => kept.push((region.bbox, fetched_at)),
-                    Err(reason) => {
-                        refused.get_or_insert(reason);
-                    }
+                    Err(reason) if !refused.contains(&reason) => refused.push(reason),
+                    Err(_) => {}
                 }
             }
             let boxes: Vec<Bbox> = kept.iter().map(|(bbox, _)| *bbox).collect();
-            if !self.inside_boxes(&boxes) {
-                return unverified(refused.unwrap_or(UnverifiedReason::NoData));
+            if self.inside_boxes(&boxes) {
+                oldest_fetch = kept.iter().fold(oldest_fetch, |o, (_, at)| o.min(*at));
+            } else if refused.is_empty() {
+                if !gaps.contains(&UnverifiedReason::NoData) {
+                    gaps.push(UnverifiedReason::NoData);
+                }
+            } else {
+                gaps.extend(refused);
             }
-            oldest_fetch = kept.iter().fold(oldest_fetch, |o, (_, at)| o.min(*at));
         }
-        Coverage::Verified { oldest_fetch }
+        if gaps.is_empty() {
+            Ok(oldest_fetch)
+        } else {
+            Err(gaps)
+        }
     }
 
-    /// Every stop and every stretch lies inside the union of `boxes`.
+    /// Every stop and every stretch, widened by its reach, lies inside the union of `boxes`.
     fn inside_boxes(&self, boxes: &[Bbox]) -> bool {
-        let stops = self.stops.iter().all(|s| {
-            boxes.iter().any(|b| {
-                b.west <= s.at.lon
-                    && s.at.lon <= b.east
-                    && b.south <= s.at.lat
-                    && s.at.lat <= b.north
-            })
-        });
+        let stops = (0..self.stops.len()).all(|s| self.hull_inside(&[s], boxes));
         stops
-            && self.legs.iter().all(|&(a, b)| {
-                let (a, b) = (self.stops[a].at, self.stops[b].at);
-                let covered = boxes
-                    .iter()
-                    .fold(Spans::empty(), |all, bbox| all.union(&clip(a, b, *bbox)));
-                covered.complement().without_shorter_than(1e-9).is_empty()
+            && self
+                .legs
+                .iter()
+                .all(|&(a, b)| self.hull_inside(&[a, b], boxes))
+    }
+
+    /// The hull of the boxes around `stops`, each `reach` out on every side, lies inside the
+    /// union of `boxes`. Between two neighbouring breakpoints the boxes spanning the slab are
+    /// fixed and the hull's lowest and highest points lie at the slab's ends, so checking each
+    /// slab's ends is exact.
+    fn hull_inside(&self, stops: &[usize], boxes: &[Bbox]) -> bool {
+        let corners: Vec<LonLat> = stops
+            .iter()
+            .flat_map(|&s| {
+                let at = self.stops[s].at;
+                let (dlon, dlat) = pad_deg(at.lat, reach(&self.stops[s]));
+                [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(x, y)| LonLat {
+                    lon: at.lon + x * dlon,
+                    lat: at.lat + y * dlat,
+                })
             })
+            .collect();
+        let west = corners.iter().map(|c| c.lon).fold(f64::INFINITY, f64::min);
+        let east = corners
+            .iter()
+            .map(|c| c.lon)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut xs: Vec<f64> = corners
+            .iter()
+            .map(|c| c.lon)
+            .chain(boxes.iter().flat_map(|bbox| [bbox.west, bbox.east]))
+            .filter(|x| (west..=east).contains(x))
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        let lat_range = |x: f64| {
+            let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+            for (i, p) in corners.iter().enumerate() {
+                for q in &corners[i..] {
+                    let (lo, hi) = (p.lon.min(q.lon), p.lon.max(q.lon));
+                    if x < lo || hi < x {
+                        continue;
+                    }
+                    let lat = if hi == lo {
+                        p.lat
+                    } else {
+                        p.lat + (x - p.lon) / (q.lon - p.lon) * (q.lat - p.lat)
+                    };
+                    range = (range.0.min(lat), range.1.max(lat));
+                }
+            }
+            range
+        };
+        xs.windows(2).all(|slab| {
+            let (x0, x1) = (slab[0], slab[1]);
+            let ((south0, north0), (south1, north1)) = (lat_range(x0), lat_range(x1));
+            let (south, north) = (south0.min(south1), north0.max(north1));
+            let mut spans: Vec<(f64, f64)> = boxes
+                .iter()
+                .filter(|bbox| bbox.west <= x0 && x1 <= bbox.east)
+                .map(|bbox| (bbox.south, bbox.north))
+                .collect();
+            spans.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let mut reached = south;
+            for (from, to) in spans {
+                if from > reached {
+                    break;
+                }
+                reached = reached.max(to);
+            }
+            reached >= north
+        })
     }
 }
 
-fn stop(at: LonLat, item: Option<(usize, StepRef)>) -> Stop {
+/// The radius a loiter circles at: its own, else the vehicle's. `None` for a loiter with neither,
+/// 0 for a command that is not a loiter. A negative radius only turns the other way.
+fn loiter_radius(item: &WireItem, vehicle_m: Option<f64>) -> Option<f64> {
+    use MavCmd::*;
+    let own = match item.command {
+        MAV_CMD_NAV_LOITER_TIME | MAV_CMD_NAV_LOITER_TURNS | MAV_CMD_NAV_LOITER_UNLIM => {
+            item.params[2]
+        }
+        MAV_CMD_NAV_LOITER_TO_ALT => item.params[1],
+        _ => return Some(0.0),
+    };
+    let own = f64::from(own).abs();
+    if own.is_finite() && own > 0.0 {
+        Some(own)
+    } else {
+        vehicle_m.filter(|m| m.is_finite() && *m >= 0.0)
+    }
+}
+
+/// How near a zone the stop comes, and how far inside a region's box it must stay.
+fn reach(stop: &Stop) -> f64 {
+    stop.radius_m + SAFETY_BUFFER_M
+}
+
+/// `m` as degrees of longitude and of latitude at `lat`, never shorter than `m`.
+fn pad_deg(lat: f64, m: f64) -> (f64, f64) {
+    let dlat = m / MIN_M_PER_DEG_LAT;
+    let dlon = m / (M_PER_DEG_LON_EQUATOR * (lat.abs() + dlat).to_radians().cos());
+    (dlon, dlat)
+}
+
+fn stop(at: LonLat, item: Option<(usize, StepRef)>, radius_m: f64) -> Stop {
     Stop {
         at,
         plane: to_utmk(at),
         item,
+        radius_m,
     }
-}
-
-fn unverified(reason: UnverifiedReason) -> Coverage {
-    Coverage::Unverified { reason }
 }
 
 /// The fetch time of a layer that may pass: kept, complete and fresh.
@@ -444,26 +602,6 @@ fn passable(
         }),
         (FetchStatus::Complete, Freshness::Fresh) => Ok(fetched_at),
     }
-}
-
-/// The part of the segment from `a` to `b`, in degrees, inside `bbox`.
-fn clip(a: LonLat, b: LonLat, bbox: Bbox) -> Spans {
-    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-    for (start, delta, min, max) in [
-        (a.lon, b.lon - a.lon, bbox.west, bbox.east),
-        (a.lat, b.lat - a.lat, bbox.south, bbox.north),
-    ] {
-        if delta == 0.0 {
-            if start < min || start > max {
-                return Spans::empty();
-            }
-            continue;
-        }
-        let (t0, t1) = ((min - start) / delta, (max - start) / delta);
-        lo = lo.max(t0.min(t1));
-        hi = hi.min(t0.max(t1));
-    }
-    Spans::interval(lo, hi)
 }
 
 fn zone_hit(layer: &VworldLayer, row: &FeatureRow, stop: &Stop) -> ZoneHit {
@@ -538,12 +676,13 @@ fn edges(ring: &[Utmk]) -> impl Iterator<Item = (Utmk, Utmk)> + '_ {
         .map(|(a, b)| (*a, *b))
 }
 
-/// Inside the polygon (outer ring and holes, even-odd) or on any of its rings.
-fn covers(polygon: &[Vec<Utmk>], p: Utmk) -> bool {
+/// Inside the polygon (outer ring and holes, even-odd) or within `reach` metres of any of its
+/// rings.
+fn covers(polygon: &[Vec<Utmk>], p: Utmk, reach: f64) -> bool {
     let mut inside = false;
     for ring in polygon {
         for (a, b) in edges(ring) {
-            if distance_to_segment(p, a, b) <= TOUCH_M {
+            if distance_to_segment(p, a, b) <= reach {
                 return true;
             }
             if (a.y > p.y) != (b.y > p.y) {
@@ -557,24 +696,56 @@ fn covers(polygon: &[Vec<Utmk>], p: Utmk) -> bool {
     inside
 }
 
-/// The segment from `a` to `b` meets a ring of the polygon. With neither end inside, that is
-/// the only way it can have a point inside.
-fn crosses(polygon: &[Vec<Utmk>], a: Utmk, b: Utmk) -> bool {
-    polygon
-        .iter()
-        .any(|ring| edges(ring).any(|(p, q)| segments_meet(a, b, p, q)))
+/// The stretch from `a` to `b`, the hull of their discs of [`reach`], meets a ring of the polygon.
+/// With neither end inside, that is the only way it can meet a point inside.
+fn crosses(polygon: &[Vec<Utmk>], a: &Stop, b: &Stop) -> bool {
+    let (ra, rb) = (reach(a), reach(b));
+    polygon.iter().any(|ring| {
+        edges(ring).any(|(p, q)| {
+            if ra == rb {
+                segments_meet(a.plane, b.plane, p, q, ra)
+            } else {
+                tapered_meets(a.plane, ra, b.plane, rb, p, q)
+            }
+        })
+    })
 }
 
-fn segments_meet(a: Utmk, b: Utmk, p: Utmk, q: Utmk) -> bool {
+/// The hull of the disc of radius `ra` about `a` and of radius `rb` about `b` meets the segment
+/// from `p` to `q`. The distance to the segment less the radius is convex along the stretch, so a
+/// ternary search finds its least value.
+fn tapered_meets(a: Utmk, ra: f64, b: Utmk, rb: f64, p: Utmk, q: Utmk) -> bool {
+    let gap = |t: f64| {
+        let at = Utmk {
+            x: a.x + t * (b.x - a.x),
+            y: a.y + t * (b.y - a.y),
+        };
+        distance_to_segment(at, p, q) - (ra + t * (rb - ra))
+    };
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..100 {
+        let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if gap(m1) <= gap(m2) {
+            hi = m2;
+        } else {
+            lo = m1;
+        }
+    }
+    gap(lo).min(gap(0.0)).min(gap(1.0)) <= 0.0
+}
+
+/// The two segments cross or come within `reach`. Two segments that do not cross are nearest at
+/// an end of one of them.
+fn segments_meet(a: Utmk, b: Utmk, p: Utmk, q: Utmk, reach: f64) -> bool {
     let (d1, d2) = (orient(p, q, a), orient(p, q, b));
     let (d3, d4) = (orient(a, b, p), orient(a, b, q));
     if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
         return true;
     }
-    distance_to_segment(a, p, q) <= TOUCH_M
-        || distance_to_segment(b, p, q) <= TOUCH_M
-        || distance_to_segment(p, a, b) <= TOUCH_M
-        || distance_to_segment(q, a, b) <= TOUCH_M
+    distance_to_segment(a, p, q) <= reach
+        || distance_to_segment(b, p, q) <= reach
+        || distance_to_segment(p, a, b) <= reach
+        || distance_to_segment(q, a, b) <= reach
 }
 
 fn orient(a: Utmk, b: Utmk, c: Utmk) -> f64 {
@@ -618,13 +789,10 @@ impl AirspaceVerdict {
                 }
             })
             .collect();
-        if let Coverage::Unverified { reason } = &self.coverage {
-            issues.push(PlanIssue::new(
-                PlanIssueCode::AirspaceUnverified,
-                None,
-                None,
-                json!(reason),
-            ));
+        if let Coverage::Unverified { reasons } = &self.coverage {
+            issues.extend(reasons.iter().map(|reason| {
+                PlanIssue::new(PlanIssueCode::AirspaceUnverified, None, None, json!(reason))
+            }));
         }
         issues
     }
@@ -656,8 +824,9 @@ pub struct AirspaceRecord {
     pub zones: Vec<ZoneHit>,
     /// Given and needed: the path meets a blocking zone.
     pub permit: Option<Permit>,
-    /// Acknowledged by the operator: the airspace could not be checked, for this reason.
-    pub unverified: Option<UnverifiedReason>,
+    /// Acknowledged by the operator: the airspace could not be checked, for these reasons. Empty
+    /// when it was checked.
+    pub unverified: Vec<UnverifiedReason>,
     /// The oldest fetch judged, when the airspace was checked. Unix milliseconds.
     pub data_fetched_at: Option<i64>,
 }
@@ -666,8 +835,9 @@ pub struct AirspaceRecord {
 pub enum AirspaceRefusal {
     /// The path meets these blocking zones and no permit was given.
     Prohibited { zones: Vec<ZoneHit> },
-    /// The airspace could not be checked and the operator did not acknowledge it.
-    Unverified { reason: UnverifiedReason },
+    /// The airspace could not be checked, for these reasons, and the operator did not
+    /// acknowledge it.
+    Unverified { reasons: Vec<UnverifiedReason> },
 }
 
 /// Lets the upload go on, or refuses it. A blocking hit needs `permit`, and unverified coverage
@@ -686,11 +856,11 @@ pub fn decide(
         (false, None) => return Err(AirspaceRefusal::Prohibited { zones: blocking }),
     };
     let (unverified, data_fetched_at) = match &verdict.coverage {
-        Coverage::Verified { oldest_fetch } => (None, Some(*oldest_fetch)),
-        Coverage::Unverified { reason } if unverified_ack => (Some(reason.clone()), None),
-        Coverage::Unverified { reason } => {
+        Coverage::Verified { oldest_fetch } => (Vec::new(), Some(*oldest_fetch)),
+        Coverage::Unverified { reasons } if unverified_ack => (reasons.clone(), None),
+        Coverage::Unverified { reasons } => {
             return Err(AirspaceRefusal::Unverified {
-                reason: reason.clone(),
+                reasons: reasons.clone(),
             });
         }
     };
@@ -707,7 +877,7 @@ pub fn decide(
 impl AirspaceRecord {
     /// Whether a permit or an acknowledgement let this upload through.
     pub fn overrides(&self) -> bool {
-        self.permit.is_some() || self.unverified.is_some()
+        self.permit.is_some() || !self.unverified.is_empty()
     }
 
     /// The record as the upload record and the audit row keep it.
@@ -765,7 +935,7 @@ impl DomainError for AirspaceRefusal {
             AirspaceRefusal::Prohibited { zones } => {
                 json!({ "zones": zones.iter().map(zone_json).collect::<Vec<_>>() })
             }
-            AirspaceRefusal::Unverified { reason } => json!(reason),
+            AirspaceRefusal::Unverified { reasons } => json!({ "reasons": reasons }),
         };
         match value {
             Value::Object(map) => map,

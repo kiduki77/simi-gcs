@@ -101,7 +101,21 @@ impl Kept {
     }
 
     async fn judge(&self, items: &[Expanded], now: Option<i64>) -> AirspaceVerdict {
-        let path = ExpandedPath { start: None, items };
+        self.judge_path(None, items, None, now).await
+    }
+
+    async fn judge_path(
+        &self,
+        start: Option<PlanPoint>,
+        items: &[Expanded],
+        loiter_radius_m: Option<f64>,
+        now: Option<i64>,
+    ) -> AirspaceVerdict {
+        let path = ExpandedPath {
+            start,
+            items,
+            loiter_radius_m,
+        };
         judge(&path, &self.spatial, MAX_AGE_DAYS, now)
             .await
             .unwrap()
@@ -191,11 +205,19 @@ fn verified_at(verdict: &AirspaceVerdict) -> i64 {
     }
 }
 
-fn unverified_reason(verdict: &AirspaceVerdict) -> UnverifiedReason {
+fn unverified_reasons(verdict: &AirspaceVerdict) -> Vec<UnverifiedReason> {
     match &verdict.coverage {
-        Coverage::Unverified { reason } => reason.clone(),
+        Coverage::Unverified { reasons } => reasons.clone(),
         other => panic!("verified: {other:?}"),
     }
+}
+
+fn hits_at(verdict: &AirspaceVerdict) -> Vec<(&'static str, Option<usize>)> {
+    verdict
+        .hits
+        .iter()
+        .map(|hit| (hit.layer, hit.point_index))
+        .collect()
 }
 
 #[tokio::test]
@@ -312,8 +334,8 @@ async fn missing_layer_is_unverified_never_clear() {
     let kept = kept().await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(
-        unverified_reason(&verdict),
-        UnverifiedReason::NoData,
+        unverified_reasons(&verdict),
+        [UnverifiedReason::NoData],
         "no region"
     );
 
@@ -334,10 +356,12 @@ async fn missing_layer_is_unverified_never_clear() {
     let missing = UnverifiedReason::MissingLayer {
         layer: blocking[blocking.len() - 1].id,
     };
-    assert_eq!(unverified_reason(&verdict), missing);
+    assert_eq!(unverified_reasons(&verdict), std::slice::from_ref(&missing));
     assert_eq!(
         decide(&verdict, None, false, &operator(), SYSID),
-        Err(AirspaceRefusal::Unverified { reason: missing }),
+        Err(AirspaceRefusal::Unverified {
+            reasons: vec![missing]
+        }),
         "no features found is not clear"
     );
     let issues = verdict.issues();
@@ -360,8 +384,8 @@ async fn missing_layer_is_unverified_never_clear() {
     let leaving = vec![waypoint(0, 127.04, 37.02), waypoint(1, 127.06, 37.02)];
     let verdict = kept.judge(&leaving, Some(NOW)).await;
     assert_eq!(
-        unverified_reason(&verdict),
-        UnverifiedReason::NoData,
+        unverified_reasons(&verdict),
+        [UnverifiedReason::NoData],
         "a stretch that leaves the region"
     );
 }
@@ -408,11 +432,11 @@ async fn stale_layer_is_unverified() {
     .await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(
-        unverified_reason(&verdict),
-        UnverifiedReason::Stale {
+        unverified_reasons(&verdict),
+        [UnverifiedReason::Stale {
             layer: PROHIBITED,
             fetched_at: stale_at
-        }
+        }]
     );
 }
 
@@ -430,8 +454,8 @@ async fn partial_or_untrusted_clock_is_unverified() {
     .await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(
-        unverified_reason(&verdict),
-        UnverifiedReason::Partial { layer: RESTRICTED }
+        unverified_reasons(&verdict),
+        [UnverifiedReason::Partial { layer: RESTRICTED }]
     );
 
     kept.keep(
@@ -443,20 +467,22 @@ async fn partial_or_untrusted_clock_is_unverified() {
     )
     .await;
     let verdict = kept.judge(&clear_path(), None).await;
+    let every_layer: Vec<UnverifiedReason> = layers_of(LayerKind::AirspaceBlocking)
+        .map(|layer| UnverifiedReason::ClockUntrusted {
+            layer: layer.id,
+            fetched_at: NOW - DAY_MS,
+        })
+        .collect();
     assert_eq!(
-        unverified_reason(&verdict),
-        UnverifiedReason::ClockUntrusted {
-            layer: PROHIBITED,
-            fetched_at: NOW - DAY_MS
-        },
-        "an unreadable clock"
+        unverified_reasons(&verdict),
+        every_layer,
+        "an unreadable clock, reported for every layer"
     );
     let verdict = kept.judge(&clear_path(), Some(NOW - 30 * DAY_MS)).await;
     assert!(
-        matches!(
-            unverified_reason(&verdict),
-            UnverifiedReason::ClockUntrusted { .. }
-        ),
+        unverified_reasons(&verdict)
+            .iter()
+            .all(|reason| matches!(reason, UnverifiedReason::ClockUntrusted { .. })),
         "a clock that reads before the fetch"
     );
 }
@@ -471,11 +497,11 @@ async fn unreadable_blocking_zone_is_unverified() {
     kept.checked_region(&[(PROHIBITED, broken)]).await;
     let verdict = kept.judge(&clear_path(), Some(NOW)).await;
     assert_eq!(
-        unverified_reason(&verdict),
-        UnverifiedReason::UnreadableZone {
+        unverified_reasons(&verdict),
+        [UnverifiedReason::UnreadableZone {
             layer: PROHIBITED.into(),
             feature_id: "p73a".into()
-        }
+        }]
     );
 }
 
@@ -502,7 +528,7 @@ async fn permit_and_ack_pass_with_record() {
     assert_eq!(
         decide(&verdict, Some(&permit), false, &operator(), SYSID),
         Err(AirspaceRefusal::Unverified {
-            reason: UnverifiedReason::Partial { layer: RESTRICTED }
+            reasons: vec![UnverifiedReason::Partial { layer: RESTRICTED }]
         }),
         "a permit never stands in for the acknowledgement"
     );
@@ -510,14 +536,14 @@ async fn permit_and_ack_pass_with_record() {
     assert_eq!(record.permit, Some(permit));
     assert_eq!(
         record.unverified,
-        Some(UnverifiedReason::Partial { layer: RESTRICTED })
+        [UnverifiedReason::Partial { layer: RESTRICTED }]
     );
     assert_eq!(record.data_fetched_at, None);
     assert_eq!(record.zones, verdict.hits);
     assert!(record.overrides());
     let json = record.to_json();
     assert_eq!(json["permit"]["number"], "서울청-2026-0142");
-    assert_eq!(json["unverified"]["reason"], "partial");
+    assert_eq!(json["unverified"][0]["reason"], "partial");
     assert_eq!(json["zones"][0]["zone_name"], "RK P73A");
 }
 
@@ -613,4 +639,196 @@ fn altitude_labels_parse_or_stay_unknown() {
             "{label:?}"
         );
     }
+}
+
+const HOME: PlanPoint = PlanPoint {
+    lon_deg: 127.015,
+    lat_deg: 37.005,
+};
+
+/// North, east, then home: the return diagonal crosses RK P73A with neither end inside.
+fn returning_path() -> Vec<Expanded> {
+    vec![
+        waypoint(0, 127.015, 37.025),
+        waypoint(1, 127.035, 37.025),
+        item(2, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, [0.0; 4]),
+    ]
+}
+
+#[tokio::test]
+async fn rtl_leg_through_zone_is_found() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    let verdict = kept
+        .judge_path(Some(HOME), &returning_path(), None, Some(NOW))
+        .await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(1))], "{verdict:?}");
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+    assert!(matches!(
+        decide(&verdict, None, true, &operator(), SYSID),
+        Err(AirspaceRefusal::Prohibited { .. })
+    ));
+}
+
+#[tokio::test]
+async fn rtl_without_home_is_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    let verdict = kept
+        .judge_path(None, &returning_path(), None, Some(NOW))
+        .await;
+    assert!(verdict.hits.is_empty());
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::HomeUnknown],
+        "the way back is unchecked, never clear"
+    );
+    assert!(matches!(
+        decide(&verdict, None, false, &operator(), SYSID),
+        Err(AirspaceRefusal::Unverified { .. })
+    ));
+}
+
+fn loiter_turns(index: usize, lon: f64, lat: f64, radius_m: f32) -> Expanded {
+    item(
+        index,
+        MavCmd::MAV_CMD_NAV_LOITER_TURNS,
+        lon,
+        lat,
+        [2.0, 0.0, radius_m, 0.0],
+    )
+}
+
+#[tokio::test]
+async fn loiter_disc_through_zone_is_found() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    // The centre is about 445 m west of RK P73A.
+    let near = |radius_m| {
+        vec![
+            waypoint(0, 127.010, 37.015),
+            loiter_turns(1, 127.015, 37.015, radius_m),
+        ]
+    };
+    let verdict = kept.judge(&near(1000.0), Some(NOW)).await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(1))], "{verdict:?}");
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+
+    let verdict = kept.judge(&near(-1000.0), Some(NOW)).await;
+    assert_eq!(
+        hits_at(&verdict),
+        [(PROHIBITED, Some(1))],
+        "a negative radius circles the other way"
+    );
+
+    let verdict = kept.judge(&near(400.0), Some(NOW)).await;
+    assert!(verdict.hits.is_empty(), "{verdict:?}");
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+
+    // From about 44 m west of RK P73A out to a 300 m circle 1.3 km further west: the stretch
+    // widens only toward the circle.
+    let away = vec![
+        waypoint(0, 127.0195, 37.015),
+        loiter_turns(1, 127.005, 37.015, 300.0),
+    ];
+    let verdict = kept.judge(&away, Some(NOW)).await;
+    assert!(verdict.hits.is_empty(), "{verdict:?}");
+}
+
+#[tokio::test]
+async fn loiter_without_radius_uses_the_vehicle_radius_or_is_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    let items = vec![loiter_turns(0, 127.015, 37.015, 0.0)];
+
+    let verdict = kept.judge_path(None, &items, None, Some(NOW)).await;
+    assert!(verdict.hits.is_empty());
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::LoiterRadiusUnknown { point_index: 0 }]
+    );
+
+    let verdict = kept.judge_path(None, &items, Some(600.0), Some(NOW)).await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(0))]);
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+
+    let verdict = kept.judge_path(None, &items, Some(100.0), Some(NOW)).await;
+    assert!(verdict.hits.is_empty());
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+}
+
+#[tokio::test]
+async fn loiter_disc_leaving_the_region_is_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[]).await;
+    // 300 m inside the west edge, circling at 500 m.
+    let items = vec![loiter_turns(0, 127.0034, 37.015, 500.0)];
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    assert_eq!(unverified_reasons(&verdict), [UnverifiedReason::NoData]);
+}
+
+#[tokio::test]
+async fn passing_within_the_buffer_meets_the_zone() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    // Along the zone's west edge at 127.02, about 3 m and then 10 m outside it.
+    let lon_3m = 127.02 - 3.0 / 88_800.0;
+    let lon_10m = 127.02 - 10.0 / 88_800.0;
+    let beside = |lon| vec![waypoint(0, lon, 37.005), waypoint(1, lon, 37.025)];
+    let verdict = kept.judge(&beside(lon_3m), Some(NOW)).await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(0))]);
+    let verdict = kept.judge(&beside(lon_10m), Some(NOW)).await;
+    assert!(verdict.hits.is_empty(), "{verdict:?}");
+}
+
+#[tokio::test]
+async fn near_the_region_edge_is_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[]).await;
+    // About 2 m inside the region's north edge.
+    let lat = REGION.north - 2.0 / 111_000.0;
+    let items = vec![waypoint(0, 127.01, lat), waypoint(1, 127.02, lat)];
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    assert_eq!(unverified_reasons(&verdict), [UnverifiedReason::NoData]);
+}
+
+#[tokio::test]
+async fn every_cause_of_unverified_is_reported() {
+    let kept = kept().await;
+    let mut broken = p73a();
+    broken.geometry = json!({ "type": "Point", "coordinates": [127.0, 37.0] }).to_string();
+    broken.bbox = REGION;
+    let region = kept.checked_region(&[(PROHIBITED, broken)]).await;
+    kept.keep(
+        region,
+        RESTRICTED,
+        NOW - DAY_MS,
+        FetchStatus::Partial,
+        Vec::new(),
+    )
+    .await;
+    let mut items = returning_path();
+    items.insert(2, loiter_turns(2, 127.04, 37.025, 0.0));
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    let reasons = unverified_reasons(&verdict);
+    assert_eq!(
+        reasons,
+        [
+            UnverifiedReason::LoiterRadiusUnknown { point_index: 2 },
+            UnverifiedReason::HomeUnknown,
+            UnverifiedReason::UnreadableZone {
+                layer: PROHIBITED.into(),
+                feature_id: "p73a".into()
+            },
+            UnverifiedReason::Partial { layer: RESTRICTED },
+        ]
+    );
+    let issues = verdict.issues();
+    assert_eq!(issues.len(), 4, "one issue per cause");
+    let Err(refusal) = decide(&verdict, None, false, &operator(), SYSID) else {
+        panic!("unacknowledged");
+    };
+    assert_eq!(refusal.params()["reasons"].as_array().unwrap().len(), 4);
+    let record = decide(&verdict, None, true, &operator(), SYSID).unwrap();
+    assert_eq!(record.unverified, reasons);
 }
