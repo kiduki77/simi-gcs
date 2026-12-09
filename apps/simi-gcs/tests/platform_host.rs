@@ -103,8 +103,8 @@ fn the_host_is_reported_by_code() {
     ));
     assert_eq!(token["state"], "absent", "{token}");
     assert_eq!(
-        Path::new(token["path"].as_str().unwrap()),
-        std::path::absolute(&token_path).unwrap()
+        token["path"], "var/install-token",
+        "the path carries no account name"
     );
 }
 

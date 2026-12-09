@@ -42,7 +42,7 @@ pub(crate) async fn handle(
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": list(assistant) }),
+        "tools/list" => json!({ "tools": list(assistant, grant) }),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str);
             let arguments = match params.get("arguments") {
@@ -63,15 +63,16 @@ pub(crate) async fn handle(
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": reply }))
 }
 
-/// The `Read` tools. A `Proposal` tool is offered only once approval cards exist (G7-03).
-fn list(assistant: &Assistant) -> Vec<Value> {
+/// The `Read` tools the caller's role reaches. A `Proposal` tool is offered only once approval
+/// cards exist (G7-03).
+fn list(assistant: &Assistant, grant: &Grant) -> Vec<Value> {
     let Some(toolbox) = assistant.inner.toolbox.get() else {
         return Vec::new();
     };
     toolbox
         .registry
         .iter()
-        .filter(|tool| tool.kind == ToolKind::Read)
+        .filter(|tool| tool.kind == ToolKind::Read && tool.reached_by(grant.role))
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -97,8 +98,14 @@ async fn call(
     if tool.kind != ToolKind::Read {
         return Err(CallError::NeedsApprovalCard);
     }
-    let call = grant.start_call().ok_or(CallError::TooManyCalls)?;
-    let body = toolbox.read(tool, arguments, grant.session()).await?;
+    let call = grant.start_call()?;
+    let body = match toolbox.read(tool, arguments, grant.session()).await {
+        Err(CallError::Refused { status: 401, code }) => {
+            grant.end_session();
+            return Err(CallError::Refused { status: 401, code });
+        }
+        body => body?,
+    };
     let rows = ToolRows::of(&tool.name, call, body);
     grant.keep(rows.clone());
     Ok(rows)

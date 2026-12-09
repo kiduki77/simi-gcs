@@ -379,7 +379,7 @@
             "type": "array"
           },
           "path": {
-            "description": "Absolute.",
+            "description": "Relative to the GCS root, `var/install-token`, so it does not carry the Windows account\nname to a screen or to the assistant's provider.",
             "type": "string"
           },
           "state": {

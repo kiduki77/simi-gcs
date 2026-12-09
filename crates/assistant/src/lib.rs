@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use simi_http::Role;
 use simi_secrets::{Secret, SecretInfo, Secrets};
 use simi_store::{Durability, Store, StoreError};
 use time::{OffsetDateTime, UtcOffset};
@@ -102,14 +104,30 @@ struct Inner {
     conversations: Mutex<turn::Conversations>,
     /// Set once the whole router exists, since the tools are called through it.
     toolbox: OnceLock<tools::Toolbox>,
-    /// Running turns that may call tools, by their MCP credential.
-    grants: Mutex<HashMap<String, Arc<tools::Grant>>>,
+    /// Running turns that may call tools, by the SHA-256 of their MCP credential, so looking one
+    /// up compares no secret byte by byte.
+    grants: Mutex<HashMap<CredentialKey, Arc<tools::Grant>>>,
+}
+
+type CredentialKey = [u8; 32];
+
+fn credential_key(credential: &str) -> CredentialKey {
+    Sha256::digest(credential.as_bytes()).into()
+}
+
+/// Who asks for a turn.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub user_id: i64,
+    pub role: Role,
+    /// The session cookie the gate authenticated this request by. Tool calls carry it.
+    pub session: Option<Secret>,
 }
 
 /// Removes a turn's grant when the turn ends, however it ends.
 struct GrantGuard<'a> {
     assistant: &'a Assistant,
-    credential: String,
+    key: CredentialKey,
 }
 
 impl Drop for GrantGuard<'_> {
@@ -119,7 +137,7 @@ impl Drop for GrantGuard<'_> {
             .grants
             .lock()
             .expect("grants lock")
-            .remove(&self.credential);
+            .remove(&self.key);
     }
 }
 
@@ -172,26 +190,34 @@ impl Assistant {
             .grants
             .lock()
             .expect("grants lock")
-            .get(credential)
+            .get(&credential_key(credential))
             .cloned()
     }
 
-    fn open_grant(&self, session: Secret) -> (GrantGuard<'_>, Arc<tools::Grant>, ToolAccess) {
+    fn open_grant(
+        &self,
+        session: Secret,
+        role: Role,
+    ) -> (GrantGuard<'_>, Arc<tools::Grant>, ToolAccess) {
         let credential = turn::new_id();
-        let grant = Arc::new(tools::Grant::new(session));
+        let key = credential_key(&credential);
+        let grant = Arc::new(tools::Grant::new(session, role));
         self.inner
             .grants
             .lock()
             .expect("grants lock")
-            .insert(credential.clone(), Arc::clone(&grant));
+            .insert(key, Arc::clone(&grant));
         let access = ToolAccess {
-            credential: Secret::new(credential.clone()),
+            credential: Secret::new(credential),
         };
-        let guard = GrantGuard {
-            assistant: self,
-            credential,
-        };
-        (guard, grant, access)
+        (
+            GrantGuard {
+                assistant: self,
+                key,
+            },
+            grant,
+            access,
+        )
     }
 
     pub async fn settings(&self) -> Result<AssistantSettings, AssistantError> {
@@ -291,13 +317,14 @@ impl Assistant {
         }
     }
 
-    /// One turn for `user_id`. `session` is the operator's session cookie; tool calls carry it.
+    /// One turn for `caller`. When a tool call finds the caller's session ended, the
+    /// conversation is closed and the turn answers [`AssistantError::SessionEnded`].
     pub async fn turn(
         &self,
-        user_id: i64,
-        session: Option<Secret>,
+        caller: Caller,
         request: TurnRequest,
     ) -> Result<TurnReply, AssistantError> {
+        let user_id = caller.user_id;
         let task = turn::classify(request.utterance());
         let history = match request.conversation_id.as_deref() {
             Some(id) => self
@@ -338,9 +365,10 @@ impl Assistant {
         let (provider, model, tools) =
             turn::route_for(task, &settings, |provider| statuses[&provider])
                 .ok_or(AssistantError::NoProvider)?;
-        let grant = session
+        let grant = caller
+            .session
             .filter(|_| tools && self.inner.toolbox.get().is_some())
-            .map(|session| self.open_grant(session));
+            .map(|session| self.open_grant(session, caller.role));
         let provider_request = ProviderRequest {
             task,
             model,
@@ -357,20 +385,27 @@ impl Assistant {
                 .get(provider)
                 .answer(provider_request, key),
         )
-        .await
-        .map_err(|_| AssistantError::TurnTimeout(provider))?
-        .map_err(|failure| match failure {
-            ProviderFailure::Unreachable => AssistantError::Unreachable(provider),
-            ProviderFailure::RateLimited => AssistantError::RateLimited(provider),
-            ProviderFailure::BadAnswer => AssistantError::OutputRejected(provider),
-        })?;
+        .await;
         let results = match grant {
             Some((guard, grant, _)) => {
                 drop(guard);
+                if grant.session_ended() {
+                    if let Some(id) = request.conversation_id.as_deref() {
+                        let _ = self.close_conversation(user_id, id);
+                    }
+                    return Err(AssistantError::SessionEnded);
+                }
                 grant.results()
             }
             None => Vec::new(),
         };
+        let answer = answer
+            .map_err(|_| AssistantError::TurnTimeout(provider))?
+            .map_err(|failure| match failure {
+                ProviderFailure::Unreachable => AssistantError::Unreachable(provider),
+                ProviderFailure::RateLimited => AssistantError::RateLimited(provider),
+                ProviderFailure::BadAnswer => AssistantError::OutputRejected(provider),
+            })?;
         let mut rows = turn_rows;
         let mut counts = Vec::new();
         for result in results {
@@ -378,8 +413,8 @@ impl Assistant {
             counts.extend(result.counts);
         }
         let mut evidence = evidence::Evidence::new(rows, now);
-        evidence.allow_bare(evidence::pointed_numbers(request.utterance()));
-        evidence.allow_bare(counts.into_iter().map(|count| count as f64));
+        evidence.allow_pointers(request.utterance());
+        evidence.allow_counts(counts);
         let checked = evidence.check(answer.answer);
         let conversation_id =
             self.remember(user_id, &request, checked.reply.as_deref(), &checked.facts);

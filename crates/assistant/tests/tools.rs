@@ -108,6 +108,19 @@ async fn admin_report(actor: Actor, State(seen): State<Seen>) -> axum::Json<Valu
     axum::Json(json!({}))
 }
 
+#[utoipa::path(get, path = "/reports/{kind}", params(("kind" = String, Path)),
+    responses((status = 200, body = Object)))]
+async fn get_report(
+    actor: Actor,
+    State(seen): State<Seen>,
+    Path(kind): Path<String>,
+) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push((who(&actor), format!("/reports/{kind}")));
+    axum::Json(json!({}))
+}
+
 #[utoipa::path(get, path = "/signing-keys", responses((status = 200, body = Object)))]
 async fn list_signing_keys(actor: Actor, State(seen): State<Seen>) -> axum::Json<Value> {
     seen.lock()
@@ -155,6 +168,16 @@ fn domain(seen: Seen) -> Routes {
         .route(
             simi_http::handler!(admin_report),
             spec(Auth::Session(Role::Admin), AssistantClass::Read),
+        )
+        .route(
+            simi_http::handler!(get_report),
+            spec(
+                Auth::Session(Role::Operator),
+                AssistantClass::ReadWithin {
+                    param: "kind",
+                    values: &["daily", "weekly"],
+                },
+            ),
         )
         .route(
             simi_http::handler!(list_signing_keys),
@@ -292,6 +315,15 @@ impl Server {
     }
 
     async fn turn(&self, session: &str, utterance: &str) -> (StatusCode, Value) {
+        self.turn_in(session, utterance, None).await
+    }
+
+    async fn turn_in(
+        &self,
+        session: &str,
+        utterance: &str,
+        conversation: Option<&str>,
+    ) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(Method::POST)
             .uri(format!("{PREFIX}/turns"))
@@ -300,7 +332,7 @@ impl Server {
             .body(Body::from(
                 json!({
                     "utterance": utterance,
-                    "conversation_id": null,
+                    "conversation_id": conversation,
                     "utc_offset_minutes": 540,
                     "context": { "route": "/gcs/ops", "sysid": null, "sortie": null },
                 })
@@ -372,11 +404,17 @@ async fn forbidden_routes_absent() {
             ("assistant_get_settings", ToolKind::Read),
             ("assistant_list_providers", ToolKind::Read),
             ("ops_admin_report", ToolKind::Read),
+            ("ops_get_report", ToolKind::Read),
             ("ops_get_vehicle", ToolKind::Read),
             ("ops_list_missions", ToolKind::Read),
             ("ops_put_param", ToolKind::Proposal),
         ],
         "Forbidden routes and service-token routes are not tools"
+    );
+    assert_eq!(
+        server.registry.get("ops_get_report").unwrap().input_schema["properties"]["kind"],
+        json!({ "type": "string", "enum": ["daily", "weekly"] }),
+        "a ReadWithin parameter offers only its listed values"
     );
     let vehicle = server.registry.get("ops_get_vehicle").unwrap();
     assert_eq!(
@@ -393,6 +431,7 @@ async fn forbidden_routes_absent() {
             call(2, "ops_list_signing_keys", &json!({})),
             call(3, "ops_sim_only", &json!({})),
             call(4, "ops_put_param", &json!({ "name": "FS_THR_ENABLE" })),
+            call(5, "ops_get_report", &json!({ "kind": "secrets" })),
         ],
         json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] }),
     );
@@ -410,11 +449,11 @@ async fn forbidden_routes_absent() {
         [
             "assistant_get_settings",
             "assistant_list_providers",
-            "ops_admin_report",
+            "ops_get_report",
             "ops_get_vehicle",
             "ops_list_missions",
         ],
-        "a Proposal is never offered as a call"
+        "a Proposal is never offered as a call, nor an admin route to an operator"
     );
     assert_eq!(payload(&replies[1]), json!({ "error": "unknown_tool" }));
     assert_eq!(payload(&replies[2]), json!({ "error": "unknown_tool" }));
@@ -422,9 +461,29 @@ async fn forbidden_routes_absent() {
         payload(&replies[3]),
         json!({ "error": "needs_approval_card" })
     );
+    assert_eq!(
+        payload(&replies[4]),
+        json!({ "error": "invalid_arguments" })
+    );
     assert!(
         server.seen.lock().unwrap().is_empty(),
-        "no forbidden, service, or proposal route ran"
+        "no forbidden, service, proposal, or unlisted route ran"
+    );
+
+    server.script(
+        vec![json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })],
+        json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] }),
+    );
+    let (status, reply) = server.turn("admin", "도구 보여").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let replies = server.provider.mcp_replies();
+    assert!(
+        replies.last().unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "ops_admin_report"),
+        "an admin is offered admin routes"
     );
 }
 
@@ -496,19 +555,43 @@ async fn tool_calls_go_through_http_stack() {
 }
 
 #[tokio::test]
-async fn a_tool_call_after_the_session_ended_is_refused() {
+async fn a_session_that_ends_during_a_turn_closes_the_conversation() {
     let server = server().await;
+    let (status, opened) = server.turn("operator", "안녕").await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let conversation = opened["conversation_id"].as_str().unwrap();
     server.script(
-        vec![call(1, "ops_get_vehicle", &json!({ "sysid": 3 }))],
-        json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] }),
+        vec![
+            call(1, "ops_get_vehicle", &json!({ "sysid": 3 })),
+            call(2, "ops_list_missions", &json!({})),
+        ],
+        json!({ "reply": "확인했습니다.", "facts": [], "guesses": [], "next_checks": [] }),
     );
-    let (status, reply) = server.turn("once", "3번 기체").await;
-    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let (status, error) = server.turn_in("once", "3번 기체", Some(conversation)).await;
+
     assert_eq!(
-        payload(&server.provider.mcp_replies()[0]),
-        json!({ "error": "unauthorized" })
+        (status, error["code"].clone()),
+        (StatusCode::UNAUTHORIZED, json!("assistant_session_ended")),
+        "{error}"
+    );
+    let replies = server.provider.mcp_replies();
+    assert_eq!(payload(&replies[0]), json!({ "error": "unauthorized" }));
+    assert_eq!(
+        payload(&replies[1]),
+        json!({ "error": "unauthorized" }),
+        "no call is sent once the session ended"
     );
     assert!(server.seen.lock().unwrap().is_empty());
+    let (status, error) = server.turn_in("operator", "계속", Some(conversation)).await;
+    assert_eq!(
+        (status, error["code"].clone()),
+        (
+            StatusCode::NOT_FOUND,
+            json!("assistant_conversation_not_found")
+        ),
+        "the conversation was closed"
+    );
 }
 
 #[tokio::test]
@@ -597,4 +680,27 @@ async fn a_vehicle_command_is_refused_without_any_provider() {
         server.provider.seen.lock().unwrap().is_empty(),
         "no model saw it"
     );
+}
+
+#[tokio::test]
+async fn numbers_the_operator_typed_are_not_evidence() {
+    let server = server().await;
+    let cases = [
+        ("ARMING_CHECK 0 맞지", "네, ARMING_CHECK는 0입니다."),
+        ("GPS 12개 잡혀?", "네, GPS 위성 12개가 잡혀 있습니다."),
+        ("BATT_LOW_VOLT 14 확인해", "BATT_LOW_VOLT 값은 14입니다."),
+    ];
+    for (question, answer) in cases {
+        server.script(
+            Vec::new(),
+            json!({ "reply": answer, "facts": [], "guesses": [], "next_checks": [] }),
+        );
+        let (status, reply) = server.turn("operator", question).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["reply"], Value::Null, "{question}: {reply}");
+        assert_eq!(
+            reply["withheld"]["reason"], "unknown_numbers",
+            "{question}: {reply}"
+        );
+    }
 }

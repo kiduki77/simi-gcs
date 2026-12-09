@@ -1,8 +1,10 @@
 //! The tool registry and how a tool is called.
 //!
 //! The registry is built from the mounted routes: a `Read` route is a tool the assistant calls
-//! directly, a `Proposal` route becomes an approval card (G7-03), and a `Forbidden` route is not
-//! in the registry at all. Neither is a route only a service token may call.
+//! directly, a `ReadWithin` route one it calls with only the listed parameter values, a
+//! `Proposal` route becomes an approval card (G7-03), and a `Forbidden` route is not in the
+//! registry at all. Neither is a route only a service token may call. A caller is offered only
+//! the tools their role reaches.
 //!
 //! A call is a GET through the server's own router, carrying the operator's session cookie. It
 //! meets the same Host check, gate, auth, and handler as the screen's request, so a tool can
@@ -16,12 +18,12 @@ use axum::body::Body;
 use axum::http::{Method, Request, header};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Map, Value, json};
-use simi_http::{AssistantClass, Auth, RouteInfo, SESSION_COOKIE};
+use simi_http::{AssistantClass, Auth, Role, RouteInfo, SESSION_COOKIE};
 use simi_secrets::Secret;
 use tower::ServiceExt;
 use utoipa::openapi::OpenApi;
 
-use crate::evidence::EvidenceRow;
+use crate::evidence::{EvidenceRow, ListCount};
 
 /// Tool calls one turn may make.
 pub const MAX_CALLS_PER_TURN: usize = 8;
@@ -51,6 +53,8 @@ struct Param {
     name: String,
     place: Place,
     required: bool,
+    /// The only values a call may give, for a `ReadWithin` route's parameter.
+    allowed: Option<&'static [&'static str]>,
 }
 
 /// One route offered to the assistant.
@@ -59,6 +63,8 @@ pub struct Tool {
     /// `<domain>_<operation>`, such as `ops_list_vehicles`.
     pub name: String,
     pub kind: ToolKind,
+    /// The role a session needs to call it; `None` when any caller may.
+    pub role: Option<Role>,
     pub method: Method,
     /// The full path, in OpenAPI syntax.
     pub path: String,
@@ -79,19 +85,26 @@ impl ToolRegistry {
     ///
     /// # Panics
     ///
-    /// When two tools get the same name, or a name is not 1 to 64 letters, digits, `_`, or `-`.
-    /// Both are mistakes in code that any test assembling the routes finds.
+    /// When two tools get the same name, a name is not 1 to 64 letters, digits, `_`, or `-`, or
+    /// a `ReadWithin` route has no parameter by its name. All are mistakes in code that any test
+    /// assembling the routes finds.
     pub fn new(routes: impl IntoIterator<Item = RouteInfo>, openapi: &OpenApi) -> ToolRegistry {
         let document = serde_json::to_value(openapi).expect("an OpenAPI document serializes");
         let mut tools = BTreeMap::new();
         for route in routes {
-            let kind = match (route.assistant, route.auth) {
+            let (kind, within) = match (route.assistant, route.auth) {
                 (AssistantClass::Forbidden, _) | (_, Auth::ServiceToken(_)) => continue,
-                (AssistantClass::Read, _) => ToolKind::Read,
-                (AssistantClass::Proposal, _) => ToolKind::Proposal,
+                (AssistantClass::Read, _) => (ToolKind::Read, None),
+                (AssistantClass::ReadWithin { param, values }, _) => {
+                    (ToolKind::Read, Some((param, values)))
+                }
+                (AssistantClass::Proposal, _) => (ToolKind::Proposal, None),
             };
             let operation = &document["paths"][&route.path][route.method.as_str().to_lowercase()];
-            let tool = tool(&route, kind, operation, &document["components"]["schemas"]);
+            let mut tool = tool(&route, kind, operation, &document["components"]["schemas"]);
+            if let Some((param, values)) = within {
+                tool.restrict(param, values);
+            }
             if let Some(other) = tools.insert(tool.name.clone(), tool) {
                 panic!(
                     "two assistant tools are named {:?}; rename the handler of {} {}",
@@ -108,6 +121,23 @@ impl ToolRegistry {
 
     pub fn iter(&self) -> impl Iterator<Item = &Tool> {
         self.tools.values()
+    }
+}
+
+impl Tool {
+    /// Whether a session of `role` may call it.
+    pub fn reached_by(&self, role: Role) -> bool {
+        self.role.is_none_or(|needed| role >= needed)
+    }
+
+    fn restrict(&mut self, name: &str, values: &'static [&'static str]) {
+        let param = self
+            .params
+            .iter_mut()
+            .find(|param| param.name == name)
+            .unwrap_or_else(|| panic!("{} {} has no parameter {name:?}", self.method, self.path));
+        param.allowed = Some(values);
+        self.input_schema["properties"][name] = json!({ "type": "string", "enum": values });
     }
 }
 
@@ -153,6 +183,7 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
             name: name.to_owned(),
             place,
             required: needed,
+            allowed: None,
         });
     }
     let summary = [&operation["summary"], &operation["description"]]
@@ -165,9 +196,14 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
     } else {
         format!("{summary}\n{} {}", route.method, route.path)
     };
+    let role = match route.auth {
+        Auth::Session(role) => Some(role),
+        Auth::Public | Auth::OwnAccount | Auth::ServiceToken(_) => None,
+    };
     Tool {
         name,
         kind,
+        role,
         method: route.method.clone(),
         path: route.path.clone(),
         description,
@@ -301,6 +337,12 @@ fn uri(tool: &Tool, arguments: &Map<String, Value>) -> Result<String, CallError>
             None if !param.required => continue,
             _ => return Err(CallError::InvalidArguments),
         };
+        if param
+            .allowed
+            .is_some_and(|allowed| !allowed.contains(&value.as_str()))
+        {
+            return Err(CallError::InvalidArguments);
+        }
         let escaped = utf8_percent_encode(&value, ESCAPED).to_string();
         match param.place {
             Place::Path => path = path.replace(&format!("{{{}}}", param.name), &escaped),
@@ -325,7 +367,7 @@ fn uri(tool: &Tool, arguments: &Map<String, Value>) -> Result<String, CallError>
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolRows {
     pub(crate) rows: Vec<EvidenceRow>,
-    pub(crate) counts: Vec<usize>,
+    pub(crate) counts: Vec<ListCount>,
 }
 
 impl ToolRows {
@@ -335,7 +377,10 @@ impl ToolRows {
         let mut counts = Vec::new();
         match body {
             Value::Array(items) => {
-                counts.push(items.len());
+                counts.push(ListCount {
+                    len: items.len(),
+                    name: None,
+                });
                 rows.extend(items_as_rows(&base, items));
             }
             Value::Object(fields) => {
@@ -343,7 +388,10 @@ impl ToolRows {
                 for (field, value) in fields {
                     match value {
                         Value::Array(items) if items.iter().all(Value::is_object) => {
-                            counts.push(items.len());
+                            counts.push(ListCount {
+                                len: items.len(),
+                                name: Some(field.clone()),
+                            });
                             rows.extend(items_as_rows(&format!("{base}/{field}"), items));
                         }
                         value => {
@@ -384,10 +432,12 @@ fn items_as_rows(base: &str, items: Vec<Value>) -> impl Iterator<Item = Evidence
     })
 }
 
-/// One turn's permission to call tools: whose session the calls carry and what they returned.
-/// It exists from the turn's start to its end, so a call after the turn finds no grant.
+/// One turn's permission to call tools: whose session the calls carry, the role it had when
+/// the turn began, and what the calls returned. It exists from the turn's start to its end, so
+/// a call after the turn finds no grant.
 pub(crate) struct Grant {
     session: Secret,
+    pub(crate) role: Role,
     calls: Mutex<GrantCalls>,
 }
 
@@ -395,12 +445,16 @@ pub(crate) struct Grant {
 struct GrantCalls {
     started: usize,
     results: Vec<ToolRows>,
+    /// A call was refused as `unauthorized`: the session ended, by logout, expiry, or a role
+    /// change. No further call is sent.
+    session_ended: bool,
 }
 
 impl Grant {
-    pub(crate) fn new(session: Secret) -> Grant {
+    pub(crate) fn new(session: Secret, role: Role) -> Grant {
         Grant {
             session,
+            role,
             calls: Mutex::new(GrantCalls::default()),
         }
     }
@@ -409,13 +463,29 @@ impl Grant {
         &self.session
     }
 
-    /// The number of the next call, from 1, or `None` past the turn's limit.
-    pub(crate) fn start_call(&self) -> Option<usize> {
+    /// The number of the next call, from 1. Past the turn's limit or after the session ended,
+    /// why there is none.
+    pub(crate) fn start_call(&self) -> Result<usize, CallError> {
         let mut calls = self.calls.lock().expect("grant lock");
-        (calls.started < MAX_CALLS_PER_TURN).then(|| {
-            calls.started += 1;
-            calls.started
-        })
+        if calls.session_ended {
+            return Err(CallError::Refused {
+                status: 401,
+                code: "unauthorized".to_owned(),
+            });
+        }
+        if calls.started >= MAX_CALLS_PER_TURN {
+            return Err(CallError::TooManyCalls);
+        }
+        calls.started += 1;
+        Ok(calls.started)
+    }
+
+    pub(crate) fn end_session(&self) {
+        self.calls.lock().expect("grant lock").session_ended = true;
+    }
+
+    pub(crate) fn session_ended(&self) -> bool {
+        self.calls.lock().expect("grant lock").session_ended
     }
 
     pub(crate) fn keep(&self, rows: ToolRows) {
@@ -448,8 +518,17 @@ mod tests {
             ]
         );
         assert_eq!(rows.rows[0].fields["tags"], json!(["a"]));
-        assert_eq!(rows.counts, [2]);
-        assert_eq!(ToolRows::of("t", 1, json!([1, 2, 3])).counts, [3]);
+        assert_eq!(
+            rows.counts,
+            [ListCount {
+                len: 2,
+                name: Some("vehicles".to_owned())
+            }]
+        );
+        assert_eq!(
+            ToolRows::of("t", 1, json!([1, 2, 3])).counts,
+            [ListCount { len: 3, name: None }]
+        );
         assert_eq!(ToolRows::of("t", 1, json!(5)).rows[0].fields["value"], 5);
     }
 
@@ -457,6 +536,7 @@ mod tests {
         Tool {
             name: "ops_get_vehicle".to_owned(),
             kind: ToolKind::Read,
+            role: Some(Role::Operator),
             method: Method::GET,
             path: "/api/ops/v1/vehicles/{sysid}".to_owned(),
             description: String::new(),
@@ -466,11 +546,13 @@ mod tests {
                     name: "sysid".to_owned(),
                     place: Place::Path,
                     required: true,
+                    allowed: None,
                 },
                 Param {
                     name: "since".to_owned(),
                     place: Place::Query,
                     required: false,
+                    allowed: None,
                 },
             ],
         }
@@ -510,5 +592,23 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_restricted_parameter_takes_only_its_listed_values() {
+        let mut tool = sample();
+        tool.restrict("since", &["today", "week"]);
+        assert_eq!(
+            tool.input_schema["properties"]["since"],
+            json!({ "type": "string", "enum": ["today", "week"] })
+        );
+        assert_eq!(
+            uri(&tool, &args(json!({ "sysid": 3, "since": "week" }))).unwrap(),
+            "/api/ops/v1/vehicles/3?since=week"
+        );
+        assert_eq!(
+            uri(&tool, &args(json!({ "sysid": 3, "since": "year" }))),
+            Err(CallError::InvalidArguments)
+        );
     }
 }

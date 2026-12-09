@@ -580,6 +580,18 @@ struct SectionPath {
     section: SettingsSection,
 }
 
+/// The sections the assistant may read. A section is left out until someone decides it holds
+/// nothing a model should see, so a new section is never offered by default.
+const ASSISTANT_SECTIONS: &[&str] = &[
+    "general",
+    "network",
+    "map",
+    "video",
+    "notifications",
+    "payload",
+    "diagnostics",
+];
+
 pub fn routes(settings: Settings) -> Routes {
     Routes::new()
         .route(
@@ -587,7 +599,10 @@ pub fn routes(settings: Settings) -> Routes {
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::NotAudited("read only"),
-                assistant: AssistantClass::Read,
+                assistant: AssistantClass::ReadWithin {
+                    param: "section",
+                    values: ASSISTANT_SECTIONS,
+                },
             },
         )
         .route(
@@ -748,6 +763,24 @@ mod tests {
 
     const PLAN: &str = include_str!("../../../../../docs/plan/simi-gcs.md");
     const WORKSPACE: &str = include_str!("../../../../../Cargo.toml");
+
+    #[test]
+    fn the_assistant_reads_only_listed_sections() {
+        let listed: HashSet<SettingsSection> = ASSISTANT_SECTIONS
+            .iter()
+            .map(|id| serde_json::from_value(json!(id)).expect("a section id"))
+            .collect();
+        assert_eq!(listed.len(), ASSISTANT_SECTIONS.len());
+        for kept in [
+            SettingsSection::Security,
+            SettingsSection::RtkSite,
+            SettingsSection::Assistant,
+            SettingsSection::Backup,
+            SettingsSection::Audit,
+        ] {
+            assert!(!listed.contains(&kept), "{kept:?} is not for the assistant");
+        }
+    }
 
     #[test]
     fn every_section_has_owner() {

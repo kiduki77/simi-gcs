@@ -11,7 +11,6 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, EventKind, HttpError, Role, RouteSpec, Routes,
-    SESSION_COOKIE,
 };
 use simi_secrets::{Secret, SecretInfo};
 use utoipa::ToSchema;
@@ -19,7 +18,7 @@ use utoipa::ToSchema;
 use crate::error::AssistantError;
 use crate::settings::{AssistantSettings, ProviderId};
 use crate::turn::{TurnReply, TurnRequest};
-use crate::{Assistant, ProviderList};
+use crate::{Assistant, Caller, ProviderList};
 
 const SETTINGS_UPDATE: EventKind = EventKind::setting("assistant.settings.update");
 const KEY_SET: EventKind = EventKind::setting("assistant.provider_key.set");
@@ -91,22 +90,15 @@ async fn post_turn(
     headers: HeaderMap,
     Json(request): Json<TurnRequest>,
 ) -> Result<Json<TurnReply>, ApiError> {
-    let session = session_cookie(&headers);
-    Ok(Json(
-        assistant.turn(user_id(&actor)?, session, request).await?,
-    ))
-}
-
-fn session_cookie(headers: &HeaderMap) -> Option<Secret> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .find_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == SESSION_COOKIE && !value.is_empty()).then(|| Secret::new(value.to_owned()))
-        })
+    let Actor::User { id, role, .. } = actor else {
+        return Err(HttpError::Forbidden.into());
+    };
+    let caller = Caller {
+        user_id: id,
+        role,
+        session: simi_http::session_cookie(&headers).map(|value| Secret::new(value.to_owned())),
+    };
+    Ok(Json(assistant.turn(caller, request).await?))
 }
 
 /// The JSON-RPC body is a short message; tool arguments are a few short values.
