@@ -196,6 +196,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every registered vehicle's readiness, by team, with one status per team. The same result the
+         *     app stream sends as `fleet` `readiness` when it changes. A team is ready only when it has
+         *     members and every one is ready; a vehicle that cannot be judged is `unknown`, never ready.
+         */
+        get: operations["fleet_readiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/rtk-profiles": {
         parameters: {
             query?: never;
@@ -288,6 +309,47 @@ export interface paths {
          *     `site_profile_in_use` listing them.
          */
         delete: operations["delete_site"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_teams"];
+        put?: never;
+        /**
+         * Creates a team with its name, color and members in one transaction. A vehicle in another
+         *     team moves to this one.
+         */
+        post: operations["create_team"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/teams/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replaces a team's name, color and members in one transaction. A vehicle in another team
+         *     moves to this one; a vehicle left out leaves it.
+         */
+        put: operations["update_team"];
+        post?: never;
+        /** Deletes a team and answers it as it was. Its vehicles stay registered, in no team. */
+        delete: operations["delete_team"];
         options?: never;
         head?: never;
         patch?: never;
@@ -782,6 +844,13 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /** @description Every registered vehicle once: in its team, or in `unassigned`. */
+        FleetReadiness: {
+            /** @description By name, ignoring case. */
+            teams: components["schemas"]["TeamReadiness"][];
+            /** @description Registered vehicles in no team, by sysid. */
+            unassigned: components["schemas"]["VehicleReadiness"][];
+        };
         /** @enum {string} */
         GuardReason: "armed" | "armed_unknown" | "stale" | "link_lost";
         /** @description Whether appendix B lets this push run now. */
@@ -860,6 +929,8 @@ export interface components {
          * @description A payload's MAVLink component id. 0 addresses every component, so a payload never has it.
          */
         MavComponent: number;
+        /** @enum {string} */
+        MemberStatus: "ready" | "not_ready" | "unknown";
         /**
          * @description What the list shows from inside the file. Formats the GCS does not read
          *     have none.
@@ -1324,6 +1395,50 @@ export interface components {
         StationId: string;
         /** @enum {string} */
         Step: "connect" | "response";
+        Team: {
+            /** @description From the same palette as vehicle colors. */
+            color: components["schemas"]["VehicleColor"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            id: components["schemas"]["TeamId"];
+            /** @description Registered sysids, ascending. */
+            members: number[];
+            name: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at: number;
+        };
+        /** @description A random lowercase UUID, never reused. */
+        TeamId: string;
+        /** @description A whole team as an admin saves it. */
+        TeamInput: {
+            color: components["schemas"]["VehicleColor"];
+            /** @description Registered sysids, each once. A vehicle in another team moves to this one. */
+            members: number[];
+            /** @description Trimmed, 1 to 100 characters, no control characters. Unique ignoring case. */
+            name: string;
+        };
+        TeamList: {
+            /** @description The caller may change teams. Screens lock their edit controls when false. */
+            can_edit: boolean;
+            /** @description By name, ignoring case. */
+            teams: components["schemas"]["Team"][];
+        };
+        TeamReadiness: {
+            color: components["schemas"]["VehicleColor"];
+            name: string;
+            status: components["schemas"]["TeamStatus"];
+            team: components["schemas"]["TeamId"];
+            /** @description By sysid. */
+            vehicles: components["schemas"]["VehicleReadiness"][];
+        };
+        /** @enum {string} */
+        TeamStatus: "ready" | "not_ready" | "unknown" | "empty";
         TensorInfo: {
             /** @description Such as `float32`; `None` for a non-tensor value. */
             elem_type?: string | null;
@@ -1387,6 +1502,7 @@ export interface components {
             device?: components["schemas"]["Device"] | null;
             /** @description The site the vehicle was taken off. */
             site_profile?: string | null;
+            team?: components["schemas"]["TeamId"] | null;
             /** @description The vehicle as it was registered. */
             vehicle: components["schemas"]["RegistryVehicle"];
         };
@@ -1415,6 +1531,23 @@ export interface components {
          *     the drone config's `vehicle.name` limit.
          */
         VehicleName: string;
+        /** @description One registered vehicle's row. */
+        VehicleReadiness: {
+            color: components["schemas"]["VehicleColor"];
+            /** @description The ids of the checks that failed. */
+            failed: string[];
+            /**
+             * @description False when the fleet has not heard the vehicle since the server started, so no check was
+             *     judged.
+             */
+            judged: boolean;
+            name: string;
+            status: components["schemas"]["MemberStatus"];
+            /** Format: int32 */
+            sysid: number;
+            /** @description The ids of the checks that could not be judged. */
+            unknown: string[];
+        };
         VehicleSite: {
             site_profile?: components["schemas"]["SiteProfileId"] | null;
             /** Format: int32 */
@@ -2014,6 +2147,53 @@ export interface operations {
             };
         };
     };
+    fleet_readiness: {
+        parameters: {
+            query?: {
+                /** @description Only this team. */
+                team?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetReadiness"];
+                };
+            };
+            /** @description `team_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_rtks: {
         parameters: {
             query?: never;
@@ -2438,6 +2618,208 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SiteDeleted"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_teams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeamInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Team"];
+                };
+            };
+            /** @description `team_name_taken` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_team_name`; `team_member_not_registered` with      `params.sysids`; `duplicate_team_member` with `params.sysid` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeamInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Team"];
+                };
+            };
+            /** @description `team_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `team_name_taken` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_team_name`; `team_member_not_registered` with      `params.sysids`; `duplicate_team_member` with `params.sysid` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Team"];
+                };
+            };
+            /** @description `team_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
