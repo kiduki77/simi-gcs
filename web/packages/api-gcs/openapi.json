@@ -547,6 +547,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "The newest run over many vehicles, after it moved.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/Run",
+                "description": "The newest run over many vehicles, after it moved."
+              },
+              "type": {
+                "enum": [
+                  "run"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2245,11 +2265,148 @@
         ],
         "type": "object"
       },
+      "RtkProfileId": {
+        "description": "A random UUID, so an id is never reused after a delete.",
+        "type": "string"
+      },
+      "Run": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunKind"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "started_at": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "$ref": "#/components/schemas/RunState"
+              },
+              "steps": {
+                "description": "In the order they run.",
+                "items": {
+                  "$ref": "#/components/schemas/RunStep"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "run_id",
+              "by",
+              "started_at",
+              "updated_at",
+              "state",
+              "steps"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RunKind": {
+        "description": "What a run changes.",
+        "oneOf": [
+          {
+            "description": "Pushes each vehicle at the site its config as the site profile wants it.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "site_profile_push"
+                ],
+                "type": "string"
+              },
+              "site_profile": {
+                "$ref": "#/components/schemas/SiteProfileId"
+              }
+            },
+            "required": [
+              "site_profile",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Pushes each vehicle at a site using the RTK profile.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "rtk_profile_push"
+                ],
+                "type": "string"
+              },
+              "rtk_profile": {
+                "$ref": "#/components/schemas/RtkProfileId"
+              }
+            },
+            "required": [
+              "rtk_profile",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RunState": {
+        "enum": [
+          "running",
+          "succeeded",
+          "failed",
+          "stopped",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "RunStep": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StepOutcome"
+          },
+          {
+            "properties": {
+              "job_id": {
+                "description": "The config job the step started, streamed as `Fleet(ConfigJob)`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "updated_at": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "sysid",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SeverityName": {
         "enum": [
           "critical",
           "warning"
         ],
+        "type": "string"
+      },
+      "SiteProfileId": {
+        "description": "A random UUID, so an id is never reused after a delete.",
         "type": "string"
       },
       "SourceKind": {
@@ -2273,6 +2430,105 @@
           "at"
         ],
         "type": "object"
+      },
+      "StepOutcome": {
+        "oneOf": [
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "succeeded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Did not change the vehicle, or changed it and failed; `code` says which.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The GCS cannot tell whether the step changed the vehicle.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The run ended before this step.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "not_started"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SwitchReason": {
         "enum": [

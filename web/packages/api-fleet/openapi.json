@@ -933,6 +933,26 @@
         ],
         "type": "object"
       },
+      "Exclusion": {
+        "description": "Why a preview leaves a vehicle out.",
+        "enum": [
+          "armed",
+          "armed_unknown",
+          "stale",
+          "link_lost",
+          "device_not_paired",
+          "agent_unreachable",
+          "in_sync",
+          "push_in_flight",
+          "push_disabled",
+          "local_setup_required",
+          "digest_mismatch",
+          "desired_invalid",
+          "container_unsupported",
+          "secret_missing"
+        ],
+        "type": "string"
+      },
       "FleetReadiness": {
         "description": "Every registered vehicle once: in its team, or in `unassigned`.",
         "properties": {
@@ -2555,6 +2575,184 @@
         ],
         "type": "object"
       },
+      "Run": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunKind"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "started_at": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "$ref": "#/components/schemas/RunState"
+              },
+              "steps": {
+                "description": "In the order they run.",
+                "items": {
+                  "$ref": "#/components/schemas/RunStep"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "run_id",
+              "by",
+              "started_at",
+              "updated_at",
+              "state",
+              "steps"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RunKind": {
+        "description": "What a run changes.",
+        "oneOf": [
+          {
+            "description": "Pushes each vehicle at the site its config as the site profile wants it.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "site_profile_push"
+                ],
+                "type": "string"
+              },
+              "site_profile": {
+                "$ref": "#/components/schemas/SiteProfileId"
+              }
+            },
+            "required": [
+              "site_profile",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Pushes each vehicle at a site using the RTK profile.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "rtk_profile_push"
+                ],
+                "type": "string"
+              },
+              "rtk_profile": {
+                "$ref": "#/components/schemas/RtkProfileId"
+              }
+            },
+            "required": [
+              "rtk_profile",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RunList": {
+        "properties": {
+          "runs": {
+            "description": "Newest first, at most [`LISTED_RUNS`].",
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "RunPreview": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunKind"
+          },
+          {
+            "properties": {
+              "expires_at": {
+                "description": "Unix milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "plan_id": {
+                "description": "Start the run with this within [`PLAN_TTL`].",
+                "type": "string"
+              },
+              "targets": {
+                "description": "By sysid.",
+                "items": {
+                  "$ref": "#/components/schemas/Target"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "plan_id",
+              "targets",
+              "expires_at"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "What a preview found."
+      },
+      "RunState": {
+        "enum": [
+          "running",
+          "succeeded",
+          "failed",
+          "stopped",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "RunStep": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StepOutcome"
+          },
+          {
+            "properties": {
+              "job_id": {
+                "description": "The config job the step started, streamed as `Fleet(ConfigJob)`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "updated_at": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "sysid",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SecretInfo": {
         "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
         "properties": {
@@ -2791,6 +2989,18 @@
         ],
         "type": "object"
       },
+      "StartRun": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object"
+      },
       "Station": {
         "additionalProperties": false,
         "properties": {
@@ -2835,6 +3045,141 @@
           "response"
         ],
         "type": "string"
+      },
+      "StepOutcome": {
+        "oneOf": [
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "succeeded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Did not change the vehicle, or changed it and failed; `code` says which.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The GCS cannot tell whether the step changed the vehicle.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The run ended before this step.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "not_started"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Target": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          {
+            "properties": {
+              "changed": {
+                "description": "The config paths a push would change.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "The registered name, `None` when no device is paired as the sysid.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "sysid",
+              "changed"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "One vehicle a preview considered."
       },
       "Team": {
         "properties": {
@@ -3327,6 +3672,42 @@
           "sysid"
         ],
         "type": "object"
+      },
+      "Verdict": {
+        "oneOf": [
+          {
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "included"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/Exclusion"
+              },
+              "verdict": {
+                "enum": [
+                  "excluded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "verdict"
+            ],
+            "type": "object"
+          }
+        ]
       }
     },
     "securitySchemes": {
@@ -4437,6 +4818,253 @@
           }
         ],
         "summary": "Connects from the GCS to the profile's caster with its stored account and waits for the\nfirst RTCM 3 frame. Answers within about 20 s whatever the caster does."
+      }
+    },
+    "/api/fleet/v1/runs": {
+      "get": {
+        "operationId": "run_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The newest runs, newest first."
+      },
+      "post": {
+        "operationId": "run_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRun"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a previewed plan: one vehicle at a time, stopping at the first step that does not\nsucceed. 409 `plan_stale` when the included vehicles changed since the preview, `plan_expired`\npast ten minutes, `run_in_progress` while another run is under way. Steps stream as\n`Fleet(Run)`."
+      }
+    },
+    "/api/fleet/v1/runs/preview": {
+      "post": {
+        "operationId": "run_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunKind"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Lists the vehicles a run would change and why each other one is left out. The `plan_id`\nstarts the run within ten minutes."
+      }
+    },
+    "/api/fleet/v1/runs/{id}": {
+      "get": {
+        "operationId": "run_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/runs/{id}/stop": {
+      "post": {
+        "operationId": "run_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Stops the run before its next vehicle. The step under way finishes. 409 `run_finished` when\nit already ended."
       }
     },
     "/api/fleet/v1/site-profiles": {

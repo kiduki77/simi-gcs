@@ -833,6 +833,40 @@ impl VehicleConfigs {
         config_push_guard(&self.inner.guard, sysid, changed)
     }
 
+    /// What a push to `sysid` would start from now: its state, the token a push of it takes,
+    /// and the paths it changes.
+    pub(crate) async fn candidate(&self, sysid: Sysid) -> Result<Candidate, ConfigPushError> {
+        let inspection = self.inspect(sysid).await?;
+        Ok(Candidate {
+            changed: inspection.changed_paths(),
+            state: inspection.state,
+            token: inspection.token,
+        })
+    }
+
+    /// Whether a push to `sysid` is under way.
+    pub(crate) fn pushing(&self, sysid: Sysid) -> bool {
+        self.busy().held.contains_key(&sysid.get())
+    }
+
+    pub(crate) fn guard(&self) -> &ArmedGuard {
+        &self.inner.guard
+    }
+
+    /// The registered name of the vehicle paired as `sysid`.
+    pub(crate) async fn vehicle_name(&self, sysid: Sysid) -> Option<String> {
+        self.inner
+            .companions
+            .companion(sysid)
+            .await
+            .map(|companion| companion.name)
+    }
+
+    /// The longest a job can take from its push to its end state.
+    pub(crate) fn job_limit(&self) -> Duration {
+        self.inner.timing.follow_for + self.inner.timing.poll_every
+    }
+
     async fn report(&self, sysid: Sysid) -> Result<AgentReport, ConfigPushError> {
         let answer = self
             .inner
@@ -963,6 +997,13 @@ impl VehicleConfigs {
     }
 }
 
+/// What a fan-out reads of one vehicle's config.
+pub(crate) struct Candidate {
+    pub state: ConfigState,
+    pub token: Option<String>,
+    pub changed: Vec<String>,
+}
+
 /// A vehicle with a push in flight. Dropping it frees the vehicle, also when the push is
 /// cancelled or panics, unless its job already ended and a newer push holds the vehicle.
 struct Busy {
@@ -1041,13 +1082,13 @@ fn view(document: &DesiredConfig, digest: ConfigDigest) -> DocumentView {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn random_hex() -> String {
+pub(crate) fn random_hex() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS random source works");
     hex::encode(bytes)
