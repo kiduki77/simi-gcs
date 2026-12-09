@@ -422,6 +422,7 @@ impl DomainError for CommandError {
             "errors_command_unknown_vehicle",
             "errors_command_unsupported_verb",
             "errors_command_vehicle_identity_conflict",
+            "vehicle_mission_profile_resolve_profile_profile_unsupported_vehicle",
         ]
     }
 }

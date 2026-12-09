@@ -2580,6 +2580,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "One vehicle's parameter fetch, after it moved.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ParamFetchView",
+                "description": "One vehicle's parameter fetch, after it moved."
+              },
+              "type": {
+                "enum": [
+                  "param_fetch"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2716,6 +2736,292 @@
           "landing"
         ],
         "type": "string"
+      },
+      "ParamFetchFailure": {
+        "description": "Why a fetch ended without a list.",
+        "oneOf": [
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "link_down"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "vehicle_identity_conflict"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "vehicle_identity_restricted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "link_signing_pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "link_congested"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "param_list_busy"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "profile_unresolved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "vehicle_unsupported"
+                ],
+                "type": "string"
+              },
+              "mav_type": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mav_type",
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The vehicle stopped answering before it said how many parameters it has.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "param_list_timeout"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The vehicle stopped answering with indexes missing.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "param_list_incomplete"
+                ],
+                "type": "string"
+              },
+              "count": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "received": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "received",
+              "count",
+              "code"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ParamFetchState": {
+        "oneOf": [
+          {
+            "description": "Nothing fetched since the vehicle connected.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_fetched"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "count": {
+                "description": "Unknown until the vehicle sends its first parameter.",
+                "format": "int32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "received": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "started_at": {
+                "description": "Unix milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "fetching"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at",
+              "received",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "count": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "fetched"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "count",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The list from before, if any, is still served.",
+            "properties": {
+              "at": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ParamFetchFailure"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ParamFetchView": {
+        "description": "One vehicle's fetch, after it moved.",
+        "properties": {
+          "fetch": {
+            "$ref": "#/components/schemas/ParamFetchState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "fetch"
+        ],
+        "type": "object"
       },
       "Pending": {
         "properties": {

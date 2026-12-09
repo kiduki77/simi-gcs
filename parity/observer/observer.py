@@ -153,6 +153,16 @@ class Observer:
                     return _param_value(msg, vehicle.autopilot)
         raise ObserverTimeout(f"PARAM_VALUE {name} from sysid {sysid}: no answer after {_REQUEST_ATTEMPTS} requests")
 
+    def param_count(self, sysid: int) -> int:
+        """How many parameters the autopilot says it has, from its answer for index 0."""
+        vehicle = self._vehicle(sysid)
+        with self._subscription() as inbox:
+            msg = self._request(
+                inbox, mavlink.MAVLink_param_request_read_message(sysid, vehicle.compid, b"", 0),
+                lambda m: m.get_type() == "PARAM_VALUE" and m.get_srcSystem() == sysid and m.param_index == 0,
+                f"PARAM_VALUE index 0 from sysid {sysid}")
+        return msg.param_count
+
     def _download(self, sysid: int, mission_type: int) -> list[MissionItem]:
         vehicle = self._vehicle(sysid)
         kind = "fence" if mission_type == mavlink.MAV_MISSION_TYPE_FENCE else "mission"

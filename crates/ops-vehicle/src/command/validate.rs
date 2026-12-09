@@ -92,13 +92,15 @@ pub(crate) fn verdict(
     if !reading.trusted && !emergency {
         return Err(RejectReason::IdentityUnverified);
     }
+    known_multirotor(reading, verb)?;
     match verb {
         Verb::Rtl
         | Verb::Land
         | Verb::ChangeSpeed
         | Verb::SetCurrent
         | Verb::Capture
-        | Verb::Gimbal => Ok(()),
+        | Verb::Gimbal
+        | Verb::MotorStop => Ok(()),
         Verb::SetMode => reading.mode_table().map(drop),
         Verb::Pause => mode_change(reading, ModeTable::hold),
         Verb::Continue => mode_change(reading, ModeTable::resume),
@@ -144,16 +146,12 @@ pub(crate) fn verdict(
         }
         Verb::PointGimbalAt => reading.pointing_component().map(drop),
         Verb::PointGimbalClear | Verb::StopTracking => reading.tracking_component().map(drop),
-        Verb::MotorTest => {
-            motor_firmware(reading)?;
-            match reading.armed() {
-                Seen::Fresh(Armed::Disarmed) => Ok(()),
-                Seen::Fresh(Armed::Armed) => Err(RejectReason::ArmedForMotorTest),
-                Seen::Stale(_) => Err(RejectReason::Stale(FieldGroup::Armed)),
-                Seen::Unknown => Err(RejectReason::Unknown(FieldGroup::Armed)),
-            }
-        }
-        Verb::MotorStop => motor_firmware(reading).map(drop),
+        Verb::MotorTest => match reading.armed() {
+            Seen::Fresh(Armed::Disarmed) => Ok(()),
+            Seen::Fresh(Armed::Armed) => Err(RejectReason::ArmedForMotorTest),
+            Seen::Stale(_) => Err(RejectReason::Stale(FieldGroup::Armed)),
+            Seen::Unknown => Err(RejectReason::Unknown(FieldGroup::Armed)),
+        },
     }
 }
 
@@ -398,6 +396,16 @@ pub(crate) fn firmware(profile: Profile) -> Result<Firmware, RejectReason> {
         Profile::Resolved { firmware } => Ok(firmware),
         Profile::Unresolved => Err(RejectReason::ProfileUnresolved),
         Profile::Unsupported { mav_type } => Err(RejectReason::VehicleUnsupported { mav_type }),
+    }
+}
+
+/// A-7, decision 2026-12-09. A vehicle that is not a multirotor on a known firmware gets only
+/// the emergency verbs and disarm, so an aircraft the GCS does not fly can still be brought down.
+fn known_multirotor(reading: &Reading, verb: Verb) -> Result<(), RejectReason> {
+    match verb {
+        Verb::Rtl | Verb::Land | Verb::ChangeSpeed | Verb::Disarm => Ok(()),
+        Verb::MotorTest | Verb::MotorStop => motor_firmware(reading).map(drop),
+        _ => reading.firmware().map(drop),
     }
 }
 
