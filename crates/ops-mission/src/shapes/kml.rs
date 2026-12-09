@@ -4,12 +4,13 @@
 //! but the five predefined entities or a character is refused too. Nothing is fetched.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use simi_geo::crs::HorizontalCrs;
 
-use super::{ImportRefusal, ShapeKind, Shapes, SourceShape, check_vertices};
+use super::{ImportRefusal, ShapeKind, Shapes, SourceShape, check_vertices, limits};
 
 fn invalid<E>(_: E) -> ImportRefusal {
     ImportRefusal::InvalidFile
@@ -84,6 +85,9 @@ impl State {
         let name = std::str::from_utf8(element.local_name().into_inner())
             .map_err(|_| ImportRefusal::InvalidFile)?
             .to_owned();
+        if self.path.len() >= limits::MAX_XML_DEPTH {
+            return Err(ImportRefusal::InvalidFile);
+        }
         if self.path.is_empty() {
             if name != "kml" {
                 return Err(ImportRefusal::InvalidFile);
@@ -124,13 +128,14 @@ impl State {
                 if placemark.has_hole {
                     return Err(ImportRefusal::InvalidGeometry { index });
                 }
+                let properties = Arc::new(placemark.properties);
                 for (kind, points) in placemark.geometries {
                     shapes.push(SourceShape {
                         index,
                         name: placemark.name.clone(),
                         kind,
                         points,
-                        properties: placemark.properties.clone(),
+                        properties: Arc::clone(&properties),
                     })?;
                 }
             }
@@ -153,6 +158,7 @@ impl State {
                     "LinearRing" => ShapeKind::Polygon,
                     _ => return Ok(()),
                 };
+                shapes.check_room(placemark.geometries.len())?;
                 let points = coordinates(&text, index, shapes)?;
                 placemark.geometries.push((kind, points));
             }
@@ -168,13 +174,7 @@ fn coordinates(
     index: usize,
     shapes: &mut Shapes,
 ) -> Result<Vec<[f64; 2]>, ImportRefusal> {
-    let mut joined = String::with_capacity(text.len());
-    for part in text.split(',') {
-        if !joined.is_empty() {
-            joined.push(',');
-        }
-        joined.push_str(part.trim());
-    }
+    let joined = text.split(',').map(str::trim).collect::<Vec<_>>().join(",");
     let mut points = Vec::new();
     for tuple in joined.split_whitespace() {
         check_vertices(index, points.len() + 1)?;

@@ -2,11 +2,12 @@
 //! unless an old-style `crs` member names one of the Korean grids by its EPSG code.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use simi_geo::crs::HorizontalCrs;
 
-use super::{ImportRefusal, ShapeKind, Shapes, SourceShape, check_vertices};
+use super::{ImportRefusal, Properties, ShapeKind, Shapes, SourceShape, check_vertices};
 
 pub(super) fn read(
     bytes: &[u8],
@@ -32,7 +33,7 @@ pub(super) fn read(
             let source = Source {
                 index: 0,
                 name: None,
-                properties: BTreeMap::new(),
+                properties: Properties::default(),
             };
             read_geometry(root, &source, shapes)?;
         }
@@ -79,7 +80,7 @@ fn declared_crs(root: &Map<String, Value>) -> Result<HorizontalCrs, ImportRefusa
 struct Source {
     index: usize,
     name: Option<String>,
-    properties: BTreeMap<String, String>,
+    properties: Properties,
 }
 
 fn read_feature(
@@ -108,7 +109,7 @@ fn read_feature(
     let source = Source {
         index,
         name,
-        properties,
+        properties: Arc::new(properties),
     };
     match feature.get("geometry") {
         None | Some(Value::Null) => Ok(()),
@@ -142,7 +143,7 @@ fn read_geometry(
             name: source.name.clone(),
             kind: shape_kind,
             points,
-            properties: source.properties.clone(),
+            properties: Arc::clone(&source.properties),
         })
     };
     let mut dropped_z = false;

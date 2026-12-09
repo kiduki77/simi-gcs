@@ -15,8 +15,9 @@ pub mod limits;
 mod shp;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use simi_geo::crs::HorizontalCrs;
 use simi_http::DomainError;
 use utoipa::ToSchema;
@@ -39,7 +40,20 @@ pub struct ImportedShape {
     pub kind: ShapeKind,
     pub points: Vec<PlanPoint>,
     /// The feature's attributes as text: KML extended data, shapefile fields, GeoJSON properties.
-    pub properties: BTreeMap<String, String>,
+    #[serde(serialize_with = "shared_properties")]
+    #[schema(value_type = BTreeMap<String, String>)]
+    pub properties: Properties,
+}
+
+/// One feature's attributes, shared by every shape the feature makes, so a feature of many parts
+/// holds them once.
+pub type Properties = Arc<BTreeMap<String, String>>;
+
+fn shared_properties<S: Serializer>(
+    properties: &Properties,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    properties.as_ref().serialize(serializer)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -71,6 +85,9 @@ pub enum ImportRefusal {
     InvalidGeometry {
         index: usize,
     },
+    /// The shapes, with the attributes each one repeats, would make a response past
+    /// [`limits::MAX_RESULT_BYTES`].
+    ResultTooLarge,
     /// The content is not a well-formed file of its format, or is one this reader refuses to open:
     /// an XML document type, an archive entry whose path leaves the archive, an encrypted entry.
     InvalidFile,
@@ -88,6 +105,7 @@ impl DomainError for ImportRefusal {
             Self::TooManyFeatures => "too_many_features",
             Self::TooManyVertices { .. } => "too_many_vertices",
             Self::InvalidGeometry { .. } => "invalid_geometry",
+            Self::ResultTooLarge => "result_too_large",
             Self::InvalidFile => "invalid_file",
         }
     }
@@ -186,23 +204,35 @@ struct SourceShape {
     name: Option<String>,
     kind: ShapeKind,
     points: Vec<[f64; 2]>,
-    properties: BTreeMap<String, String>,
+    properties: Properties,
 }
 
-/// What the readers collect, held to the shape and vertex limits as it grows.
+/// What the readers collect, held to the shape, vertex and response limits as it grows.
 #[derive(Debug, Default)]
 struct Shapes {
     shapes: Vec<SourceShape>,
     dropped_z: bool,
+    /// The most bytes the shapes so far take in the response JSON.
+    json_bytes: u64,
 }
 
 impl Shapes {
     fn push(&mut self, shape: SourceShape) -> Result<(), ImportRefusal> {
-        if self.shapes.len() >= limits::MAX_FEATURES {
+        self.check_room(0)?;
+        check_vertices(shape.index, shape.points.len())?;
+        self.json_bytes += json_bytes(&shape);
+        if JSON_ENVELOPE_BYTES + self.json_bytes > limits::MAX_RESULT_BYTES {
+            return Err(ImportRefusal::ResultTooLarge);
+        }
+        self.shapes.push(shape);
+        Ok(())
+    }
+
+    /// Refuses when `pending` shapes a reader still holds would leave no room for one more.
+    fn check_room(&self, pending: usize) -> Result<(), ImportRefusal> {
+        if self.shapes.len() + pending >= limits::MAX_FEATURES {
             return Err(ImportRefusal::TooManyFeatures);
         }
-        check_vertices(shape.index, shape.points.len())?;
-        self.shapes.push(shape);
         Ok(())
     }
 
@@ -222,6 +252,37 @@ impl Shapes {
             crs: crs.epsg(),
         })
     }
+}
+
+/// `{"shapes":[],"dropped_z":false,"crs":4326}`, with room to spare.
+const JSON_ENVELOPE_BYTES: u64 = 64;
+
+/// The most bytes `shape` adds to the response JSON. A number prints in at most 24 characters.
+fn json_bytes(shape: &SourceShape) -> u64 {
+    const SHAPE: u64 = r#"{"name":,"kind":"polyline","points":[],"properties":{}},"#.len() as u64;
+    const POINT: u64 = r#"{"lat_deg":,"lon_deg":},"#.len() as u64 + 2 * 24;
+    const ENTRY: u64 = r#""":"","#.len() as u64;
+    let name = shape
+        .name
+        .as_deref()
+        .map_or(4, |name| 2 + json_text_bytes(name));
+    let properties: u64 = shape
+        .properties
+        .iter()
+        .map(|(key, value)| ENTRY + json_text_bytes(key) + json_text_bytes(value))
+        .sum();
+    SHAPE + name + POINT * shape.points.len() as u64 + properties
+}
+
+/// The bytes `text` takes inside a JSON string, escapes included.
+fn json_text_bytes(text: &str) -> u64 {
+    text.chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if c < ' ' => 6,
+            c => c.len_utf8() as u64,
+        })
+        .sum()
 }
 
 fn check_vertices(index: usize, count: usize) -> Result<(), ImportRefusal> {

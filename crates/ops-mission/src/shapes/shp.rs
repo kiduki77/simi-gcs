@@ -3,12 +3,14 @@
 //! must leave it to the request.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use simi_geo::crs::{HorizontalCrs, PrjError};
 
 use super::limits::Archive;
 use super::{
-    ImportRefusal, ShapeKind, Shapes, SourceShape, check_vertices, decode_text, twice_area,
+    ImportRefusal, Properties, ShapeKind, Shapes, SourceShape, check_vertices, decode_text, limits,
+    twice_area,
 };
 
 pub(super) fn read(
@@ -47,11 +49,10 @@ pub(super) fn read(
         let encoding = find(stem, "cpg")
             .map(|cpg| archive.read(cpg).map(|bytes| decode_text(&bytes, None)))
             .transpose()?;
-        let records = find(stem, "dbf")
-            .map(|dbf| dbf_records(&archive.read(dbf)?, encoding.as_deref()))
-            .transpose()?
-            .unwrap_or_default();
-        read_layer(&archive.read(at)?, &records, &mut index, shapes)?;
+        let table = find(stem, "dbf")
+            .map(|dbf| Table::open(archive.read(dbf)?, encoding.as_deref()))
+            .transpose()?;
+        read_layer(&archive.read(at)?, table.as_ref(), &mut index, shapes)?;
     }
     match &layer_crs[..] {
         [first, rest @ ..] if rest.iter().all(|crs| crs == first) => Ok(*first),
@@ -107,7 +108,7 @@ const HEADER_BYTES: usize = 100;
 /// The records of one `.shp`. `index` counts features across layers.
 fn read_layer(
     bytes: &[u8],
-    records: &[BTreeMap<String, String>],
+    table: Option<&Table<'_>>,
     index: &mut usize,
     shapes: &mut Shapes,
 ) -> Result<(), ImportRefusal> {
@@ -123,7 +124,7 @@ fn read_layer(
         let start = at + 8;
         let end = start + words * 2;
         let content = Bytes(bytes.get(start..end).ok_or(ImportRefusal::InvalidFile)?);
-        let properties = records.get(ordinal).cloned().unwrap_or_default();
+        let properties = table.map(|table| table.row(ordinal)).unwrap_or_default();
         let feature = Feature {
             index: *index,
             name: properties
@@ -131,7 +132,7 @@ fn read_layer(
                 .find(|(key, _)| key.eq_ignore_ascii_case("name"))
                 .map(|(_, value)| value.clone())
                 .filter(|name| !name.is_empty()),
-            properties,
+            properties: Arc::new(properties),
         };
         read_record(&content, &feature, shapes)?;
         *index += 1;
@@ -144,7 +145,7 @@ fn read_layer(
 struct Feature {
     index: usize,
     name: Option<String>,
-    properties: BTreeMap<String, String>,
+    properties: Properties,
 }
 
 impl Feature {
@@ -154,7 +155,7 @@ impl Feature {
             name: self.name.clone(),
             kind,
             points,
-            properties: self.properties.clone(),
+            properties: Arc::clone(&self.properties),
         }
     }
 }
@@ -194,6 +195,7 @@ fn read_record(
             if parts == 0 || parts > count {
                 return Err(ImportRefusal::InvalidGeometry { index });
             }
+            shapes.check_room(parts - 1)?;
             let points_at = 44 + 4 * parts;
             let mut starts = (0..parts)
                 .map(|i| content.count_le(44 + 4 * i))
@@ -244,50 +246,81 @@ fn heights(
     Ok(())
 }
 
-/// The rows of a dBASE table as field name to trimmed text, in record order. A deleted row keeps
-/// its place, because the `.shp` record of the same order is its shape.
-fn dbf_records(
-    bytes: &[u8],
-    encoding: Option<&str>,
-) -> Result<Vec<BTreeMap<String, String>>, ImportRefusal> {
-    let invalid = ImportRefusal::InvalidFile;
-    let file = Bytes(bytes);
-    let rows = usize::try_from(u32::from_le_bytes(file.array(4)?)).map_err(|_| invalid.clone())?;
-    let header = usize::from(u16::from_le_bytes(file.array(8)?));
-    let row_bytes = usize::from(u16::from_le_bytes(file.array(10)?));
-    let mut fields = Vec::new();
-    let mut at = 32;
-    while bytes.get(at).is_some_and(|&b| b != 0x0d) && at + 32 <= header {
-        let raw = &bytes[at..at + 11];
-        let name = raw.split(|&b| b == 0).next().unwrap_or_default();
-        fields.push((
-            decode_text(name, encoding).trim().to_owned(),
-            usize::from(bytes[at + 16]),
-        ));
-        at += 32;
-    }
-    if row_bytes != 1 + fields.iter().map(|(_, width)| width).sum::<usize>() {
-        return Err(invalid);
-    }
-    let body = bytes.get(header..).ok_or(invalid.clone())?;
-    if body.len() / row_bytes.max(1) < rows {
-        return Err(invalid);
-    }
-    Ok(body
-        .chunks_exact(row_bytes)
-        .take(rows)
-        .map(|row| {
-            let mut offset = 1;
-            fields
-                .iter()
-                .map(|(name, width)| {
-                    let value = decode_text(&row[offset..offset + width], encoding);
-                    offset += width;
-                    (name.clone(), value.trim().to_owned())
-                })
-                .collect()
+/// A dBASE table. A row is read when its `.shp` record is, so the table holds no more rows in
+/// memory than the shapes that keep them.
+struct Table<'e> {
+    bytes: Vec<u8>,
+    encoding: Option<&'e str>,
+    /// Field names with their widths.
+    fields: Vec<(String, usize)>,
+    header: usize,
+    row_bytes: usize,
+    rows: usize,
+}
+
+impl<'e> Table<'e> {
+    fn open(bytes: Vec<u8>, encoding: Option<&'e str>) -> Result<Self, ImportRefusal> {
+        let invalid = ImportRefusal::InvalidFile;
+        let file = Bytes(&bytes);
+        let rows =
+            usize::try_from(u32::from_le_bytes(file.array(4)?)).map_err(|_| invalid.clone())?;
+        let header = usize::from(u16::from_le_bytes(file.array(8)?));
+        let row_bytes = usize::from(u16::from_le_bytes(file.array(10)?));
+        let mut fields = Vec::new();
+        let mut at = 32;
+        while at + 32 <= header {
+            let descriptor = bytes.get(at..at + 32).ok_or(invalid.clone())?;
+            if descriptor[0] == 0x0d {
+                break;
+            }
+            let name = descriptor[..11]
+                .split(|&b| b == 0)
+                .next()
+                .unwrap_or_default();
+            fields.push((
+                decode_text(name, encoding).trim().to_owned(),
+                usize::from(descriptor[16]),
+            ));
+            at += 32;
+        }
+        if row_bytes != 1 + fields.iter().map(|(_, width)| width).sum::<usize>() {
+            return Err(invalid);
+        }
+        let body = bytes.get(header..).ok_or(invalid.clone())?;
+        if body.len() / row_bytes < rows {
+            return Err(invalid);
+        }
+        if rows > limits::MAX_FEATURES {
+            return Err(ImportRefusal::TooManyFeatures);
+        }
+        Ok(Table {
+            bytes,
+            encoding,
+            fields,
+            header,
+            row_bytes,
+            rows,
         })
-        .collect())
+    }
+
+    /// Row `ordinal` as field name to trimmed text; none past the last row. A deleted row keeps
+    /// its place, because the `.shp` record of the same order is its shape.
+    fn row(&self, ordinal: usize) -> BTreeMap<String, String> {
+        if ordinal >= self.rows {
+            return BTreeMap::new();
+        }
+        let start = self.header + ordinal * self.row_bytes;
+        let row = &self.bytes[start..start + self.row_bytes];
+        let mut offset = 1;
+        self.fields
+            .iter()
+            .map(|(name, width)| {
+                let value = decode_text(&row[offset..offset + width], self.encoding);
+                offset += width;
+                (name.clone(), value.trim().to_owned())
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -309,7 +342,7 @@ mod tests {
         dbf.push(0x0d);
         dbf.push(b' ');
         dbf.extend(b"\xb1\xb8\xbf\xaa A  ");
-        let rows = dbf_records(&dbf, None).unwrap();
-        assert_eq!(rows[0]["NAME"], "구역 A");
+        let table = Table::open(dbf, None).unwrap();
+        assert_eq!(table.row(0)["NAME"], "구역 A");
     }
 }

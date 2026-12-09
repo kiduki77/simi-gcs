@@ -391,3 +391,297 @@ async fn the_route_reads_a_form_and_answers_refusals_as_codes() {
         (413, Some("file_too_large"))
     );
 }
+
+/// A `.shp` of the given record contents, numbered from 1.
+fn shp_of(shape_type: i32, contents: &[Vec<u8>]) -> Vec<u8> {
+    let mut file = vec![0u8; 100];
+    file[..4].copy_from_slice(&9994i32.to_be_bytes());
+    file[28..32].copy_from_slice(&1000i32.to_le_bytes());
+    file[32..36].copy_from_slice(&shape_type.to_le_bytes());
+    for (number, content) in contents.iter().enumerate() {
+        file.extend((number as i32 + 1).to_be_bytes());
+        file.extend((content.len() as i32 / 2).to_be_bytes());
+        file.extend(content);
+    }
+    let words = (file.len() / 2) as i32;
+    file[24..28].copy_from_slice(&words.to_be_bytes());
+    file
+}
+
+fn point_record(x: f64, y: f64) -> Vec<u8> {
+    let mut content = 1i32.to_le_bytes().to_vec();
+    content.extend(x.to_le_bytes());
+    content.extend(y.to_le_bytes());
+    content
+}
+
+fn multipoint_record(points: &[[f64; 2]]) -> Vec<u8> {
+    let mut content = 8i32.to_le_bytes().to_vec();
+    content.extend([0u8; 32]);
+    content.extend((points.len() as i32).to_le_bytes());
+    for [x, y] in points {
+        content.extend(x.to_le_bytes());
+        content.extend(y.to_le_bytes());
+    }
+    content
+}
+
+/// A dBASE table of `rows` rows whose every field is `width` copies of `fill`.
+fn dbf_of(fields: &[String], width: u8, rows: usize, fill: u8) -> Vec<u8> {
+    let header = 32 + 32 * fields.len() + 1;
+    let row_bytes = 1 + fields.len() * usize::from(width);
+    let mut dbf = vec![3, 126, 1, 1];
+    dbf.extend((rows as u32).to_le_bytes());
+    dbf.extend((header as u16).to_le_bytes());
+    dbf.extend((row_bytes as u16).to_le_bytes());
+    dbf.extend([0; 20]);
+    for name in fields {
+        let mut descriptor = [0u8; 32];
+        descriptor[..name.len()].copy_from_slice(name.as_bytes());
+        descriptor[11] = b'C';
+        descriptor[16] = width;
+        dbf.extend(descriptor);
+    }
+    dbf.push(0x0d);
+    for _ in 0..rows {
+        dbf.push(b' ');
+        dbf.extend(std::iter::repeat_n(fill, row_bytes - 1));
+    }
+    dbf
+}
+
+fn shapefile(shp: &[u8], dbf: &[u8]) -> Vec<u8> {
+    zip_of(&[("a.shp", shp), ("a.dbf", dbf)])
+}
+
+#[test]
+fn a_dbf_with_more_rows_than_the_feature_limit_is_refused() {
+    let shp = shp_of(1, &[point_record(127.0, 37.0)]);
+    let at_limit = shapefile(&shp, &dbf_of(&[], 0, limits::MAX_FEATURES, b' '));
+    let read = import(
+        ShapeFormat::ShapefileZip,
+        &at_limit,
+        Some(HorizontalCrs::Wgs84),
+    )
+    .unwrap();
+    assert_eq!(read.shapes.len(), 1);
+    let over = shapefile(&shp, &dbf_of(&[], 0, limits::MAX_FEATURES + 1, b' '));
+    assert_eq!(
+        import(ShapeFormat::ShapefileZip, &over, Some(HorizontalCrs::Wgs84)),
+        Err(ImportRefusal::TooManyFeatures)
+    );
+}
+
+#[test]
+fn a_dbf_header_longer_than_the_file_is_refused() {
+    let mut dbf = vec![3, 126, 1, 1];
+    dbf.extend(0u32.to_le_bytes());
+    dbf.extend(1000u16.to_le_bytes());
+    dbf.extend(1u16.to_le_bytes());
+    dbf.extend([0; 20]);
+    dbf.extend(b"AB");
+    assert_eq!(dbf.len(), 34);
+    let shp = shp_of(1, &[point_record(127.0, 37.0)]);
+    assert_eq!(
+        import(
+            ShapeFormat::ShapefileZip,
+            &shapefile(&shp, &dbf),
+            Some(HorizontalCrs::Wgs84)
+        ),
+        Err(ImportRefusal::InvalidFile)
+    );
+}
+
+fn points_near(n: usize) -> Vec<[f64; 2]> {
+    (0..n).map(|i| [127.0 + i as f64 * 1e-6, 37.0]).collect()
+}
+
+/// Either the import is refused for its size, or its JSON fits the response limit.
+fn assert_result_bounded(read: Result<ShapeImport, ImportRefusal>, what: &str) -> bool {
+    match read {
+        Err(ImportRefusal::ResultTooLarge) => false,
+        Ok(read) => {
+            let json = serde_json::to_vec(&read).unwrap();
+            assert!(
+                json.len() as u64 <= limits::MAX_RESULT_BYTES,
+                "{what}: {} bytes of JSON",
+                json.len()
+            );
+            true
+        }
+        Err(other) => panic!("{what}: {other:?}"),
+    }
+}
+
+#[test]
+fn attributes_repeated_over_many_parts_are_held_to_the_result_limit() {
+    let parts = 1000;
+    let value = "v".repeat(64 * 1024);
+
+    let geometries: String = points_near(parts)
+        .iter()
+        .map(|[x, y]| format!("<Point><coordinates>{x},{y}</coordinates></Point>"))
+        .collect();
+    let kml = format!(
+        "<kml><Placemark><ExtendedData><Data name=\"k\"><value>{value}</value></Data>\
+         </ExtendedData><MultiGeometry>{geometries}</MultiGeometry></Placemark></kml>"
+    );
+    assert!(!assert_result_bounded(
+        import(ShapeFormat::Kml, kml.as_bytes(), None),
+        "kml"
+    ));
+
+    let geojson = serde_json::json!({
+        "type": "Feature", "properties": { "k": value },
+        "geometry": { "type": "MultiPoint", "coordinates": points_near(parts) },
+    })
+    .to_string();
+    assert!(!assert_result_bounded(
+        import(ShapeFormat::GeoJson, geojson.as_bytes(), None),
+        "geojson"
+    ));
+
+    let fields: Vec<String> = (0..256).map(|i| format!("F{i}")).collect();
+    let shp = shp_of(8, &[multipoint_record(&points_near(parts))]);
+    let zip = shapefile(&shp, &dbf_of(&fields, 255, 1, b'v'));
+    assert!(!assert_result_bounded(
+        import(ShapeFormat::ShapefileZip, &zip, Some(HorizontalCrs::Wgs84)),
+        "shp"
+    ));
+}
+
+#[test]
+fn the_result_limit_counts_escaped_json() {
+    let control = "\u{1}".repeat(1024 * 1024);
+    let file = |parts: usize| {
+        serde_json::json!({
+            "type": "Feature", "properties": { "k": control },
+            "geometry": { "type": "MultiPoint", "coordinates": points_near(parts) },
+        })
+        .to_string()
+    };
+    assert!(assert_result_bounded(
+        import(ShapeFormat::GeoJson, file(4).as_bytes(), None),
+        "4 parts"
+    ));
+    assert!(!assert_result_bounded(
+        import(ShapeFormat::GeoJson, file(6).as_bytes(), None),
+        "6 parts"
+    ));
+}
+
+#[test]
+fn kml_nested_past_the_depth_limit_is_refused() {
+    let nested = |depth: usize| {
+        format!(
+            "<kml>{}{}</kml>",
+            "<a>".repeat(depth - 1),
+            "</a>".repeat(depth - 1)
+        )
+    };
+    assert!(
+        import(
+            ShapeFormat::Kml,
+            nested(limits::MAX_XML_DEPTH).as_bytes(),
+            None
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        import(
+            ShapeFormat::Kml,
+            nested(limits::MAX_XML_DEPTH + 1).as_bytes(),
+            None
+        ),
+        Err(ImportRefusal::InvalidFile)
+    );
+}
+
+#[test]
+fn a_kml_tuple_with_an_empty_value_is_invalid() {
+    for coordinates in [",127,37", "127,,37", "127,37,"] {
+        let kml = format!(
+            "<kml><Placemark><Point><coordinates>{coordinates}</coordinates></Point></Placemark></kml>"
+        );
+        assert_eq!(
+            import(ShapeFormat::Kml, kml.as_bytes(), None),
+            Err(ImportRefusal::InvalidGeometry { index: 0 }),
+            "{coordinates}"
+        );
+    }
+}
+
+fn entries_of(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+    (0..archive.len())
+        .map(|index| {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            (name, bytes)
+        })
+        .collect()
+}
+
+fn prefixes(bytes: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    (0..bytes.len()).map(|end| bytes[..end].to_vec())
+}
+
+/// Every prefix of `bytes`, and `bytes` with each byte set to 0x7f and to 0xff.
+fn damaged(bytes: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    let mutations = (0..bytes.len()).flat_map(move |at| {
+        [0x7f, 0xff].into_iter().map(move |value| {
+            let mut copy = bytes.to_vec();
+            copy[at] = value;
+            copy
+        })
+    });
+    prefixes(bytes).chain(mutations)
+}
+
+fn stored_zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn truncated_or_damaged_files_never_panic() {
+    let crs = Some(HorizontalCrs::KoreaUtmk);
+    for (format, bytes) in [
+        (ShapeFormat::Kml, KML),
+        (ShapeFormat::GeoJson, GEOJSON),
+        (ShapeFormat::Dxf, DXF_5179),
+    ] {
+        for variant in damaged(bytes) {
+            let _ = import(format, &variant, crs);
+        }
+    }
+    for (format, archive) in [
+        (ShapeFormat::Kmz, KMZ),
+        (ShapeFormat::ShapefileZip, SHP_5186),
+    ] {
+        for variant in prefixes(archive) {
+            let _ = import(format, &variant, crs);
+        }
+        let entries = entries_of(archive);
+        for (at, (_, bytes)) in entries.iter().enumerate() {
+            for variant in damaged(bytes) {
+                let rebuilt: Vec<(&str, &[u8])> = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, original))| {
+                        let bytes = if i == at { &variant[..] } else { &original[..] };
+                        (name.as_str(), bytes)
+                    })
+                    .collect();
+                let _ = import(format, &stored_zip_of(&rebuilt), crs);
+            }
+        }
+    }
+}

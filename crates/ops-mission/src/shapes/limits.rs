@@ -11,6 +11,10 @@ pub const MAX_UNPACKED_BYTES: u64 = 100 * MIB;
 pub const MAX_ENTRIES: usize = 64;
 pub const MAX_FEATURES: usize = 5000;
 pub const MAX_VERTICES: usize = 20_000;
+/// The most bytes the response JSON of one import may take.
+pub const MAX_RESULT_BYTES: u64 = 32 * MIB;
+/// The most elements a KML document may nest, its root included.
+pub const MAX_XML_DEPTH: usize = 64;
 
 /// A zip archive whose every entry name stays inside it. Reading counts unpacked bytes as they
 /// come, so a declared size that lies cannot get past [`MAX_UNPACKED_BYTES`].
