@@ -688,6 +688,18 @@ async fn values_are_encoded_with_the_list_type() {
 }
 
 #[tokio::test]
+async fn a_real_beyond_float32_is_refused_even_when_confirmed() {
+    let gcs = Server::new(&copter()).await;
+    let list = gcs.ready(Shape::ready(Firmware::ArduPilot), AP_45).await;
+
+    let (status, body) = gcs.write(&list, "RTL_ALT", 1e300, true).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "param_value_invalid");
+    assert_eq!(body["params"]["reason"], "not_finite");
+    assert!(gcs.writes().is_empty());
+}
+
+#[tokio::test]
 async fn out_of_range_needs_its_own_confirmation() {
     let gcs = Server::new(&copter()).await;
     let list = gcs.ready(Shape::ready(Firmware::ArduPilot), AP_45).await;

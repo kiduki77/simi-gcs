@@ -212,6 +212,19 @@ mod tests {
     }
 
     #[test]
+    fn reals_that_overflow_float32_are_not_finite() {
+        for convention in [ParamConvention::Cast, ParamConvention::Bytewise] {
+            for value in [1e300, -1e39] {
+                assert_eq!(
+                    convention.encode(value, ParamType::Real32),
+                    Err(ParamEncodeError::NotFinite),
+                    "{convention:?} {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sixty_four_bit_types_are_not_params() {
         assert_eq!(
             ParamType::from_mav(MavParamType::MAV_PARAM_TYPE_REAL64),
