@@ -8,8 +8,8 @@ pub(crate) mod write;
 mod write_http;
 
 pub use fetch::{
-    AUTO_RETRY_AFTER, Book, FetchFailure, FetchRefusal, FetchState, PROGRESS_EVERY, Param,
-    ParamList, Params, VehicleParams,
+    AUTO_RETRY_AFTER, Book, FetchFailure, FetchRefusal, FetchState, NoCurrentList, PROGRESS_EVERY,
+    Param, ParamList, Params, VehicleParams,
 };
 pub use http::{
     ParamFetchFailure, ParamFetchState, ParamFetchView, ParamFirmware, ParamListView,
