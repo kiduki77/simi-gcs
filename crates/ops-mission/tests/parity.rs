@@ -175,6 +175,14 @@ fn expand_matches_python() {
                 *compared.entry("refused").or_default() += 1;
                 continue;
             }
+            if let Err(issues) = &result
+                && issues
+                    .iter()
+                    .all(|issue| issue.code == PlanIssueCode::JumpTargetUnsupported)
+            {
+                *compared.entry("refused by simi only").or_default() += 1;
+                continue;
+            }
             let mission =
                 result.unwrap_or_else(|issues| panic!("{what}: Simi refused: {issues:?}"));
             let expected = wire["items"].as_array().unwrap();
@@ -257,6 +265,7 @@ fn expand_matches_python() {
 const SIMI_ONLY: &[PlanIssueCode] = &[
     PlanIssueCode::SurveyNotPlanned,
     PlanIssueCode::SurveyPhotoDistance,
+    PlanIssueCode::JumpTargetUnsupported,
 ];
 const FENCE_CODES: &[PlanIssueCode] = &[
     PlanIssueCode::InsideKeepOut,
@@ -410,6 +419,15 @@ fn validate_matches_python() {
             .filter(|issue| SIMI_ONLY.contains(&issue.code))
         {
             let at = place(issue).expect("placed");
+            if let MissionItem::Jump { target, .. } = plan_step(&plan, &at) {
+                let target = plan_step(&plan, &step_ref(&plan, target));
+                assert!(
+                    issue.code == PlanIssueCode::JumpTargetUnsupported
+                        && matches!(target, MissionItem::Rtl | MissionItem::Jump { .. }),
+                    "{what}: {issue:?}"
+                );
+                continue;
+            }
             let MissionItem::Intent {
                 intent: MissionIntent::Survey(survey),
             } = plan_step(&plan, &at)
