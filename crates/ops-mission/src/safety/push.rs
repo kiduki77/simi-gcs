@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ops_api::{ArmedGuard, GuardDecision, GuardScope, GuardSite, Onboard, ParamName, Sysid, SysidSet};
+use ops_api::{
+    ArmedGuard, GuardDecision, GuardScope, GuardSite, Onboard, ParamName, Sysid, SysidSet,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use simi_http::{Actor, DomainError, EventKind, Params, record_audit};
@@ -76,7 +78,10 @@ pub struct ExactValue {
 pub enum Compared {
     Whole,
     /// The bits the push owns and the bits it recorded without owning.
-    Bits { owned: u32, recorded: u32 },
+    Bits {
+        owned: u32,
+        recorded: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -169,6 +174,19 @@ pub(crate) fn same(a: ParamValue, b: ParamValue) -> bool {
     }
 }
 
+/// Rally points as the vehicle stores them: degE7 and float32 metres. A point read back never
+/// equals the plan's f64 exactly.
+fn same_rally(a: &[RallyPoint], b: &[RallyPoint]) -> bool {
+    let wire = |point: &RallyPoint| {
+        (
+            (point.at.lat_deg * 1e7).round() as i64,
+            (point.at.lon_deg * 1e7).round() as i64,
+            (point.alt_m as f32).to_bits(),
+        )
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| wire(a) == wire(b))
+}
+
 impl Compared {
     /// Whether `read` matches `expected` in the compared part.
     pub(crate) fn matches(self, expected: ParamValue, read: ParamValue) -> bool {
@@ -219,9 +237,8 @@ pub async fn push_safety(
     acks: Vec<AckWarning>,
     actor: Actor,
 ) -> Result<SafetyPushed, SafetyFailure> {
-    let push = async move {
-        run_push(vehicle.as_ref(), &guard, &store, &cache, plan, &acks, actor).await
-    };
+    let push =
+        async move { run_push(vehicle.as_ref(), &guard, &store, &cache, plan, &acks, actor).await };
     tokio::spawn(push)
         .await
         .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
@@ -280,10 +297,14 @@ async fn run_push(
         }
         Err(error) => {
             let failure = push.fail(error);
-            if push.started || choice.confirm().is_some() {
-                if let Err(error) = audit.finish(&push, None).await {
-                    tracing::error!(?error, sysid = sysid.get(), "safety push failure not audited");
-                }
+            if (push.started || choice.confirm().is_some())
+                && let Err(error) = audit.finish(&push, None).await
+            {
+                tracing::error!(
+                    ?error,
+                    sysid = sysid.get(),
+                    "safety push failure not audited"
+                );
             }
             Err(failure)
         }
@@ -370,7 +391,7 @@ impl<'a> Push<'a> {
         // Rows the vehicle already holds come first in the progress, so everything after the
         // row a push stopped at was not attempted.
         rows.sort_by_key(|row| row.state != ItemState::Unchanged);
-        let rally_needed = effective.rally != staged.rally_previous;
+        let rally_needed = !same_rally(&effective.rally, &staged.rally_previous);
         let fence_needed = staged.fence.as_ref().is_some_and(|fence| !fence.held);
         Push {
             staged,
@@ -400,7 +421,10 @@ impl<'a> Push<'a> {
     fn writes_anything(&self) -> bool {
         self.rally.needed
             || self.fence.needed
-            || self.rows.iter().any(|row| row.state == ItemState::NotAttempted)
+            || self
+                .rows
+                .iter()
+                .any(|row| row.state == ItemState::NotAttempted)
     }
 
     fn progress(&self) -> Vec<ItemOutcome> {
@@ -452,7 +476,9 @@ impl<'a> Push<'a> {
             if let GuardDecision::Blocked(blockers) = guard_check(guard, sysid) {
                 return Err(SafetyError::MaintenanceBlocked { blockers });
             }
-            let uploaded = vehicle.upload_rally(sysid, self.effective.rally.clone()).await;
+            let uploaded = vehicle
+                .upload_rally(sysid, self.effective.rally.clone())
+                .await;
             self.rally.state = if uploaded.is_ok() {
                 ItemState::Written
             } else {
@@ -512,7 +538,10 @@ impl<'a> Push<'a> {
         if pending.is_empty() {
             return Ok(());
         }
-        let writes = pending.iter().map(|i| self.rows[*i].write.clone()).collect();
+        let writes = pending
+            .iter()
+            .map(|i| self.rows[*i].write.clone())
+            .collect();
         let outcomes = vehicle
             .write_params(self.staged.sysid, self.staged.epoch, writes)
             .await
@@ -589,10 +618,14 @@ impl<'a> Push<'a> {
             .iter()
             .map(|row| {
                 let compared = staged.compared(Some(&row.write), &row.write.name);
-                (row.write.name.clone(), row.landed.unwrap_or(row.wanted), compared)
+                (
+                    row.write.name.clone(),
+                    row.landed.unwrap_or(row.wanted),
+                    compared,
+                )
             })
             .collect();
-        for (name, _) in &staged.recorded {
+        for name in staged.recorded.keys() {
             if self.rows.iter().all(|row| &row.write.name != name)
                 && let Some(judged) = staged.judged.value(name.as_str())
             {
@@ -622,7 +655,7 @@ impl<'a> Push<'a> {
             .download_rally(sysid)
             .await
             .map_err(SafetyError::RallyUnreadable)?;
-        if rally != self.effective.rally {
+        if !same_rally(&rally, &self.effective.rally) {
             return Err(SafetyError::RallyFailed(RallyFault::NotVerified));
         }
         if let Some(fence) = &staged.fence {
@@ -659,13 +692,12 @@ impl<'a> Push<'a> {
             let Some(judged) = staged.judged.value(name.as_str()) else {
                 continue;
             };
-            let fields = if super::link_loss::link_loss_names(staged.firmware)
-                .contains(&name.as_str())
-            {
-                BTreeSet::from([SafetyField::GcsLinkLoss])
-            } else {
-                BTreeSet::new()
-            };
+            let fields =
+                if super::link_loss::link_loss_names(staged.firmware).contains(&name.as_str()) {
+                    BTreeSet::from([SafetyField::GcsLinkLoss])
+                } else {
+                    BTreeSet::new()
+                };
             params.push(AppliedParam {
                 name: name.as_str().to_owned(),
                 fields,
@@ -688,7 +720,12 @@ impl<'a> Push<'a> {
             premises: staged
                 .premises
                 .iter()
-                .filter_map(|name| Some(RawParam::of(name.as_str(), staged.judged.value(name.as_str())?)))
+                .filter_map(|name| {
+                    Some(RawParam::of(
+                        name.as_str(),
+                        staged.judged.value(name.as_str())?,
+                    ))
+                })
                 .collect(),
             rally: AppliedRally {
                 previous: staged.rally_previous.clone(),
@@ -696,7 +733,11 @@ impl<'a> Push<'a> {
                 wrote: self.rally.state == ItemState::Written,
             },
             fence: staged.fence.as_ref().map(|fence| AppliedFence {
-                names: fence.names.iter().map(|name| name.as_str().to_owned()).collect(),
+                names: fence
+                    .names
+                    .iter()
+                    .map(|name| name.as_str().to_owned())
+                    .collect(),
                 action: fence.action,
                 wrote: self.fence.state == ItemState::Written,
             }),
@@ -783,8 +824,18 @@ impl Audit<'_> {
         let sysid = i64::from(self.sysid.get());
         let actor = self.actor.clone();
         let target = target(self.sysid);
-        let audited = (push.started || push.wrote() || self.choice.confirm().is_some())
-            .then(|| self.params("end", if applied.is_some() { "verified" } else { "failed" }, push));
+        let audited =
+            (push.started || push.wrote() || self.choice.confirm().is_some()).then(|| {
+                self.params(
+                    "end",
+                    if applied.is_some() {
+                        "verified"
+                    } else {
+                        "failed"
+                    },
+                    push,
+                )
+            });
         let record = match applied {
             Some(applied) => Some((
                 applied.firmware.as_str(),

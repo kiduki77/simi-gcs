@@ -39,13 +39,15 @@ pub fn encode(points: &[RallyItem]) -> Result<Vec<WireItem>, CodecError> {
         .collect())
 }
 
-/// Reads rally points back. Any item that is not a rally point in the frame the GCS writes fails
-/// the whole set.
+/// Reads rally points back. Any item that is not a rally point above home fails the whole set.
+/// Firmware may hand back the non-INT name of the same frame, as it does for mission items.
 pub fn decode(wire: &[MISSION_ITEM_INT_DATA]) -> Result<Vec<RallyItem>, CodecError> {
     check_seq(wire)?;
     wire.iter()
         .map(|item| {
-            if item.command != MavCmd::MAV_CMD_NAV_RALLY_POINT || item.frame != FRAME {
+            let above_home =
+                item.frame == FRAME || item.frame == MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT;
+            if item.command != MavCmd::MAV_CMD_NAV_RALLY_POINT || !above_home {
                 return Err(CodecError::RallyBadItem { seq: item.seq });
             }
             Ok(RallyItem {
@@ -115,6 +117,10 @@ mod tests {
         let mut frame = wire.clone();
         frame[2].frame = MavFrame::MAV_FRAME_GLOBAL;
         assert_eq!(decode(&frame), Err(CodecError::RallyBadItem { seq: 2 }));
+
+        let mut plain = wire.clone();
+        plain[0].frame = MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT;
+        assert_eq!(decode(&plain).map(|points| points.len()), Ok(3));
 
         let mut gap = wire;
         gap[2].seq = 3;
