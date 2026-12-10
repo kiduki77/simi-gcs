@@ -923,10 +923,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency
-         *     command its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,
-         *     where the vehicle may or may not have acted. Any request to the vehicle, even one that does
-         *     not parse, first ends its land_here wait (spec A-5).
+         * Sends one command and answers once the vehicle did: its ACK, or for a mode change, arm or
+         *     disarm whose ACK was lost or ambiguous, its telemetry. Any other end is an error, including
+         *     `ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the vehicle
+         *     may or may not have acted. The audit row records which it was. Any request to the vehicle,
+         *     even one that does not parse, first ends its land_here wait (spec A-5).
          */
         post: operations["issue_command"];
         delete?: never;
@@ -1620,7 +1621,7 @@ export interface components {
             verb: "motor_stop";
         };
         /** @enum {string} */
-        ConfirmedBy: "ack" | "mode_observed";
+        ConfirmedBy: "ack" | "telemetry";
         /**
          * @description How the corridor's altitude is measured: above home, or above the ground under each waypoint,
          *     which terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.

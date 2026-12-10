@@ -1517,7 +1517,7 @@
       "ConfirmedBy": {
         "enum": [
           "ack",
-          "mode_observed"
+          "telemetry"
         ],
         "type": "string"
       },
@@ -12330,7 +12330,7 @@
             "session": []
           }
         ],
-        "summary": "Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency\ncommand its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,\nwhere the vehicle may or may not have acted. Any request to the vehicle, even one that does\nnot parse, first ends its land_here wait (spec A-5)."
+        "summary": "Sends one command and answers once the vehicle did: its ACK, or for a mode change, arm or\ndisarm whose ACK was lost or ambiguous, its telemetry. Any other end is an error, including\n`ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the vehicle\nmay or may not have acted. The audit row records which it was. Any request to the vehicle,\neven one that does not parse, first ends its land_here wait (spec A-5)."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/diagnostics": {
