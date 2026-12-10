@@ -147,7 +147,10 @@ async fn audited(
             response
         }
         OnAuditFailure::Proceed => {
-            let handover = hand_over(&mut parts, Box::pin(audit::open(store, row, kind.durability())));
+            let handover = hand_over(
+                &mut parts,
+                Box::pin(audit::open(store, row, kind.durability())),
+            );
             let request = Request::from_parts(parts, body);
             let mut response = run(next, request).await;
             let Some(AuditCloser { opened, .. }) = handover.take() else {

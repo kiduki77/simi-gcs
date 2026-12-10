@@ -240,7 +240,12 @@ impl Commander {
                 return;
             };
             let _ = turn
-                .arrive(sysid, Arrival::Unparsed, Holds::One, commander.link.as_ref())
+                .arrive(
+                    sysid,
+                    Arrival::Unparsed,
+                    Holds::One,
+                    commander.link.as_ref(),
+                )
                 .await;
             commander.land_here.cancel(&commander.fleet, sysid);
         })
@@ -326,8 +331,7 @@ impl Commander {
                 return Err(IssueError::Overtaken);
             }
         }
-        self.pad_orders
-            .gate(&self.fleet, sysid, command.verb())?;
+        self.pad_orders.gate(&self.fleet, sysid, command.verb())?;
         let earlier = match &ticket {
             Some(ticket) => {
                 turn.admit(ticket)?;

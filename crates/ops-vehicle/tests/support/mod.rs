@@ -504,6 +504,10 @@ impl LinkControl for FakeControl {
         Vec::new()
     }
 
+    #[expect(
+        clippy::async_yields_async,
+        reason = "resolves once queued; the answer is awaited apart"
+    )]
     fn queue_command(
         &self,
         sysid: Sysid,

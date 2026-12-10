@@ -1,6 +1,9 @@
 //! Vehicle actors: every vehicle's telemetry merged from all its sources into one snapshot that
 //! says how fresh each value is (spec OPS-03).
 
+// Each crate test that shares the integration tests' support module includes it by path.
+#![cfg_attr(test, allow(clippy::duplicate_mod))]
+
 // Lets the crate's own tests share the integration tests' support module, which names the crate.
 #[cfg(test)]
 extern crate self as ops_vehicle;

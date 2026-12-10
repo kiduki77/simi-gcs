@@ -508,7 +508,10 @@ impl CommandWaits {
     /// `clean`. It supersedes the one waiting and replaces earlier identical commands, except one
     /// a different autopilot command contradicted, which stays for its late ACK. A running command
     /// stays answerable at least as long as the new one waits, so its final ACK cannot confirm it.
-    #[expect(clippy::too_many_arguments, reason = "one record, built once by the link manager")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one record, built once by the link manager"
+    )]
     pub fn insert(
         &mut self,
         key: CommandKey,
@@ -563,7 +566,10 @@ impl CommandWaits {
     pub fn contradict(&mut self, key: CommandKey, sent: Sent) {
         for (other, outstanding) in &mut self.keys {
             if other.sysid == key.sysid && other.component == key.component {
-                for earlier in outstanding.iter_mut().filter(|earlier| earlier.sent != sent) {
+                for earlier in outstanding
+                    .iter_mut()
+                    .filter(|earlier| earlier.sent != sent)
+                {
                     earlier.contradicted = true;
                 }
             }
@@ -606,7 +612,9 @@ impl CommandWaits {
 
     /// Forgets the HEARTBEATs of a vehicle no link carries any more.
     pub fn forget_vehicle(&mut self, sysid: Sysid) {
-        self.heartbeats.0.retain(|(vehicle, _), _| *vehicle != sysid);
+        self.heartbeats
+            .0
+            .retain(|(vehicle, _), _| *vehicle != sysid);
     }
 
     /// Records the vehicle's latest autopilot HEARTBEAT on `link`, `trusted` when the identity

@@ -4,11 +4,11 @@
 //! `invalid_param` naming the field. The answer is a [`CommandAccepted`] only when the vehicle
 //! accepted the command; every other result is an error code, ambiguity included.
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use ops_api::{
     FieldGroup, LinkUnavailable, ParamFault, QueuedBy, RejectReason, SendError, Sysid,
     VehicleResult,
@@ -519,7 +519,9 @@ async fn issue_command(
 ) -> Result<Json<CommandAccepted>, CommandError> {
     let request = tokio::spawn(async move {
         let result = issue_body(&commander, sysid, &body).await;
-        let status = result.as_ref().map_or_else(DomainError::status, |_| StatusCode::OK);
+        let status = result
+            .as_ref()
+            .map_or_else(DomainError::status, |_| StatusCode::OK);
         closer.close(status, Some(audit_outcome(&result)));
         result
     });
