@@ -30,10 +30,11 @@
 //! Only a mission entirely above home claims nothing about the ground: an unknown ceiling there
 //! leaves its clearance unknown and is not an issue.
 //!
-//! **Jumps.** A jump flies back from the last point before it to its target, a stretch the
-//! path in order never has. It is judged the same way, but nothing can be added on it, so one
-//! that dips refuses the mission at the jump. A jump goes to the first waypoint added toward its
-//! target, so every lap flies the same climb.
+//! **Jumps.** A jump flies back from the last point before it to its target, and an airborne
+//! copter flies past a takeoff it climbs on the spot for. The `flight` module finds every such
+//! stretch the path in order never has, through chains of jumps. Each is judged the same way, but
+//! nothing can be added on it, so one that dips refuses the mission at the jump or takeoff. A jump
+//! goes to the first waypoint added toward its target, so every lap flies the same climb.
 //!
 //! **Output.** Every altitude sent is a finite number above [`Followed::home`]. A position or
 //! height that is not a number, or off the map, is refused with [`PlanIssueCode::ValueOutOfRange`].
@@ -55,6 +56,7 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{MavCmd, MavFrame};
 use utoipa::ToSchema;
 
 use crate::expand::{Expanded, expand_order};
+use crate::flight::{Flight, Place, moves_vehicle};
 use crate::plan::{MissionPlan, PlanPoint, SlotRef, StepRef};
 use crate::terrain::{Elevation, PathProfile, Terrain, TerrainRefusal};
 use crate::validate::{self, Checks, IssueSeverity, MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode};
@@ -560,9 +562,10 @@ fn judge(
     (legs, dips)
 }
 
-/// A jump flies from the last point before it back to the first point of its target, a stretch
-/// the path in order never had. Nothing can be added on it, so one that dips or whose ground is
-/// unknown refuses the mission at the jump.
+/// Every stretch of [`Flight`] between two items that the path in order never had: a jump back,
+/// or past a takeoff an airborne copter climbs on the spot for. It ends at the first point added
+/// toward its far end. Nothing can be added on it, so one that dips or whose ground is unknown
+/// refuses the mission at the jump or takeoff it passes. A return home is not judged (#106).
 async fn judge_jumps(
     items: &[Expanded],
     path: &[PathPoint],
@@ -571,17 +574,21 @@ async fn judge_jumps(
     config: &FollowConfig,
 ) -> Vec<PlanIssue> {
     let mut issues = Vec::new();
-    for (jump, expanded) in items.iter().enumerate() {
-        if expanded.item.command != MavCmd::MAV_CMD_DO_JUMP {
+    for leg in Flight::of(items).legs {
+        let (Place::Item(from_item), Place::Item(to_item)) = (leg.from, leg.to) else {
             continue;
-        }
-        let target = expanded.item.params[0] as usize;
+        };
         let (Some(from), Some(to)) = (
-            path.iter().rposition(|p| p.item() < jump),
-            path.iter().position(|p| p.item() >= target),
+            path.iter()
+                .position(|p| p.origin == Origin::Item(from_item)),
+            path.iter().position(|p| p.item() == to_item),
         ) else {
             continue;
         };
+        if to == from + 1 {
+            continue;
+        }
+        let expanded = &items[leg.via.unwrap_or(from_item)];
         let (a, b) = (&path[from], &path[to]);
         let ground = match terrain.path(&[a.at, b.at], config.max_spacing_m).await {
             Ok(profile) => leg_ground(&profile, 0),
@@ -778,21 +785,6 @@ fn target_of(item: &WireItem) -> Option<Target> {
     }
 }
 
-/// Commands that fly to their position. A region of interest has one and the vehicle stays put.
-fn moves_vehicle(command: MavCmd) -> bool {
-    use MavCmd::*;
-    matches!(
-        command,
-        MAV_CMD_NAV_TAKEOFF
-            | MAV_CMD_NAV_WAYPOINT
-            | MAV_CMD_NAV_LOITER_TIME
-            | MAV_CMD_NAV_LOITER_TURNS
-            | MAV_CMD_NAV_LOITER_UNLIM
-            | MAV_CMD_NAV_LOITER_TO_ALT
-            | MAV_CMD_NAV_LAND
-    )
-}
-
 fn added_waypoint(at: LonLat, above_home_m: f64) -> WireItem {
     WireItem {
         frame: MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT,
@@ -807,7 +799,7 @@ fn added_waypoint(at: LonLat, above_home_m: f64) -> WireItem {
     }
 }
 
-fn item_lonlat(item: &WireItem) -> LonLat {
+pub(crate) fn item_lonlat(item: &WireItem) -> LonLat {
     LonLat {
         lon: f64::from(item.y) / 1e7,
         lat: f64::from(item.x) / 1e7,

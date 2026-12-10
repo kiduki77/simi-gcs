@@ -1,6 +1,8 @@
 //! Mission planning (spec MIS): the plan document, its expansion to the items one vehicle stores,
 //! and the plan check.
 //!
+//! - [`airspace`]: the path against the kept airspace zones, and the upload policy that passes a
+//!   blocking zone with an approval number and unchecked airspace with an acknowledgement.
 //! - [`plan`]: `MissionPlan` v1, the document the screen edits and the library stores.
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
 //! - [`validate`]: every issue of a plan, as data.
@@ -22,9 +24,11 @@
 //! - [`world_import`] and [`world_import_http`]: imported world packages, under
 //!   `/api/ops/v1/world-packages`. Terrain reads their layers first.
 
+pub mod airspace;
 pub mod basemap;
 pub mod expand;
 pub mod file;
+mod flight;
 pub mod http;
 pub mod library;
 pub mod library_http;
