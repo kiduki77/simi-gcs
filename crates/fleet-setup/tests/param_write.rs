@@ -168,6 +168,9 @@ impl LinkControl for FakeLink {
             vehicle.writes.push(format!("{}={value}", name.as_str()));
             if take_one(&mut vehicle.lose_set, name.as_str()) {
                 drop(vehicle);
+                if let Some(hook) = self.on_write.lock().unwrap().take() {
+                    hook();
+                }
                 return Box::pin(async { Err(ParamError::NoResponse) });
             }
             let echo_lost = take_one(&mut vehicle.lose_echo, name.as_str());

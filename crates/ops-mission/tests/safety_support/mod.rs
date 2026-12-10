@@ -909,12 +909,12 @@ impl Rig {
         acks: &[AckWarning],
     ) -> Result<SafetyPushed, ApiError> {
         push_safety(
-            self.vehicle.as_ref(),
-            &self.guard,
-            &self.store,
-            &self.cache,
+            Arc::clone(&self.vehicle) as Arc<dyn SafetyVehicle>,
+            self.guard.clone(),
+            self.store.clone(),
+            self.cache.clone(),
             plan,
-            acks,
+            acks.to_vec(),
             operator(),
         )
         .await

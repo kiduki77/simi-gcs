@@ -343,6 +343,7 @@ async fn pad_order_reuses_recent_pass() {
     assert!(!rig.lock().reads.is_empty(), "another epoch reads again");
 
     // A refusal is never reused.
+    tokio::time::advance(PASS_REUSE).await;
     rig.lock().put("RTL_ALT", int(100));
     assert_eq!(rig.verify(Reuse::RecentPass).await, differs("RTL_ALT"));
     rig.lock().put("RTL_ALT", int(4000));
