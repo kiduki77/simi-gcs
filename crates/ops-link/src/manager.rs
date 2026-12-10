@@ -37,7 +37,9 @@ use simi_mavlink::{FirmwareVersion, MavCommand, ParamConvention, ParamType, Prof
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::sleep_until;
 
-use crate::ack::{Ack, CommandKey, CommandWaits, Copies, Flight, FlightKey, InFlight, Sent};
+use crate::ack::{
+    Ack, CommandKey, CommandWaits, Copies, Flight, FlightKey, HeartbeatState, InFlight, Sent,
+};
 use crate::beacon::{
     Beacon, Discoveries, Discovery, MAX_DISCOVERED_LINKS, MAX_SYSIDS_PER_DISCOVERED_LINK,
 };
@@ -657,6 +659,51 @@ struct SentCommand {
     clean: Vec<LinkId>,
 }
 
+/// Queues one copy of a command that waits for its first ACK and logs it. True when it queued.
+fn resend_copy(
+    links: &BTreeMap<LinkId, LinkEntry>,
+    sysid: Sysid,
+    link: LinkId,
+    message: MavMessage,
+    past_mute: bool,
+) -> bool {
+    let (command, confirmation) = match &message {
+        MavMessage::COMMAND_LONG(long) => (Some(long.command), Some(long.confirmation)),
+        MavMessage::COMMAND_INT(int) => (Some(int.command), None),
+        _ => (None, None),
+    };
+    let queued = queue_on(links, link, message, past_mute).is_ok();
+    tracing::info!(
+        sysid = sysid.get(),
+        link = link.get(),
+        ?command,
+        ?confirmation,
+        queued,
+        "command copy resent while its first ACK is awaited"
+    );
+    queued
+}
+
+/// Queues `message` on `link`, past an identity conflict mute when `past_mute`.
+fn queue_on(
+    links: &BTreeMap<LinkId, LinkEntry>,
+    link: LinkId,
+    message: MavMessage,
+    past_mute: bool,
+) -> Result<(), SendError> {
+    let entry = links
+        .get(&link)
+        .ok_or(SendError::LinkUnavailable(LinkUnavailable::NoRoute))?;
+    let queued = if past_mute {
+        entry
+            .handle
+            .send_past_mute(message, simi_mavlink::GCS_COMPONENT_ID)
+    } else {
+        entry.handle.send(message)
+    };
+    queued.map_err(queue_error)
+}
+
 fn queue_error(error: QueueError) -> SendError {
     SendError::LinkUnavailable(match error {
         QueueError::Full => LinkUnavailable::Congested,
@@ -721,11 +768,11 @@ where
 
     fn on_timers(&mut self, now: Instant) {
         self.commands.expire(now);
-        for copies in self.commands.resends(now) {
-            for (link, message) in copies.messages {
-                let _ = self.queue(link, message, copies.past_mute);
-            }
-        }
+        let links = &self.links;
+        self.commands
+            .resend(now, |sysid, link, message, past_mute| {
+                resend_copy(links, sysid, link, message, past_mute)
+            });
         // Every identity change publishes, and publishing fails the exchanges the gate refuses,
         // so a resend only ever goes on a link the gate allows.
         for (_, link, messages) in self.params.tick(now, AUTOPILOT_COMPONENT) {
@@ -1193,20 +1240,8 @@ where
         self.queue(link, message, false)
     }
 
-    /// Queues `message` on `link`, past an identity conflict mute when `past_mute`.
     fn queue(&self, link: LinkId, message: MavMessage, past_mute: bool) -> Result<(), SendError> {
-        let entry = self
-            .links
-            .get(&link)
-            .ok_or(SendError::LinkUnavailable(LinkUnavailable::NoRoute))?;
-        let queued = if past_mute {
-            entry
-                .handle
-                .send_past_mute(message, simi_mavlink::GCS_COMPONENT_ID)
-        } else {
-            entry.handle.send(message)
-        };
-        queued.map_err(queue_error)
+        queue_on(&self.links, link, message, past_mute)
     }
 
     /// Sends a command on its route. An emergency command goes on every link that hears the sysid
@@ -1491,6 +1526,11 @@ where
                     return true;
                 }
                 let profile = Profile::from_heartbeat(heartbeat);
+                self.commands.on_heartbeat(
+                    sysid,
+                    HeartbeatState::of(heartbeat),
+                    frame.received.mono,
+                );
                 if let Some(entry) = self.links.get_mut(&frame.link) {
                     entry.last_heard.insert(sysid, frame.received.mono);
                     entry.profiles.insert(sysid, profile);

@@ -22,9 +22,16 @@
 //!   same thing.
 //! - Frames get lost on real links, so a command whose repeat means the same thing (the A-26
 //!   emergency commands, arm and disarm) goes out again every [`RESEND_AFTER`] while it waits for
-//!   its first ACK, as the MAVLink command protocol asks. The deadline does not move. Each copy
-//!   may draw its own ACK, so the command stays on its key until every copy is answered or its
-//!   window ends, and a late copy's ACK cannot confirm the next command.
+//!   its first ACK, as the MAVLink command protocol asks. The deadline does not move. A copy goes
+//!   only while the vehicle's latest HEARTBEAT, no older than [`HEARTBEAT_FRESH_FOR`], shows the
+//!   armed bit and custom mode it showed at the first send, so a copy never undoes a failsafe, an
+//!   RC mode switch or an RC disarm. Each copy on each link may draw its own ACK, so the command
+//!   stays on its key until every one is answered or its window ends, and a late copy's ACK cannot
+//!   confirm the next command.
+//! - While a copy is unanswered a refusal does not answer the caller: the vehicle may refuse one
+//!   copy and carry out the next. ACCEPTED or IN_PROGRESS from any copy is accepted. A refusal with
+//!   a copy still unanswered at the deadline is `AckAmbiguous`; a refusal of every copy is the
+//!   refusal.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use ops_api::{LinkId, ParamName, SendError, Sysid, VehicleResult};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    COMMAND_ACK_DATA, MavCmd, MavMessage, MavResult,
+    COMMAND_ACK_DATA, HEARTBEAT_DATA, MavCmd, MavMessage, MavModeFlag, MavResult,
 };
 use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID};
 use simi_mavlink::{MavCommand, Wire};
@@ -47,6 +54,9 @@ pub const ACK_QUARANTINE: Duration = ACK_TIMEOUT;
 /// How long a resendable command waits for its first ACK before the same command goes out again.
 /// Copies go at 0, 1 and 2 s inside the [`ACK_TIMEOUT`].
 pub const RESEND_AFTER: Duration = Duration::from_secs(1);
+/// A HEARTBEAT older than this says nothing about the vehicle now. Two HEARTBEAT periods: one lost
+/// HEARTBEAT does not stop a resend.
+pub const HEARTBEAT_FRESH_FOR: Duration = Duration::from_secs(2);
 
 /// Spec A-26: return, land, every mode change (hold and continue are mode changes) and speed
 /// change. The operator can always send these to a flying vehicle.
@@ -136,10 +146,31 @@ impl Copies {
     }
 }
 
-/// When a resendable command goes out again, and what goes.
+/// What a vehicle's autopilot HEARTBEAT shows that another actor may change while a command
+/// waits: a failsafe or the pilot's RC switch changes the mode, an RC disarm the armed bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeartbeatState {
+    armed: bool,
+    custom_mode: u32,
+}
+
+impl HeartbeatState {
+    pub fn of(heartbeat: &HEARTBEAT_DATA) -> Self {
+        Self {
+            armed: heartbeat
+                .base_mode
+                .contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED),
+            custom_mode: heartbeat.custom_mode,
+        }
+    }
+}
+
+/// When a resendable command goes out again, what goes, and the vehicle state it goes under.
 struct Resend {
     at: Instant,
     copies: Copies,
+    /// What the vehicle's HEARTBEAT showed at the first send.
+    state: HeartbeatState,
 }
 
 /// The keys in flight, shared with guards that callers hold (a mission transaction).
@@ -229,7 +260,12 @@ type Reply = oneshot::Sender<Result<(), SendError>>;
 enum Stage {
     /// The caller waits for the first ACK. Only an ACK from a link in `clean` may answer it
     /// cleanly. Another link may carry a device the identity rule does not trust (A-15).
-    Awaiting { reply: Reply, clean: Vec<LinkId> },
+    /// `refused` is the latest refusal while a copy is still unanswered.
+    Awaiting {
+        reply: Reply,
+        clean: Vec<LinkId>,
+        refused: Option<MavResult>,
+    },
     /// IN_PROGRESS answered the caller and freed the key. Each IN_PROGRESS keeps the command on
     /// the key longer; the final ACK ends it.
     Running,
@@ -245,8 +281,8 @@ struct Outstanding {
     /// When it stops counting.
     until: Instant,
     stage: Stage,
-    /// Copies sent and not yet answered by a final ACK.
-    unanswered: u8,
+    /// Messages sent, one per copy per link, not yet answered by a final ACK.
+    unanswered: usize,
     resend: Option<Resend>,
 }
 
@@ -268,35 +304,47 @@ impl Outstanding {
     fn awaiting(&self) -> bool {
         matches!(self.stage, Stage::Awaiting { .. })
     }
+
+    fn refused(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Awaiting {
+                refused: Some(_),
+                ..
+            }
+        )
+    }
 }
 
 /// Applies an ACK that only `command` could have caused. True when the command is done: a final
-/// ACK came for every copy.
+/// ACK came for every message sent.
 fn answer_one(command: &mut Outstanding, link: LinkId, result: MavResult, now: Instant) -> bool {
     let running = result == MavResult::MAV_RESULT_IN_PROGRESS;
     if !running {
         command.unanswered = command.unanswered.saturating_sub(1);
     }
-    let running = running || command.unanswered > 0;
-    match &command.stage {
-        Stage::Awaiting { clean, .. } if !clean.contains(&link) => {
+    let done = !running && command.unanswered == 0;
+    if let Stage::Awaiting { clean, refused, .. } = &mut command.stage {
+        if !clean.contains(&link) {
             command.end(SendError::AckAmbiguous, now);
-            false
+            return false;
         }
-        Stage::Awaiting { .. } => {
-            if let Stage::Awaiting { reply, .. } =
-                std::mem::replace(&mut command.stage, Stage::Running)
-            {
-                let _ = reply.send(outcome(result));
-            }
-            command.until = now + ACK_TIMEOUT + ACK_QUARANTINE;
-            !running
+        if outcome(result).is_err() && !done {
+            *refused = Some(result);
+            command.resend = None;
+            return false;
         }
-        Stage::Running => {
-            command.until = now + ACK_TIMEOUT + ACK_QUARANTINE;
-            !running
+        if let Stage::Awaiting { reply, .. } = std::mem::replace(&mut command.stage, Stage::Running)
+        {
+            let _ = reply.send(outcome(result));
         }
+    }
+    match command.stage {
         Stage::Quarantined => false,
+        Stage::Awaiting { .. } | Stage::Running => {
+            command.until = now + ACK_TIMEOUT + ACK_QUARANTINE;
+            done
+        }
     }
 }
 
@@ -304,6 +352,20 @@ fn answer_one(command: &mut Outstanding, link: LinkId, result: MavResult, now: I
 #[derive(Default)]
 pub(crate) struct CommandWaits {
     keys: HashMap<CommandKey, Vec<Outstanding>>,
+    /// Each vehicle's latest autopilot HEARTBEAT state and when it came.
+    heartbeats: HashMap<Sysid, (HeartbeatState, Instant)>,
+}
+
+/// The vehicle's HEARTBEAT state, if a HEARTBEAT came within [`HEARTBEAT_FRESH_FOR`].
+fn fresh_state(
+    heartbeats: &HashMap<Sysid, (HeartbeatState, Instant)>,
+    sysid: Sysid,
+    now: Instant,
+) -> Option<HeartbeatState> {
+    heartbeats
+        .get(&sysid)
+        .filter(|(_, at)| now.saturating_duration_since(*at) < HEARTBEAT_FRESH_FOR)
+        .map(|(state, _)| *state)
 }
 
 impl CommandWaits {
@@ -336,10 +398,14 @@ impl CommandWaits {
         reply: Reply,
     ) {
         let links = copies.messages.iter().map(|(link, _)| *link).collect();
-        let resend = sent.resendable().then(|| Resend {
-            at: now + RESEND_AFTER,
-            copies,
-        });
+        let unanswered = copies.messages.len();
+        let resend = fresh_state(&self.heartbeats, key.sysid, now)
+            .filter(|_| sent.resendable())
+            .map(|state| Resend {
+                at: now + RESEND_AFTER,
+                copies,
+                state,
+            });
         let outstanding = self.keys.entry(key).or_default();
         outstanding.retain(|earlier| earlier.sent != sent);
         let until = now + ACK_TIMEOUT;
@@ -353,29 +419,66 @@ impl CommandWaits {
             sent,
             links,
             until,
-            stage: Stage::Awaiting { reply, clean },
-            unanswered: 1,
+            stage: Stage::Awaiting {
+                reply,
+                clean,
+                refused: None,
+            },
+            unanswered,
             resend,
         });
     }
 
-    /// The copies due now of every resendable command still waiting for its first ACK.
-    pub fn resends(&mut self, now: Instant) -> Vec<Copies> {
-        let mut due = Vec::new();
-        for earlier in self.keys.values_mut().flatten() {
-            if !earlier.awaiting() {
+    /// Records the vehicle's latest autopilot HEARTBEAT. A command whose first send saw another
+    /// state is never sent again.
+    pub fn on_heartbeat(&mut self, sysid: Sysid, state: HeartbeatState, at: Instant) {
+        self.heartbeats.insert(sysid, (state, at));
+        for (key, outstanding) in &mut self.keys {
+            if key.sysid != sysid {
                 continue;
             }
-            let until = earlier.until;
-            if let Some(resend) = earlier.resend.as_mut().filter(|resend| resend.at <= now) {
-                if resend.at < until {
-                    due.push(resend.copies.next());
-                    earlier.unanswered = earlier.unanswered.saturating_add(1);
+            for earlier in outstanding {
+                if earlier
+                    .resend
+                    .as_ref()
+                    .is_some_and(|resend| resend.state != state)
+                {
+                    earlier.resend = None;
                 }
-                resend.at += RESEND_AFTER;
             }
         }
-        due
+    }
+
+    /// Hands every copy due now to `send`, which says whether it queued the message: the next
+    /// copy of each resendable command still waiting for its first ACK, while the vehicle's fresh
+    /// HEARTBEAT shows the state of the first send.
+    pub fn resend(
+        &mut self,
+        now: Instant,
+        mut send: impl FnMut(Sysid, LinkId, MavMessage, bool) -> bool,
+    ) {
+        for (key, outstanding) in &mut self.keys {
+            let state = fresh_state(&self.heartbeats, key.sysid, now);
+            for earlier in outstanding.iter_mut().filter(|earlier| earlier.awaiting()) {
+                let Some(resend) = earlier.resend.as_mut() else {
+                    continue;
+                };
+                if resend.at > now {
+                    continue;
+                }
+                if resend.at >= earlier.until || state != Some(resend.state) {
+                    earlier.resend = None;
+                    continue;
+                }
+                resend.at = now + RESEND_AFTER;
+                let copies = resend.copies.next();
+                for (link, message) in copies.messages {
+                    if send(key.sysid, link, message, copies.past_mute) {
+                        earlier.unanswered += 1;
+                    }
+                }
+            }
+        }
     }
 
     /// Answers the command this ACK is for, if any. The key includes the component the ACK came
@@ -429,7 +532,8 @@ impl CommandWaits {
     }
 
     /// Takes the `refused` links off the clean list of every command still waiting on `sysid`:
-    /// once the identity rule stops trusting a link, its ACK may be another device's (A-15).
+    /// once the identity rule stops trusting a link, its ACK may be another device's (A-15). No
+    /// copy goes there either, unless the command went past an identity conflict mute.
     pub fn distrust(&mut self, sysid: Sysid, refused: impl Fn(LinkId) -> bool) {
         for (key, outstanding) in &mut self.keys {
             if key.sysid != sysid {
@@ -438,6 +542,16 @@ impl CommandWaits {
             for earlier in outstanding {
                 if let Stage::Awaiting { clean, .. } = &mut earlier.stage {
                     clean.retain(|link| !refused(*link));
+                }
+                let Some(resend) = earlier.resend.as_mut() else {
+                    continue;
+                };
+                if resend.copies.past_mute {
+                    continue;
+                }
+                resend.copies.messages.retain(|(link, _)| !refused(*link));
+                if resend.copies.messages.is_empty() {
+                    earlier.resend = None;
                 }
             }
         }
@@ -454,8 +568,9 @@ impl CommandWaits {
         }
     }
 
-    /// Fails every caller past its deadline with `NoAck` and quarantines its key. Forgets the
-    /// commands no ACK may answer any more.
+    /// Fails every caller past its deadline and quarantines its key: `NoAck`, or `AckAmbiguous`
+    /// when a copy was refused and another went unanswered. Forgets the commands no ACK may
+    /// answer any more.
     pub fn expire(&mut self, now: Instant) {
         for outstanding in self.keys.values_mut() {
             outstanding.retain_mut(|earlier| {
@@ -463,7 +578,12 @@ impl CommandWaits {
                     return true;
                 }
                 if earlier.awaiting() {
-                    earlier.end(SendError::NoAck, now);
+                    let error = if earlier.refused() {
+                        SendError::AckAmbiguous
+                    } else {
+                        SendError::NoAck
+                    };
+                    earlier.end(error, now);
                     return true;
                 }
                 false
@@ -492,11 +612,117 @@ impl CommandWaits {
 #[cfg(test)]
 mod tests {
     use simi_mavlink::mavlink::dialects::ardupilotmega::COMMAND_ACK_DATA;
+    use simi_mavlink::{CommandLong, Firmware, Target, mode_table};
 
     use super::*;
 
+    const A: LinkId = LinkId::new(1);
+    const B: LinkId = LinkId::new(2);
+    const SET_MODE: MavCmd = MavCmd::MAV_CMD_DO_SET_MODE;
+    const STEADY: HeartbeatState = HeartbeatState {
+        armed: true,
+        custom_mode: 5,
+    };
+
     fn sysid() -> Sysid {
         Sysid::new(7).unwrap()
+    }
+
+    fn mode(name: &str) -> MavCommand {
+        CommandLong::set_mode(mode_table(Firmware::ArduPilot).settable(name).unwrap()).into()
+    }
+
+    /// Sends `command` on `links`, every one clean, and hands back the caller's answer.
+    fn send(
+        waits: &mut CommandWaits,
+        command: &MavCommand,
+        links: &[LinkId],
+        past_mute: bool,
+        now: Instant,
+    ) -> oneshot::Receiver<Result<(), SendError>> {
+        let target = Target {
+            system: 7,
+            component: 1,
+        };
+        let copies = Copies {
+            messages: links
+                .iter()
+                .map(|link| (*link, command.to_message(target)))
+                .collect(),
+            past_mute,
+        };
+        let key = CommandKey::new(sysid(), SET_MODE, 1);
+        let (reply, answer) = oneshot::channel();
+        waits.insert(key, Sent::of(command), copies, links.to_vec(), now, reply);
+        answer
+    }
+
+    fn accept(waits: &mut CommandWaits, link: LinkId, now: Instant) {
+        let data = COMMAND_ACK_DATA {
+            command: SET_MODE,
+            result: MavResult::MAV_RESULT_ACCEPTED,
+            target_system: GCS_SYSTEM_ID,
+            target_component: GCS_COMPONENT_ID,
+            ..COMMAND_ACK_DATA::DEFAULT
+        };
+        let ack = Ack {
+            link,
+            sysid: sysid(),
+            source_component: 1,
+            data: &data,
+            autopilot_component: Some(1),
+        };
+        waits.on_ack(&ack, now);
+    }
+
+    /// The links a copy went out on at `now`.
+    fn resent(waits: &mut CommandWaits, now: Instant) -> Vec<LinkId> {
+        let mut links = Vec::new();
+        waits.resend(now, |_, link, _, _| {
+            links.push(link);
+            true
+        });
+        links
+    }
+
+    #[test]
+    fn a_late_ack_from_the_other_link_never_confirms_the_next_command() {
+        let mut waits = CommandWaits::default();
+        let t0 = Instant::now();
+        waits.on_heartbeat(sysid(), STEADY, t0);
+        let mut guided = send(&mut waits, &mode("GUIDED"), &[A, B], false, t0);
+        accept(&mut waits, A, t0);
+        assert_eq!(guided.try_recv().unwrap(), Ok(()));
+        let mut loiter = send(&mut waits, &mode("LOITER"), &[B], false, t0);
+        accept(&mut waits, B, t0);
+        assert_eq!(
+            loiter.try_recv().unwrap(),
+            Err(SendError::AckAmbiguous),
+            "the ACK may answer the GUIDED message sent on B"
+        );
+    }
+
+    #[test]
+    fn a_late_timer_never_sends_two_copies_back_to_back() {
+        let mut waits = CommandWaits::default();
+        let t0 = Instant::now();
+        waits.on_heartbeat(sysid(), STEADY, t0);
+        let _guided = send(&mut waits, &mode("GUIDED"), &[A], false, t0);
+        waits.on_heartbeat(sysid(), STEADY, t0 + Duration::from_millis(1500));
+        assert_eq!(resent(&mut waits, t0 + Duration::from_millis(1900)), [A]);
+        assert!(resent(&mut waits, t0 + Duration::from_secs(2)).is_empty());
+    }
+
+    #[test]
+    fn a_distrusted_link_gets_no_more_copies_unless_the_command_passed_a_mute() {
+        for (past_mute, expected) in [(false, vec![A]), (true, vec![A, B])] {
+            let mut waits = CommandWaits::default();
+            let t0 = Instant::now();
+            waits.on_heartbeat(sysid(), STEADY, t0);
+            let _guided = send(&mut waits, &mode("GUIDED"), &[A, B], past_mute, t0);
+            waits.distrust(sysid(), |link| link == B);
+            assert_eq!(resent(&mut waits, t0 + RESEND_AFTER), expected);
+        }
     }
 
     fn ack(command: MavCmd, target: (u8, u8)) -> COMMAND_ACK_DATA {
