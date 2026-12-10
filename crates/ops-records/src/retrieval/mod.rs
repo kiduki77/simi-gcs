@@ -433,6 +433,24 @@ pub(crate) enum Taken {
     NotResumable,
 }
 
+/// Why the auto watcher closes one of its own landing jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LandingClose {
+    /// The vehicle lists a newer generation whose judgment files the archive already holds.
+    NewerGeneration,
+    /// A listing that read no longer offers the sortie.
+    NotOnVehicle,
+}
+
+/// An open landing job, as the auto watcher sees it before it takes a listing.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenLandingJob {
+    pub(crate) id: i64,
+    pub(crate) sortie: SortieId,
+    pub(crate) generation: NonZeroU64,
+    pub(crate) running: bool,
+}
+
 /// A job as stored.
 #[derive(Debug, Clone)]
 struct Job {
@@ -908,6 +926,62 @@ impl Retrievals {
         })
     }
 
+    /// The open landing jobs of the device's sorties.
+    pub(crate) async fn open_landing_jobs(
+        &self,
+        device: &DeviceId,
+    ) -> Result<Vec<OpenLandingJob>, StoreError> {
+        let device = device.clone();
+        let jobs = self
+            .inner
+            .parts
+            .store
+            .read(move |conn| jobs::open_landing_jobs(conn, &device))
+            .await?;
+        Ok(jobs
+            .into_iter()
+            .map(|job| OpenLandingJob {
+                id: job.id,
+                sortie: job.key.sortie,
+                generation: job.generation,
+                running: job.state == RetrievalState::Running,
+            })
+            .collect())
+    }
+
+    /// Closes the sortie's landing job `id` as `superseded` in the sortie's slot, then removes its
+    /// partial files. A manual job, a job no longer open and a sortie a person owns are left as
+    /// they are.
+    pub(crate) async fn close_landing(
+        &self,
+        key: &SortieKey,
+        id: i64,
+        why: LandingClose,
+    ) -> Result<(), RecordsError> {
+        let guard = self.inner.reserve(key, SlotHolder::Retrieval)?;
+        let reason = match why {
+            LandingClose::NewerGeneration => RetrievalReason::NewerGeneration,
+            LandingClose::NotOnVehicle => RetrievalReason::NotOnVehicle,
+        };
+        let now = unix_ms(SystemTime::now());
+        let found = key.clone();
+        let closed = self
+            .inner
+            .parts
+            .store
+            .write(Durability::Normal, move |tx| {
+                jobs::close_landing(tx, &found, id, reason, now)
+            })
+            .await?;
+        if let Some(job) = closed {
+            let staging = self.inner.staging(job.id);
+            let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
+            drop(guard);
+            self.inner.publish(job.view());
+        }
+        Ok(())
+    }
+
     /// What the jobs were opened with: the store, the archive, the guard and the companion ports.
     pub(crate) fn parts(&self) -> &RetrievalParts {
         &self.inner.parts
@@ -1126,7 +1200,7 @@ fn blocked(guard: &ArmedGuard, sysid: Sysid) -> Result<(), RecordsError> {
 }
 
 /// The offered files a start asked for, in path order.
-fn chosen_files(
+pub(crate) fn chosen_files(
     offer: &OfferedSortie,
     asked: Option<&[String]>,
 ) -> Result<Vec<SortieFile>, RecordsError> {

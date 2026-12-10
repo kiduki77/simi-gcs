@@ -32,19 +32,16 @@ fn landing_resumes(state: RetrievalState, reason: Option<RetrievalReason>) -> bo
         RetrievalState::Running => true,
         // The arm that paused it is over.
         RetrievalState::PausedArmed => true,
-        RetrievalState::Interrupted => match reason {
-            Some(R::GcsRestarted | R::CompanionUnreachable) => true,
-            _ => false,
-        },
-        RetrievalState::Failed => match reason {
-            // A full disk may have room now, a status error may pass, a truncated answer is asked
-            // again, and the listing just proved the device is paired to the listed sysid.
-            Some(
-                R::ArchiveWriteFailed | R::CompanionFailed | R::ChunkInvalid | R::DeviceChanged,
-            ) => true,
-            // The vehicle served other bytes than it listed, or another device answered.
-            _ => false,
-        },
+        RetrievalState::Interrupted => {
+            matches!(reason, Some(R::GcsRestarted | R::CompanionUnreachable))
+        }
+        // A full disk may have room now, a status error may pass, a truncated answer is asked
+        // again, and the listing just proved the device is paired to the listed sysid. Not when the
+        // vehicle served other bytes than it listed, or another device answered.
+        RetrievalState::Failed => matches!(
+            reason,
+            Some(R::ArchiveWriteFailed | R::CompanionFailed | R::ChunkInvalid | R::DeviceChanged)
+        ),
         RetrievalState::Verified | RetrievalState::Cancelled | RetrievalState::Superseded => false,
     }
 }
@@ -262,6 +259,54 @@ pub(super) fn open_job(conn: &Connection, key: &SortieKey) -> Result<Option<Job>
     )
     .optional()?
     .transpose()
+}
+
+/// Every open landing job of the device's sorties.
+pub(super) fn open_landing_jobs(
+    conn: &Connection,
+    device: &DeviceId,
+) -> Result<Vec<Job>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "{SELECT_JOBS} WHERE device_id = ?1 AND trigger = 'landing' AND state IN {OPEN_STATES}"
+    ))?;
+    let rows = statement.query_map([device.as_str()], job_row)?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        jobs.push(row??);
+    }
+    Ok(jobs)
+}
+
+/// Sets the sortie's job `id` `superseded` for `reason` while it is an open landing job. A
+/// sortie a person owns is left as it is. `None` when nothing changed.
+pub(super) fn close_landing(
+    tx: &Transaction<'_>,
+    key: &SortieKey,
+    id: i64,
+    reason: RetrievalReason,
+    now: i64,
+) -> Result<Option<Job>, StoreError> {
+    if person_owned(tx, key)? {
+        return Ok(None);
+    }
+    let changed = tx.execute(
+        &format!(
+            "UPDATE retrieval_jobs SET state = 'superseded', reason = ?2, updated_at_ms = ?3
+                 WHERE id = ?1 AND device_id = ?4 AND sortie_id = ?5 AND trigger = 'landing'
+                     AND state IN {OPEN_STATES}"
+        ),
+        params![
+            id,
+            reason.as_str(),
+            now,
+            key.device.as_str(),
+            key.sortie.as_str()
+        ],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    load(tx, id)
 }
 
 /// Every job a person can still resume.
