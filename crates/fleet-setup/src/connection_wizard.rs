@@ -6,7 +6,6 @@
 //! (FLT-21) and the provisioning to the companion's provisioning run (FLT-26).
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 
 use ops_api::{GcsHost, GcsHostRefusal};
 use serde::{Deserialize, Serialize};
@@ -224,6 +223,15 @@ pub enum WizardWarning {
     /// The address is digits and dots, or hex, but not a dotted quad (`127.1`, `2130706433`,
     /// `0x7f000001`). The vehicle's resolver may read it as itself, so `gcs.mode` stays as it is.
     GcsHostNotCanonical,
+    /// The address has a character the vehicle config refuses in a host (a space, a zone id,
+    /// a non-ASCII letter), so `gcs.mode` stays as it is.
+    GcsHostMalformed,
+    /// The address is IPv6. The vehicle dials the GCS over IPv4 only, so `gcs.mode` stays as
+    /// it is.
+    GcsHostIpv6,
+    /// The address is broadcast, multicast, or in `0.0.0.0/8`, which no one host answers, so
+    /// `gcs.mode` stays as it is.
+    GcsHostNotUnicast,
     /// The address given is link-local: it reaches the GCS only on one segment, never over a VPN
     /// or a relay.
     GcsHostLinkLocal,
@@ -477,16 +485,19 @@ fn link(plan: &mut Plan, answers: &BTreeMap<String, String>, gcs_host: Option<&s
         Some("vpn" | "relay") => match gcs_host.map(str::trim).filter(|host| !host.is_empty()) {
             None => plan.warn(WizardWarning::GcsHostRequired),
             Some(host) => match GcsHost::parse(host) {
-                Err(GcsHostRefusal::TheVehicle) => plan.warn(WizardWarning::GcsHostLoopback),
-                Err(GcsHostRefusal::NotCanonical) => {
-                    plan.warn(WizardWarning::GcsHostNotCanonical);
-                }
+                Err(refusal) => plan.warn(match refusal {
+                    GcsHostRefusal::Malformed => WizardWarning::GcsHostMalformed,
+                    GcsHostRefusal::NotCanonical => WizardWarning::GcsHostNotCanonical,
+                    GcsHostRefusal::TheVehicle => WizardWarning::GcsHostLoopback,
+                    GcsHostRefusal::Ipv6 => WizardWarning::GcsHostIpv6,
+                    GcsHostRefusal::NotUnicast => WizardWarning::GcsHostNotUnicast,
+                }),
                 Ok(parsed) => {
-                    if is_link_local(parsed) {
+                    if matches!(parsed, GcsHost::Ip(ip) if ip.is_link_local()) {
                         plan.warn(WizardWarning::GcsHostLinkLocal);
                     }
                     plan.link.gcs_mode = Some(WizardGcsMode::Manual);
-                    plan.link.gcs_host = Some(host.to_owned());
+                    plan.link.gcs_host = Some(parsed.to_string());
                 }
             },
         },
@@ -494,14 +505,6 @@ fn link(plan: &mut Plan, answers: &BTreeMap<String, String>, gcs_host: Option<&s
             plan.link.gcs_mode = Some(WizardGcsMode::Discovered);
         }
         _ => {}
-    }
-}
-
-fn is_link_local(host: GcsHost) -> bool {
-    match host {
-        GcsHost::Ip(IpAddr::V4(ip)) => ip.is_link_local(),
-        GcsHost::Ip(IpAddr::V6(ip)) => ip.is_unicast_link_local(),
-        GcsHost::Name => false,
     }
 }
 

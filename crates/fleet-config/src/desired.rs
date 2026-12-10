@@ -242,17 +242,20 @@ fn apply_link(document: &mut DesiredConfig, link: &LinkSettings) -> Result<(), N
         document.gcs.mode = mode;
     }
     if let Some(host) = &link.gcs_host {
-        if let Err(refusal) = GcsHost::parse(host) {
+        let host = GcsHost::parse(host).map_err(|refusal| {
             let problem = match refusal {
+                GcsHostRefusal::Malformed => "a host name or an IPv4 address only",
                 GcsHostRefusal::NotCanonical => "not a canonical address",
                 GcsHostRefusal::TheVehicle => "the address is the vehicle itself",
+                GcsHostRefusal::Ipv6 => "the vehicle dials IPv4 only",
+                GcsHostRefusal::NotUnicast => "not one host: broadcast, multicast, or 0.0.0.0/8",
             };
-            return Err(NoDesired::DesiredInvalid {
+            NoDesired::DesiredInvalid {
                 field: "gcs.host".to_owned(),
                 problem: problem.to_owned(),
-            });
-        }
-        document.gcs.host = Some(host.clone());
+            }
+        })?;
+        document.gcs.host = Some(host.to_string());
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::{NonZeroU8, NonZeroU16};
 use std::pin::Pin;
 
@@ -72,49 +72,93 @@ impl Host {
     }
 }
 
-/// An address a vehicle is told to dial to reach the GCS (`gcs.host`), as the vehicle's resolver
-/// reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An address a vehicle is told to dial to reach the GCS (`gcs.host`), in the form the vehicle is
+/// sent: trimmed, without a trailing dot or brackets, a name in lowercase. `Display` writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GcsHost {
-    /// An IP literal, with an IPv4-mapped IPv6 address read as the IPv4 one.
-    Ip(IpAddr),
-    Name,
+    /// An IPv4 address, with an IPv4-mapped IPv6 address read as the IPv4 one.
+    Ip(Ipv4Addr),
+    Name(String),
 }
 
 /// Why a vehicle told to dial a host would never reach the GCS again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GcsHostRefusal {
+    /// Empty, over 253 characters, an empty label, or a character the vehicle config refuses in
+    /// a host: only ASCII letters, digits, `.`, `_` and `-` in a name, and `:` and `[ ]` only
+    /// around an IP.
+    Malformed,
     /// Digits and dots, or `0x` hex, that are not a dotted quad. The vehicle's resolver reads
     /// `2130706433`, `0x7f000001`, `127.1` and `017700000001` as 127.0.0.1 and `0` as 0.0.0.0.
     NotCanonical,
-    /// Loopback, unspecified, or a localhost name. Linux connects all of them to the vehicle.
+    /// Loopback (Debian's 127.0.1.1 for the vehicle's own name among it), unspecified, or a
+    /// localhost name. Linux connects all of them to the vehicle. The vehicle's own LAN address
+    /// does too, but only the vehicle knows its addresses, so it passes here.
     TheVehicle,
+    /// An IPv6 address. The vehicle dials `udpc:{host}:{port}` with gomavlib's IPv4-only client.
+    Ipv6,
+    /// Broadcast, multicast, or `0.0.0.0/8`: no one host answers there. A subnet's broadcast
+    /// address passes, because the vehicle's netmask is not known here.
+    NotUnicast,
 }
 
 impl GcsHost {
+    pub const MAX_CHARS: usize = 253;
+
     pub fn parse(host: &str) -> Result<Self, GcsHostRefusal> {
         let host = host.trim();
         let host = host.strip_suffix('.').unwrap_or(host);
-        let bare = host.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = bare.parse::<IpAddr>() {
-            let ip = ip.to_canonical();
-            if ip.is_loopback() || ip.is_unspecified() {
-                return Err(GcsHostRefusal::TheVehicle);
-            }
-            return Ok(Self::Ip(ip));
+        let host_chars = |c: char| c.is_ascii_alphanumeric() || "._:[]-".contains(c);
+        if host.is_empty() || host.len() > Self::MAX_CHARS || !host.chars().all(host_chars) {
+            return Err(GcsHostRefusal::Malformed);
         }
-        if !bare.is_empty() && bare.split('.').all(numeric_label) {
+        let bracketed = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+        if let Ok(ip) = bracketed.unwrap_or(host).parse::<IpAddr>() {
+            return Self::ip(ip.to_canonical());
+        }
+        let empty_label = host.split('.').any(str::is_empty);
+        if bracketed.is_some() || host.contains([':', '[', ']']) || empty_label {
+            return Err(GcsHostRefusal::Malformed);
+        }
+        if host.split('.').all(numeric_label) {
             return Err(GcsHostRefusal::NotCanonical);
         }
-        let name = bare.to_ascii_lowercase();
+        let name = host.to_ascii_lowercase();
         let local = matches!(
             name.as_str(),
-            "localhost" | "localhost.localdomain" | "ip6-localhost" | "ip6-loopback"
+            "localhost"
+                | "localhost.localdomain"
+                | "localhost6"
+                | "localhost6.localdomain6"
+                | "ip6-localhost"
+                | "ip6-loopback"
         ) || name.ends_with(".localhost");
         if local {
             return Err(GcsHostRefusal::TheVehicle);
         }
-        Ok(Self::Name)
+        Ok(Self::Name(name))
+    }
+
+    fn ip(ip: IpAddr) -> Result<Self, GcsHostRefusal> {
+        if ip.is_loopback() || ip.is_unspecified() {
+            return Err(GcsHostRefusal::TheVehicle);
+        }
+        let IpAddr::V4(ip) = ip else {
+            return Err(GcsHostRefusal::Ipv6);
+        };
+        if ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] == 0 {
+            return Err(GcsHostRefusal::NotUnicast);
+        }
+        Ok(Self::Ip(ip))
+    }
+}
+
+impl std::fmt::Display for GcsHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ip(ip) => ip.fmt(f),
+            Self::Name(name) => f.write_str(name),
+        }
     }
 }
 
