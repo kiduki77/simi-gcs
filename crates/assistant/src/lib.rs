@@ -413,7 +413,6 @@ impl Assistant {
             counts.extend(result.counts);
         }
         let mut evidence = evidence::Evidence::new(rows, now);
-        evidence.allow_pointers(request.utterance());
         evidence.allow_counts(counts);
         let checked = evidence.check(answer.answer);
         let conversation_id =

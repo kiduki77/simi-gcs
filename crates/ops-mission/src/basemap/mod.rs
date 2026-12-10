@@ -244,7 +244,8 @@ impl From<RegionRow> for BasemapRegion {
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct BasemapRegions {
-    /// The file on this PC.
+    /// The file, relative to the GCS root: `var/basemap.mbtiles`. The absolute path would carry
+    /// the Windows account name to a screen or to the assistant's provider.
     pub path: String,
     /// The file's size, with its write-ahead log.
     pub file_bytes: u64,
@@ -574,7 +575,10 @@ impl Basemap {
             .map(BasemapRegion::from)
             .collect();
         Ok(BasemapRegions {
-            path: self.inner.path.display().to_string(),
+            path: format!(
+                "var/{}",
+                self.inner.path.file_name().unwrap_or_default().display()
+            ),
             file_bytes: self.file_bytes(),
             max_bytes: MAX_FILE_BYTES,
             regions,

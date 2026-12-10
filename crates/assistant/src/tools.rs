@@ -363,7 +363,8 @@ fn uri(tool: &Tool, arguments: &Map<String, Value>) -> Result<String, CallError>
 ///
 /// Rows are named `<tool>#<call>`. A list, at the top or in a field, gives one row per item,
 /// `<tool>#<call>/<i>` or `<tool>#<call>/<field>/<i>`; the other fields of an object stay in
-/// its own row. Each list's length is a count a reply may say ("점검 5개").
+/// its own row. Each list's length is a count a reply may say next to the list's name ("점검 5개"
+/// for `checks`). A list the tool returned whole is named by the tool.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolRows {
     pub(crate) rows: Vec<EvidenceRow>,
@@ -379,7 +380,7 @@ impl ToolRows {
             Value::Array(items) => {
                 counts.push(ListCount {
                     len: items.len(),
-                    name: None,
+                    name: tool.to_owned(),
                 });
                 rows.extend(items_as_rows(&base, items));
             }
@@ -390,7 +391,7 @@ impl ToolRows {
                         Value::Array(items) if items.iter().all(Value::is_object) => {
                             counts.push(ListCount {
                                 len: items.len(),
-                                name: Some(field.clone()),
+                                name: field.clone(),
                             });
                             rows.extend(items_as_rows(&format!("{base}/{field}"), items));
                         }
@@ -522,12 +523,15 @@ mod tests {
             rows.counts,
             [ListCount {
                 len: 2,
-                name: Some("vehicles".to_owned())
+                name: "vehicles".to_owned()
             }]
         );
         assert_eq!(
             ToolRows::of("t", 1, json!([1, 2, 3])).counts,
-            [ListCount { len: 3, name: None }]
+            [ListCount {
+                len: 3,
+                name: "t".to_owned()
+            }]
         );
         assert_eq!(ToolRows::of("t", 1, json!(5)).rows[0].fields["value"], 5);
     }

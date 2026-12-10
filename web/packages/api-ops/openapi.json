@@ -504,7 +504,7 @@
             "type": "integer"
           },
           "path": {
-            "description": "The file on this PC.",
+            "description": "The file, relative to the GCS root: `var/basemap.mbtiles`. The absolute path would carry\nthe Windows account name to a screen or to the assistant's provider.",
             "type": "string"
           },
           "regions": {

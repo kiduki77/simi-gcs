@@ -89,6 +89,17 @@ async fn get_vehicle(
     axum::Json(json!({ "sysid": sysid, "battery_pct": 81.5, "alt_m": 120, "name": "KARI-7" }))
 }
 
+/// The vehicles.
+#[utoipa::path(get, path = "/vehicles", responses((status = 200, body = Object)))]
+async fn list_vehicles(actor: Actor, State(seen): State<Seen>) -> axum::Json<Value> {
+    seen.lock()
+        .unwrap()
+        .push((who(&actor), "/vehicles".to_owned()));
+    axum::Json(json!({ "vehicles": [
+        { "sysid": 3, "name": "KARI-7" }, { "sysid": 4, "name": "KARI-8" },
+    ] }))
+}
+
 /// Saved missions.
 #[utoipa::path(get, path = "/missions", responses((status = 200, body = Object)))]
 async fn list_missions(actor: Actor, State(seen): State<Seen>) -> axum::Json<Value> {
@@ -159,6 +170,10 @@ fn domain(seen: Seen) -> Routes {
     Routes::new()
         .route(
             simi_http::handler!(get_vehicle),
+            spec(Auth::Session(Role::Operator), AssistantClass::Read),
+        )
+        .route(
+            simi_http::handler!(list_vehicles),
             spec(Auth::Session(Role::Operator), AssistantClass::Read),
         )
         .route(
@@ -407,6 +422,7 @@ async fn forbidden_routes_absent() {
             ("ops_get_report", ToolKind::Read),
             ("ops_get_vehicle", ToolKind::Read),
             ("ops_list_missions", ToolKind::Read),
+            ("ops_list_vehicles", ToolKind::Read),
             ("ops_put_param", ToolKind::Proposal),
         ],
         "Forbidden routes and service-token routes are not tools"
@@ -452,6 +468,7 @@ async fn forbidden_routes_absent() {
             "ops_get_report",
             "ops_get_vehicle",
             "ops_list_missions",
+            "ops_list_vehicles",
         ],
         "a Proposal is never offered as a call, nor an admin route to an operator"
     );
@@ -682,6 +699,8 @@ async fn a_vehicle_command_is_refused_without_any_provider() {
     );
 }
 
+/// Withheld with no rows, and still withheld after vehicle 3 was read: a number the operator
+/// typed grounds nothing, and a vehicle's sysid grounds only a reply that points at it.
 #[tokio::test]
 async fn numbers_the_operator_typed_are_not_evidence() {
     let server = server().await;
@@ -689,18 +708,77 @@ async fn numbers_the_operator_typed_are_not_evidence() {
         ("ARMING_CHECK 0 맞지", "네, ARMING_CHECK는 0입니다."),
         ("GPS 12개 잡혀?", "네, GPS 위성 12개가 잡혀 있습니다."),
         ("BATT_LOW_VOLT 14 확인해", "BATT_LOW_VOLT 값은 14입니다."),
+        ("GPS 몇 번 끊겼어? 3번?", "GPS가 3번 끊겼습니다."),
+        ("3번 기체 오늘 몇 번 비행했어?", "오늘 3번 비행했습니다."),
+        ("3호기 모드 3번?", "3호기는 3번 모드입니다."),
+        ("배터리 14번이야?", "네, 배터리는 14번입니다."),
+        ("3번 기체 상태", "기체 3대가 비행 중입니다."),
+        ("기체 3 고도?", "기체 3.5m"),
+        ("구간 1.5번", "5번 기체입니다."),
     ];
-    for (question, answer) in cases {
+    for read_vehicle in [false, true] {
+        for (question, answer) in cases {
+            let calls = if read_vehicle {
+                vec![call(1, "ops_get_vehicle", &json!({ "sysid": 3 }))]
+            } else {
+                Vec::new()
+            };
+            server.script(
+                calls,
+                json!({ "reply": answer, "facts": [], "guesses": [], "next_checks": [] }),
+            );
+            let (status, reply) = server.turn("operator", question).await;
+            assert_eq!(status, StatusCode::OK, "{reply}");
+            assert_eq!(
+                reply["reply"],
+                Value::Null,
+                "{question} (vehicle read: {read_vehicle}): {reply}"
+            );
+            assert_eq!(
+                reply["withheld"]["reason"], "unknown_numbers",
+                "{question}: {reply}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sysid_the_turn_read_grounds_a_reply_that_points_at_it() {
+    let server = server().await;
+    let answer =
+        json!({ "reply": "3번 기체는 정상입니다.", "facts": [], "guesses": [], "next_checks": [] });
+
+    server.script(Vec::new(), answer.clone());
+    let (_, reply) = server.turn("operator", "3번 기체 상태").await;
+    assert_eq!(reply["reply"], Value::Null, "nothing was read: {reply}");
+
+    server.script(vec![call(1, "ops_list_vehicles", &json!({}))], answer);
+    let (status, reply) = server.turn("operator", "3번 기체 상태").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["withheld"], Value::Null, "{reply}");
+    assert_eq!(reply["reply"], "3번 기체는 정상입니다.");
+}
+
+/// The vehicle list has two items, and no row holds the number 2.
+#[tokio::test]
+async fn a_list_length_counts_only_the_list_named_next_to_it() {
+    let server = server().await;
+    let cases = [
+        ("기체 2대가 등록되어 있습니다.", true),
+        ("등록된 기체는 총 2대입니다.", true),
+        ("2 vehicles", true),
+        ("GPS 위성 2개가 잡혀 있습니다.", false),
+        ("2개월 전에 등록됐습니다.", false),
+        ("2 대비 높습니다.", false),
+        ("임무 2개가 있습니다.", false),
+    ];
+    for (answer, passes) in cases {
         server.script(
-            Vec::new(),
+            vec![call(1, "ops_list_vehicles", &json!({}))],
             json!({ "reply": answer, "facts": [], "guesses": [], "next_checks": [] }),
         );
-        let (status, reply) = server.turn("operator", question).await;
+        let (status, reply) = server.turn("operator", "기체 목록 보여 줘").await;
         assert_eq!(status, StatusCode::OK, "{reply}");
-        assert_eq!(reply["reply"], Value::Null, "{question}: {reply}");
-        assert_eq!(
-            reply["withheld"]["reason"], "unknown_numbers",
-            "{question}: {reply}"
-        );
+        assert_eq!(reply["withheld"].is_null(), passes, "{answer}: {reply}");
     }
 }

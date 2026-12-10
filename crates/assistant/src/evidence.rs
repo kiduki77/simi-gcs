@@ -11,11 +11,17 @@
 //! must match a timestamp in a row: "10월 19일~25일" passes because the turn's own period row
 //! holds 2026-10-19 and 2026-10-25 when the question named that week.
 //!
-//! Two more kinds of number pass, each only in its own form. A number the operator pointed at a
-//! target with ("3번", "2호기", "sysid 3") passes where the reply points with it too. The length
-//! of a list a tool returned passes before a counter word ("점검 5개", "기체 2대") or next to the
-//! list's name ("missions: 2"). Any other number the operator typed ("ARMING_CHECK 0", "80%",
-//! "GPS 12개") is never evidence.
+//! A vehicle's sysid is an identifier, not a quantity. A row's `sysid` (or `sysids`, `*_sysid`)
+//! value passes only where the reply points at that vehicle: "3번 기체", "3번기", "3호기",
+//! "기체 3", "sysid 3", "vehicle #3". A digit, a decimal point, a counter word, or a unit after
+//! "기체 3" makes it a value ("기체 3대", "기체 3.5m"), not a pointer. A number in pointer form that
+//! no row's sysid holds fails, whatever else the rows hold.
+//!
+//! The length of a list a tool returned passes before a counter word or next to a name, when the
+//! name is that list's: "기체 2대" for `vehicles`, "임무가 2개" for `missions`, "2 missions".
+//!
+//! Nothing the operator typed is evidence: not "ARMING_CHECK 0", not "GPS 12개", not the 3 of
+//! "3번 기체" when no row names vehicle 3.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -129,14 +135,53 @@ static CLOCK_COLON: LazyLock<Regex> =
 static CLOCK_KOREAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?(?:\s*([0-9]{1,2})초)?").expect("valid regex")
 });
-/// A number that names a target: "3번", "2호기", "vehicle 3", "sysid 3", "기체 3".
+/// A number that points at a vehicle: "3번 기체", "3번기", "2호기", "vehicle #3", "sysid 3",
+/// "기체 3". The last forms are checked again for what follows, in [`points_at`].
 static POINTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"([0-9]+)\s*(?:번|호기)|(?:[Vv]ehicle|[Dd]rone|sysid|SYSID|기체)\s*#?([0-9]+)")
+    Regex::new(
+        r"([0-9]+)\s*(?:번\s*기체|번기|호기)|(?:[Vv]ehicle|[Dd]rone|sysid|SYSID|기체)\s*#?([0-9]+)",
+    )
+    .expect("valid regex")
+});
+/// A number between a noun and a counter word: "기체 2대", "임무가 2개", "점검 총 5건".
+static COUNTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([가-힣]+|[A-Za-z_]+)\s*(?:(?:총|모두|전부)\s*)?([0-9]+)\s*(?:개|대|건|기)")
         .expect("valid regex")
 });
-/// A number before a counter word: "5개", "2대", "3건", "4기".
-static COUNTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([0-9]+)\s*(?:개|대|건|기)").expect("valid regex"));
+/// Korean nouns a reply counts a list with, and the list-name words each may stand for.
+const LIST_NOUNS: &[(&str, &[&str])] = &[
+    ("기체", &["vehicle"]),
+    ("드론", &["vehicle"]),
+    ("비행체", &["vehicle"]),
+    ("임무", &["mission"]),
+    ("미션", &["mission"]),
+    ("점검", &["check"]),
+    ("검사", &["check"]),
+    ("경보", &["alert"]),
+    ("경고", &["alert"]),
+    ("알림", &["alert"]),
+    ("이벤트", &["event"]),
+    ("기록", &["event", "record", "message", "sortie"]),
+    ("메시지", &["message"]),
+    ("링크", &["link"]),
+    ("연결", &["link"]),
+    ("펜스", &["fence"]),
+    ("지역", &["region"]),
+    ("구역", &["region"]),
+    ("소티", &["sortie"]),
+    ("비행", &["sortie"]),
+    ("부품", &["part"]),
+    ("설계", &["design"]),
+    ("모델", &["model"]),
+    ("팀", &["team"]),
+    ("현장", &["site"]),
+    ("촬영", &["capture"]),
+    ("사진", &["capture"]),
+    ("파라미터", &["param"]),
+    ("포트", &["port"]),
+    ("리비전", &["revision"]),
+    ("장소", &["place"]),
+];
 /// A number next to a name: "missions: 2", "2 missions".
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*:?\s*([0-9]+)|([0-9]+)\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -170,11 +215,12 @@ enum Written {
     AsMinutes,
 }
 
-/// A list a tool returned: its length and, for a list in a field, the field's name.
+/// A list a tool returned: its length and its name, the field's for a list in a field and the
+/// tool's for a list the tool returned whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListCount {
     pub len: usize,
-    pub name: Option<String>,
+    pub name: String,
 }
 
 struct KnownNumber {
@@ -194,8 +240,8 @@ pub struct Evidence {
     instants: Vec<OffsetDateTime>,
     /// Identifiers such as `KARI-7` written in string values.
     identifiers: HashSet<String>,
-    /// Numbers the operator pointed at a target with.
-    pointers: Vec<u64>,
+    /// Sysids the rows hold. They pass only where a reply points at the vehicle.
+    targets: Vec<u64>,
     counts: Vec<ListCount>,
 }
 
@@ -210,7 +256,7 @@ impl Evidence {
             walls: Vec::new(),
             instants: Vec::new(),
             identifiers: HashSet::new(),
-            pointers: Vec::new(),
+            targets: Vec::new(),
             counts: Vec::new(),
         };
         for row in &rows {
@@ -224,34 +270,23 @@ impl Evidence {
         evidence
     }
 
-    /// The numbers `utterance` points at a target with, such as the 3 of "3번 기체". A reply may
-    /// point with them too.
-    pub fn allow_pointers(&mut self, utterance: &str) {
-        self.pointers.extend(
-            POINTER
-                .captures_iter(utterance)
-                .filter_map(|caps| pointer(&caps)),
-        );
-    }
-
     /// Lengths of lists a tool returned. A reply may count with them.
     pub fn allow_counts(&mut self, counts: impl IntoIterator<Item = ListCount>) {
         self.counts.extend(counts);
     }
 
-    /// Whether a list is `len` long, and named `name` when one is given.
-    fn has_count(&self, len: &str, name: Option<&str>) -> bool {
+    /// Whether a list the reply's `noun` names is `len` long.
+    fn has_count(&self, len: &str, noun: &str) -> bool {
         let Ok(len) = len.parse::<usize>() else {
             return false;
         };
+        let words = list_words(noun);
         self.counts.iter().any(|count| {
             count.len == len
-                && name.is_none_or(|name| {
-                    count
-                        .name
-                        .as_deref()
-                        .is_some_and(|list| list.eq_ignore_ascii_case(name))
-                })
+                && count
+                    .name
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|part| words.contains(&singular(part)))
         })
     }
 
@@ -262,6 +297,9 @@ impl Evidence {
     /// Reads one field's value. Nested values take the unit of their own key.
     fn read(&mut self, field: &str, value: &Value) {
         match value {
+            Value::Number(number) if is_sysid(field) => {
+                self.targets.extend(number.as_u64());
+            }
             Value::Number(number) => {
                 let Some(value) = number.as_f64() else {
                     return;
@@ -492,16 +530,14 @@ impl Evidence {
                 caps.get(3).map(|m| number(m.as_str())),
             ))
         });
-        let text = sweep(&text, &POINTER, &mut missing, |caps, _| {
-            match pointer(caps) {
-                Some(value) if self.pointers.contains(&value) => Verdict::Known,
-                _ => Verdict::Skip,
+        let text = sweep(&text, &POINTER, &mut missing, |caps, rest| {
+            if caps.get(2).is_some() && !points_at(rest) {
+                return Verdict::Skip;
             }
+            known(pointer(caps).is_some_and(|sysid| self.targets.contains(&sysid)))
         });
-        let text = sweep(&text, &COUNTED, &mut missing, |caps, rest| {
-            // "3 기체" names vehicles; it does not count them.
-            let names_vehicles = caps[0].ends_with('기') && rest.starts_with('체');
-            if !names_vehicles && self.has_count(&caps[1], None) {
+        let text = sweep(&text, &COUNTED, &mut missing, |caps, _| {
+            if self.has_count(&caps[2], &caps[1]) {
                 Verdict::Known
             } else {
                 Verdict::Skip
@@ -512,7 +548,7 @@ impl Evidence {
                 (Some(name), Some(len)) => (name.as_str(), len.as_str()),
                 _ => (&caps[4], &caps[3]),
             };
-            if self.has_count(len, Some(name)) {
+            if self.has_count(len, name) {
                 Verdict::Known
             } else {
                 Verdict::Skip
@@ -630,9 +666,52 @@ impl Evidence {
     }
 }
 
-/// The target number a [`POINTER`] match names.
+/// The sysid a [`POINTER`] match names.
 fn pointer(caps: &Captures<'_>) -> Option<u64> {
     caps.get(1).or_else(|| caps.get(2))?.as_str().parse().ok()
+}
+
+/// Whether "기체 3" still points at vehicle 3 given the text after it. A digit, a decimal point,
+/// a counter word, or a unit makes the number a value: "기체 3.5m", "기체 3대", "기체 3m".
+fn points_at(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    let decimal = chars.next() == Some('.') && chars.next().is_some_and(|c| c.is_ascii_digit());
+    !decimal
+        && !rest.starts_with(|c: char| c.is_ascii_digit())
+        && !rest.trim_start().starts_with(['개', '대', '건', '기'])
+        && unit::after_number(rest).is_none()
+}
+
+/// A field that holds a vehicle's sysid.
+fn is_sysid(field: &str) -> bool {
+    field == "sysid" || field == "sysids" || field.ends_with("_sysid")
+}
+
+/// The list-name words a reply's noun may stand for: "기체" or "기체는" for `vehicle`, "missions"
+/// for `mission`.
+fn list_words(noun: &str) -> Vec<String> {
+    if noun.is_ascii() {
+        let word = singular(noun);
+        return if word.len() >= 3 {
+            vec![word]
+        } else {
+            Vec::new()
+        };
+    }
+    let lookup = |noun: &str| LIST_NOUNS.iter().find(|(word, _)| *word == noun);
+    lookup(noun)
+        .or_else(|| lookup(noun.strip_suffix(['은', '는', '이', '가', '도'])?))
+        .map(|(_, words)| words.iter().map(|&word| word.to_owned()).collect())
+        .unwrap_or_default()
+}
+
+/// A list-name word in lower case without its plural `s`.
+fn singular(word: &str) -> String {
+    let word = word.to_ascii_lowercase();
+    match word.strip_suffix('s') {
+        Some(stem) => stem.to_owned(),
+        None => word,
+    }
 }
 
 fn known(ok: bool) -> Verdict {
@@ -816,43 +895,76 @@ mod tests {
     }
 
     #[test]
-    fn pointers_pass_only_where_they_name_a_target() {
-        let mut evidence = evidence(json!([
-            { "source_id": "vehicle/3", "fields": { "battery": 81.5 } },
+    fn a_sysid_passes_only_where_the_reply_points_at_that_vehicle() {
+        let evidence = evidence(json!([
+            { "source_id": "ops_list_vehicles#1/vehicles/0", "fields": { "sysid": 3, "satellites": 5 } },
+            { "source_id": "fleet_list_teams#2/teams/0", "fields": { "sysids": [7] } },
         ]));
-        evidence.allow_pointers("3번 기체랑 2호기, sysid 7, ARMING_CHECK 0 보여 줘. 80% 이상?");
-        assert_eq!(evidence.text_problem("3번과 2호기, 기체 7, sysid 3"), None);
-        assert_eq!(numbers(evidence.text_problem("ARMING_CHECK 0")), ["0"]);
-        assert_eq!(numbers(evidence.text_problem("고도 3m")), ["3"]);
-        assert_eq!(numbers(evidence.text_problem("값은 7입니다")), ["7"]);
-        assert_eq!(numbers(evidence.text_problem("배터리 80%")), ["80"]);
-        assert_eq!(numbers(evidence.text_problem("4번 기체")), ["4"]);
+        for text in [
+            "3번 기체는 정상입니다.",
+            "3번기",
+            "3호기",
+            "기체 3",
+            "sysid 3",
+            "vehicle #3",
+            "기체 7",
+            "위성 5개",
+            "문제는 기체 3.",
+        ] {
+            assert_eq!(evidence.text_problem(text), None, "{text}");
+        }
+        let cases: [(&str, &[&str]); 9] = [
+            ("GPS가 3번 끊겼습니다.", &["3"]),
+            ("오늘 3번 비행했습니다.", &["3"]),
+            ("3호기는 3번 모드입니다.", &["3"]),
+            ("기체 3대가 비행 중입니다.", &["3"]),
+            ("기체 3.5m", &["3.5"]),
+            ("기체 3m 상승", &["3"]),
+            ("값은 3입니다", &["3"]),
+            ("4번 기체", &["4"]),
+            ("기체 5", &["5"]),
+        ];
+        for (text, unknown) in cases {
+            assert_eq!(numbers(evidence.text_problem(text)), unknown, "{text}");
+        }
     }
 
     #[test]
-    fn a_list_length_passes_only_as_a_count() {
+    fn a_list_length_passes_only_next_to_that_lists_name() {
         let mut evidence = evidence(json!([]));
         evidence.allow_counts([
-            ListCount { len: 5, name: None },
+            ListCount {
+                len: 5,
+                name: "checks".to_owned(),
+            },
             ListCount {
                 len: 2,
-                name: Some("missions".to_owned()),
+                name: "missions".to_owned(),
+            },
+            ListCount {
+                len: 3,
+                name: "fleet_list_vehicles".to_owned(),
             },
         ]);
         for text in [
             "점검 5개",
-            "기체 5대",
-            "기록 5 건",
-            "임무 2개",
+            "점검이 5건",
+            "기체 3대",
+            "기체는 총 3대",
+            "임무가 2개",
             "missions: 2",
             "2 Missions",
+            "3 vehicles",
         ] {
             assert_eq!(evidence.text_problem(text), None, "{text}");
         }
-        let cases: [(&str, &[&str]); 6] = [
+        let cases: [(&str, &[&str]); 9] = [
             ("값은 5입니다", &["5"]),
             ("5분 걸립니다", &["5"]),
-            ("고도 5m", &["5"]),
+            ("GPS 위성 3개", &["3"]),
+            ("2개월 전", &["2"]),
+            ("4 대비", &["4"]),
+            ("기체 2대", &["2"]),
             ("vehicles: 2", &["2"]),
             ("5 기체", &["5"]),
             ("점검 6개", &["6"]),

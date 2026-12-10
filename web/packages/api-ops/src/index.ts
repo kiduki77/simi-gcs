@@ -1297,7 +1297,10 @@ export interface components {
              * @description No download starts at or above this size.
              */
             max_bytes: number;
-            /** @description The file on this PC. */
+            /**
+             * @description The file, relative to the GCS root: `var/basemap.mbtiles`. The absolute path would carry
+             *     the Windows account name to a screen or to the assistant's provider.
+             */
             path: string;
             /** @description Oldest first. */
             regions: components["schemas"]["BasemapRegion"][];
