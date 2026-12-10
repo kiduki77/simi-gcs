@@ -7115,7 +7115,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description vehicle_armed, retrieval_in_progress or gcs_storage_insufficient */
+            /** @description vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
             409: {
                 headers: {
                     [name: string]: unknown;

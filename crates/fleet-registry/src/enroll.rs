@@ -142,7 +142,7 @@ pub(crate) struct Pending {
     claimed_at: Instant,
 }
 
-/// The one spelling of a device id, or `None` when `text` is none. A real id is `dx-` and 16
+/// The one spelling of a device id, or `None` when `text` is not one. A real id is `dx-` and 16
 /// Crockford base32 digits, as `simi_wire::signing::device_id_for` writes them. Looser here: ASCII
 /// letters, digits and `-`, 3 to 64 characters, as the agent bounds it. Windows folds case in
 /// paths, so two spellings of one id would share an archive directory. The canonical spelling is

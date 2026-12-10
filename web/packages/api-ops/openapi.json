@@ -13291,7 +13291,7 @@
             "description": "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"
           },
           "409": {
-            "description": "vehicle_armed, retrieval_in_progress or gcs_storage_insufficient"
+            "description": "vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
           },
           "4XX": {
             "content": {
