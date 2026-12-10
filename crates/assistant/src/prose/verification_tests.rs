@@ -1,4 +1,4 @@
-//! Rows added after verification 1: registered names glued to Hangul (P16), and a name written
+//! Rows added after verification 1: registered names glued to Hangul (P31), and a name written
 //! with its words apart.
 
 use super::*;

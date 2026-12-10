@@ -1,5 +1,6 @@
-//! Rows added after verification 1: a time argument the call's route may have normalized (C25),
-//! and echoes the first argument comparison missed.
+//! Rows added after verifications 1 and 2: a time argument the call's route may have normalized
+//! (C25, C26), a time echoed in the shared canonical form (C27), and echoes the first argument
+//! comparison missed.
 
 use std::collections::BTreeMap;
 
@@ -119,4 +120,50 @@ fn a_sysid_written_as_text_still_names_its_vehicle() {
     };
     assert_eq!(card(&call("77"), "/alt_m"), Err(EvidenceProblem::NotAFact));
     assert_eq!(card(&call("3"), "/alt_m").unwrap()["vehicle"], 3);
+}
+
+/// C26. An argument finer than a millisecond is not canonical, so the call gives no time card,
+/// whatever the route made of it.
+#[test]
+fn a_time_argument_finer_than_a_millisecond_makes_no_time_card() {
+    for (at, echoed) in [
+        ("2026-10-19T00:00:00.0009+09:00", "2026-10-18T15:00:00.001Z"),
+        ("2026-10-18T15:00:00.0005Z", "2026-10-18T15:00:00.001Z"),
+    ] {
+        let call = ToolRows::of(
+            "fleet_vehicle_mounts",
+            1,
+            fields(json!({ "sysid": 3, "at": at })),
+            READ_AT,
+            json!({ "sysid": 3, "at": echoed, "alt_m": 120 }),
+        );
+        assert_eq!(card(&call, "/at"), Err(EvidenceProblem::NotAFact), "{at}");
+        assert_eq!(card(&call, "/alt_m").unwrap()["value"]["value"], 120);
+    }
+}
+
+/// C27. The route answers with `simi_http::canonical_instant` of its argument, and the same
+/// function decides that the leaf is the argument.
+#[test]
+fn a_time_echoed_in_the_canonical_form_is_not_a_fact() {
+    for at in [
+        "2026-10-19T00:00:00+09:00",
+        "2026-10-18T15:00:00.5Z",
+        "2026-10-19T06:00:00+15:00",
+    ] {
+        let echoed = simi_http::canonical_instant(at).unwrap();
+        let call = ToolRows::of(
+            "fleet_vehicle_mounts",
+            1,
+            fields(json!({ "sysid": 3, "at": at })),
+            READ_AT,
+            json!({ "sysid": 3, "at": echoed.as_str(), "at_ms": echoed.unix_ms() }),
+        );
+        assert_eq!(card(&call, "/at"), Err(EvidenceProblem::NotAFact), "{at}");
+        assert_eq!(
+            card(&call, "/at_ms"),
+            Err(EvidenceProblem::NotAFact),
+            "{at}"
+        );
+    }
 }
