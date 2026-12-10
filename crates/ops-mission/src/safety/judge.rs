@@ -13,10 +13,10 @@ use super::params::{
 };
 use super::table::{Allow, Kind, When};
 use super::{
-    LinkLossChoice, LinkLossValues, ParamWrite, Px4Cone, RawParam, RcState, ReadSet, ReturnModel,
-    ReturnTarget, ReturnTargets, SafetyError, SafetyWarning, TargetKind, Wanted,
+    HoverCause, LinkLossChoice, LinkLossValues, ParamWrite, Px4Cone, RawParam, RcState, ReadSet,
+    ReturnModel, ReturnTarget, ReturnTargets, SafetyError, SafetyWarning, TargetKind, Wanted,
 };
-use crate::plan::{FenceAction, MissionItem, PlanPoint, RallyPoint, SafetyProfile};
+use crate::plan::{FenceAction, MissionItem, PlanPoint, RallyPoint, ReserveAction, SafetyProfile};
 
 /// The sysid Simi's heartbeat carries.
 pub(crate) const OURS: i64 = 255;
@@ -377,6 +377,59 @@ pub(crate) fn fence_cut(firmware: Firmware, read: &ReadSet, profile: &SafetyProf
             }
         }
     }
+}
+
+/// ArduPilot `BATT_FS_CRT_ACT` Land: the only battery action that lands a hovering return.
+const AP_BATTERY_LAND: i64 = 1;
+
+/// A return that hovers over its destination instead of landing (2.12): ArduPilot
+/// `RTL_ALT_FINAL` above 0, PX4 `RTL_LAND_DELAY` below 0. It passes with a warning only when the
+/// battery failsafe is sure to land the vehicle there, and refuses otherwise (M1 to M6).
+pub(crate) fn hover_bound(
+    layout: &Layout,
+    read: &ReadSet,
+    profile: &SafetyProfile,
+) -> Result<Option<SafetyWarning>, SafetyError> {
+    let hover = match layout.firmware {
+        Firmware::ArduPilot => layout
+            .rtl_alt_final
+            .as_ref()
+            .and_then(|(name, _)| Some((name.clone(), real_of(read, name.as_str())?)))
+            .filter(|(_, value)| *value > 0.0),
+        Firmware::Px4 => real_of(read, "RTL_LAND_DELAY")
+            .filter(|delay| *delay < 0.0)
+            .map(|delay| (param_name("RTL_LAND_DELAY"), delay)),
+    };
+    let Some((param, value)) = hover else {
+        return Ok(None);
+    };
+    let refuse = |cause| SafetyError::RtlHoverUnbounded {
+        param: param.clone(),
+        value,
+        cause,
+    };
+    let battery = profile
+        .battery
+        .ok_or_else(|| refuse(HoverCause::NoBatteryReserve))?;
+    let lands = match (battery.action, layout.firmware) {
+        (ReserveAction::Land, _) => true,
+        // An unlisted Critical action or threshold never lands (N3).
+        (ReserveAction::Rtl, Firmware::ArduPilot) => {
+            int_of(read, "BATT_FS_CRT_ACT") == Some(AP_BATTERY_LAND)
+                && real_of(read, "BATT_CRT_MAH").is_some_and(|mah| mah > 0.0)
+        }
+        // `COM_LOW_BAT_ACT` 5 lands only at EMERGENCY, which never fires at threshold 0 (R6-B1).
+        (ReserveAction::Rtl, Firmware::Px4) => {
+            real_of(read, "BAT_EMERGEN_THR").is_some_and(|threshold| threshold > 0.0)
+        }
+    };
+    if !lands {
+        return Err(refuse(HoverCause::BatteryActionNeverLands));
+    }
+    Ok(Some(SafetyWarning::RtlHoverForever {
+        param: param.as_str().to_owned(),
+        value,
+    }))
 }
 
 pub(crate) fn return_model(

@@ -15,9 +15,9 @@ use simi_store::Store;
 use utoipa::ToSchema;
 
 use super::{
-    BUILTIN_SUGGESTION, ConfirmLinkLoss, LinkLossChoice, PassCache, SafetyApplied, SafetyError,
-    SafetyPreview, SafetyVehicle, Suggested, SuggestedFrom, VehicleTurns, prepare_safety,
-    preview_lanes, push_safety, require_link_loss,
+    AckWarning, BUILTIN_SUGGESTION, ConfirmLinkLoss, LinkLossChoice, PassCache, SafetyApplied,
+    SafetyError, SafetyPreview, SafetyVehicle, Suggested, SuggestedFrom, VehicleTurns,
+    prepare_safety, preview_lanes, push_safety, require_link_loss,
 };
 use crate::library::{Library, LibraryError, MissionKey};
 use crate::plan::{MissionItem, MissionPlan, SafetyProfile};
@@ -80,6 +80,9 @@ pub struct SafetyPushRequest {
     pub link_loss: Option<LinkLossChoice>,
     #[serde(default)]
     pub confirm_link_loss: Option<ConfirmLinkLoss>,
+    /// The warnings the operator acknowledged, as the mission upload takes them (M7, M8).
+    #[serde(default)]
+    pub ack_warnings: Vec<AckWarning>,
 }
 
 /// The vehicle's safety values now, the suggestion, and what a push would write. Writes nothing.
@@ -170,7 +173,7 @@ async fn push_vehicle_safety(
             api.store.clone(),
             api.cache.clone(),
             plan,
-            Vec::new(),
+            body.ack_warnings,
             actor,
         )
         .await?;

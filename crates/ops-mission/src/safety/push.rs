@@ -10,7 +10,7 @@ use ops_api::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use simi_http::{Actor, DomainError, EventKind, Params, record_audit};
-use simi_mavlink::ParamValue;
+use simi_mavlink::{FirmwareBuild, ParamValue};
 use simi_store::rusqlite::params;
 use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
@@ -95,10 +95,23 @@ pub struct AppliedLinkLoss {
 }
 
 /// `flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AppliedBuild {
     pub sw_version: u32,
     pub custom_version: String,
+}
+
+impl From<FirmwareBuild> for AppliedBuild {
+    fn from(build: FirmwareBuild) -> AppliedBuild {
+        AppliedBuild {
+            sw_version: build.sw_version,
+            custom_version: build
+                .custom_version
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -785,7 +798,7 @@ impl<'a> Push<'a> {
         SafetyApplied {
             firmware: FirmwareName::of(staged.firmware),
             firmware_version: version_text(staged.version),
-            firmware_build: AppliedBuild::default(),
+            firmware_build: AppliedBuild::from(staged.build),
             link_epoch: staged.epoch.get(),
             params,
             link_loss: AppliedLinkLoss {

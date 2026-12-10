@@ -127,16 +127,15 @@ impl SafetyReader for VehicleSafety {
         let Profile::Resolved { firmware } = snapshot.profile else {
             return None;
         };
-        let version = self
+        let reported = self
             .params
             .firmware_version(sysid)
-            .filter(|(epoch, _)| *epoch == snapshot.link_epoch)
-            .map(|(_, version)| version);
+            .filter(|(epoch, ..)| *epoch == snapshot.link_epoch);
         Some(VehicleIdentity {
             firmware,
-            version,
+            version: reported.map(|(_, version, _)| version),
             epoch: snapshot.link_epoch,
-            build: None,
+            build: reported.map(|(.., build)| build),
         })
     }
 
@@ -166,18 +165,16 @@ impl SafetyVehicle for VehicleSafety {
                 NoCurrentList::Fetching => IndexRefusal::ListBusy,
                 NoCurrentList::UnknownVehicle | NoCurrentList::NotLoaded => IndexRefusal::NotLoaded,
             })?;
-        let version = self
+        let reported = self
             .params
             .firmware_version(sysid)
-            .filter(|(at, _)| *at == epoch)
-            .map(|(_, version)| version)
-            .or(list.version);
+            .filter(|(at, ..)| *at == epoch);
         Ok(ParamIndex {
             identity: VehicleIdentity {
                 firmware: list.firmware,
-                version,
+                version: reported.map(|(_, version, _)| version),
                 epoch,
-                build: None,
+                build: reported.map(|(.., build)| build),
             },
             types: list
                 .params

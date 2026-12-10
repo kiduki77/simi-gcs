@@ -264,6 +264,7 @@ pub(crate) struct Staged {
     pub sysid: Sysid,
     pub firmware: Firmware,
     pub version: FirmwareVersion,
+    pub build: FirmwareBuild,
     pub epoch: LinkEpoch,
     pub types: BTreeMap<ParamName, ParamType>,
     /// Every table row, in write order, including those the vehicle already holds.
@@ -868,6 +869,7 @@ pub(crate) fn release_of(
 struct Survey {
     identity: VehicleIdentity,
     version: FirmwareVersion,
+    build: FirmwareBuild,
     types: BTreeMap<ParamName, ParamType>,
     layout: params::Layout,
     read: ReadSet,
@@ -894,6 +896,10 @@ async fn survey(
         .identity(sysid)
         .ok_or(SafetyError::Link(LinkUnavailable::NoRoute))?;
     let (_, version) = release_of(&identity)?;
+    // The build comes in the version's frame (R20).
+    let build = identity.build.ok_or(SafetyError::FirmwareVersionUnknown {
+        firmware: identity.firmware,
+    })?;
     if profile.fence_action.is_some() && fences.is_empty() {
         return Err(SafetyError::FenceActionWithoutFences);
     }
@@ -909,6 +915,7 @@ async fn survey(
     let rows = params::rows(&index, &read, profile, choice)?;
     let link_loss = judge::effective_link_loss(identity.firmware, &rows, &read);
     let mut warnings = judge::judge(&layout, &read, profile, choice, link_loss, rc_refuses)?;
+    warnings.extend(judge::hover_bound(&layout, &read, profile)?);
     let rally_previous = vehicle
         .download_rally(sysid)
         .await
@@ -960,6 +967,7 @@ async fn survey(
     Ok(Survey {
         identity,
         version,
+        build,
         types: index.types,
         layout,
         read,
@@ -1013,6 +1021,7 @@ pub async fn prepare_safety(
             sysid,
             firmware: survey.identity.firmware,
             version: survey.version,
+            build: survey.build,
             epoch: survey.identity.epoch,
             types: survey.types,
             rows: survey.rows,

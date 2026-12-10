@@ -12,8 +12,8 @@ use simi_store::{Store, StoreError};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    Compared, FirmwareName, Holder, ReadCause, SafetyApplied, SafetyReader, VehicleTurns,
-    read_names, version_text,
+    AppliedBuild, Compared, FirmwareName, Holder, ReadCause, SafetyApplied, SafetyReader,
+    VehicleTurns, read_names, version_text,
 };
 
 /// The whole check, turn and reads included.
@@ -104,6 +104,13 @@ pub async fn verify_safety(
         .version
         .ok_or(UnverifiedCause::Unreadable { name: None })?;
     if version_text(version) != applied.firmware_version {
+        return Err(UnverifiedCause::BoardChanged);
+    }
+    // The same release built from another commit, or as another build type (V6d).
+    let build = identity
+        .build
+        .ok_or(UnverifiedCause::Unreadable { name: None })?;
+    if AppliedBuild::from(build) != applied.firmware_build {
         return Err(UnverifiedCause::BoardChanged);
     }
     let expected = expected(&applied).ok_or(UnverifiedCause::NeverPushed)?;

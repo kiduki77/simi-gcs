@@ -75,8 +75,11 @@ pub struct FirmwareBuild {
 
 impl FirmwareBuild {
     /// `None` when `flight_sw_version` is zero.
-    pub fn from_autopilot_version(_version: &AUTOPILOT_VERSION_DATA) -> Option<Self> {
-        todo!("G4-22 R20")
+    pub fn from_autopilot_version(version: &AUTOPILOT_VERSION_DATA) -> Option<Self> {
+        (version.flight_sw_version != 0).then_some(Self {
+            sw_version: version.flight_sw_version,
+            custom_version: version.flight_custom_version,
+        })
     }
 }
 
@@ -164,6 +167,37 @@ mod tests {
                 Profile::from_heartbeat(&heartbeat(autopilot, MavType::MAV_TYPE_QUADROTOR));
             assert_eq!(profile, Profile::Unresolved, "{autopilot:?}");
         }
+    }
+
+    #[test]
+    fn build_comes_with_the_version() {
+        let frame = AUTOPILOT_VERSION_DATA {
+            flight_sw_version: u32::from_be_bytes([4, 6, 3, 192]),
+            flight_custom_version: [0x61, 0x62, 0x63, 0x64, 0x31, 0x32, 0x33, 0x34],
+            ..AUTOPILOT_VERSION_DATA::default()
+        };
+        assert_eq!(
+            FirmwareBuild::from_autopilot_version(&frame),
+            Some(FirmwareBuild {
+                sw_version: 0x0406_03c0,
+                custom_version: *b"abcd1234",
+            })
+        );
+        assert_eq!(
+            FirmwareVersion::from_autopilot_version(&frame),
+            Some(FirmwareVersion {
+                major: 4,
+                minor: 6,
+                patch: 3
+            })
+        );
+
+        let unknown = AUTOPILOT_VERSION_DATA {
+            flight_custom_version: *b"abcd1234",
+            ..AUTOPILOT_VERSION_DATA::default()
+        };
+        assert_eq!(FirmwareBuild::from_autopilot_version(&unknown), None);
+        assert_eq!(FirmwareVersion::from_autopilot_version(&unknown), None);
     }
 
     #[test]
