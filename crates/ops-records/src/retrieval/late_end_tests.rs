@@ -134,16 +134,26 @@ fn offer() -> (OfferedSortie, Vec<SortieFile>) {
     (offer, vec![file])
 }
 
-async fn start(retrievals: &Retrievals) -> RetrievalJob {
-    let operator = Starter::Person(Actor::User {
+fn operator() -> Actor {
+    Actor::User {
         id: 1,
         username: "operator".to_owned(),
         role: Role::Operator,
-    });
+    }
+}
+
+fn key() -> SortieKey {
+    SortieKey {
+        device: DeviceId::parse(DEVICE).unwrap(),
+        sortie: SortieId::parse(SORTIE).unwrap(),
+    }
+}
+
+async fn start(retrievals: &Retrievals, starter: &Starter) -> RetrievalJob {
     let (offer, chosen) = offer();
     match retrievals
         .start_offer(
-            &operator,
+            starter,
             Sysid::new(3).unwrap(),
             DeviceId::parse(DEVICE).unwrap(),
             offer,
@@ -152,15 +162,34 @@ async fn start(retrievals: &Retrievals) -> RetrievalJob {
         .await
     {
         Ok(Taken::Job(job)) => job,
-        Ok(_) => panic!("a person's start of a free sortie runs a job"),
+        Ok(_) => panic!("a start of a free sortie runs a job"),
         Err(error) => panic!("the start was refused: {error:?}"),
     }
 }
 
-/// The old task's end publish comes after the resumed attempt published `running`. The book keeps
-/// the resumed attempt, as the store does.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_late_end_publish_does_not_cover_the_attempt_that_resumed_the_job() {
+/// The jobs over a fresh store.
+struct Gcs {
+    _dir: tempfile::TempDir,
+    store: Store,
+    retrievals: Retrievals,
+}
+
+/// The next job task's end publish, held.
+struct Hold {
+    reached: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+    ran: oneshot::Receiver<()>,
+}
+
+impl Hold {
+    /// Lets the held end publish run and waits until it did.
+    async fn publish(self) {
+        self.release.send(()).unwrap();
+        self.ran.await.expect("the first attempt's end publish ran");
+    }
+}
+
+async fn held() -> (Gcs, Hold) {
     let dir = tempfile::TempDir::new().unwrap();
     let store = Store::open(&dir.path().join("gcs.db")).unwrap();
     store
@@ -189,41 +218,143 @@ async fn a_late_end_publish_does_not_cover_the_attempt_that_resumed_the_job() {
         release: released,
         published,
     });
+    let gcs = Gcs {
+        _dir: dir,
+        store,
+        retrievals,
+    };
+    let hold = Hold {
+        reached: held,
+        release,
+        ran,
+    };
+    (gcs, hold)
+}
 
-    let first = start(&retrievals).await;
-    held.await
-        .expect("the first attempt reaches its end publish");
-    let id = first.id;
-    let stored = store.read(move |conn| load(conn, id)).await.unwrap();
-    assert_eq!(
-        stored.map(|job| (job.state, job.reason)),
-        Some((
-            RetrievalState::Failed,
-            Some(RetrievalReason::CompanionFailed)
-        )),
-        "the first attempt stored its end and freed the slot"
-    );
+impl Gcs {
+    /// Starts the job, whose first chunk fails, and waits until its task stored `failed`, freed
+    /// the slot and reached its held end publish.
+    async fn first_attempt_ended(&self, starter: &Starter, hold: &mut Hold) -> i64 {
+        let first = start(&self.retrievals, starter).await;
+        (&mut hold.reached)
+            .await
+            .expect("the first attempt reaches its end publish");
+        assert_eq!(
+            self.stored(first.id).await,
+            Some((
+                RetrievalState::Failed,
+                Some(RetrievalReason::CompanionFailed)
+            )),
+            "the first attempt stored its end and freed the slot"
+        );
+        first.id
+    }
 
-    let second = start(&retrievals).await;
+    async fn stored(&self, id: i64) -> Option<(RetrievalState, Option<RetrievalReason>)> {
+        self.store
+            .read(move |conn| load(conn, id))
+            .await
+            .unwrap()
+            .map(|job| (job.state, job.reason))
+    }
+
+    fn booked(&self, id: i64) -> Option<(RetrievalState, Option<RetrievalReason>)> {
+        self.retrievals
+            .subscribe()
+            .borrow()
+            .get(&id)
+            .map(|job| (job.state, job.reason))
+    }
+}
+
+/// The old task's end publish comes after the resumed attempt published `running`. The book keeps
+/// the resumed attempt, as the store does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_end_publish_does_not_cover_the_attempt_that_resumed_the_job() {
+    let (gcs, mut hold) = held().await;
+    let person = Starter::Person(operator());
+    let id = gcs.first_attempt_ended(&person, &mut hold).await;
+
+    let second = start(&gcs.retrievals, &person).await;
     assert_eq!(
         (second.id, second.state),
         (id, RetrievalState::Running),
         "the freed slot let a start resume the same job"
     );
-    release.send(()).unwrap();
-    ran.await.expect("the first attempt's end publish ran");
+    hold.publish().await;
 
-    let stored = store.read(move |conn| load(conn, id)).await.unwrap();
     assert_eq!(
-        stored.map(|job| job.state),
-        Some(RetrievalState::Running),
+        gcs.stored(id).await,
+        Some((RetrievalState::Running, None)),
         "the store holds the resumed attempt"
     );
-    let book = retrievals.subscribe().borrow().get(&id).cloned();
     assert_eq!(
-        book.map(|job| (job.state, job.reason)),
+        gcs.booked(id),
         Some((RetrievalState::Running, None)),
         "the book shows the resumed attempt, not the first attempt's end"
     );
-    retrievals.stop().await;
+    gcs.retrievals.stop().await;
+}
+
+/// A person cancels the failed job before its task publishes the failure. The book keeps the
+/// cancel, as the store does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_end_publish_does_not_cover_a_cancel() {
+    let (gcs, mut hold) = held().await;
+    let id = gcs
+        .first_attempt_ended(&Starter::Person(operator()), &mut hold)
+        .await;
+
+    let cancelled = gcs
+        .retrievals
+        .cancel(&operator(), id)
+        .await
+        .expect("an open job is cancelled");
+    assert_eq!(cancelled.state, RetrievalState::Cancelled);
+    hold.publish().await;
+
+    assert_eq!(
+        gcs.stored(id).await,
+        Some((RetrievalState::Cancelled, None)),
+        "the store holds the cancel"
+    );
+    assert_eq!(
+        gcs.booked(id),
+        Some((RetrievalState::Cancelled, None)),
+        "the book shows the cancel, not the first attempt's end"
+    );
+    gcs.retrievals.stop().await;
+}
+
+/// The watcher closes the failed landing job before its task publishes the failure. The book keeps
+/// it `superseded`, as the store does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_end_publish_does_not_cover_a_closed_landing_job() {
+    let (gcs, mut hold) = held().await;
+    let landing = Starter::Landing {
+        stopping: Arc::new(AtomicBool::new(false)),
+    };
+    let id = gcs.first_attempt_ended(&landing, &mut hold).await;
+
+    gcs.retrievals
+        .close_landing(&key(), id, LandingClose::NewerGeneration)
+        .await
+        .expect("the landing job is closed");
+    let superseded = Some((
+        RetrievalState::Superseded,
+        Some(RetrievalReason::NewerGeneration),
+    ));
+    assert_eq!(
+        gcs.stored(id).await,
+        superseded,
+        "the store holds the close"
+    );
+    hold.publish().await;
+
+    assert_eq!(
+        gcs.booked(id),
+        superseded,
+        "the book shows the close, not the first attempt's end"
+    );
+    gcs.retrievals.stop().await;
 }

@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use simi_store::rusqlite::params;
 use simi_store::{Durability, StoreError};
 
+use super::book::{Change, Epoch};
 use super::jobs::{directory_generations, load, prune, to_i64};
 use super::{
     ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, SlotGuard, Stop,
@@ -30,6 +31,12 @@ use crate::unix_ms;
 /// is still held.
 type Slot = Arc<Mutex<Option<SlotGuard>>>;
 
+/// One run of a job by its task: the book epoch it writes under and the cancel it stops on.
+pub(super) struct Attempt {
+    pub(super) epoch: Epoch,
+    pub(super) cancelled: Arc<AtomicI64>,
+}
+
 fn free(slot: &Slot) {
     drop(slot.lock().unwrap_or_else(PoisonError::into_inner).take());
 }
@@ -41,11 +48,11 @@ fn free(slot: &Slot) {
 pub(super) async fn run(
     inner: &Arc<Inner>,
     mut job: Job,
-    cancelled: &AtomicI64,
+    attempt: &Attempt,
     guard: SlotGuard,
 ) -> Option<RetrievalJob> {
     let slot: Slot = Arc::new(Mutex::new(Some(guard)));
-    let fetched = fetch_all(inner, &job, cancelled).await;
+    let fetched = fetch_all(inner, &job, attempt).await;
     let now = unix_ms(SystemTime::now());
     let staging = inner.staging(job.id);
     let (state, reason, received) = match fetched {
@@ -251,7 +258,7 @@ pub(super) async fn commit(
 pub(super) async fn fetch_all(
     inner: &Inner,
     job: &Job,
-    cancelled: &AtomicI64,
+    attempt: &Attempt,
 ) -> Result<u64, (Stop, u64)> {
     let staging = inner.staging(job.id);
     let generation_dir = inner.parts.archive.generation_dir(&job.key, job.generation);
@@ -264,16 +271,26 @@ pub(super) async fn fetch_all(
             &staging,
             &generation_dir,
             received,
-            cancelled,
+            attempt,
         )
         .await;
         match held {
             Ok(()) => received += file.bytes,
             Err((stop, bytes)) => return Err((stop, received + bytes)),
         }
-        inner.progress(job.id, received);
+        progress(inner, attempt, job, received);
     }
     Ok(received)
+}
+
+fn progress(inner: &Inner, attempt: &Attempt, job: &Job, received: u64) {
+    inner.book.change(
+        attempt.epoch,
+        Change::Progress {
+            id: job.id,
+            received,
+        },
+    );
 }
 
 /// One file to its verified staged copy, unless the generation's directory already holds it with
@@ -285,7 +302,7 @@ pub(super) async fn fetch_file(
     staging: &Path,
     generation_dir: &Path,
     before: u64,
-    cancelled: &AtomicI64,
+    attempt: &Attempt,
 ) -> Result<(), (Stop, u64)> {
     let target = generation_dir.join(&file.path);
     let staged = staging.join(staged_name(file));
@@ -312,9 +329,9 @@ pub(super) async fn fetch_file(
     })
     .await
     .map_err(|error| (Stop::from(error), 0))?;
-    inner.progress(job.id, before + offset);
+    progress(inner, attempt, job, before + offset);
     while offset < file.bytes {
-        if cancelled.load(Ordering::SeqCst) == job.id {
+        if attempt.cancelled.load(Ordering::SeqCst) == job.id {
             return Err((Stop::Cancelled, offset));
         }
         let paused = |reason| {
@@ -362,7 +379,7 @@ pub(super) async fn fetch_file(
         .await
         .map_err(|error| (Stop::from(error), offset))?;
         offset += got;
-        inner.progress(job.id, before + offset);
+        progress(inner, attempt, job, before + offset);
     }
     let (sha256, part_path) = (file.sha256.clone(), part.clone());
     let hashed = blocking(move || sha256_file(&part_path))

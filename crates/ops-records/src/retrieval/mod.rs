@@ -56,12 +56,14 @@ use crate::listing::{CompanionListing, CompanionSortiesPort, ListingError, Offer
 use crate::release::CompanionReleasePort;
 use crate::{RecordOrigin, RecordsError, page_limit, unix_ms};
 
+mod book;
 pub(crate) mod fetch;
 mod jobs;
 #[cfg(test)]
 mod late_end_tests;
 
-use fetch::{file_len, part_name, remove_dir_if_present, run, space, staged_name};
+use book::{Book, Change, Epoch};
+use fetch::{Attempt, file_len, part_name, remove_dir_if_present, run, space, staged_name};
 use jobs::{load, open_job, open_jobs, plan_job, prune, resumes, select};
 
 /// The bytes asked for in one ranged request, as the old GCS asked.
@@ -69,8 +71,6 @@ pub const CHUNK_BYTES: u64 = 1024 * 1024;
 /// Where unverified and not yet published files wait, under the archive root, one directory per
 /// job id. A dot keeps it apart from every device directory.
 pub const PARTIAL_DIR: &str = ".partial";
-/// Finished jobs the live book keeps for the stream.
-const BOOK_FINISHED: usize = 100;
 
 const START: EventKind = EventKind::setting("records.retrieval_start");
 const CANCEL: EventKind = EventKind::setting("records.retrieval_cancel");
@@ -328,21 +328,16 @@ pub struct Retrievals {
 
 struct Inner {
     parts: RetrievalParts,
-    book: watch::Sender<RetrievalBook>,
+    book: Book,
     slots: Mutex<Slots>,
     tokens: AtomicU64,
-    /// The slot token of each running job's latest attempt. A job's slot frees with the write that
-    /// stores its end, before the task publishes that end, so a start can resume the job in
-    /// between. Its token stops the old end from covering the resumed attempt. Locked only inside a
-    /// book update.
-    attempts: Mutex<HashMap<i64, u64>>,
     /// Test only: holds the next job task between its end write and its end publish.
     #[cfg(test)]
     end_hold: Mutex<Option<late_end_tests::EndHold>>,
 }
 
-/// Every held sortie slot. No code holds its lock across `tokio::spawn`, an abort, a guard drop or
-/// a book update.
+/// Every held sortie slot. No code holds its lock across `tokio::spawn`, an abort or a guard drop.
+/// Only [`Inner::name_job`] updates the book under it; the book never takes this lock.
 #[derive(Default)]
 struct Slots {
     /// Set by [`Retrievals::stop`]: no slot is reserved after it.
@@ -355,8 +350,9 @@ struct Running {
     holder: SlotHolder,
     /// The reservation's own token, so a guard frees only its own entry.
     token: u64,
-    /// `None` until the job is written, and always for a release.
-    job: Option<i64>,
+    /// The job and the book epoch of its attempt. `None` until the job is written, and always for a
+    /// release.
+    job: Option<(i64, Epoch)>,
     /// The id of a job a person cancelled while it held the slot, `0` for none. A job stops only
     /// on its own id, so a job planned after the cancel never inherits it.
     cancelled: Arc<AtomicI64>,
@@ -395,7 +391,8 @@ pub(crate) struct SlotGuard {
     inner: Arc<Inner>,
     key: SortieKey,
     token: u64,
-    job: Option<i64>,
+    /// The job and the book epoch of the attempt the guard's task runs.
+    attempt: Option<(i64, Epoch)>,
     cancelled: Arc<AtomicI64>,
 }
 
@@ -412,14 +409,9 @@ impl Drop for SlotGuard {
             }
         }
         if std::thread::panicking()
-            && let Some(id) = self.job
+            && let Some((id, epoch)) = self.attempt
         {
-            self.inner.book.send_modify(|book| {
-                if let Some(job) = book.get_mut(&id) {
-                    job.state = RetrievalState::Interrupted;
-                    job.reason = Some(RetrievalReason::TaskFailed);
-                }
-            });
+            self.inner.book.change(epoch, Change::Panicked { id });
         }
     }
 }
@@ -625,10 +617,9 @@ impl Retrievals {
         Ok(Self {
             inner: Arc::new(Inner {
                 parts,
-                book: watch::channel(RetrievalBook::new()).0,
+                book: Book::new(),
                 slots: Mutex::new(Slots::default()),
                 tokens: AtomicU64::new(1),
-                attempts: Mutex::new(HashMap::new()),
                 #[cfg(test)]
                 end_hold: Mutex::new(None),
             }),
@@ -707,7 +698,15 @@ impl Retrievals {
         };
         let guard = self.inner.reserve(&key, SlotHolder::Retrieval)?;
         match self.write_start(starter, sysid, key, offer, chosen).await? {
-            Planned::Job(_) if starter.stopping() => Ok(Taken::Stopped),
+            // No task runs the job, so it shows as `GET /retrievals` shows a `running` row without
+            // a slot, over any late end of an earlier attempt.
+            Planned::Job(job) if starter.stopping() => {
+                let mut view = job.view();
+                view.state = RetrievalState::Interrupted;
+                view.reason = Some(RetrievalReason::TaskFailed);
+                self.inner.book.replace(view);
+                Ok(Taken::Stopped)
+            }
             Planned::Job(job) => Ok(Taken::Job(self.spawn(job, guard))),
             Planned::PersonOwned => Ok(Taken::PersonOwned),
             Planned::NotResumable => Ok(Taken::NotResumable),
@@ -883,15 +882,18 @@ impl Retrievals {
                 Ok::<_, RecordsError>(job)
             })
             .await?;
-        // A task running this job stops at its next chunk and removes its partial files itself.
-        let task_owns = match self.inner.lock_slots().map.get(&job.key) {
+        // A task running this job stops at its next chunk, removes its partial files itself and
+        // publishes the cancel as its end, so the cancel is part of that attempt.
+        let attempt = match self.inner.lock_slots().map.get(&job.key) {
             Some(running) => {
                 running.cancelled.store(id, Ordering::SeqCst);
-                running.job == Some(id)
+                running
+                    .job
+                    .and_then(|(job, epoch)| (job == id).then_some(epoch))
             }
-            None => false,
+            None => None,
         };
-        if !task_owns {
+        if attempt.is_none() {
             let staging = self.inner.staging(id);
             let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
         }
@@ -899,7 +901,18 @@ impl Retrievals {
         if let Some(live) = self.inner.book.borrow().get(&id) {
             view.received_bytes = live.received_bytes;
         }
-        self.inner.publish(view.clone());
+        match attempt {
+            Some(epoch) => {
+                self.inner
+                    .book
+                    .change(epoch, Change::Cancelled(view.clone()));
+            }
+            // No task holds the job: an attempt that already stored its end publishes nothing
+            // over the cancel.
+            None => {
+                self.inner.book.replace(view.clone());
+            }
+        }
         Ok(view)
     }
 
@@ -1032,7 +1045,7 @@ impl Retrievals {
             let staging = self.inner.staging(job.id);
             let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
             drop(guard);
-            self.inner.publish(job.view());
+            self.inner.book.replace(job.view());
         }
         Ok(())
     }
@@ -1065,25 +1078,28 @@ impl Retrievals {
 
     /// Starts the job's task, which owns the sortie's slot from here on. The task frees the slot
     /// with the write that stores how the job ended, so a client that reads the end can start
-    /// again. It publishes that end only while no later attempt of the job has published.
+    /// again. The attempt's progress and end land in the book only while no later view of the job
+    /// was published.
     fn spawn(&self, job: Job, mut guard: SlotGuard) -> RetrievalJob {
         let (id, view) = (job.id, job.view());
         let (key, token) = (guard.key.clone(), guard.token);
-        guard.job = Some(id);
-        self.inner.name_job(&key, token, id);
-        self.inner.publish_attempt(view.clone(), token);
+        let epoch = self.inner.name_job(&key, token, view.clone());
+        guard.attempt = Some((id, epoch));
         let inner = Arc::clone(&self.inner);
         let task = tokio::spawn(async move {
-            let cancelled = Arc::clone(&guard.cancelled);
+            let attempt = Attempt {
+                epoch,
+                cancelled: Arc::clone(&guard.cancelled),
+            };
             let fallback = job.view();
-            let ended = run(&inner, job, &cancelled, guard).await;
+            let ended = run(&inner, job, &attempt, guard).await;
             let view = match ended {
                 Some(view) => view,
                 None => inner.unsaved_end(fallback).await,
             };
             #[cfg(test)]
             let published = inner.hold_end().await;
-            inner.publish_end(view, token);
+            inner.book.change(epoch, Change::End(view));
             #[cfg(test)]
             if let Some(published) = published {
                 let _ = published.send(());
@@ -1145,22 +1161,27 @@ impl Inner {
             inner: Arc::clone(self),
             key: key.clone(),
             token,
-            job: None,
+            attempt: None,
             cancelled,
         })
     }
 
     /// Names the job on the slot entry with `token` before its task runs, so a cancel in between
-    /// leaves the partial files to the task.
-    fn name_job(&self, key: &SortieKey, token: u64, job: i64) {
-        if let Some(running) = self
-            .lock_slots()
+    /// leaves the partial files to the task, and publishes the attempt under a fresh epoch it
+    /// returns. Both happen in one hold of the slots lock, so a cancel that finds the job finds its
+    /// attempt's epoch.
+    fn name_job(&self, key: &SortieKey, token: u64, view: RetrievalJob) -> Epoch {
+        let mut slots = self.lock_slots();
+        let id = view.id;
+        let epoch = self.book.replace(view);
+        if let Some(running) = slots
             .map
             .get_mut(key)
             .filter(|running| running.token == token)
         {
-            running.job = Some(job);
+            running.job = Some((id, epoch));
         }
+        epoch
     }
 
     /// Attaches a spawned task's handle to the slot entry with `token`. It never inserts: with no
@@ -1236,61 +1257,6 @@ impl Inner {
             .root()
             .join(PARTIAL_DIR)
             .join(job.to_string())
-    }
-
-    fn publish(&self, view: RetrievalJob) {
-        self.book.send_modify(|book| keep(book, view));
-    }
-
-    /// Publishes a job's attempt under its slot token as the job's latest.
-    fn publish_attempt(&self, view: RetrievalJob, token: u64) {
-        self.book.send_modify(|book| {
-            self.lock_attempts().insert(view.id, token);
-            keep(book, view);
-        });
-    }
-
-    /// Publishes the end of the attempt with `token`, unless a later attempt of the job published.
-    fn publish_end(&self, view: RetrievalJob, token: u64) {
-        self.book.send_if_modified(|book| {
-            {
-                let mut attempts = self.lock_attempts();
-                if attempts.get(&view.id) != Some(&token) {
-                    return false;
-                }
-                attempts.remove(&view.id);
-            }
-            keep(book, view);
-            true
-        });
-    }
-
-    fn lock_attempts(&self) -> std::sync::MutexGuard<'_, HashMap<i64, u64>> {
-        self.attempts.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn progress(&self, id: i64, received: u64) {
-        self.book.send_modify(|book| {
-            if let Some(job) = book.get_mut(&id) {
-                job.received_bytes = received;
-            }
-        });
-    }
-}
-
-/// Puts `view` in the book, which keeps the last [`BOOK_FINISHED`] finished jobs.
-fn keep(book: &mut RetrievalBook, view: RetrievalJob) {
-    book.insert(view.id, view);
-    let finished: Vec<i64> = book
-        .values()
-        .filter(|job| !job.state.is_open())
-        .map(|job| job.id)
-        .collect();
-    for id in finished
-        .iter()
-        .take(finished.len().saturating_sub(BOOK_FINISHED))
-    {
-        book.remove(id);
     }
 }
 
