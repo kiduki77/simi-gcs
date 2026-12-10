@@ -2,6 +2,9 @@
 //! `2026-12-08T09:00:00.000Z`. A route that reads a time and answers with it uses this, and so
 //! does the assistant when it decides whether a leaf is a time the model chose.
 
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
+
 /// An instant read from caller text, with the text a route answers with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalInstant {
@@ -26,8 +29,65 @@ impl CanonicalInstant {
 /// fraction digit, 24:00, 30 February or a leap second is `None`, so a time a caller wrote is
 /// either read exactly or refused.
 pub fn canonical_instant(text: &str) -> Option<CanonicalInstant> {
-    let _ = text;
-    todo!("G7-02 rows C26, C27: the shared canonical instant")
+    if !shaped(text) {
+        return None;
+    }
+    let at = OffsetDateTime::parse(text, &Rfc3339)
+        .ok()?
+        .checked_to_offset(UtcOffset::UTC)?;
+    if !(0..=9999).contains(&at.year()) {
+        return None;
+    }
+    let unix_ms = i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()?;
+    let text = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+        at.millisecond()
+    );
+    Some(CanonicalInstant { unix_ms, text })
+}
+
+/// `YYYY-MM-DDTHH:MM:SS`, at most three fraction digits, then `Z` or `±HH:MM`, and no leap
+/// second. Whether the date exists is the parser's call.
+fn shaped(text: &str) -> bool {
+    let b = text.as_bytes();
+    let digits =
+        |r: std::ops::Range<usize>| b.get(r).is_some_and(|p| p.iter().all(u8::is_ascii_digit));
+    let date_time = digits(0..4)
+        && b.get(4) == Some(&b'-')
+        && digits(5..7)
+        && b.get(7) == Some(&b'-')
+        && digits(8..10)
+        && b.get(10) == Some(&b'T')
+        && digits(11..13)
+        && b.get(13) == Some(&b':')
+        && digits(14..16)
+        && b.get(16) == Some(&b':')
+        && digits(17..19)
+        && b.get(17..19) != Some(b"60");
+    if !date_time {
+        return false;
+    }
+    let mut rest = &text[19..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let end = fraction
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(fraction.len());
+        if !(1..=3).contains(&end) {
+            return false;
+        }
+        rest = &fraction[end..];
+    }
+    match rest.as_bytes() {
+        [b'Z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => [h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit()),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

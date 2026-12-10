@@ -6,8 +6,6 @@
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use utoipa::ToSchema;
 
 use crate::Fleet;
@@ -449,9 +447,10 @@ fn array_index(segment: &str) -> Option<usize> {
 /// integer argument read as Unix milliseconds too. `sysid` arguments are not compared: the
 /// vehicle a call is about comes back in every row of it.
 ///
-/// A call given a time-shaped argument that is no strict RFC 3339 instant ("24:00", "30 February",
-/// a bare date) gives no time at all: its route may have normalized the model's text into any
-/// time, so no time-shaped leaf of the call is a fact.
+/// A call given a time-shaped argument that is no canonical instant ("24:00", "30 February", a
+/// fourth fraction digit, a bare date) gives no time at all: its route may have normalized the
+/// model's text into any time, so no time-shaped leaf of the call is a fact. Neither is a
+/// time-shaped leaf that is not canonical itself, in a call given any time.
 fn echoes_an_argument(call: &ToolRows, leaf: &Value, key: &str) -> bool {
     let leaf_text = scalar_text(leaf);
     let leaf_number = leaf_text.as_deref().and_then(number);
@@ -460,6 +459,8 @@ fn echoes_an_argument(call: &ToolRows, leaf: &Value, key: &str) -> bool {
         Value::Number(n) if is_instant_key(key) => n.as_i64(),
         _ => None,
     };
+    let leaf_loose =
+        matches!(leaf, Value::String(text) if time_shaped(text) && instant(text).is_none());
     let leaf_is_time = match leaf {
         Value::String(text) => time_shaped(text),
         Value::Number(n) => is_instant_key(key) && n.is_i64(),
@@ -478,10 +479,7 @@ fn echoes_an_argument(call: &ToolRows, leaf: &Value, key: &str) -> bool {
                 .is_some_and(|leaf| leaf.eq_ignore_ascii_case(&text))
                 || leaf_number.is_some() && leaf_number == number(&text)
                 || leaf_instant.is_some() && leaf_instant == argument_instant
-                || leaf_is_time
-                    && argument.is_string()
-                    && time_shaped(&text)
-                    && instant(&text).is_none()
+                || leaf_is_time && time_shaped(&text) && (instant(&text).is_none() || leaf_loose)
         })
 }
 
@@ -499,25 +497,26 @@ fn number(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
-/// Text that starts like a date, `YYYY-MM-DD`.
+/// Text that starts like a date or a date-time: `YYYY-MM-DD` with a year of four or more digits,
+/// or the basic `YYYYMMDDT`, after any leading white space.
 fn time_shaped(text: &str) -> bool {
-    let b = text.as_bytes();
-    b.len() >= 10
-        && b[..4].iter().all(u8::is_ascii_digit)
-        && b[4] == b'-'
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[7] == b'-'
-        && b[8..10].iter().all(u8::is_ascii_digit)
+    let b = text.trim_start().as_bytes();
+    let year = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    let digits =
+        |r: std::ops::Range<usize>| b.get(r).is_some_and(|p| p.iter().all(u8::is_ascii_digit));
+    let extended = year >= 4
+        && b.get(year) == Some(&b'-')
+        && digits(year + 1..year + 3)
+        && b.get(year + 3) == Some(&b'-')
+        && digits(year + 4..year + 6);
+    let basic = year == 8 && b.get(8) == Some(&b'T');
+    extended || basic
 }
 
-/// A strict RFC 3339 time as Unix milliseconds, truncated as the routes truncate it. A leap
-/// second is refused: a route would carry it into the next minute.
+/// A time as Unix milliseconds, read by the one function the routes read and write times by, so
+/// a route's answer and the argument it came from compare exactly.
 fn instant(text: &str) -> Option<i64> {
-    if text.get(17..19) == Some("60") {
-        return None;
-    }
-    let at = OffsetDateTime::parse(text, &Rfc3339).ok()?;
-    i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
+    simi_http::canonical_instant(text).map(|at| at.unix_ms())
 }
 
 /// The card value of a scalar leaf under `key`.
