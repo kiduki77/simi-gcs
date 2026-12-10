@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use ops_mission::plan::{PlanPoint, SlotRef};
 use ops_mission::safety::rtl::judge_returns;
-use ops_mission::safety::{EffectiveSafety, ReturnModel, ReturnTarget, ReturnTargets, TargetKind};
+use ops_mission::safety::{
+    EffectiveSafety, Px4Cone, ReturnModel, ReturnTarget, ReturnTargets, TargetKind,
+};
 use ops_mission::terrain::{
     Download, Glo30Remote, RETRY_AFTER, Terrain, TerrainConfig, glo30_tile_name,
 };
@@ -188,12 +190,14 @@ fn effective(
         kind: TargetKind::Home,
         at: HOME,
         return_alt_m,
+        landing: None,
     }];
     for (index, point_) in rally_points.iter().enumerate() {
         candidates.push(ReturnTarget {
             kind: TargetKind::Rally { index },
             at: point_.at,
             return_alt_m,
+            landing: None,
         });
     }
     EffectiveSafety {
@@ -514,8 +518,7 @@ async fn px4_rtl_type_adds_landing_targets() {
     let followed = followed(&world, &plan(&path, "land"), Firmware::Px4, vehicle_home()).await;
     let model = ReturnModel::Px4 {
         return_alt_m: 40.0,
-        descend_alt_m: 30.0,
-        cone_deg: 0,
+        cone: None,
         rtl_type: 1,
     };
     let mut with_landing = effective(model, 40.0, &[]);
@@ -523,6 +526,7 @@ async fn px4_rtl_type_adds_landing_targets() {
         kind: TargetKind::MissionLanding { step: 4 },
         at: point(37.68, 127.60),
         return_alt_m: 40.0,
+        landing: None,
     });
     assert!(
         judged(&world, &followed, &effective(model, 40.0, &[]))
@@ -535,32 +539,42 @@ async fn px4_rtl_type_adds_landing_targets() {
     assert!(!below(&errors).is_empty(), "{errors:?}");
 }
 
-/// L11.
+/// L11 (amendment A12): PX4 1.18 `computeReturnAltitude`. With the default `RTL_MIN_DIST` the
+/// return from a start more than 10 m from home flies `RTL_RETURN_ALT` whole and clears the ridge;
+/// with `RTL_MIN_DIST` 2000 m the cone lowers it into the ridge.
 #[tokio::test]
-async fn px4_cone_uses_descend_alt_floor() {
-    let world = world(120, hill(37.5, 127.5, 100.0, 0.02));
-    let followed = followed(
-        &world,
-        &plan(&AROUND, "land"),
-        Firmware::Px4,
-        vehicle_home(),
-    )
-    .await;
-    let model = |cone_deg| ReturnModel::Px4 {
+async fn px4_cone_follows_firmware_formula() {
+    // A ridge 100 m over the ground 1.06 km east of home, and a path that goes north, east and
+    // back south 1.77 km east of home, so only the straight return crosses the ridge.
+    let world = world(1200, hill(37.5, 127.452, 100.0, 0.002));
+    let path = [
+        (37.51, 127.44, 50.0),
+        (37.51, 127.46, 50.0),
+        (37.5, 127.46, 50.0),
+    ];
+    let followed = followed(&world, &plan(&path, "land"), Firmware::Px4, vehicle_home()).await;
+    let model = |min_dist_m| ReturnModel::Px4 {
         return_alt_m: 200.0,
-        descend_alt_m: 30.0,
-        cone_deg,
+        cone: Some(Px4Cone {
+            half_angle_deg: 89.0,
+            min_dist_m,
+            acc_rad_m: 10.0,
+        }),
         rtl_type: 0,
     };
     assert!(
-        judged(&world, &followed, &effective(model(0), 200.0, &[]))
+        judged(&world, &followed, &effective(model(10.0), 200.0, &[]))
             .await
-            .is_ok()
+            .is_ok(),
+        "beyond RTL_MIN_DIST the return flies RTL_RETURN_ALT whole"
     );
-    let errors = judged(&world, &followed, &effective(model(45), 200.0, &[]))
+    let errors = judged(&world, &followed, &effective(model(2000.0), 200.0, &[]))
         .await
-        .expect_err("with a cone the floor is RTL_DESCEND_ALT");
-    assert!(!below(&errors).is_empty(), "{errors:?}");
+        .expect_err("within RTL_MIN_DIST the cone lowers the return into the ridge");
+    assert!(
+        targets_named(&errors).contains(&"home".to_owned()),
+        "{errors:?}"
+    );
 }
 
 /// L12.

@@ -23,7 +23,7 @@ use crate::terrain::{Elevation, MAX_PATH_CELLS, MAX_PATH_SAMPLES, Terrain, Terra
 use crate::terrain_follow::{Followed, HomeSource, item_lonlat};
 use crate::validate::{PlanIssue, PlanIssueCode};
 
-use super::{EffectiveSafety, RTL_CLEARANCE_M, ReturnModel, TargetKind};
+use super::{EffectiveSafety, Px4Cone, RTL_CLEARANCE_M, ReturnModel, TargetKind};
 
 /// The most straight returns one check reads.
 pub const MAX_RETURN_LINES: usize = 20_000;
@@ -305,14 +305,27 @@ fn return_amsl(
             planned.min(cone).min(fence)
         }
         ReturnModel::Px4 {
-            return_alt_m,
-            descend_alt_m,
-            cone_deg,
+            return_alt_m: r,
+            cone,
             ..
-        } if cone_deg > 0 => planned - (return_alt_m - descend_alt_m).max(0.0),
-        ReturnModel::Px4 { .. } => planned,
+        } => {
+            return px4_return_amsl(cone, r, planned - r, start_amsl_m, distance_m);
+        }
     };
     lowered.max(start_amsl_m)
+}
+
+/// PX4 1.18 `computeReturnAltitude` (`navigator/rtl.cpp:601-640`): the altitude above sea level of
+/// a return from a start `start_amsl_m` high and `distance_m` from a destination `dest_amsl_m`
+/// high, `return_alt_m` being `RTL_RETURN_ALT`.
+pub fn px4_return_amsl(
+    _cone: Option<Px4Cone>,
+    _return_alt_m: f64,
+    _dest_amsl_m: f64,
+    _start_amsl_m: f64,
+    _distance_m: f64,
+) -> f64 {
+    todo!("G4-22 L11")
 }
 
 /// The highest ground under each line, or why it is unknown, read in as few terrain calls as

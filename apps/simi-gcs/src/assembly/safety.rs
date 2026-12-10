@@ -136,6 +136,7 @@ impl SafetyReader for VehicleSafety {
             firmware,
             version,
             epoch: snapshot.link_epoch,
+            build: None,
         })
     }
 
@@ -176,6 +177,7 @@ impl SafetyVehicle for VehicleSafety {
                 firmware: list.firmware,
                 version,
                 epoch,
+                build: None,
             },
             types: list
                 .params
@@ -308,6 +310,10 @@ impl SafetyVehicle for VehicleSafety {
             let downloaded = self.manager.download_mission(sysid).await?;
             Ok(!downloaded.wire.is_empty())
         })
+    }
+
+    fn fence_on_vehicle(&self, _sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
+        todo!("G4-22 H4")
     }
 
     fn home(&self, sysid: Sysid) -> Option<PlanPoint> {

@@ -24,7 +24,7 @@ pub use mission_codec::{CodecError, MissionCodec, MissionKind, WireItem};
 pub use modes::{FlightMode, Mode, ModeCategory, ModeTable, SettableMode, mode_table};
 pub use param::{IntType, ParamConvention, ParamEncodeError, ParamType, ParamValue};
 pub use profile::{
-    Firmware, FirmwareVersion, PX4_VERIFIED_RELEASES, Profile, px4_release_verified,
+    Firmware, FirmwareBuild, FirmwareVersion, PX4_VERIFIED_RELEASES, Profile, px4_release_verified,
 };
 pub use rally_codec::RallyItem;
 

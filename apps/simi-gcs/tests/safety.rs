@@ -34,7 +34,23 @@ fn safety_params_need_no_reboot() {
         Firmware::ArduPilot => (id.major, id.minor) >= (4, 5),
         Firmware::Px4 => (id.major, id.minor) == (1, 16) || (id.major, id.minor) == (1, 17),
     };
-    let exceptions = ["BATT_MONITOR", "BAT1_SOURCE"];
+    // Read only (I8). Amendment A13 adds the second and later battery monitors, A14 the throttle
+    // channel map.
+    let exceptions = [
+        "BATT_MONITOR",
+        "BAT1_SOURCE",
+        "BATT2_MONITOR",
+        "BATT3_MONITOR",
+        "BATT4_MONITOR",
+        "BATT5_MONITOR",
+        "BATT6_MONITOR",
+        "BATT7_MONITOR",
+        "BATT8_MONITOR",
+        "BATT9_MONITOR",
+        "BAT2_SOURCE",
+        "BAT3_SOURCE",
+        "RCMAP_THROTTLE",
+    ];
     let mut checked = 0;
     for id in metadata::set_ids().filter(with_reboot) {
         let names = ops_mission::safety::params::table_names(id.firmware);
@@ -248,4 +264,170 @@ fn safety_routes_need_operator() {
             reply.body
         );
     }
+}
+
+/// The design's machine table (G4-22 section 4.12), copied verbatim into the ops-mission
+/// fixture: `(release, name, exempt)`, names in braces spelled out.
+fn machine_table() -> Vec<(String, String, bool)> {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/ops-mission/tests/fixtures/safety_table.tsv"
+    ))
+    .expect("the fixture is in the repository");
+    let mut rows = Vec::new();
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cells.len(), 4, "{line:?}");
+        let names = match (cells[1].find('{'), cells[1].find('}')) {
+            (Some(open), Some(close)) => {
+                let (low, high) = cells[1][open + 1..close].split_once("..").unwrap();
+                let (low, high): (u32, u32) = (low.parse().unwrap(), high.parse().unwrap());
+                (low..=high)
+                    .map(|n| format!("{}{n}{}", &cells[1][..open], &cells[1][close + 1..]))
+                    .collect()
+            }
+            _ => vec![cells[1].to_owned()],
+        };
+        for release in cells[0].split(',') {
+            for name in &names {
+                rows.push((release.to_owned(), name.clone(), cells[2] == "exempt"));
+            }
+        }
+    }
+    rows
+}
+
+/// Every parameter name a release lists: the copter description bundles, and for PX4 1.18,
+/// which has no bundle, the name list taken from its source.
+fn release_names(release: &str) -> std::collections::BTreeSet<String> {
+    let copter = |minor| {
+        metadata::set(SetId {
+            firmware: Firmware::ArduPilot,
+            major: 4,
+            minor,
+        })
+        .parameters
+        .keys()
+        .cloned()
+        .collect()
+    };
+    match release {
+        "copter-4.5" => copter(5),
+        "copter-4.6" => copter(6),
+        "copter-4.7" => copter(7),
+        "px4-1.18" => std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/ops-mission/tests/fixtures/px4-1.18-params.txt"
+        ))
+        .expect("the PX4 1.18 names are in the repository")
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .map(str::to_owned)
+        .collect(),
+        other => panic!("an unknown release: {other}"),
+    }
+}
+
+/// Q18. A name spelled wrong on both sides of the lever (Q3) would be skipped as unlisted (Q6):
+/// every table name, every renamed pair, and every exempt name that is not a prefix exists in its
+/// release.
+#[test]
+fn table_names_exist_in_release_metadata() {
+    use ops_mission::safety::table::{Release, table};
+
+    let rows = machine_table();
+    let releases = ["copter-4.5", "copter-4.6", "copter-4.7", "px4-1.18"];
+    for release in releases {
+        let names = release_names(release);
+        assert!(names.len() > 500, "{release}: {} names", names.len());
+        let absent: Vec<&str> = rows
+            .iter()
+            .filter(|(at, name, exempt)| at == release && !(*exempt && name.ends_with('*')))
+            .map(|(_, name, _)| name.as_str())
+            .filter(|name| !names.contains(*name))
+            .collect();
+        assert!(
+            absent.is_empty(),
+            "{release}: not in the release: {absent:?}"
+        );
+    }
+
+    // A pair is the spelling of another release of the same firmware.
+    for release in Release::ALL {
+        let family: std::collections::BTreeSet<String> = releases
+            .iter()
+            .filter(|other| other.split('-').next() == release.id().split('-').next())
+            .flat_map(|other| release_names(other))
+            .collect();
+        for row in table(release) {
+            if let Some(pair) = &row.pair {
+                assert!(
+                    family.contains(pair.as_str()),
+                    "{}: the pair {} of {} exists in no release",
+                    release.id(),
+                    pair.as_str(),
+                    row.name.as_str()
+                );
+            }
+        }
+    }
+}
+
+/// M8, and contract changes C5 and C6: the safety-only push takes the same acknowledgements as
+/// the mission upload, an optional field.
+#[test]
+fn safety_push_takes_ack_warnings() {
+    let root = tempfile::tempdir().unwrap();
+    let server = start(root.path());
+    let document = openapi(&server);
+    let post = &document["paths"]["/api/ops/v1/vehicles/{sysid}/mission/safety"]["post"];
+    let request = resolve(
+        &document,
+        &post["requestBody"]["content"]["application/json"]["schema"],
+    );
+    let field = &request["properties"]["ack_warnings"];
+    assert!(field.is_object(), "ack_warnings in {request}");
+    let required: Vec<&str> = request["required"]
+        .as_array()
+        .expect("required fields")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(!required.contains(&"ack_warnings"), "{required:?}");
+    let ack = resolve(&document, &field["items"]);
+    let values: Vec<&str> = ack["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("an enum: {ack}"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for value in [
+        "mission_end_ignores_link_loss",
+        "rtl_fence_not_judged",
+        "rtl_hover_forever",
+    ] {
+        assert!(values.contains(&value), "{value} in {values:?}");
+    }
+    let applied = &document["components"]["schemas"]["SafetyApplied"];
+    assert!(
+        applied["required"]
+            .as_array()
+            .is_some_and(|fields| fields.contains(&json!("firmware_build"))),
+        "{applied}"
+    );
+
+    let cookie = first_admin(&server, root.path());
+    let link_loss = json!({ "action": "rtl", "gcs_timeout_s": 10 });
+    let bogus = json!({ "profile": {}, "link_loss": link_loss, "ack_warnings": ["bogus"] });
+    let reply = call(&server, "POST", PUSH, Some(&cookie), &bogus.to_string());
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    let acked =
+        json!({ "profile": {}, "link_loss": link_loss, "ack_warnings": ["rtl_hover_forever"] });
+    let reply = call(&server, "POST", PUSH, Some(&cookie), &acked.to_string());
+    assert!(
+        [409, 503].contains(&reply.status),
+        "the field is taken: {} {}",
+        reply.status,
+        reply.body
+    );
 }

@@ -230,6 +230,8 @@ pub(crate) const PX4_DLL_CHOICE_BITS: i64 = 0b111;
 #[serde(rename_all = "snake_case")]
 pub enum AckWarning {
     MissionEndIgnoresLinkLoss,
+    RtlFenceNotJudged,
+    RtlHoverForever,
 }
 
 /// The link-loss values the vehicle flies with after the push: the values written, or for

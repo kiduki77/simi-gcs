@@ -73,6 +73,20 @@ fn ends_ignored(warnings: &[SafetyWarning]) -> bool {
         .any(|warning| matches!(warning, SafetyWarning::MissionEndIgnoresLinkLoss { .. }))
 }
 
+/// [`warnings_for`] with `profile` (amendment A15).
+async fn warnings_with(
+    rig: &Rig,
+    profile: &ops_mission::plan::SafetyProfile,
+    choice: LinkLossChoice,
+    end: MissionItem,
+) -> Vec<SafetyWarning> {
+    let items = mission(end);
+    match rig.prepare_for(profile, choice, Some(&items), &[]).await {
+        Ok(plan) => plan.warnings,
+        Err(error) => panic!("prepare passes: {error:?}"),
+    }
+}
+
 async fn warnings_for(rig: &Rig, choice: LinkLossChoice, end: MissionItem) -> Vec<SafetyWarning> {
     let items = mission(end);
     match rig.prepare_for(&empty(), choice, Some(&items), &[]).await {
@@ -352,19 +366,21 @@ async fn stale_warning_ack_refused() {
     assert!(rig.sent().is_empty());
 }
 
-/// U12d.
+/// U12d. Amendment A15: the profile carries a landing battery reserve, so the hover (M1) warns
+/// instead of refusing (M4).
 #[tokio::test]
 async fn rtl_end_with_final_altitude_warns() {
+    let landing = with_battery(25, ops_mission::plan::ReserveAction::Land);
     let rig = Rig::ardupilot().await;
     rig.lock().put("RTL_ALT_FINAL", int(200));
     assert!(ends_ignored(
-        &warnings_for(&rig, continues(10), MissionItem::Rtl).await
+        &warnings_with(&rig, &landing, continues(10), MissionItem::Rtl).await
     ));
 
     let rig = Rig::ardupilot_47().await;
     rig.lock().put("RTL_ALT_FINAL_M", real(2.0));
     assert!(ends_ignored(
-        &warnings_for(&rig, continues(10), MissionItem::Rtl).await
+        &warnings_with(&rig, &landing, continues(10), MissionItem::Rtl).await
     ));
 }
 

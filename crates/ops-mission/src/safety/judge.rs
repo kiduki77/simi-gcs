@@ -296,8 +296,7 @@ pub(crate) fn return_model(
         }
         Firmware::Px4 => ReturnModel::Px4 {
             return_alt_m: rtl_alt_m,
-            descend_alt_m: real_of(read, "RTL_DESCEND_ALT").unwrap_or(0.0),
-            cone_deg: int_of(read, "RTL_CONE_ANG").unwrap_or(0).clamp(0, 255) as u8,
+            cone: None,
             rtl_type: int_of(read, "RTL_TYPE").unwrap_or(0) as i32,
         },
     }
@@ -328,6 +327,7 @@ pub(crate) fn return_targets(
         kind: TargetKind::Home,
         at: home.unwrap_or(unknown),
         return_alt_m,
+        landing: None,
     }];
     for (index, point) in rally.iter().enumerate() {
         let return_alt_m = match model {
@@ -340,6 +340,7 @@ pub(crate) fn return_targets(
             kind: TargetKind::Rally { index },
             at: point.at,
             return_alt_m,
+            landing: None,
         });
     }
     if landings {
@@ -350,6 +351,7 @@ pub(crate) fn return_targets(
                     kind: TargetKind::MissionLanding { step },
                     at,
                     return_alt_m,
+                    landing: None,
                 });
             }
             if let Some(Some(at)) = crate::validate::position_of(item) {

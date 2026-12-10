@@ -13,6 +13,8 @@ use super::{ReadSet, SafetyReader};
 
 /// Tries per name. Each try is one ops-link read of up to 3 s.
 pub const PARAM_TRIES: u32 = 3;
+/// The most names asked at once (design Q13, appendix R-A21).
+pub const READ_BURST: usize = 20;
 /// The wait before a read refused as in flight is asked again.
 pub const IN_FLIGHT_PAUSE: Duration = Duration::from_millis(200);
 

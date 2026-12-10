@@ -64,6 +64,22 @@ impl FirmwareVersion {
     }
 }
 
+/// The build of a flight controller's software, from the same AUTOPILOT_VERSION frame as its
+/// [`FirmwareVersion`]: `flight_sw_version` whole, with the build type in its last byte, and
+/// `flight_custom_version` as the bytes the vehicle sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FirmwareBuild {
+    pub sw_version: u32,
+    pub custom_version: [u8; 8],
+}
+
+impl FirmwareBuild {
+    /// `None` when `flight_sw_version` is zero.
+    pub fn from_autopilot_version(_version: &AUTOPILOT_VERSION_DATA) -> Option<Self> {
+        todo!("G4-22 R20")
+    }
+}
+
 /// PX4 releases (major, minor) whose mission and fence round trip passed the SITL scenario
 /// `parity/e2e/scenarios/mission_roundtrip_wire.py`. Add a release only in the PR that runs that
 /// scenario on it. Uploads to any other PX4 release are refused (spec A-24).

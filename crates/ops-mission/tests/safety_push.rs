@@ -834,14 +834,20 @@ async fn fence_stage_polygon_bit_passes_readback() {
         fence_type.compared,
         Compared::Bits {
             owned: 0,
-            recorded: 0b001
+            recorded: 0b1111
         }
     );
     assert!(!fence_type.wrote);
 
-    // A later G2-17 upload alone changes bit2 again: the start check still passes.
+    // Amendment A10: bit2 off after the push turns the onboard polygon fence off, so the start
+    // check refuses.
     rig.lock().put("FENCE_TYPE", int(0b011));
-    assert_eq!(rig.verify(Reuse::Fresh).await, Ok(()));
+    assert_eq!(
+        rig.verify(Reuse::Fresh).await,
+        Err(UnverifiedCause::Differs {
+            name: name("FENCE_TYPE")
+        })
+    );
     rig.lock().put("FENCE_TYPE", int(0b110));
     assert_eq!(
         rig.verify(Reuse::Fresh).await,

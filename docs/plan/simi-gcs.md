@@ -1036,7 +1036,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 #### G4-09 기체 임무 업로드와 올린 임무 조회
 - **기능.** MIS-22, MIS-23
 - **의존.** G4-02, G2-15, G4-18, G4-19, G4-21, G4-22, G4-36
-- **만든다.** `ops-mission/src/upload.rs`(요청 `{ library_key, revision, lane_id, airspace_permit?, airspace_unverified_ack?, altitude_permit?, link_loss, confirm_link_loss?, ack_warnings? }`. 서버가 보관함에서 꺼내 펼치고 검사. 비행 중이면 409 `vehicle_airborne`, 멀티로터가 아니면 `vehicle_unsupported`(G4-18). 순서는 펼치기 → 지형 추종(G4-19. 기체의 신선한 HOME_POSITION, 없으면 `home_unknown`) → 계획 검사 → 공역 정책(G4-21) → 고도 상한 정책(G4-36) → 부록 C 관문 → 안전 설정 올리기와 대조(G4-22) → 기체 actor의 임무 트랜잭션이다. 성공 뒤 `MissionUploadRecord`를 `Durability::Critical`로. 기록에 펼친 home, 공역 기록, 고도 기록, 안전 적용 값을 싣는다. 기록 실패는 `record_failed`). 표 `mission_uploads`. 업로드 전 관문은 조립 코드가 `UploadGate` 포트로 꽂는다(G5-30). 같은 요청에 `link_loss`(필수), `confirm_link_loss?`, `ack_warnings?`를 싣는다(G4-22). 안전 설정 올리기가 낸 증표 `SafetyPushed`가 있어야 임무 트랜잭션을 연다. `POST /api/ops/v1/vehicles/{sysid}/mission`, `GET /api/ops/v1/vehicles/{sysid}/mission/uploads`.
+- **만든다.** `ops-mission/src/upload.rs`(요청 `{ library_key, revision, lane_id, airspace_permit?, airspace_unverified_ack?, altitude_permit?, link_loss, confirm_link_loss?, ack_warnings? }`. 서버가 보관함에서 꺼내 펼치고 검사. 비행 중이면 409 `vehicle_airborne`, 멀티로터가 아니면 `vehicle_unsupported`(G4-18). 순서는 펼치기 → 지형 추종(G4-19. 기체의 신선한 HOME_POSITION, 없으면 `home_unknown`) → 계획 검사 → 공역 정책(G4-21) → 고도 상한 정책(G4-36) → 부록 C 관문 → 안전 설정 올리기와 대조(G4-22) → 기체 actor의 임무 트랜잭션이다. 성공 뒤 `MissionUploadRecord`를 `Durability::Critical`로. 기록에 펼친 home, 공역 기록, 고도 기록, 안전 적용 값을 싣는다. 기록 실패는 `record_failed`). 표 `mission_uploads`. 업로드 전 관문은 조립 코드가 `UploadGate` 포트로 꽂는다(G5-30). 같은 요청에 `link_loss`(필수), `confirm_link_loss?`, `ack_warnings?`(`mission_end_ignores_link_loss`, `rtl_fence_not_judged`, `rtl_hover_forever`)를 싣는다(G4-22). 안전 설정 올리기가 낸 증표 `SafetyPushed`가 있어야 임무 트랜잭션을 연다. `POST /api/ops/v1/vehicles/{sysid}/mission`, `GET /api/ops/v1/vehicles/{sysid}/mission/uploads`.
 - **검증.** 안전·계약. `upload_refused_airborne`, `upload_record_has_wire_items`, 명세 부록 C-6~C-9 시험(`c6_*`, `c7_*`, `c8_*`, `c9_*`, `apps/simi-gcs/tests/appendix_c.rs`), 운용 시나리오 `mission_roundtrip.py`, `mission_busy.py`(옮김), `terrain_follow_upload.py`(지형 기준 임무가 home 상대 항목으로 올라간다).
 - **끝.** 올린 기록의 wire 항목이 관찰자가 FC에서 읽은 항목과 같다.
 
@@ -1156,18 +1156,19 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
   - `ops-mission/src/plan.rs`의 `SafetyProfile { rtl_alt_m: Option<f64>, rally: Vec<RallyPoint>, link_loss: Option<LinkLossPrefill>, battery: Option<BatteryReserve>, fence_action: Option<FenceAction> }`. 칸마다 `#[serde(default)]`라 판 1 문서의 빈 `{}`는 모든 칸을 비운 것으로 읽는다. `LinkLossPrefill`은 화면의 미리 채움일 뿐이고 `off`와 `keep_vehicle`을 담지 못한다. `BatteryReserve { min_percent, action: Rtl | Land }`. 집결점은 10개까지다(`TooManyRallyPoints`).
   - 링크 손실 동작은 운용자가 기체마다 고른다(조정자 결정 C1). 선택은 `rtl`, `land`, `continue`(임무 계속), `off`(GCS 링크 손실 페일세이프 없음), `keep_vehicle`(기체 값을 그대로 두고 기록해 대조)이다. 업로드와 안전만 올리기 요청의 `link_loss`가 정본이다. 없으면 422 `link_loss_required`다. `off`와 `keep_vehicle`은 같은 값을 다시 적은 `confirm_link_loss`가 있어야 하고 감사에 남는다. 올린 뒤의 실제 값이 임무 끝에서 링크 손실을 끝없이 무시하게 하면 요청의 `ack_warnings`에 `mission_end_ignores_link_loss`가 있어야 지난다.
   - RC 손실은 선택이 아니다. 모든 올리기가 RC 페일세이프를 RTL로 켜고, GCS가 조종하는 모드에서만 RC 손실을 무시한다. ArduCopter 4.5, 4.6의 일시정지(BRAKE)에서도 GCS 링크 손실 동작이 나도록 `FS_OPTIONS` bit4를 끈다.
-  - `src/safety/params.rs`. 펌웨어별 표 `(Firmware, 이름 유무, 선택) → [ParamWrite]`. 비트 마스크 파라미터는 읽고, 소유한 비트만 바꾸고, 다시 쓴다. 다른 비트는 기체 값을 그대로 둔다.
+  - `src/safety/params.rs`. 펌웨어별 표 `(Firmware, 이름 유무, 선택) → [ParamWrite]`. 읽기만 하는 전제는 판마다 타입 있는 표 하나(`src/safety/table.rs`)에 둔다. 표가 없는 판은 올리지 않는다. 지렛대 시험이 코드 표와 설계 표가 이름마다 같음을 본다. 비트 마스크 파라미터는 읽고, 소유한 비트만 바꾸고, 다시 쓴다. 다른 비트는 기체 값을 그대로 둔다.
     - ArduPilot. `RTL_ALT`(cm) 또는 `RTL_ALT_M`(목록에 있는 쪽), `BATT_FS_LOW_ACT`·`BATT_LOW_MAH`(`BATT_CAPACITY`로 환산, 0이면 `battery_capacity_unknown`). RC는 `FS_THR_ENABLE`=1, `FS_OPTIONS` bit0 끔, bit2 켬이다. 링크 손실은 선택에 따라 `FS_GCS_ENABLE`(1, 5, 0), `FS_GCS_TIMEOUT`, `FS_OPTIONS` bit1(`continue`만 켬)과 bit4 끔이다. GCS sysid 255, `RTL_ALT_TYPE` 0을 전제로 읽는다.
     - PX4 1.18. `RTL_RETURN_ALT`, `COM_LOW_BAT_ACT`·`BAT_CRIT_THR`(`BAT_EMERGEN_THR`보다 크고 `BAT_LOW_THR`보다 작아야 한다). RC는 `NAV_RCL_ACT`=2, `COM_RCL_EXCEPT` bit1·bit2 켬, 나머지 정의된 비트 끔이다. 링크 손실은 선택에 따라 `NAV_DLL_ACT`(2, 3, 0), `COM_DL_LOSS_T`, `COM_DLL_EXCEPT` bit0(`continue`만 켬)이다. `COM_RC_IN_MODE`가 RC를 보지 않는 값이면 거부한다.
     - 표에는 SITL에서 읽어 확인한 이름과 값만 둔다. 표의 이름은 재부팅을 요구하지 않는다.
   - `src/safety/push.rs`와 `src/safety/mod.rs`. 두 단계다. `prepare_safety`는 읽기만 한다. 쓰기 계획, 전제 조건, 복귀 모형, 복귀 목적지 후보, 경고를 낸다. `push_safety`는 파라미터(fleet-setup 차례를 쥐고 G5-16 쓰기 함수) → 집결점(`MAV_MISSION_TYPE_RALLY`. G2-10 트랜잭션에 집결점 코덱을 더한다) → 온보드 펜스(G2-17 올리기, `fence_action`) → 모두 다시 읽어 대조다. 같은 값은 쓰지 않는다. 쓸 값이 있을 때만 쓰기마다 바로 전에 `ArmedGuard(MissionSafetyPush)`를 다시 판정한다. `crates/ops-api/src/guard.rs`에 `MissionSafetyPush`를 더한다(명세 부록 B 결정(2026-12-09 셋째)). 펌웨어 판을 모르면 올리지 않는다. 성공 결과는 증표 `SafetyPushed`이고 안의 `SafetyApplied`는 칸마다 쓴 값, 원래 값, 판정에 쓴 전제 값이다.
   - 파라미터 읽기는 이름마다 세 번까지 시도하고, 같은 기체의 준비 상태 읽기와 `VehicleTurns` 한 줄로 차례를 선다.
   - 마지막으로 성공한 안전 설정을 펌웨어 종류, 판과 함께 기체마다 저장한다(`mission_safety` 표). `verify_safety`는 그 값을 기체에서 다시 읽어 대조한다. GCS가 임무를 시작하거나 임무 모드로 바꾸거나 임무 모드에서 시동을 걸 때(`mission_start`, `set_mode` AUTO/MISSION, `continue`, 임무 모드의 `arm`) `ops-vehicle` 명령 발행이 `ops-api` 포트 `SafetyVerify`로 대조하고, 다르거나 모르면 409 `safety_unverified`로 거부한다. 패드 순서의 재개는 대조가 영구히 실패하면 멈추고 이유를 보이며, 일시 실패면 5 s마다 많아야 한 번 다시 시도한다.
-  - 검사 `RtlBelowTerrain`. 경유점과 집결점에서 복귀 목적지로 가는 직선을 G4-05 경로 표본으로 보고, 복귀 고도가 ceiling 위 여유를 못 지키면 오류다. 복귀 고도를 비웠으면 prepare가 읽은 기체 값으로 본다.
-  - 경로 둘. `POST /api/ops/v1/vehicles/{sysid}/mission/safety/preview`(읽기만, 쓰기 계획과 경고), `POST /api/ops/v1/vehicles/{sysid}/mission/safety`(안전만 올리기. 다른 도구가 올린 임무 앞에 쓴다). 운용자 권한이다.
+  - 검사 `RtlBelowTerrain`. 경유점과 집결점에서 복귀 목적지로 가는 직선을 G4-05 경로 표본으로 보고, 복귀 고도가 ceiling 위 여유를 못 지키면 오류다. 복귀 고도를 비웠으면 prepare가 읽은 기체 값으로 본다. 펜스가 복귀를 끊을 수 있으면 받아들임이 필요한 경고 `rtl_fence_not_judged`를 낸다. 복귀선과 펜스의 판정은 G4-37이다. 복귀가 내려앉지 않고 머무는 설정은 배터리 페일세이프가 착륙시킬 때만 받아들임 경고 `rtl_hover_forever`로 지나고 아니면 거부한다. 표의 이름은 판마다 파라미터 설명 묶음(PX4 1.18은 이름 목록)과 대조한다. 업로드는 펌웨어 빌드를 기록하고 시작 전 대조가 비교한다.
+  - 경로 둘. `POST /api/ops/v1/vehicles/{sysid}/mission/safety/preview`(읽기만, 쓰기 계획과 경고), `POST /api/ops/v1/vehicles/{sysid}/mission/safety`(안전만 올리기. 다른 도구가 올린 임무 앞에 쓴다. 요청에 `ack_warnings?`가 있다). 운용자 권한이다.
+  - `simi-mavlink/src/profile.rs`의 `FirmwareBuild`(AUTOPILOT_VERSION의 판 전체와 git 해시)와 `fleet-setup/src/params/fetch.rs`의 `firmware_build`.
   - PX4 SITL 스택에 가상 RC를 둔다. `px4.toml`이 `COM_RC_IN_MODE` 2를 주고 e2e 하네스가 MANUAL_CONTROL을 흘린다(`parity/observer/virtual_rc.py`).
   - 업로드에 꽂는 일은 G4-09다. 고도 상한은 G4-36이다.
-- **검증.** 안전·계약. `b_site_mission_safety_push`, `safety_readback_mismatch_is_error`, `equal_values_not_written`, `rtl_below_ridge_found`, `link_loss_choice_table`(두 펌웨어, 다섯 선택), `rc_failsafe_always_enforced`, `bitmask_write_keeps_other_bits`(`FS_OPTIONS`, `COM_DLL_EXCEPT`, `COM_RCL_EXCEPT`), `missing_param_refuses_before_any_write`, `link_loss_required_refused`, `link_loss_confirm_required`, `mission_end_warning_needs_ack`, `unverified_start_is_safety_unverified`, `arm_in_mission_mode_verifies_safety`, 운용 시나리오 `mission_safety_push.py`(ArduPilot·PX4. 관찰자가 읽은 파라미터, 링크 손실 값, 집결점이 프로필과 같다. PX4는 가상 RC를 멈추면 임무 중 RTL로 간다).
+- **검증.** 안전·계약. `b_site_mission_safety_push`, `safety_readback_mismatch_is_error`, `equal_values_not_written`, `rtl_below_ridge_found`, `link_loss_choice_table`(두 펌웨어, 다섯 선택), `rc_failsafe_always_enforced`, `bitmask_write_keeps_other_bits`(`FS_OPTIONS`, `COM_DLL_EXCEPT`, `COM_RCL_EXCEPT`), `missing_param_refuses_before_any_write`, `link_loss_required_refused`, `link_loss_confirm_required`, `mission_end_warning_needs_ack`, `unverified_start_is_safety_unverified`, `arm_in_mission_mode_verifies_safety`, `premise_table_matches_design`, `every_premise_change_refuses`, `rtl_fence_warning_when_fence_can_act`, `px4_cone_follows_firmware_formula`, `table_names_exist_in_release_metadata`, `rtl_hover_refused_when_battery_never_lands`, `px4_landing_destination_is_lower_of_land_and_home`, `verify_refuses_other_build`, 운용 시나리오 `mission_safety_push.py`(ArduPilot·PX4. 관찰자가 읽은 파라미터, 링크 손실 값, 집결점이 프로필과 같다. PX4는 가상 RC를 멈추면 임무 중 RTL로 간다).
 - **끝.** 두 펌웨어 SITL에서 안전 설정과 고른 링크 손실 값이 쓰이고 관찰자 값으로 확인된다. 같은 설정을 다시 올리면 아무것도 쓰지 않는다. Simi가 올리고 대조하지 못한 기체에서는 GCS가 임무를 시작하지 않는다.
 
 #### G4-36 임무 고도 상한
@@ -1181,6 +1182,17 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
   - 업로드에 꽂는 일은 G4-09다.
 - **검증.** 안전·계약. `altitude_above_limit_needs_permit`, `raised_limit_passes_without_permit`(상한을 400 m로 올리면 300 m 계획이 승인 번호 없이 지난다), `altitude_permit_audited`, `altitude_terrain_unknown_refuses_never_zero`, `command_altitude_above_limit_needs_permit`(goto 고도가 상한을 넘으면 승인 번호 없이 거부되고, 번호가 있으면 감사 행에 남는다).
 - **끝.** 기본 상한을 넘는 계획과 명령은 승인 번호 없이 지나지 못하고, 상한을 올리면 승인 없이 지난다.
+
+#### G4-37 복귀 경로와 펜스 판정
+- **기능.** 없음(부록 C-7, G4-22 조정자 결정 2026-12-11 F2)
+- **의존.** G4-22, G2-16, G2-17, G4-05
+- **만든다.**
+  - 왜 따로 두는가. G4-22는 복귀선이 켜진 펜스 안에 머무는지 판정하지 않고, 펜스가 복귀를 끊을 수 있으면 받아들임이 필요한 경고 `rtl_fence_not_judged`만 낸다. 판정에는 G4-22 범위 밖의 일이 셋 있다. 펌웨어마다 다른 침범 규칙(ArduCopter 원, 다각형 포함·제외, `FENCE_OPTIONS` bit1 합집합, 최저 고도와 기준 틀, 100 m 포기 거리. PX4 `GF_MAX_HOR_DIST`, `GF_MAX_VER_DIST`, 온보드 다각형·원), prepare에서 기체 펜스를 내려받아 해석하는 일, 시작 전 대조가 펜스 기하를 보는 일이다. 그래서 설계 우선(L3) 단위로 떼었다.
+  - `ops-mission/src/safety/fence_rtl.rs`. G4-22 복귀 판정(`safety/rtl.rs`)의 모든 복귀선(출발점과 목적지 후보, 복귀 고도 모형)을 켜질 수 있는 펜스마다 본다. 원 펜스는 home 둘레 `FENCE_RADIUS`, 다각형은 펜스 단계면 G2-16 등록부의 기하, 아니면 기체에서 내려받아 해석한 기하다. 최저 고도 펜스는 `FENCE_ALT_MIN`(4.7은 `FENCE_ALT_MIN_TP` 틀)과 `RTL_ALT_FINAL`의 머무는 고도를 본다. PX4 `GF_MAX_VER_DIST`는 모든 후보의 복귀 고도와 비교한다. 침범 동작이 0(ArduPilot 보고만)이거나 PX4 0·1이면 보지 않는다.
+  - 결과. 복귀선이 모두 펜스 안이면 `rtl_fence_not_judged` 경고를 내지 않는다. 한 직선이라도 나가면 오류 `RtlLeavesFence { point, target, fence }`이고, 오류로 막을지 받아들임 경고로 둘지는 설계가 정한다. 판정할 수 없는 경우(기체 펜스를 해석하지 못함, 알 수 없는 침범 동작)는 G4-22 경고가 남는다.
+  - 시작 전 대조(`verify_safety`)가 온보드 펜스 기하의 해시를 기록과 비교한다. PX4는 펜스 기하의 대용 파라미터가 없어 G4-22에서는 비교하지 못했다(G4-22 H7). 집결점 목록도 같은 길로 비교한다(검증 1 N1).
+- **검증.** 안전·계약. `rtl_line_leaving_keep_in_found`, `rtl_line_crossing_keep_out_found`, `circle_fence_radius_judged`, `fence_floor_against_final_altitude`, `px4_max_vertical_against_return_altitude`, `rtl_inside_fences_drops_warning`, `unreadable_vehicle_fence_keeps_warning`, `start_check_compares_onboard_fence`.
+- **끝.** 켜진 펜스가 복귀를 끊을 수 있는 업로드는 판정되고, `rtl_fence_not_judged`는 판정할 수 없는 경우에만 남는다. 업로드 뒤 다른 도구가 바꾼 온보드 펜스는 GCS가 시작하는 임무를 막는다.
 
 #### G4-23 월드 캡처 구조물 고리와 벽면 패스
 - **기능.** MIS-39
@@ -2112,6 +2124,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 | G4-18 | 기체 종류를 멀티로터로 좁힘(OPS-06의 기체 종류 규칙, 사용자 결정 2026-12-09) |
 | G4-28 | 화면(MIS-35~38의 화면) |
 | G4-36 | 임무 고도 상한(명세 부록 C-9, 계획 결정 27) |
+| G4-37 | 복귀 경로와 펜스 판정(명세 부록 C-7, G4-22 조정자 결정 2026-12-11 F2) |
 | G4-29 | 화면(MIS-39~41, MIS-43, MIS-44의 화면) |
 | G4-32 | 화면(MIS-45, MIS-46의 화면) |
 | G6-17 | 화면(MIS-42의 화면) |

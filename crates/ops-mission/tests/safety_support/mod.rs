@@ -31,7 +31,8 @@ use ops_mission::safety::{
 use serde_json::Value;
 use simi_http::{Actor, ApiError, Role};
 use simi_mavlink::{
-    Firmware, FirmwareVersion, IntType, ParamConvention, ParamType, ParamValue, Profile,
+    Firmware, FirmwareBuild, FirmwareVersion, IntType, ParamConvention, ParamType, ParamValue,
+    Profile,
 };
 use simi_store::{Store, StoreError};
 use tempfile::TempDir;
@@ -234,6 +235,16 @@ pub struct Vehicle {
     pub fence_uploads: Vec<(Vec<FenceName>, FenceAction)>,
     pub fence_fault: Option<FenceFault>,
     pub mission_on_vehicle: bool,
+    /// The vehicle holds an onboard fence (S1, H3, H4).
+    pub fence_on_vehicle: bool,
+    /// How often the fence check was asked.
+    pub fence_on_vehicle_asks: usize,
+    /// The fence check fails with this.
+    pub fence_on_vehicle_fault: Option<MissionError>,
+    /// AUTOPILOT_VERSION `flight_custom_version` (S2, R20, V6d).
+    pub custom_version: [u8; 8],
+    /// The build type in the last byte of `flight_sw_version` (255 official).
+    pub build_type: u8,
     hooks: BTreeMap<Stage, Hook>,
 }
 
@@ -268,6 +279,11 @@ impl Vehicle {
             fence_uploads: Vec::new(),
             fence_fault: None,
             mission_on_vehicle: false,
+            fence_on_vehicle: false,
+            fence_on_vehicle_asks: 0,
+            fence_on_vehicle_fault: None,
+            custom_version: [0xAB; 8],
+            build_type: 255,
             hooks: BTreeMap::new(),
         }
     }
@@ -337,6 +353,8 @@ impl Vehicle {
                 ("BAT_EMERGEN_THR", real(0.05), REAL),
                 ("BAT1_SOURCE", int(0), I32),
                 ("GF_ACTION", int(2), I32),
+                ("RTL_MIN_DIST", real(10.0), REAL),
+                ("NAV_ACC_RAD", real(10.0), REAL),
             ],
         )
     }
@@ -376,6 +394,22 @@ impl Vehicle {
     fn run(&mut self, stage: Stage) {
         if let Some(hook) = self.hooks.remove(&stage) {
             hook(self);
+        }
+    }
+
+    /// The vehicle's identity as AUTOPILOT_VERSION gives it.
+    pub fn identity(&self) -> VehicleIdentity {
+        VehicleIdentity {
+            firmware: self.firmware,
+            version: self.version,
+            epoch: self.epoch,
+            build: self.version.map(|v| FirmwareBuild {
+                sw_version: (u32::from(v.major) << 24)
+                    | (u32::from(v.minor) << 16)
+                    | (u32::from(v.patch) << 8)
+                    | u32::from(self.build_type),
+                custom_version: self.custom_version,
+            }),
         }
     }
 
@@ -567,11 +601,7 @@ impl SafetyReader for FakeVehicle {
     fn identity(&self, id: Sysid) -> Option<VehicleIdentity> {
         assert_eq!(id, self.id);
         let vehicle = self.lock();
-        vehicle.known.then_some(VehicleIdentity {
-            firmware: vehicle.firmware,
-            version: vehicle.version,
-            epoch: vehicle.epoch,
-        })
+        vehicle.known.then(|| vehicle.identity())
     }
 
     fn read_param(
@@ -609,11 +639,7 @@ impl SafetyVehicle for FakeVehicle {
         let vehicle = self.lock();
         vehicle.index?;
         Ok(ParamIndex {
-            identity: VehicleIdentity {
-                firmware: vehicle.firmware,
-                version: vehicle.version,
-                epoch: vehicle.epoch,
-            },
+            identity: vehicle.identity(),
             types: vehicle
                 .params
                 .iter()
@@ -726,6 +752,17 @@ impl SafetyVehicle for FakeVehicle {
         assert_eq!(id, self.id);
         let held = self.lock().mission_on_vehicle;
         Box::pin(async move { Ok(held) })
+    }
+
+    fn fence_on_vehicle(&self, id: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
+        assert_eq!(id, self.id);
+        let mut vehicle = self.lock();
+        vehicle.fence_on_vehicle_asks += 1;
+        let result = match vehicle.fence_on_vehicle_fault {
+            Some(fault) => Err(fault),
+            None => Ok(vehicle.fence_on_vehicle),
+        };
+        Box::pin(async move { result })
     }
 }
 

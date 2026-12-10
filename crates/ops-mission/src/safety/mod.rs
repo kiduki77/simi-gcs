@@ -20,6 +20,7 @@ pub mod params;
 pub mod push;
 pub mod read;
 pub mod rtl;
+pub mod table;
 pub mod turns;
 pub mod verify;
 
@@ -35,11 +36,11 @@ use ops_api::{
 use serde::{Deserialize, Serialize};
 use simi_http::{DomainError, Params};
 use simi_mavlink::{
-    CodecError, Firmware, FirmwareVersion, ParamEncodeError, ParamType, ParamValue,
+    CodecError, Firmware, FirmwareBuild, FirmwareVersion, ParamEncodeError, ParamType, ParamValue,
 };
 use utoipa::ToSchema;
 
-use crate::plan::{FenceAction, MissionItem, PlanPoint, RallyPoint, SafetyProfile};
+use crate::plan::{FenceAction, MissionItem, PlanAltitude, PlanPoint, RallyPoint, SafetyProfile};
 
 pub use link_loss::{
     AckWarning, BUILTIN_SUGGESTION, ConfirmLinkLoss, CurrentLinkLoss, LinkLossChoice,
@@ -48,10 +49,11 @@ pub use link_loss::{
 };
 pub use params::{ParamWrite, RowOutcome, SafetyField, Wanted};
 pub use push::{
-    AppliedFence, AppliedLinkLoss, AppliedParam, AppliedRally, Compared, ExactValue, ItemOutcome,
-    ItemState, OnboardChange, SafetyApplied, SafetyFailure, SafetyPushed, push_safety,
+    AppliedBuild, AppliedFence, AppliedLinkLoss, AppliedParam, AppliedRally, Compared, ExactValue,
+    ItemOutcome, ItemState, OnboardChange, SafetyApplied, SafetyFailure, SafetyPushed, push_safety,
 };
-pub use read::{IN_FLIGHT_PAUSE, PARAM_TRIES, ReadCause, ReadFailure, read_names};
+pub use read::{IN_FLIGHT_PAUSE, PARAM_TRIES, READ_BURST, ReadCause, ReadFailure, read_names};
+pub use rtl::px4_return_amsl;
 pub use turns::{Busy, Holder, TURN_WAIT, Turn, VehicleTurns};
 pub use verify::{PASS_REUSE, PassCache, Reuse, VERIFY_DEADLINE, verify_safety};
 
@@ -78,6 +80,8 @@ pub struct VehicleIdentity {
     pub firmware: Firmware,
     pub version: Option<FirmwareVersion>,
     pub epoch: LinkEpoch,
+    /// From the same AUTOPILOT_VERSION frame as `version`: present whenever `version` is.
+    pub build: Option<FirmwareBuild>,
 }
 
 /// Everything a push touches on a vehicle. The assembly implements it over `fleet-setup`,
@@ -123,6 +127,9 @@ pub trait SafetyVehicle: SafetyReader {
     /// Whether the vehicle holds a mission now. A safety-only push warns when it does, since that
     /// mission was not judged against the values pushed.
     fn mission_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>>;
+
+    /// Whether the vehicle holds an onboard fence (H3, H4).
+    fn fence_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>>;
 
     /// The vehicle's home, once it reported one. Only names the home return target.
     fn home(&self, _sysid: Sysid) -> Option<PlanPoint> {
@@ -329,10 +336,21 @@ pub enum ReturnModel {
     },
     Px4 {
         return_alt_m: f64,
-        descend_alt_m: f64,
-        cone_deg: u8,
+        /// `None` when `RTL_CONE_ANG` is 0 or below.
+        cone: Option<Px4Cone>,
         rtl_type: i32,
     },
+}
+
+/// The inputs of PX4 1.18's return cone (`navigator/rtl.cpp:601-640`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Px4Cone {
+    /// `RTL_CONE_ANG` bound to 1..=89.
+    pub half_angle_deg: f64,
+    /// `RTL_MIN_DIST`.
+    pub min_dist_m: f64,
+    /// `NAV_ACC_RAD`.
+    pub acc_rad_m: f64,
 }
 
 /// Every place the firmware may return to. A superset: which one it picks is not modelled.
@@ -346,6 +364,9 @@ pub struct ReturnTarget {
     pub kind: TargetKind,
     pub at: PlanPoint,
     pub return_alt_m: f64,
+    /// The altitude and frame of a mission landing (L10a). `None` for every other target.
+    #[serde(skip)]
+    pub landing: Option<PlanAltitude>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -356,7 +377,7 @@ pub enum TargetKind {
     MissionLanding { step: usize },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum SafetyWarning {
     /// The mission ends where the link-loss settings ignore a lost GCS link for good. Needs the
@@ -370,12 +391,23 @@ pub enum SafetyWarning {
     /// A safety-only push while the vehicle holds a mission: that mission was not judged against
     /// these values.
     MissionOnVehicle,
+    /// A fence that can turn on may cut a return this check does not judge (H1 to H5). Needs the
+    /// operator's acknowledgement.
+    RtlFenceNotJudged,
+    /// A return hovers instead of landing until a battery failsafe lands it (M1 to M8). Needs the
+    /// operator's acknowledgement.
+    RtlHoverForever {
+        param: String,
+        value: f64,
+    },
 }
 
 impl SafetyWarning {
     pub fn ack(&self) -> Option<AckWarning> {
         match self {
             Self::MissionEndIgnoresLinkLoss { .. } => Some(AckWarning::MissionEndIgnoresLinkLoss),
+            Self::RtlFenceNotJudged => Some(AckWarning::RtlFenceNotJudged),
+            Self::RtlHoverForever { .. } => Some(AckWarning::RtlHoverForever),
             _ => None,
         }
     }
@@ -485,6 +517,17 @@ pub enum SafetyError {
     RtlTypeUnsupported {
         value: i64,
     },
+    /// A premise outside its allowlist (design 4.12).
+    ParamUnsupported {
+        param: ParamName,
+        value: f64,
+    },
+    /// A return that hovers with no battery failsafe sure to land it (M3, M4).
+    RtlHoverUnbounded {
+        param: ParamName,
+        value: f64,
+        cause: HoverCause,
+    },
     FenceActionWithoutFences,
     ParamsNotLoaded,
     ParamListBusy,
@@ -542,6 +585,8 @@ impl DomainError for SafetyError {
             Self::RtlAltTypeUnsupported { .. } => "rtl_alt_type_unsupported",
             Self::RcFailsafeUnavailable { .. } => "rc_failsafe_unavailable",
             Self::RtlTypeUnsupported { .. } => "rtl_type_unsupported",
+            Self::ParamUnsupported { .. } => "safety_param_unsupported",
+            Self::RtlHoverUnbounded { .. } => "rtl_hover_unbounded",
             Self::FenceActionWithoutFences => "fence_action_without_fences",
             Self::ParamsNotLoaded => "params_not_loaded",
             Self::ParamListBusy => "param_list_busy",
@@ -627,6 +672,14 @@ impl DomainError for SafetyError {
             Self::RcFailsafeUnavailable { param, value } => {
                 json!({ "param": param.as_str(), "value": value })
             }
+            Self::ParamUnsupported { param, value } => {
+                json!({ "param": param.as_str(), "value": value })
+            }
+            Self::RtlHoverUnbounded {
+                param,
+                value,
+                cause,
+            } => json!({ "param": param.as_str(), "value": value, "cause": cause.as_str() }),
             Self::VehicleUnsupported { mav_type } => json!({ "mav_type": mav_type }),
             Self::Busy { holder } => json!({ "holder": holder }),
             Self::ReadFailed(failure) => {
@@ -659,6 +712,22 @@ impl DomainError for SafetyError {
 
     fn situations() -> &'static [&'static str] {
         &[]
+    }
+}
+
+/// Why a hovering return has no landing (M3, M4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverCause {
+    NoBatteryReserve,
+    BatteryActionNeverLands,
+}
+
+impl HoverCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HoverCause::NoBatteryReserve => "no_battery_reserve",
+            HoverCause::BatteryActionNeverLands => "battery_action_never_lands",
+        }
     }
 }
 

@@ -41,6 +41,8 @@ pub struct SafetyApplied {
     pub firmware: FirmwareName,
     /// `"4.6.3"`. A push never runs without the version.
     pub firmware_version: String,
+    /// The build from the AUTOPILOT_VERSION frame prepare read (R20).
+    pub firmware_build: AppliedBuild,
     /// For information only: unique within one server run.
     pub link_epoch: u64,
     pub params: Vec<AppliedParam>,
@@ -90,6 +92,13 @@ pub struct AppliedLinkLoss {
     pub confirm: Option<ConfirmLinkLoss>,
     /// The vehicle's link-loss values as read before the push, decoded.
     pub vehicle: CurrentLinkLoss,
+}
+
+/// `flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AppliedBuild {
+    pub sw_version: u32,
+    pub custom_version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -751,6 +760,7 @@ impl<'a> Push<'a> {
         SafetyApplied {
             firmware: FirmwareName::of(staged.firmware),
             firmware_version: version_text(staged.version),
+            firmware_build: AppliedBuild::default(),
             link_epoch: staged.epoch.get(),
             params,
             link_loss: AppliedLinkLoss {
