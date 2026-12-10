@@ -29,8 +29,10 @@ use crate::plan::MissionPlan;
 use crate::qgc::NotImported;
 use crate::validate::{Checks, PlanIssue, validate};
 
-pub const MIGRATIONS: MigrationSet =
-    simi_store::migrations!("ops_mission", ["0001_missions", "0002_spatial"]);
+pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
+    "ops_mission",
+    ["0001_missions", "0002_spatial", "0003_world_packages"]
+);
 
 const CREATE: EventKind = EventKind::setting("ops.mission.create");
 const UPDATE: EventKind = EventKind::setting("ops.mission.update");
@@ -400,7 +402,7 @@ fn target(key: &MissionKey) -> String {
     format!("/api/ops/v1/missions/{}", key.as_str())
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)

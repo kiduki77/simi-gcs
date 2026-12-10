@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
 encoding_rs = "0.8.44"
+fs4 = { version = "1.1.1", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
@@ -25,9 +26,10 @@ simi-geo = { path = "../simi-geo" }
 simi-http = { path = "../simi-http" }
 simi-mavlink = { path = "../simi-mavlink" }
 simi-store = { path = "../simi-store" }
-tokio = { version = "1.54.1", default-features = false, features = ["fs", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "rt", "sync", "time"] }
 tracing = "0.1"
 utoipa = "6.0.0"
+world-api = { path = "../world-api" }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]

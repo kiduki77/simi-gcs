@@ -255,6 +255,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let world_packages = assembly::terrain::world_packages(store.clone(), &var, &terrain).await?;
     let retrievals =
         assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
             .await?;
@@ -297,6 +298,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            world_packages: &world_packages,
             retrievals: &retrievals,
             video: &video,
             basemap: &basemap,
@@ -634,6 +636,15 @@ async fn print_openapi() -> Result<(), Error> {
         NetworkBinding::of(&GcsConfig::default()),
         RestartRequest::new().0,
     );
+    let terrain = assembly::terrain::terrain(
+        dir.path(),
+        assembly::terrain::Glo30Https::new(
+            assembly::platform::settings::Settings::new(store.clone()),
+            ops_mission::terrain::GLO30_BASE_URL,
+        ),
+    );
+    let world_packages =
+        assembly::terrain::world_packages(store.clone(), dir.path(), &terrain).await?;
     let transfer = fleet_deploy::Transfer::new(
         store.clone(),
         Arc::new(ops_api::SystemClock),
@@ -682,13 +693,8 @@ async fn print_openapi() -> Result<(), Error> {
             ),
             host: &host,
             first_run: &first_run,
-            terrain: &assembly::terrain::terrain(
-                dir.path(),
-                assembly::terrain::Glo30Https::new(
-                    assembly::platform::settings::Settings::new(store.clone()),
-                    ops_mission::terrain::GLO30_BASE_URL,
-                ),
-            ),
+            terrain: &terrain,
+            world_packages: &world_packages,
             retrievals: &assembly::records::retrievals(
                 &store,
                 dir.path(),

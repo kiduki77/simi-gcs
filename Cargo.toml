@@ -28,6 +28,7 @@ members = [
     "crates/simi-secrets",
     "crates/simi-store",
     "crates/simi-wire",
+    "crates/world-api",
     "xtask",
 ]
 
