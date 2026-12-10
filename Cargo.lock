@@ -3320,7 +3320,7 @@ dependencies = [
  "sha2",
  "simi-wire",
  "tar",
- "thiserror",
+ "thiserror 2.0.21",
  "tiff",
  "utoipa",
  "uuid",
