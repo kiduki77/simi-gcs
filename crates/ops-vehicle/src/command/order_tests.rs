@@ -380,3 +380,287 @@ async fn a13_a_take_back_never_sends_without_marking_the_override() {
         GimbalPointing::Active { .. }
     ));
 }
+
+// Design 111 O4 to O8: a pad order's and a land_here's own commands whose ACK was lost.
+
+/// The link starts its ACK deadline when it sends, a moment after the issuer reads the clock.
+const LINK_DEADLINE: Duration = Duration::from_millis(3_010);
+
+/// Vehicle 1 flies the higher layer at 40 m and vehicle 2 the lower at 20 m. Vehicle 2 reaches
+/// its layer while vehicle 1 is still at 25 m, so the order pauses vehicle 2 now.
+async fn pad_pause_due(rig: &Rig, commander: &Commander) -> (Pulse, Pulse) {
+    let pulses = (flying(rig, 1), flying(rig, 2));
+    rig.send(L1, 1, report(HOME_LAT_E7, 5.0));
+    rig.send(L1, 2, report(HOME_LAT_E7, 5.0));
+    settle().await;
+    commander.register_pad_order(
+        &[
+            Layer {
+                sysid: sysid(1),
+                layer_m: 40.0,
+            },
+            Layer {
+                sysid: sysid(2),
+                layer_m: 20.0,
+            },
+        ],
+        15.0,
+    );
+    settle().await;
+    rig.send(L1, 1, report(HOME_LAT_E7, 25.0));
+    rig.send(L1, 2, report(HOME_LAT_E7, 18.0));
+    settle().await;
+    pulses
+}
+
+/// The set_mode custom modes sent to vehicle 2, each with when it went out after `start`.
+fn modes_to_2(link: &FakeControl, sent: &mut Vec<(u32, Duration)>, start: tokio::time::Instant) {
+    let modes: Vec<u32> = link
+        .sent()
+        .iter()
+        .filter(|sent| sent.sysid == sysid(2))
+        .filter_map(|sent| match sent.message() {
+            MavMessage::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_DO_SET_MODE => {
+                Some(c.param2 as u32)
+            }
+            _ => None,
+        })
+        .collect();
+    for mode in &modes[sent.len()..] {
+        sent.push((*mode, start.elapsed()));
+    }
+}
+
+/// Moves the clock `span` in 50 ms steps, each vehicle reporting its altitude every step as a
+/// real one does, and records each set_mode to vehicle 2 as it goes out.
+async fn fly(
+    rig: &Rig,
+    link: &FakeControl,
+    span: Duration,
+    alt_m: (f64, f64),
+    sent: &mut Vec<(u32, Duration)>,
+    start: tokio::time::Instant,
+) {
+    let step = Duration::from_millis(50);
+    let mut left = span;
+    while !left.is_zero() {
+        support::advance(step.min(left)).await;
+        left = left.saturating_sub(step);
+        rig.send(L1, 1, report(HOME_LAT_E7, alt_m.0));
+        rig.send(L1, 2, report(HOME_LAT_E7, alt_m.1));
+        settle().await;
+        modes_to_2(link, sent, start);
+    }
+}
+
+fn pad_hold(rig: &Rig, id: u8) -> Option<ops_api::PadHold> {
+    rig.vehicle(id).pending.pad_order.and_then(|wait| wait.hold)
+}
+
+/// Design 111 O4, O6, O7 (R10). A pad pause the link has no answer for fails when the link gives
+/// up, not after the 4.5 s telemetry window, and the next judgment sends it again: the vehicle
+/// keeps climbing toward the layer above meanwhile. A resume keeps the window: the vehicle holds
+/// in BRAKE while it waits.
+#[tokio::test(start_paused = true)]
+async fn a22_a_pad_pause_with_no_answer_is_retried_when_the_link_gives_up() {
+    let between = |at: Duration, from: u64, to: u64| {
+        at > Duration::from_millis(from) && at <= Duration::from_millis(to)
+    };
+
+    for brake_late in [false, true] {
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let commander = commander(&rig, &link, None);
+        link.delay(LINK_DEADLINE);
+        link.answer(Some(Err(ops_api::SendError::NoAck)));
+        let start = tokio::time::Instant::now();
+        let (_high, low) = pad_pause_due(&rig, &commander).await;
+        let mut sent = Vec::new();
+        modes_to_2(&link, &mut sent, start);
+        assert_eq!(
+            sent,
+            [(BRAKE, Duration::ZERO)],
+            "the order paused vehicle 2"
+        );
+        link.delay(Duration::ZERO);
+        let first = sent.len();
+        fly(
+            &rig,
+            &link,
+            Duration::from_millis(3_400),
+            (25.0, 18.0),
+            &mut sent,
+            start,
+        )
+        .await;
+        if brake_late {
+            low.set(BRAKE);
+            rig.send(L1, 2, heartbeat(BRAKE, true));
+        }
+        fly(
+            &rig,
+            &link,
+            Duration::from_millis(1_600),
+            (25.0, 18.0),
+            &mut sent,
+            start,
+        )
+        .await;
+        let label = if brake_late {
+            "BRAKE at 3.4 s"
+        } else {
+            "BRAKE never shown"
+        };
+        assert_eq!(
+            sent.len(),
+            first + 1,
+            "{label}: paused again once: {sent:?}"
+        );
+        let (mode, at) = sent[first];
+        assert_eq!(mode, BRAKE, "{label}");
+        assert!(between(at, 3_000, 3_300), "{label}: paused again at {at:?}");
+        assert_eq!(
+            pad_hold(&rig, 2),
+            Some(ops_api::PadHold::Held),
+            "{label}: the second pause's ACK holds the vehicle"
+        );
+    }
+
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let start = tokio::time::Instant::now();
+    let (_high, _low) = pad_pause_due(&rig, &commander).await;
+    let mut sent = Vec::new();
+    fly(
+        &rig,
+        &link,
+        Duration::from_millis(100),
+        (25.0, 18.0),
+        &mut sent,
+        start,
+    )
+    .await;
+    assert_eq!(pad_hold(&rig, 2), Some(ops_api::PadHold::Held));
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let paused = sent.len();
+    fly(
+        &rig,
+        &link,
+        Duration::from_millis(50),
+        (36.0, 18.0),
+        &mut sent,
+        start,
+    )
+    .await;
+    assert_eq!(
+        sent.len(),
+        paused + 1,
+        "the order resumed vehicle 2: {sent:?}"
+    );
+    let (mode, resumed_at) = sent[paused];
+    assert_eq!(mode, AUTO);
+    link.delay(Duration::ZERO);
+    fly(
+        &rig,
+        &link,
+        Duration::from_secs(5),
+        (36.0, 18.0),
+        &mut sent,
+        start,
+    )
+    .await;
+    assert_eq!(sent.len(), paused + 2, "resumed again once: {sent:?}");
+    let (mode, at) = sent[paused + 1];
+    assert_eq!(mode, AUTO);
+    let gap = at - resumed_at;
+    assert!(
+        gap >= Duration::from_millis(4_450) && gap <= Duration::from_millis(4_700),
+        "the resume waited the window before it went again: {gap:?}"
+    );
+}
+
+/// Design 111 O5, and review 2 N1. A pad pause whose ACK was lost, or came ambiguous, is
+/// confirmed by BRAKE shown after the send: the order holds the vehicle and sends nothing more.
+#[tokio::test(start_paused = true)]
+async fn a22_a_pad_step_with_a_lost_ack_is_confirmed_by_telemetry() {
+    for (answer, after) in [
+        (ops_api::SendError::NoAck, LINK_DEADLINE),
+        (ops_api::SendError::AckAmbiguous, Duration::from_millis(300)),
+    ] {
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let commander = commander(&rig, &link, None);
+        link.delay(after);
+        link.answer(Some(Err(answer)));
+        let start = tokio::time::Instant::now();
+        let (_high, low) = pad_pause_due(&rig, &commander).await;
+        let mut sent = Vec::new();
+        modes_to_2(&link, &mut sent, start);
+        assert_eq!(sent.len(), 1, "{answer:?}: the order paused vehicle 2");
+        fly(
+            &rig,
+            &link,
+            Duration::from_millis(1_000),
+            (25.0, 18.0),
+            &mut sent,
+            start,
+        )
+        .await;
+        low.set(BRAKE);
+        rig.send(L1, 2, heartbeat(BRAKE, true));
+        fly(
+            &rig,
+            &link,
+            Duration::from_millis(4_000),
+            (25.0, 18.0),
+            &mut sent,
+            start,
+        )
+        .await;
+        assert_eq!(
+            sent,
+            [(BRAKE, Duration::ZERO)],
+            "{answer:?}: no second pause"
+        );
+        assert_eq!(
+            pad_hold(&rig, 2),
+            Some(ops_api::PadHold::Held),
+            "{answer:?}: BRAKE confirmed the pause"
+        );
+    }
+}
+
+/// Design 111 O8. A land_here's own landing whose ACK was lost is confirmed by LAND shown after
+/// the send, as an ACK would.
+#[tokio::test(start_paused = true)]
+async fn a05_a_landing_with_a_lost_ack_is_confirmed_by_telemetry() {
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let pulse = flying(&rig, 1);
+    settle().await;
+    let wait = commander.land_here().generation(sysid(1));
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let landing = tokio::spawn({
+        let commander = commander.clone();
+        async move {
+            commander
+                .issue(sysid(1), Command::Land, self::landing(wait))
+                .await
+        }
+    });
+    settle().await;
+    support::run_for(Duration::from_millis(500)).await;
+    pulse.set(LAND);
+    rig.send(L1, 1, heartbeat(LAND, true));
+    support::run_for(Duration::from_secs(5)).await;
+    assert_eq!(
+        landing.await.unwrap().map(|outcome| outcome.confirmed_by),
+        Ok(crate::command::issue::Confirmation::Telemetry {
+            ack: crate::command::issue::AckGap::NoAck
+        })
+    );
+}

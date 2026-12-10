@@ -283,15 +283,38 @@ impl Vehicles {
 
 impl VehicleStates for Fleet {
     fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+        self.restamp();
         self.0.borrow().get(&sysid).cloned()
     }
 
     fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+        self.restamp();
         self.0.subscribe()
     }
 }
 
 impl Fleet {
+    /// Stamps every armed sample with the time of this read, without waking anyone, as the vehicle
+    /// actor keeps publishing while telemetry arrives. Freshness is read on the wall clock, so a
+    /// sample stamped once at setup goes stale after `STALE_AFTER` on a loaded machine.
+    fn restamp(&self) {
+        let now = Stamp::now();
+        self.0.send_if_modified(|fleet| {
+            let restamped = fleet
+                .iter()
+                .map(|(sysid, vehicle)| {
+                    let mut vehicle = VehicleSnapshot::clone(vehicle);
+                    if let Some(armed) = vehicle.armed.value().copied() {
+                        vehicle.armed = Fresh::observed(armed, now);
+                    }
+                    (*sysid, Arc::new(vehicle))
+                })
+                .collect();
+            *fleet = Arc::new(restamped);
+            false
+        });
+    }
+
     /// Vehicle 3 on a live link, last seen `armed` just now.
     fn put(&self, armed: Armed) {
         self.put_each(&[(3, armed)]);
@@ -343,7 +366,8 @@ struct Gcs {
     vehicles: Arc<Vehicles>,
     companion: Companion,
     retrievals: Retrievals,
-    indexed: Arc<AtomicUsize>,
+    /// How many times `on_indexed` ran.
+    indexed: watch::Receiver<usize>,
     dir: TempDir,
 }
 
@@ -367,8 +391,7 @@ async fn gcs_on(dir: TempDir, store: Store, vehicle: Vehicle) -> Gcs {
     let fleet = Arc::new(Fleet(watch::channel(Arc::new(BTreeMap::new())).0));
     fleet.put(Armed::Disarmed);
     let companion = Companion::new(vehicle);
-    let indexed = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&indexed);
+    let (counted, indexed) = watch::channel(0);
     let vehicles = Arc::new(Vehicles {
         fleet: fleet.clone(),
         hold: Mutex::new(None),
@@ -382,7 +405,7 @@ async fn gcs_on(dir: TempDir, store: Store, vehicle: Vehicle) -> Gcs {
         files: Arc::new(companion.clone()),
         releases: Arc::new(companion.clone()),
         on_indexed: Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
+            counted.send_modify(|count| *count += 1);
         }),
         chunk_bytes: CHUNK,
     })
@@ -486,6 +509,18 @@ impl Gcs {
             job["state"] == state
         })
         .await
+    }
+
+    /// How many times `on_indexed` ran, once it has. The task calls it just after the commit that
+    /// `GET /retrievals` and the index already show.
+    async fn until_indexed(&self) -> usize {
+        let mut indexed = self.indexed.clone();
+        let count =
+            tokio::time::timeout(Duration::from_secs(5), indexed.wait_for(|count| *count > 0))
+                .await
+                .expect("on_indexed never ran")
+                .expect("the retrievals hold the sender");
+        *count
     }
 
     async fn held(&self) -> Option<index::IndexedSortie> {
@@ -673,11 +708,7 @@ async fn a_sortie_is_fetched_in_chunks_verified_and_indexed() {
             ("logs/fc.bin", sha_hex(LOG)),
         ]
     );
-    assert_eq!(
-        gcs.indexed.load(Ordering::SeqCst),
-        1,
-        "the cache filler is woken"
-    );
+    assert_eq!(gcs.until_indexed().await, 1, "the cache filler is woken");
     gcs.until_no_partials().await;
     gcs.assert_index_matches_disk().await;
 
@@ -718,7 +749,7 @@ async fn a_file_whose_sha256_does_not_match_is_never_shown_as_downloaded() {
         None,
         "a verified file waits until the whole sortie verifies"
     );
-    assert_eq!(gcs.indexed.load(Ordering::SeqCst), 0);
+    assert_eq!(*gcs.indexed.borrow(), 0);
 
     gcs.companion
         .vehicle

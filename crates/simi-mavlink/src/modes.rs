@@ -58,6 +58,7 @@ pub struct ModeTable {
     aliases: &'static [(&'static str, &'static str)],
     hold: Option<&'static str>,
     resume: Option<&'static str>,
+    takeoff: Option<&'static str>,
 }
 
 /// A mode as decoded from a HEARTBEAT.
@@ -156,6 +157,12 @@ impl ModeTable {
     pub fn resume(&self) -> Option<SettableMode> {
         self.resume.and_then(|name| self.settable(name))
     }
+
+    /// The mode the firmware shows while it carries out a takeoff command. `None` on ArduCopter:
+    /// a GUIDED takeoff stays in GUIDED, and THROW waits for a throw.
+    pub fn takeoff(&self) -> Option<&'static FlightMode> {
+        self.takeoff.and_then(|name| self.by_name(name))
+    }
 }
 
 /// Simi flies multirotors only, so a firmware has one table.
@@ -227,6 +234,7 @@ static ARDUCOPTER: ModeTable = ModeTable {
     aliases: &[("POSCTL", "LOITER"), ("MISSION", "AUTO")],
     hold: Some("BRAKE"),
     resume: Some("AUTO"),
+    takeoff: None,
 };
 
 static PX4: ModeTable = ModeTable {
@@ -248,6 +256,7 @@ static PX4: ModeTable = ModeTable {
     aliases: &[("AUTO", "MISSION")],
     hold: Some("LOITER"),
     resume: Some("AUTO"),
+    takeoff: Some("TAKEOFF"),
 };
 
 #[cfg(test)]
@@ -299,6 +308,12 @@ mod tests {
         assert_eq!(name(ARDUCOPTER.resume()), Some("AUTO"));
         assert_eq!(name(PX4.hold()), Some("LOITER"));
         assert_eq!(name(PX4.resume()), Some("MISSION"));
+    }
+
+    #[test]
+    fn takeoff_mode_follows_firmware() {
+        assert_eq!(ARDUCOPTER.takeoff().map(FlightMode::name), None);
+        assert_eq!(PX4.takeoff().map(FlightMode::name), Some("TAKEOFF"));
     }
 
     #[test]

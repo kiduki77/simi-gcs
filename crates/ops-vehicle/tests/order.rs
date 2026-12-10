@@ -225,76 +225,120 @@ async fn pad_pause_due(rig: &Rig) {
     settle().await;
 }
 
+/// The runtime of `#[tokio::test(start_paused = true)]` with a single blocking thread, so a test
+/// that takes that thread keeps a fence clamp waiting until it lets go.
+fn one_blocking_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+/// The runtime's only blocking thread, held until [`BlockingThread::free`].
+struct BlockingThread {
+    free: std::sync::mpsc::Sender<()>,
+    held: JoinHandle<()>,
+}
+
+impl BlockingThread {
+    /// Returns once the thread is taken.
+    fn take() -> Self {
+        let (taken, on_taken) = std::sync::mpsc::channel();
+        let (free, on_free) = std::sync::mpsc::channel();
+        let held = tokio::task::spawn_blocking(move || {
+            taken.send(()).unwrap();
+            let _ = on_free.recv();
+        });
+        on_taken.recv().unwrap();
+        Self { free, held }
+    }
+
+    async fn free(self) {
+        drop(self.free);
+        self.held.await.unwrap();
+    }
+}
+
 /// Spec A-17, A-19. The operator presses the same button twice while the first request still
 /// waits to go out (the log download pause, a fence clamp). The repeat answers
 /// `request_in_flight` at once and takes nothing from the first request, which goes out as
 /// decided, or ends with its own reason.
-#[tokio::test(start_paused = true)]
-async fn order_an_identical_repeat_of_a_waiting_request_never_overtakes_it() {
-    // An ArduPilot arm waits for the companion's log download.
-    let rig = Rig::new();
-    on_ground(&rig);
-    settle().await;
-    let link = FakeControl::default();
-    let commander = support::commander(&rig, &link, Some(Arc::new(SilentCompanion)));
-    let first = issue(&commander, 1, Command::Arm);
-    settle().await;
-    let start = tokio::time::Instant::now();
-    assert_eq!(
-        operator(&commander, 1, Command::Arm).await,
-        Err(IssueError::Repeat)
-    );
-    assert_eq!(
-        start.elapsed(),
-        Duration::ZERO,
-        "the repeat is answered at once"
-    );
-    advance(LOG_YIELD_WAIT).await;
-    assert!(
-        first.await.unwrap().is_ok(),
-        "the first arm goes out after the wait"
-    );
-    assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_COMPONENT_ARM_DISARM]);
+#[test]
+fn order_an_identical_repeat_of_a_waiting_request_never_overtakes_it() {
+    one_blocking_thread().block_on(async {
+        // An ArduPilot arm waits for the companion's log download.
+        let rig = Rig::new();
+        on_ground(&rig);
+        settle().await;
+        let link = FakeControl::default();
+        let commander = support::commander(&rig, &link, Some(Arc::new(SilentCompanion)));
+        let first = issue(&commander, 1, Command::Arm);
+        settle().await;
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            operator(&commander, 1, Command::Arm).await,
+            Err(IssueError::Repeat)
+        );
+        assert_eq!(
+            start.elapsed(),
+            Duration::ZERO,
+            "the repeat is answered at once"
+        );
+        advance(LOG_YIELD_WAIT).await;
+        assert!(
+            first.await.unwrap().is_ok(),
+            "the first arm goes out after the wait"
+        );
+        assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_COMPONENT_ARM_DISARM]);
 
-    // A goto waits for its fence clamp.
-    let rig = Rig::new();
-    let _pulse = flying(&rig, 1);
-    settle().await;
-    let link = FakeControl::default();
-    let commander = support::commander(&rig, &link, None);
-    let arrival = link.hold_stop(sysid(1));
-    let first = issue(&commander, 1, goto());
-    settle().await;
-    assert!(arrival.reached());
-    let repeat = issue(&commander, 1, goto());
-    settle().await;
-    arrival.release();
-    assert!(sent_soon(&link, 1).await, "the first goto went out");
-    assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
-    assert!(first.await.unwrap().is_ok());
-    assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_DO_REPOSITION]);
+        // A goto waits for its fence clamp.
+        let rig = Rig::new();
+        let _pulse = flying(&rig, 1);
+        settle().await;
+        let link = FakeControl::default();
+        let commander = support::commander(&rig, &link, None);
+        let arrival = link.hold_stop(sysid(1));
+        let first = issue(&commander, 1, goto());
+        settle().await;
+        assert!(arrival.reached());
+        let repeat = issue(&commander, 1, goto());
+        settle().await;
+        arrival.release();
+        assert!(sent_soon(&link, 1).await, "the first goto went out");
+        assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
+        assert!(first.await.unwrap().is_ok());
+        assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_DO_REPOSITION]);
 
-    // The goto then fails its own validation: the fence registry was lost during the wait.
-    let rig = Rig::new();
-    let _pulse = flying(&rig, 1);
-    settle().await;
-    let link = FakeControl::default();
-    let commander = fenced_commander(&rig, &link);
-    let arrival = link.hold_stop(sysid(1));
-    let first = issue(&commander, 1, goto());
-    settle().await;
-    assert!(arrival.reached());
-    let repeat = issue(&commander, 1, goto());
-    settle().await;
-    rig.fences.send_replace(Fences::NotLoaded);
-    arrival.release();
-    settle().await;
-    assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
-    assert_eq!(
-        first.await.unwrap(),
-        Err(IssueError::Rejected(RejectReason::GeofenceUnknown))
-    );
-    assert!(link.sent().is_empty(), "nothing went out");
+        // The goto then fails its own validation: the fence registry was lost during the wait.
+        let rig = Rig::new();
+        let _pulse = flying(&rig, 1);
+        settle().await;
+        let link = FakeControl::default();
+        let commander = fenced_commander(&rig, &link);
+        let arrival = link.hold_stop(sysid(1));
+        let first = issue(&commander, 1, goto());
+        settle().await;
+        assert!(arrival.reached());
+        let repeat = issue(&commander, 1, goto());
+        settle().await;
+        rig.fences.send_replace(Fences::NotLoaded);
+        let clamp = BlockingThread::take();
+        arrival.release();
+        settle().await;
+        assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
+        assert!(
+            !first.is_finished(),
+            "the first goto still waits for its clamp"
+        );
+        clamp.free().await;
+        assert_eq!(
+            first.await.unwrap(),
+            Err(IssueError::Rejected(RejectReason::GeofenceUnknown))
+        );
+        assert!(link.sent().is_empty(), "nothing went out");
+    });
 }
 
 /// After a goto overtaken by a different request, the same goto again is a new request: it takes
@@ -1139,4 +1183,113 @@ async fn a_panic_under_the_turn_releases_it() {
             MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH
         ]
     );
+}
+
+const LOITER: u32 = 5;
+const RTL: u32 = 6;
+/// The link starts its ACK deadline when it sends, a moment after the issuer reads the clock.
+const LINK_DEADLINE: Duration = Duration::from_millis(3_010);
+
+/// Design 111 O1, spec A-26. A lost set_mode waits for telemetry after the link gave up on its ACK.
+/// The operator's return meanwhile goes out at once: no verdict holds the vehicle's turn. The
+/// set_mode then answers with the mode the vehicle went to.
+#[tokio::test(start_paused = true)]
+async fn a26_an_emergency_command_never_waits_for_an_earlier_verdict() {
+    let rig = Rig::new();
+    let pulse = flying(&rig, 1);
+    settle().await;
+    let link = FakeControl::default();
+    let commander = support::commander(&rig, &link, None);
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let loiter = issue(
+        &commander,
+        1,
+        Command::SetMode {
+            mode: ops_vehicle::ModeName::new("LOITER").unwrap(),
+        },
+    );
+    assert!(sent_soon(&link, 1).await);
+    run_for(Duration::from_millis(3_500)).await;
+    assert!(
+        !loiter.is_finished(),
+        "the set_mode still reads telemetry 3.5 s after the send"
+    );
+
+    link.delay(Duration::ZERO);
+    let start = tokio::time::Instant::now();
+    assert!(operator(&commander, 1, Command::Rtl).await.is_ok());
+    assert_eq!(start.elapsed(), Duration::ZERO, "the rtl waited");
+    assert_eq!(
+        verbs(&link, 1),
+        [
+            MavCmd::MAV_CMD_DO_SET_MODE,
+            MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH
+        ]
+    );
+    pulse.set(RTL);
+    rig.send(L1, 1, heartbeat(RTL, true));
+    run_for(Duration::from_secs(2)).await;
+    let rtl = simi_mavlink::mode_table(simi_mavlink::Firmware::ArduPilot)
+        .by_name("RTL")
+        .unwrap();
+    assert_eq!(
+        loiter.await.unwrap().map(|outcome| outcome.confirmed_by),
+        Err(IssueError::OtherMode {
+            ack: ops_vehicle::AckGap::NoAck,
+            mode: simi_mavlink::Mode::Known(rtl),
+        })
+    );
+}
+
+/// Design 111 O3, spec A-19. A return was overtaken by a set_mode GUIDED, and the operator sends
+/// the return again. The late ACK of the first return makes the repeat's answer ambiguous. Only
+/// RTL shown inside the repeat's own 4.5 s window confirms it.
+#[tokio::test(start_paused = true)]
+async fn a19_an_overtaken_repeat_is_confirmed_only_by_its_own_mode() {
+    for (rtl_after, expected) in [
+        (
+            Duration::from_millis(3_900),
+            Ok(ops_vehicle::Confirmation::Telemetry {
+                ack: ops_vehicle::AckGap::Ambiguous,
+            }),
+        ),
+        (
+            Duration::from_millis(4_900),
+            Err(IssueError::Send(SendError::AckAmbiguous)),
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.identity(1, IdentityState::Ok);
+        let pulse = rig.pulse(L1, 1, LOITER);
+        rig.send(L1, 1, home(HOME_LAT_E7));
+        rig.send(L1, 1, report(HOME_LAT_E7, 20.0));
+        settle().await;
+        let link = FakeControl::default();
+        let commander = support::commander(&rig, &link, None);
+        link.answer(None);
+        let _first = issue(&commander, 1, Command::Rtl);
+        assert!(sent_soon(&link, 1).await);
+        let guided = Command::SetMode {
+            mode: ops_vehicle::ModeName::new("GUIDED").unwrap(),
+        };
+        assert!(operator(&commander, 1, guided).await.is_ok());
+        pulse.set(GUIDED);
+        rig.send(L1, 1, heartbeat(GUIDED, true));
+        settle().await;
+
+        link.delay(Duration::from_secs(1));
+        link.answer(Some(Err(SendError::AckAmbiguous)));
+        let repeat = issue(&commander, 1, Command::Rtl);
+        assert!(sent_soon(&link, 3).await);
+        run_for(rtl_after).await;
+        pulse.set(RTL);
+        rig.send(L1, 1, heartbeat(RTL, true));
+        run_for(Duration::from_secs(3)).await;
+        assert_eq!(
+            repeat.await.unwrap().map(|outcome| outcome.confirmed_by),
+            expected,
+            "RTL shown {rtl_after:?} after the repeat"
+        );
+    }
 }
