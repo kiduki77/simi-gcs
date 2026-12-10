@@ -86,8 +86,7 @@ impl LandHere {
     /// The vehicle's input count now. A landing goes out only while it is still the one its wait
     /// started at.
     pub fn generation(&self, sysid: Sysid) -> Generation {
-        let _ = sysid;
-        todo!()
+        Generation(self.lock().get(&sysid).map_or(0, |slot| slot.generation))
     }
 
     /// Records an input to the vehicle and ends its wait, if any, without landing.
@@ -194,7 +193,9 @@ async fn run(
                 return;
             }
             Progress::Arrived => {
-                // Removed first: the landing is the next command, and would cancel this wait.
+                // Ended first, so the vehicle no longer shows a wait once it lands. The landing
+                // still goes out only if no input came since, checked when it is handed to the
+                // link.
                 if commander.land_here().finish(commander.fleet(), sysid, id) {
                     let landed = commander
                         .issue(

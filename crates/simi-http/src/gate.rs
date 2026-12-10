@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 
 use crate::ApiContext;
-use crate::audit::{self, AuditOutcome, AuditResult, AuditRow};
+use crate::audit::{self, AuditCloser, AuditOutcome, AuditResult, AuditRow, Handover};
 use crate::auth::{Actor, authorize};
 use crate::error::{ApiError, HttpError, envelope_stray_error};
 use crate::origin::{is_websocket_upgrade, origin_allowed};
@@ -90,7 +90,8 @@ async fn refuse(request: Request, error: ApiError) -> Response {
 }
 
 /// A handler that panicked leaves its row at `result_unknown`, since it may
-/// have changed something before it did.
+/// have changed something before it did. A handler that took the
+/// [`AuditCloser`] closes the row itself.
 async fn audited(
     gate: &Gate,
     kind: EventKind,
@@ -117,8 +118,12 @@ async fn audited(
         target: parts.uri.path().to_owned(),
         params_json: serde_json::Value::Object(params).to_string(),
     };
-    let request = Request::from_parts(parts, body);
     let store = &gate.ctx.store;
+    let hand_over = |parts: &mut axum::http::request::Parts, opened: audit::Opened| {
+        let handover = Handover::new(AuditCloser::new(store.clone(), kind.name(), opened));
+        parts.extensions.insert(handover.clone());
+        handover
+    };
     match kind.on_audit_failure() {
         OnAuditFailure::Refuse => {
             let id = match audit::open(store, row, kind.durability()).await {
@@ -128,7 +133,13 @@ async fn audited(
                     return ApiError::from(HttpError::AuditUnavailable).into_response();
                 }
             };
-            let Some(mut response) = run(next, request).await else {
+            let handover = hand_over(&mut parts, Box::pin(std::future::ready(Ok(id))));
+            let request = Request::from_parts(parts, body);
+            let response = run(next, request).await;
+            if handover.take().is_none() {
+                return response.unwrap_or_else(panicked);
+            }
+            let Some(mut response) = response else {
                 return panicked();
             };
             let outcome = response.extensions_mut().remove::<AuditOutcome>();
@@ -136,8 +147,12 @@ async fn audited(
             response
         }
         OnAuditFailure::Proceed => {
-            let opened = audit::open(store, row, kind.durability());
+            let handover = hand_over(&mut parts, Box::pin(audit::open(store, row, kind.durability())));
+            let request = Request::from_parts(parts, body);
             let mut response = run(next, request).await;
+            let Some(AuditCloser { opened, .. }) = handover.take() else {
+                return response.unwrap_or_else(panicked);
+            };
             let closing = response.as_mut().map(|response| {
                 let outcome = response.extensions_mut().remove::<AuditOutcome>();
                 (AuditResult::of(response.status()), outcome)

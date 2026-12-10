@@ -1,6 +1,15 @@
 //! Issuing a command (spec OPS-06): validate it against the vehicle's snapshot at send time,
 //! encode it, send it through the link manager and report only what the vehicle really said.
 //!
+//! Every request runs to its end on a task of its own, so a caller that goes away never cancels
+//! a request that took its place in the vehicle's order. Requests to one vehicle meet in its lane
+//! ([`crate::command::lane`]). Only an operator request is new intent: on arrival it takes the
+//! vehicle's newest place, stops the copies of earlier commands, ends a land_here wait and
+//! cancels an earlier request still waiting to go out. A command the server sends on its own (a
+//! pad order's step, a land_here landing) changes none of that; it goes out only if the operator
+//! input it observes did not move, checked when it is handed to the link (spec A-5, A-19, A-22,
+//! A-26).
+//!
 //! A clean ACK (IN_PROGRESS counts, A-19) is "accepted". Every other link result reaches the
 //! caller as it is: the vehicle's refusal, a later emergency command that replaced this one
 //! (`Superseded`), and every link-stage refusal. When no ACK came, or it may be another command's or another device's
@@ -11,26 +20,25 @@ use std::sync::Arc;
 
 use ops_api::{
     Armed, EarlierCopies, Firmware, GimbalPointing, LinkControl, PadOrderId, QueuedBy,
-    RejectReason, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    RejectReason, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, MotorTest, Yaw,
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::actor::{Input, now};
 use crate::command::arm_yield::{self, LogYield};
 pub use crate::command::confirm::CONFIRM_WINDOW;
 use crate::command::confirm::Witness;
 use crate::command::gimbal;
-use crate::command::lane::InternalKind;
-use crate::command::latest::{Latest, Ticket};
+use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Turn};
 use crate::command::types::{Clamp, Command, Reach, YawTarget};
 use crate::command::validate::{self, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::sequencer::land_here::LandHere;
-use crate::sequencer::pad_order::{Gate, Layer, PadOrders};
+use crate::sequencer::pad_order::{Layer, PadOrders};
 
 /// Who issued a command. Only the server sets it: the HTTP body has no such field (spec A-22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,10 +109,11 @@ pub enum IssueError {
     SequencerReleased,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
     Send(SendError),
-    /// The same request to the vehicle is still deciding (A-17). Nothing was sent for this one.
+    /// The same request to the vehicle is still deciding (A-17). Nothing was sent for this one,
+    /// and nothing was cancelled.
     Repeat,
     /// Too many requests wait for the vehicle's turn, or the fleet could not take the gimbal
-    /// take-back in time. Nothing was sent.
+    /// take-back in time. Nothing was sent. A gimbal request already ended a land_here wait.
     Busy,
     /// No clean ACK came, and telemetry after the send shows a mode that is neither the requested
     /// one nor the one before the send, such as a failsafe RTL. The vehicle may or may not have
@@ -128,7 +137,7 @@ pub struct Commander {
     link: Arc<dyn LinkControl>,
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
-    latest: Arc<Latest>,
+    lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
 }
@@ -137,6 +146,46 @@ pub struct Commander {
 struct Outgoing {
     component: TargetComponent,
     command: MavCommand,
+}
+
+/// A command that went out with no clean ACK.
+enum Unconfirmed {
+    /// Telemetry decided.
+    Witnessed(Result<Confirmation, IssueError>),
+    /// Telemetry cannot tell, or the link refused it.
+    Plain(SendError),
+}
+
+/// Runs `request` to its end on a task of its own and waits for its result. A caller that goes
+/// away never cancels it; its result is then logged. A panic in the request reaches the caller.
+async fn detached<T>(
+    sysid: Sysid,
+    verb: Option<Verb>,
+    request: impl Future<Output = T> + Send + 'static,
+) -> T
+where
+    T: std::fmt::Debug + Send + 'static,
+{
+    let (answer, answered) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let result = request.await;
+        if let Err(result) = answer.send(result) {
+            tracing::warn!(
+                sysid = sysid.get(),
+                ?verb,
+                ?result,
+                "the caller went away; the request ended"
+            );
+        }
+    });
+    match answered.await {
+        Ok(result) => result,
+        Err(_) => match task.await {
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            // Cancelled with the runtime, which drops this caller too.
+            _ => std::future::pending().await,
+        },
+    }
 }
 
 impl Commander {
@@ -152,7 +201,7 @@ impl Commander {
             link,
             fences,
             log_yield,
-            latest: Arc::default(),
+            lanes: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),
         }
@@ -180,29 +229,22 @@ impl Commander {
         self.pad_orders.delete(&self.fleet, id)
     }
 
-    /// Spec A-5. Any command to the vehicle ends its land_here wait, even one refused or one that
-    /// does not parse.
-    pub fn cancel_land_here(&self, sysid: Sysid) {
-        let _ = self.land_here.cancel(&self.fleet, sysid);
-    }
-
     /// Spec A-5, A-19, A-23. A request to the vehicle that does not parse ends its land_here
     /// wait, stops the copies of every earlier command and cancels a request still waiting to go
     /// out: nothing tells what it asked for.
     pub async fn interrupt(&self, sysid: Sysid) {
-        self.cancel_land_here(sysid);
-        self.overtake(sysid, None).await;
-    }
-
-    /// Spec A-19. A flight request becomes the vehicle's newest: a request still waiting to go
-    /// out will not, and the copies of earlier commands stop, except those of `same`, the command
-    /// this request sends. A repeat of the same command asks for what the copies carry.
-    async fn overtake(&self, sysid: Sysid, same: Option<MavCommand>) -> Ticket {
-        let ticket = self.latest.take(sysid);
-        self.latest
-            .in_turn(None, || self.link.stop_resends(sysid, same))
-            .await;
-        ticket
+        let commander = self.clone();
+        detached(sysid, None, async move {
+            let lane = commander.lanes.get(sysid);
+            let Ok(mut turn) = lane.enter(true).await else {
+                return;
+            };
+            let _ = turn
+                .arrive(sysid, Arrival::Unparsed, Holds::One, commander.link.as_ref())
+                .await;
+            commander.land_here.cancel(&commander.fleet, sysid);
+        })
+        .await;
     }
 
     /// The registry as it stands now; a command is judged by the fences of the moment it goes.
@@ -216,65 +258,91 @@ impl Commander {
         command: Command,
         source: CommandSource,
     ) -> Result<CommandOutcome, IssueError> {
-        let inputs = self.land_here.cancel(&self.fleet, sysid);
+        let commander = self.clone();
+        detached(sysid, Some(command.verb()), async move {
+            let lane = commander.lanes.get(sysid);
+            match source {
+                CommandSource::Operator => commander.operator(&lane, sysid, command).await,
+                CommandSource::Internal(Internal(kind)) => {
+                    commander.internal(&lane, sysid, command, kind).await
+                }
+            }
+        })
+        .await
+    }
+
+    /// An operator request: arrival, validation, the pad order's gate and admission. A request
+    /// with nothing to wait for does all of it in one turn; a fenced move or an arm waiting for
+    /// the log download gives the turn back for its wait and takes it again to go out.
+    async fn operator(
+        &self,
+        lane: &Arc<Lane>,
+        sysid: Sysid,
+        command: Command,
+    ) -> Result<CommandOutcome, IssueError> {
         let snapshot = self.fleet.snapshot(sysid);
-        let ticket = match command.reach() {
-            Reach::Flight => {
-                let same = snapshot
+        let hook = self.log_yield.as_deref().filter(|_| {
+            snapshot
+                .as_deref()
+                .is_some_and(|vehicle| arm_yield::applies(vehicle, &command))
+        });
+        let holds = Holds::of(&command, hook.is_some());
+        let mut turn = lane.enter(!command.emergency()).await?;
+        let arrival = match command.reach() {
+            Reach::Flight => Arrival::Flight {
+                command: &command,
+                keep: snapshot
                     .as_deref()
                     .and_then(|vehicle| encode(vehicle, &command, None).ok())
-                    .map(|outgoing| outgoing.command);
-                Some(self.overtake(sysid, same).await)
-            }
-            Reach::Payload => None,
+                    .map(|outgoing| outgoing.command),
+            },
+            Reach::Payload => Arrival::Payload,
         };
+        let ticket = turn
+            .arrive(sysid, arrival, holds, self.link.as_ref())
+            .await?;
+        let inputs = self.land_here.cancel(&self.fleet, sysid);
         let mut vehicle = snapshot.ok_or(IssueError::UnknownVehicle)?;
-        let mut validated = self.validate(&vehicle, &command).await?;
-        self.pad_orders
-            .gate(&self.fleet, sysid, command.verb(), source)
-            .map_err(|gate| match gate {
-                Gate::Held(reason) => IssueError::Rejected(reason),
-                Gate::Released => IssueError::SequencerReleased,
-            })?;
+        let mut validated;
         let mut log_download_paused = false;
-        if let Some(hook) = self
-            .log_yield
-            .as_deref()
-            .filter(|_| arm_yield::applies(&vehicle, &command))
-        {
-            log_download_paused = arm_yield::pause(hook, sysid).await;
-            vehicle = self.snapshot(sysid)?;
-            validated = self.validate(&vehicle, &command).await?;
+        match holds {
+            Holds::One => validated = self.validate(&vehicle, &command).await?,
+            Holds::Two => {
+                drop(turn);
+                validated = self.validate(&vehicle, &command).await?;
+                if let Some(hook) = hook {
+                    log_download_paused = arm_yield::pause(hook, sysid).await;
+                    vehicle = self.snapshot(sysid)?;
+                    validated = self.validate(&vehicle, &command).await?;
+                }
+                turn = lane.enter(false).await?;
+            }
         }
         let outgoing = encode(&vehicle, &command, validated.adjusted())?;
-        if matches!(command, Command::Gimbal { .. }) {
-            gimbal::take_back(&self.link, &self.fleet, &vehicle).await;
+        if let Some(ticket) = &ticket {
+            let moved = matches!(command, Command::LandHere { .. })
+                && self.land_here.generation(sysid) != inputs;
+            if turn.overtaken(ticket) || moved {
+                return Err(IssueError::Overtaken);
+            }
         }
-        let sent_at = now().mono;
-        let mut witness = self.fleet.snapshot(sysid).and_then(|before| {
-            Witness::before_send(self.fleet.subscribe(), &before, &command, sent_at)
-        });
-        let send = async {
-            let queue = || {
-                let earlier = match outgoing.component {
-                    TargetComponent::Autopilot => EarlierCopies::Stop,
-                    TargetComponent::Id(_) => EarlierCopies::Keep,
-                };
-                self.link.queue_command(
-                    sysid,
-                    outgoing.component,
-                    outgoing.command,
-                    QueuedBy::Operator,
-                    earlier,
-                )
-            };
-            Some(self.latest.in_turn(ticket, queue).await?.await)
+        self.pad_orders
+            .gate(&self.fleet, sysid, command.verb())?;
+        let earlier = match &ticket {
+            Some(ticket) => {
+                turn.admit(ticket)?;
+                EarlierCopies::Stop
+            }
+            None => {
+                if matches!(command, Command::Gimbal { .. }) {
+                    gimbal::take_back(&self.link, &self.fleet, &vehicle).await?;
+                }
+                EarlierCopies::Keep
+            }
         };
-        let sent = match witness.as_mut() {
-            Some(witness) => witness.during(send).await,
-            None => send.await,
-        }
-        .ok_or(IssueError::Overtaken)?;
+        let sent = self
+            .send(turn, sysid, &command, outgoing, QueuedBy::Operator, earlier)
+            .await;
         let confirmed_by = match sent {
             Ok(()) => {
                 self.accepted(sysid, &command).await;
@@ -285,16 +353,90 @@ impl Commander {
                 }
                 Confirmation::Ack
             }
-            Err(error) => match (AckGap::of(error), witness) {
-                (Some(gap), Some(witness)) => witness.verdict(gap).await?,
-                _ => return Err(IssueError::Send(error)),
-            },
+            Err(Unconfirmed::Witnessed(verdict)) => verdict?,
+            Err(Unconfirmed::Plain(error)) => return Err(IssueError::Send(error)),
         };
         Ok(CommandOutcome {
             confirmed_by,
             adjusted: validated.adjusted().cloned(),
             log_download_paused,
         })
+    }
+
+    /// A command the server sends on its own. It takes no place in the operator's order and stops
+    /// no copy; it goes out only if the operator input it observes did not move since it was
+    /// decided (spec A-5, A-22).
+    async fn internal(
+        &self,
+        lane: &Arc<Lane>,
+        sysid: Sysid,
+        command: Command,
+        kind: InternalKind,
+    ) -> Result<CommandOutcome, IssueError> {
+        let turn = lane.enter(false).await?;
+        let vehicle = self.snapshot(sysid)?;
+        let validated = self.validate(&vehicle, &command).await?;
+        let outgoing = encode(&vehicle, &command, validated.adjusted())?;
+        let by = match kind {
+            InternalKind::PadOrder { order } => {
+                if !self.pad_orders.admits(&self.fleet, order, &vehicle) {
+                    return Err(IssueError::SequencerReleased);
+                }
+                QueuedBy::PadOrder
+            }
+            InternalKind::LandHere { wait } => {
+                if self.land_here.generation(sysid) != wait {
+                    return Err(IssueError::Overtaken);
+                }
+                QueuedBy::LandHere
+            }
+        };
+        let confirmed_by = match self
+            .send(turn, sysid, &command, outgoing, by, EarlierCopies::Keep)
+            .await
+        {
+            Ok(()) => Confirmation::Ack,
+            Err(Unconfirmed::Witnessed(verdict)) => verdict?,
+            Err(Unconfirmed::Plain(error)) => return Err(IssueError::Send(error)),
+        };
+        Ok(CommandOutcome {
+            confirmed_by,
+            adjusted: validated.adjusted().cloned(),
+            log_download_paused: false,
+        })
+    }
+
+    /// Queues `outgoing` in the vehicle's turn and waits for its answer outside it. The telemetry
+    /// witness starts as the command is queued, from the vehicle's state then.
+    async fn send(
+        &self,
+        turn: Turn,
+        sysid: Sysid,
+        command: &Command,
+        outgoing: Outgoing,
+        by: QueuedBy,
+        earlier: EarlierCopies,
+    ) -> Result<(), Unconfirmed> {
+        let sent_at = now().mono;
+        let mut witness = self.fleet.snapshot(sysid).and_then(|before| {
+            Witness::before_send(self.fleet.subscribe(), &before, command, sent_at)
+        });
+        let answer = self
+            .link
+            .queue_command(sysid, outgoing.component, outgoing.command, by, earlier)
+            .await;
+        drop(turn);
+        let sent = match witness.as_mut() {
+            Some(witness) => witness.during(answer).await,
+            None => answer.await,
+        };
+        let Err(error) = sent else {
+            return Ok(());
+        };
+        match (AckGap::of(error), witness) {
+            (Some(gap), Some(witness)) => Err(Unconfirmed::Witnessed(witness.verdict(gap).await)),
+            _ => Err(Unconfirmed::Plain(error)),
+        }
     }
 
     /// A fenced command's clamp may take tens of milliseconds, so it runs off the async threads.

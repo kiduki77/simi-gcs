@@ -7,7 +7,6 @@ mod gimbal;
 pub mod http;
 pub mod issue;
 pub(crate) mod lane;
-mod latest;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]

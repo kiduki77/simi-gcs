@@ -8,14 +8,15 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
+use axum::Json;
 use ops_api::{
-    FieldGroup, LinkUnavailable, ParamFault, RejectReason, SendError, Sysid, VehicleResult,
+    FieldGroup, LinkUnavailable, ParamFault, QueuedBy, RejectReason, SendError, Sysid,
+    VehicleResult,
 };
 use serde::{Deserialize, Serialize};
 use simi_http::{
-    ApiError, AssistantClass, Audit, AuditOutcome, Auth, DomainError, EventKind, Params, Role,
-    RouteSpec, Routes,
+    ApiError, AssistantClass, Audit, AuditCloser, AuditOutcome, Auth, DomainError, EventKind,
+    Params, Role, RouteSpec, Routes,
 };
 use simi_mavlink::Mode;
 use utoipa::ToSchema;
@@ -331,6 +332,15 @@ fn vehicle_result(result: VehicleResult) -> &'static str {
     }
 }
 
+/// Who queued the command already in flight (spec A-17).
+fn queued_by(by: QueuedBy) -> &'static str {
+    match by {
+        QueuedBy::Operator => "operator",
+        QueuedBy::PadOrder => "pad_order",
+        QueuedBy::LandHere => "land_here",
+    }
+}
+
 /// The error code the link's result alone would have given.
 fn ack_gap(gap: AckGap) -> &'static str {
     match gap {
@@ -367,7 +377,8 @@ impl DomainError for CommandError {
                 SendError::AckAmbiguous => "ack_ambiguous",
             },
             Self::Issue(IssueError::OtherMode { .. }) => "vehicle_in_other_mode",
-            Self::Issue(IssueError::Repeat | IssueError::Busy) => todo!(),
+            Self::Issue(IssueError::Repeat) => "request_in_flight",
+            Self::Issue(IssueError::Busy) => "vehicle_busy",
         }
     }
 
@@ -379,8 +390,12 @@ impl DomainError for CommandError {
                 StatusCode::BAD_REQUEST
             }
             Self::Issue(
-                IssueError::Rejected(_) | IssueError::Overtaken | IssueError::SequencerReleased,
+                IssueError::Rejected(_)
+                | IssueError::Overtaken
+                | IssueError::SequencerReleased
+                | IssueError::Repeat,
             ) => StatusCode::CONFLICT,
+            Self::Issue(IssueError::Busy) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Issue(IssueError::Send(error)) => match error {
                 SendError::LinkUnavailable(
                     LinkUnavailable::NoRoute | LinkUnavailable::Congested,
@@ -393,7 +408,6 @@ impl DomainError for CommandError {
                 SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
             },
             Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
-            Self::Issue(IssueError::Repeat | IssueError::Busy) => todo!(),
         }
     }
 
@@ -406,6 +420,12 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Rejected(reason)) => return reject(reason).1,
             Self::Issue(IssueError::Send(SendError::VehicleRejected(result))) => {
                 params.insert("result".to_owned(), vehicle_result(*result).into());
+            }
+            Self::Issue(IssueError::Repeat) => {
+                params.insert("source".to_owned(), queued_by(QueuedBy::Operator).into());
+            }
+            Self::Issue(IssueError::Send(SendError::RequestInFlight { by: Some(by) })) => {
+                params.insert("source".to_owned(), queued_by(*by).into());
             }
             Self::Issue(IssueError::OtherMode { ack, mode }) => {
                 params.insert("ack".to_owned(), ack_gap(*ack).into());
@@ -476,7 +496,14 @@ pub fn routes(commander: Commander) -> Routes {
 /// may or may not have acted. The audit row records which it was. Any request to the vehicle,
 /// even one that does not parse, first ends its land_here wait (spec A-5). A flight request, or
 /// one that does not parse, also stops the copies of earlier commands unless it repeats the same
-/// command, and cancels a request still waiting to go out (A-19, A-23).
+/// command, and cancels a request still waiting to go out (A-19, A-23). The same request again
+/// while the first still waits to go out answers `request_in_flight` at once. Every
+/// `request_in_flight` names who queued the command in flight in `params.source`: `operator`,
+/// `pad_order` or `land_here` (A-17). With 16 requests already waiting for the vehicle's turn,
+/// or when a gimbal request cannot take the map pointing back in time, the answer is
+/// `vehicle_busy` and nothing is sent; return, land, mode change, pause, continue and speed
+/// change are never refused so (A-26). A request whose client goes away still runs to its end,
+/// and its audit row records that end.
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/commands",
@@ -487,17 +514,21 @@ pub fn routes(commander: Commander) -> Routes {
 async fn issue_command(
     State(commander): State<Commander>,
     Path(sysid): Path<u8>,
+    closer: AuditCloser,
     body: Bytes,
-) -> (
-    Extension<AuditOutcome>,
-    Result<Json<CommandAccepted>, CommandError>,
-) {
-    let result = issue_body(&commander, sysid, &body).await;
-    let audited = audit_outcome(&result);
-    (
-        Extension(audited),
-        result.map(|outcome| Json(CommandAccepted::from(outcome))),
-    )
+) -> Result<Json<CommandAccepted>, CommandError> {
+    let request = tokio::spawn(async move {
+        let result = issue_body(&commander, sysid, &body).await;
+        let status = result.as_ref().map_or_else(DomainError::status, |_| StatusCode::OK);
+        closer.close(status, Some(audit_outcome(&result)));
+        result
+    });
+    match request.await {
+        Ok(result) => result.map(|outcome| Json(CommandAccepted::from(outcome))),
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // Cancelled with the runtime, which drops this handler too.
+        Err(_) => std::future::pending().await,
+    }
 }
 
 async fn issue_body(
