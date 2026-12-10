@@ -160,7 +160,7 @@ def test_safety_push_matches_observer(name, sitl, observer, gcs_exe, tmp_path): 
                 _check_px4(obs, sysid, action, before)
             rally = obs.rally_items(sysid)
             assert len(rally) == 10, rally
-            assert [round(item.x / 1e7, 6) for item in rally] == [round(p["at"]["lat_deg"], 6) for p in profile["rally"]]
+            assert [item.x for item in rally] == [round(p["at"]["lat_deg"] * 1e7) for p in profile["rally"]]
 
         # P2: the same push again writes nothing and still reads everything back.
         again = _push(gcs, sysid, profile, CHOICES[-1])
