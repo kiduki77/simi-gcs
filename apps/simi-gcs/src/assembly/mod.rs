@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod assistant;
+pub mod basemap;
 mod fleet;
 mod links;
 mod missions;
@@ -81,6 +82,7 @@ pub struct Domains<'a> {
     pub terrain: &'a ops_mission::terrain::Terrain,
     /// Sortie retrieval from the vehicles into the archive.
     pub retrievals: &'a ops_records::Retrievals,
+    pub basemap: &'a ops_mission::basemap::Basemap,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -110,6 +112,7 @@ pub fn assemble(
         first_run,
         terrain,
         retrievals,
+        basemap,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -157,6 +160,7 @@ pub fn assemble(
                     config_jobs: configs.subscribe_jobs(),
                     runs: runs.subscribe(),
                     spatial: spatial.subscribe(),
+                    basemap: basemap.subscribe(),
                     param_fetches: params.subscribe(),
                     retrievals: retrievals.subscribe(),
                 },
@@ -209,6 +213,7 @@ pub fn assemble(
         .nest(OPS_API, terrain::routes(terrain))
         .nest(OPS_API, terrain::follow_routes(terrain))
         .nest(OPS_API, spatial::routes(&spatial))
+        .nest(OPS_API, basemap::routes(basemap))
         .nest(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
