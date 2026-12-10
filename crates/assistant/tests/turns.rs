@@ -633,7 +633,7 @@ async fn the_screen_route_is_never_evidence_for_a_number() {
     let server = server().await;
     server.enable(true, false).await;
     server.claude.answers(
-        json!({ "reply": "기체 44입니다.", "facts": [], "guesses": [], "next_checks": [] }),
+        json!({ "reply": "화면 값은 44입니다.", "facts": [], "guesses": [], "next_checks": [] }),
     );
 
     let (status, reply) = server

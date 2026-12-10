@@ -58,7 +58,8 @@ macro_rules! vehicle_rule {
          an opening mark such as \"(\" before it, and no digit right after it: \
          \"KARI-7 {{vehicle:3}}\", \"현재 {{vehicle:3}}는\", never \"1{{vehicle:3}}\", \
          \"현재{{vehicle:3}}\" or \"{{vehicle:3}}0%\". Never write a vehicle number as plain \
-         text, such as \"3번 기체\", \"3호기\" or \"vehicle 3\": the reply is withheld."
+         text, such as \"3번 기체\", \"기체 3\", \"3호기\", \"77번은\" or \"vehicle 3\": the \
+         reply is withheld."
     };
 }
 
@@ -72,11 +73,17 @@ pub const INSTRUCTIONS: &str = concat!(
     "something no row holds.\n- ",
     vehicle_rule!(),
     "\n- Every other number is a value. Write it in digits, as a row holds it, in the unit its ",
-    "field name carries. A number no row holds, including one the operator typed, is withheld. ",
-    "Never spell a number as a word, such as \"세 번\", \"하나\", \"twice\" or \"three\".\n",
+    "field name carries, right after the number: \"22.8V\", \"35 m\". A number no row holds, ",
+    "including one the operator typed, is withheld, and so are digits glued to letters that are ",
+    "not a unit, such as \"1O\" or \"7l\". Never spell a number as a word, such as \"세 번\", ",
+    "\"하나\", \"칠십칠\", \"twice\" or \"three\".\n",
     "- Write the length of a list you read right next to the list's noun: \"기체 2대\", ",
     "\"임무 3개\".\n- Write only dates and times that a row holds.\n",
-    "- Write plain characters: no invisible, direction or combining characters.",
+    "- The reply is plain text, shown exactly as written and never rendered as Markdown or HTML. ",
+    "Write no emphasis, headings, code marks, entities or tags.\n",
+    "- Use only Hangul syllables, ASCII letters and digits, spaces, line breaks, the marks ",
+    ". , ! ? : ; ( ) [ ] ' \" % / - + _ ~ and the unit signs °, ² and ³. Any other character ",
+    "withholds the reply: emoji, curly quotes, ·, *, #, &, <, full-width forms, other scripts.",
 );
 
 /// One turn as a provider sees it.

@@ -754,6 +754,8 @@ async fn numbers_the_operator_typed_are_not_evidence() {
         "vehicle 3 is fine.",
         "5번 기체입니다.",
         "vehicle three is fine.",
+        "기체 3번 비행했습니다.",
+        "세 번째 기체는 정상입니다.",
     ];
     for read_vehicle in [false, true] {
         for (question, answer) in cases {

@@ -171,12 +171,16 @@ pub struct TurnReply {
     pub answered_by: AnsweredBy,
     /// Set when the turn was refused without asking a model.
     pub refusal: Option<Refusal>,
-    /// Absent when the model wrote none or the check hid it.
+    /// Plain text, shown verbatim and never rendered as Markdown or HTML: a screen puts it in a
+    /// text node. Absent when the model wrote none or the check hid it.
     pub reply: Option<String>,
-    /// Why the check hid the reply. The screen says so and offers to ask again.
+    /// Why the check hid the reply. The screen says so and offers to ask again. Numbers and
+    /// code points in it are what the model wrote, not what the server checked, so a screen
+    /// labels them unverified.
     pub withheld: Option<EvidenceProblem>,
     pub facts: Vec<EvidenceFact>,
     pub guesses: Vec<EvidenceGuess>,
+    /// Plain text, shown verbatim like `reply`.
     pub next_checks: Vec<String>,
     /// Facts, guesses, and next checks the check removed, and why.
     pub dropped: Vec<DroppedPart>,

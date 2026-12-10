@@ -151,6 +151,7 @@
             "type": "array"
           },
           "text": {
+            "description": "Plain text, shown verbatim and never rendered as Markdown or HTML.",
             "type": "string"
           }
         },
@@ -275,7 +276,7 @@
             "type": "object"
           },
           {
-            "description": "Characters that change how the text reads without showing as themselves: direction\ncontrols and combining marks, as `U+202E`.",
+            "description": "Characters outside the closed set prose may hold, as `U+202E`, after the compatibility\nfold: anything but Hangul syllables, ASCII letters and digits, space, line break, the\npunctuation `. , ! ? : ; ( ) [ ] ' \" % / - + _ ~`, token braces, `°`, and `²` or `³`\nafter a letter.",
             "properties": {
               "characters": {
                 "items": {
@@ -285,7 +286,7 @@
               },
               "reason": {
                 "enum": [
-                  "hidden_characters"
+                  "unsupported_characters"
                 ],
                 "type": "string"
               }
@@ -297,7 +298,7 @@
             "type": "object"
           },
           {
-            "description": "Plain text in the form only a token may produce: \"3번 기체\", \"3호기\", \"vehicle 3\".",
+            "description": "Plain text that names a vehicle, which only a token may do: a number next to a vehicle\nnoun (\"3번 기체\", \"기체 3\", \"3호기\", \"vehicle 3\") or \"3번\" with a particle.",
             "properties": {
               "reason": {
                 "enum": [
@@ -653,6 +654,7 @@
             "type": "array"
           },
           "next_checks": {
+            "description": "Plain text, shown verbatim like `reply`.",
             "items": {
               "type": "string"
             },
@@ -670,7 +672,7 @@
             ]
           },
           "reply": {
-            "description": "Absent when the model wrote none or the check hid it.",
+            "description": "Plain text, shown verbatim and never rendered as Markdown or HTML: a screen puts it in a\ntext node. Absent when the model wrote none or the check hid it.",
             "type": [
               "string",
               "null"
@@ -683,7 +685,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EvidenceProblem",
-                "description": "Why the check hid the reply. The screen says so and offers to ask again."
+                "description": "Why the check hid the reply. The screen says so and offers to ask again. Numbers and\ncode points in it are what the model wrote, not what the server checked, so a screen\nlabels them unverified."
               },
               {
                 "type": "null"

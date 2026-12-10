@@ -11,11 +11,16 @@
 //! must match a timestamp in a row: "10월 19일~25일" passes because the turn's own period row
 //! holds 2026-10-19 and 2026-10-25 when the question named that week.
 //!
-//! The operator reads glyphs, so the model's text is first made readable: direction controls and
-//! combining marks withhold it, characters that show as nothing are dropped, compatibility forms
-//! are folded ("１" as "1"), and every space and dash is written plainly. Every check runs on
-//! that text, and that text is what the operator sees. A number written in groups ("1,000") is
-//! read as one, and so is a Korean magnitude after digits ("1만" is 10000).
+//! Prose is plain text, shown verbatim and never rendered as Markdown or HTML. The operator reads
+//! glyphs, so the model's text is first folded (NFKC, every line break as `\n`) and may then hold
+//! only a closed set of characters: Hangul syllables, ASCII letters and digits, space, line break,
+//! the punctuation in [`PUNCTUATION`] and the unit signs `°`, `²` and `³`. Anything else withholds
+//! it, so no look-alike digit, invisible character, jamo or markup reaches the operator however
+//! it is spelled. Every check runs on the folded text, and that text is what the operator sees. A
+//! number written in groups ("1,000") is read as one, and so is a Korean magnitude after digits
+//! ("1만" is 10000, "1만5천" is 15000) or k, K and M with no unit after them ("5k" is 5000). Digits
+//! that touch letters are withheld unless the letters are a unit ("22.8V"), since "1O" and "7l"
+//! read as other numbers.
 //!
 //! A vehicle is named only by the token `{{vehicle:N}}`, never by plain text. The token passes
 //! when N is a vehicle this GCS knows, registered or on a link now, and the operator then reads
@@ -27,19 +32,23 @@
 //! ("1{{vehicle:3}}" would read "13번 기체").
 //!
 //! Plain text cannot name a vehicle because Korean writes a vehicle and a count the same way:
-//! "3번" is "number 3" and "3 times", "기체 3번" is "vehicle 3" and "the vehicle, 3 times". The
-//! forms only a token makes, "3번 기체", "3호기" and "vehicle 3", withhold the text whatever their
-//! number, since some unrelated row may hold it. Once the tokens are taken out, every number
-//! left is a value and passes only as a number some row holds.
+//! "3번" is "number 3" and "3 times", "기체 3번" is "vehicle 3" and "the vehicle, 3 times". A
+//! number next to a vehicle noun, on either side ("3번 기체", "기체 3", "3호기", "vehicle 3"),
+//! withholds the text whatever its number, since some unrelated row may hold it, unless a counter
+//! follows the number ("기체 3대"). So does "3번" with a particle and no noun ("3번은"). Once the
+//! tokens are taken out, every number left is a value and passes only as a number some row
+//! holds.
 //!
 //! The length of a list a tool returned passes before a counter word or next to a name, when the
 //! name is that list's: "기체 2대" for `vehicles`, "임무가 2개" for `missions`, "2 missions".
 //!
 //! Number words are numbers too, checked as digits: before a counter ("세 번", "스물세 개",
-//! "두 배", "다섯 시 반"), on their own ("하나", "둘이", "셋째"), and in English ("three",
-//! "twice", "third", "dozen"). A glued "한번" is the adverb "just" only when the verb right
-//! after it asks or offers ("한번 확인해 보세요", "한번 살펴보겠습니다"); anywhere else it is a
-//! count. "3시 방향" is a bearing, a value, not a time of day.
+//! "두 배", "다섯 시 반"), on their own ("하나", "둘이", "셋째"), before a list's noun ("두
+//! 기체"), Sino-Korean with 십, 백 or 천 or before a counter ("칠십칠", "육 개"), and in English
+//! ("three", "twice", "third", "dozen"). A glued "한번" is the adverb "just" only when the verb
+//! right after it asks or offers ("한번 확인해 보세요", "한번 살펴보겠습니다"); anywhere else it
+//! is a count. "한 번도" is "never" and "첫 번째로" is "first of all". "3시 방향" is a bearing, a
+//! value, not a time of day.
 //!
 //! Nothing the operator typed is evidence: not "ARMING_CHECK 0", not "GPS 12개", not the 3 of
 //! "최근 3일".
@@ -77,6 +86,7 @@ pub struct EvidenceFact {
 /// A guess that names the rows it rests on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EvidenceGuess {
+    /// Plain text, shown verbatim and never rendered as Markdown or HTML.
     pub text: String,
     pub source_ids: Vec<String>,
 }
@@ -99,10 +109,13 @@ pub enum EvidenceProblem {
     /// `invalid_token` for one that is not `vehicle:N`, touches a letter or number, or leaves a
     /// brace over. Nothing else the model wrote inside braces is sent.
     UnknownVehicles { vehicles: Vec<String> },
-    /// Characters that change how the text reads without showing as themselves: direction
-    /// controls and combining marks, as `U+202E`.
-    HiddenCharacters { characters: Vec<String> },
-    /// Plain text in the form only a token may produce: "3번 기체", "3호기", "vehicle 3".
+    /// Characters outside the closed set prose may hold, as `U+202E`, after the compatibility
+    /// fold: anything but Hangul syllables, ASCII letters and digits, space, line break, the
+    /// punctuation `. , ! ? : ; ( ) [ ] ' " % / - + _ ~`, token braces, `°`, and `²` or `³`
+    /// after a letter.
+    UnsupportedCharacters { characters: Vec<String> },
+    /// Plain text that names a vehicle, which only a token may do: a number next to a vehicle
+    /// noun ("3번 기체", "기체 3", "3호기", "vehicle 3") or "3번" with a particle.
     PlainVehicleName,
 }
 
@@ -149,7 +162,7 @@ static LIST_MARKER: LazyLock<Regex> = LazyLock::new(|| {
 /// "10월 19일", "2026년 10월 19일", and ranges "10월 19일~25일", "10월 30일~11월 2일".
 static KOREAN_DATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:([0-9]{4})년\s*)?([0-9]{1,2})월\s*([0-9]{1,2})일(?:\s*[~\-–]\s*(?:([0-9]{1,2})월\s*)?([0-9]{1,2})일)?",
+        r"(?:([0-9]{4})년\s*)?([0-9]{1,2})월\s*([0-9]{1,2})일(?:\s*[~-]\s*(?:([0-9]{1,2})월\s*)?([0-9]{1,2})일)?",
     )
     .expect("valid regex")
 });
@@ -189,34 +202,22 @@ const VOWEL_PARTICLES: &[(&str, &str)] = &[
     ("을", "를"),
     ("과", "와"),
 ];
-/// Marks that may close around a token before its particle: `**{{vehicle:3}}**는`.
-const CLOSING_MARKS: &[char] = &[
-    '*', '_', '~', '`', '"', '\'', ')', ']', '」', '』', '’', '”',
+/// Marks that may close around a token before its particle: `({{vehicle:3}})는`.
+const CLOSING_MARKS: &[char] = &['"', '\'', ')', ']'];
+/// Marks that open a phrase, after which a token stands on its own.
+const OPENING_MARKS: &[char] = &['"', '\'', '(', '['];
+/// Punctuation prose may hold besides Hangul syllables, ASCII letters and digits, space and line
+/// break. `_` is for parameter names such as `FS_THR_ENABLE` and `~` for ranges ("19일~25일").
+/// The braces must then form a token. Everything else withholds the text: `&` (entities), `<`
+/// (tags), `*` and backticks, `#` and `=`, and every mark outside ASCII.
+const PUNCTUATION: &[char] = &[
+    '.', ',', '!', '?', ':', ';', '(', ')', '[', ']', '\'', '"', '%', '/', '-', '+', '_', '~', '{',
+    '}', '°',
 ];
-/// Emphasis marks that show nothing themselves, so a digit beyond them still joins the token.
-const EMPHASIS_MARKS: &[char] = &['*', '_', '~', '`'];
-/// Direction controls reorder what the operator sees: "\u{202E}51\u{202C}" shows as "15".
-static DIRECTION_CONTROL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\u{061C}\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]")
-        .expect("valid regex")
-});
-/// Characters that show as nothing: format controls such as U+200B, Hangul fillers, variation
-/// selectors ("⚠\u{FE0F}"), and control characters but tab and line ends.
-static INVISIBLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\p{Default_Ignorable_Code_Point}\p{Cf}[\p{Cc}--[\t\n\r]]]").expect("valid regex")
-});
-static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{M}").expect("valid regex"));
-static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Zs}").expect("valid regex"));
-static LINE_BREAK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[\u{2028}\u{2029}]").expect("valid regex"));
-/// Dashes and minus signs, each read as `-`.
-static DASH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[\p{Pd}\u{2212}\u{02D7}\u{2796}]").expect("valid regex"));
-/// Marks that open a phrase, after which a token stands on its own. Braces are tokens.
-static OPENING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^[\p{Ps}\p{Pi}"'&&[^{]]$"#).expect("valid regex"));
-/// Unit signs whose compatibility form would lose what the operator reads: "㎡" would become
-/// "m2", a 2 no row holds. Superscripts are kept for the same reason.
+/// Powers kept out of the compatibility fold, which would make "m²" read "m2". They pass only
+/// after a letter, since "1²" reads as 12.
+const POWERS: &[char] = &['²', '³'];
+/// Unit signs folded to letters and a kept power: "㎡" as "m²", not the "m2" of NFKC.
 const SQUARED_UNITS: &[(char, &str)] = &[
     ('㎟', "mm²"),
     ('㎠', "cm²"),
@@ -227,27 +228,130 @@ const SQUARED_UNITS: &[(char, &str)] = &[
     ('㎥', "m³"),
     ('㎦', "km³"),
 ];
-/// Plain text in a vehicle's form, which only a token may produce: "3번 기체", "3번기", "3호기",
-/// "III호기", "#3 기체", "기체 #3", "vehicle 3", "sysid: 3".
-static PLAIN_VEHICLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?x)
-        (?:[0-9]+|(?i:[ivx]+))\s*(?:번\s*(?:기체|드론|비행체)|번기|호기)
-        | (?i:\#|no\.)\s*[0-9]+\s*(?:기체|드론|비행체|호기)
-        | (?:기체|드론|비행체)\s*(?i:\#|no\.)\s*[0-9]
-        | (?i:\b(?:vehicle|drone|sysid|uav)\s*(?:\#|no\.|:)?\s*[0-9])",
-    )
+/// Korean nouns for a vehicle. A number next to one names a vehicle.
+const VEHICLE_NOUNS: &str = "기체|드론|비행체|비행기|항공기|멀티콥터";
+/// A number before a vehicle noun: "3번 기체", "3번째 드론", "3호 기체", "77번 UAV", "77 기체",
+/// "3번기", "3호기", "III호기".
+static NUMBER_THEN_VEHICLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?:^|[^A-Za-z0-9.])(?:[0-9]+\s*(?:번째|번|호)\s*(?:{VEHICLE_NOUNS}|(?i:uav|vehicle|drone))|(?:[0-9]+|(?i:[ivx]+))\s*(?:번기|호기)|[0-9]+\s*(?:{VEHICLE_NOUNS}))"
+    ))
     .expect("valid regex")
 });
-/// The same with a Sino-Korean numeral: "삼호기", "삼 번 기체". "이번 기체" is "this vehicle".
+/// A vehicle noun before a number: "기체 3", "기체 77은", "기체번호 77", "드론 77번은",
+/// "sysid가 77", "UAV77", "Vehicle-77", "ID 77", "No 77". The number, group 1, names a vehicle
+/// unless a counter or a unit follows it ("기체 3대", "기체 35m").
+static VEHICLE_THEN_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?:(?:{VEHICLE_NOUNS}|호기)\s*(?:번호)?\s*(?:은|는|이|가)?\s*(?:번호)?|\b(?i:vehicle|drone|uav|sysid|sys|id)\s*(?:은|는|이|가)?\s*[:\-]?|\b(?:No|NO)\.?)\s*([0-9]+(?:\.[0-9]+)?)"
+    ))
+    .expect("valid regex")
+});
+/// "3번" with a particle and no noun after it, a name: "77번은 정상입니다". The particle must end
+/// the word, so "3번이나" stays a count.
+static NUMBER_WITH_PARTICLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^A-Za-z0-9.])[0-9]+\s*번(?:은|는|이|가|을|를|의|에서|에게|에)")
+        .expect("valid regex")
+});
+/// The same with a Sino-Korean numeral glued to 번 or 호: "삼호기", "삼번 기체". "이번 기체" is
+/// "this vehicle".
 static SINO_VEHICLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?:^|[^가-힣])([일이삼사오육칠팔구십백]+)\s*(?:번\s*(?:기체|드론|비행체)|번기|호기)",
-    )
+    Regex::new(&format!(
+        r"(?:^|[^가-힣])([일이삼사오육칠팔구십백천]+)\s*(?:번\s*(?:{VEHICLE_NOUNS})|번기|호기)"
+    ))
     .expect("valid regex")
 });
+/// Counters and units after a number that make it a count or a measure, not a name: "기체 3대",
+/// "기체 3회", "기체 35m". 도 is left out: "기체 3도 정상" is "vehicle 3 too".
+const COUNTERS: &[&str] = &[
+    "개월",
+    "대",
+    "개",
+    "기",
+    "건",
+    "회",
+    "차",
+    "명",
+    "시간",
+    "분",
+    "초",
+    "일",
+    "층",
+    "배",
+    "바퀴",
+    "가지",
+    "군데",
+    "곳",
+    "퍼센트",
+    "프로",
+    "킬로미터",
+    "미터",
+    "볼트",
+    "%",
+    "°",
+];
+/// Unit words that may follow digits directly ("22.8V", "5000mAh") and count a number after a
+/// vehicle noun. Any other letters on digits withhold them: "1O" reads as 10, "7l" as 71.
+const UNIT_WORDS: &[&str] = &[
+    "m", "km", "cm", "mm", "ft", "s", "ms", "sec", "min", "h", "hr", "V", "mV", "A", "mA", "mAh",
+    "Ah", "Wh", "W", "kW", "mW", "Hz", "kHz", "MHz", "GHz", "dB", "dBm", "deg", "fps", "B", "KB",
+    "kB", "MB", "GB", "TB", "bps", "kbps", "Mbps", "kg", "g", "L", "mL", "C", "S", "kt", "rpm",
+    "RPM", "Pa", "hPa", "kPa",
+];
+/// Magnitude letters right after digits, with no unit letter after them: "5k" is 5000.
+const MAGNITUDE_LETTERS: &[(char, f64)] = &[('k', 1e3), ('K', 1e3), ('M', 1e6)];
+/// Words whose digits are part of a name, not a value: "PX4", "3D".
+const NUMBERLESS_WORDS: &[&str] = &[
+    "2D", "3D", "PX4", "EKF2", "EKF3", "IPv4", "IPv6", "WGS84", "EGM96", "EGM2008", "4G", "5G",
+];
+/// A run of ASCII letters and digits.
+static ALPHANUMERIC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").expect("valid regex"));
 /// Korean magnitudes written right after digits: "1만" is 10000.
 const MAGNITUDES: &[(char, f64)] = &[('백', 1e2), ('천', 1e3), ('만', 1e4), ('억', 1e8)];
+/// A Korean number in two parts, read as one: "1만5천", "1만 5천", "1만5000". Groups: leading
+/// digits, their magnitude, gap, trailing digits, their magnitude.
+static KOREAN_PARTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([0-9]+)(억|만)( ?)([0-9]+)(천|백)?").expect("valid regex"));
+/// "2대" with no noun before it counts vehicles: "두 대 모두 정상입니다".
+static MACHINES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[.,!?:;(\n] *)([0-9]+) *대").expect("valid regex"));
+/// A run of Sino-Korean numeral syllables: "칠십칠", "십삼", "육".
+static SINO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[일이삼사오육칠팔구십백천만]+").expect("valid regex"));
+/// Counters a Sino-Korean numeral may stand before, and whether one with no 십, 백 or 천 may be
+/// glued to it. Glued to the others it is a word: "구분", "사회", "이번", "구도", "일대".
+const SINO_COUNTERS: &[(&str, bool)] = &[
+    ("퍼센트", true),
+    ("프로", true),
+    ("미터", true),
+    ("볼트", true),
+    ("시간", true),
+    ("개월", true),
+    ("개", true),
+    ("층", true),
+    ("초", true),
+    ("번", false),
+    ("분", false),
+    ("도", false),
+    ("회", false),
+    ("대", false),
+];
+/// Counters before which a lone "이" is "this", not 2: "이 번", "이 시간", "이 분".
+const THIS_COUNTERS: &[&str] = &["번", "시간", "분", "층", "회", "도", "대"];
+/// A Korean native numeral right before a list's noun: "두 기체", "스물세 임무". Groups: tens,
+/// units, noun.
+static KOREAN_BEFORE_NOUN: LazyLock<Regex> = LazyLock::new(|| {
+    let nouns = LIST_NOUNS
+        .iter()
+        .map(|(noun, _)| *noun)
+        .collect::<Vec<_>>()
+        .join("|");
+    Regex::new(&format!(
+        r"(?:(열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔)\s*)?(한|두|세|네|다섯|여섯|일곱|여덟|아홉)?\s+({nouns})"
+    ))
+    .expect("valid regex")
+});
 /// A Korean native numeral before a counter: "세 번", "두 대", "스물세 개", "스물 세 개",
 /// "세 번째", "다섯 시". Groups: tens, units after tens, units alone, gap, counter.
 static KOREAN_COUNT: LazyLock<Regex> = LazyLock::new(|| {
@@ -326,6 +430,8 @@ const REQUEST_ENDINGS: &[&str] = &[
     "권장합니다",
     "좋겠습니다",
     "보겠습니다",
+    "부탁드립니다",
+    "권장드립니다",
 ];
 /// Word endings that close the verb's clause before a request ending could bind to it: "한번
 /// 확인했는데 다시 보세요" asks for the second look, not the first.
@@ -436,7 +542,6 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
 static GROUPED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[0-9]{1,3}(?:[, \t][0-9]{3})+(?:\.[0-9]+)?").expect("valid regex")
 });
-const SUPERSCRIPTS: &[char] = &['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
 static IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z]+-[0-9]+").expect("valid regex"));
 
@@ -681,8 +786,8 @@ impl Evidence {
     /// The model's text is first made [`readable`], and every check below and the text shown
     /// use that form. A token survives when N is a vehicle this GCS knows and the token stands
     /// on its own: at the start, after an opening mark or after white space that does not end a
-    /// bare number, with no digit right after it, and no brace left over around it. The text around the
-    /// tokens must then pass [`Evidence::text_problem`].
+    /// bare number, with no digit right after it. A brace outside a token is refused. The text
+    /// around the tokens must then pass [`Evidence::text_problem`].
     pub fn prose(&self, text: &str) -> Result<String, EvidenceProblem> {
         let text = vowel_particles(&readable(text)?);
         let mut shown = String::with_capacity(text.len());
@@ -711,7 +816,7 @@ impl Evidence {
         }
         shown.push_str(&text[last..]);
         left.push_str(&text[last..]);
-        if left.contains("{{") || left.contains("}}") {
+        if left.contains(['{', '}']) {
             rejected.push(INVALID_TOKEN.to_owned());
         }
         if !rejected.is_empty() {
@@ -726,8 +831,8 @@ impl Evidence {
     }
 
     /// The problem with plain [`readable`] prose, or `None` when every number and identifier in
-    /// it is in the rows. Nothing in plain prose names a vehicle, so a vehicle's form is refused
-    /// whatever its number.
+    /// it is in the rows. Nothing in plain prose names a vehicle, so a number next to a vehicle
+    /// noun is refused whatever its number.
     fn text_problem(&self, text: &str) -> Option<EvidenceProblem> {
         let mut missing = Vec::new();
         let mut unknown_identifiers = Vec::new();
@@ -756,6 +861,7 @@ impl Evidence {
             });
             known(date_known && clock_known)
         });
+        let text = letters_on_digits(&text, &mut missing);
         let text = sweep(&text, &KOREAN_DATE, &mut missing, |caps, _| {
             let year = match caps.get(1).map(|m| m.as_str().parse::<i32>()) {
                 None => None,
@@ -855,11 +961,19 @@ impl Evidence {
                 Verdict::Skip
             }
         });
+        let text = sweep(&text, &MACHINES, &mut missing, |caps, rest| {
+            if !rest.starts_with('비') && self.has_count(&caps[1], "기체") {
+                Verdict::Known
+            } else {
+                Verdict::Skip
+            }
+        });
+        let text = korean_parts_as_one(&text);
         let text = sweep(&text, &GROUPED, &mut missing, |caps, rest| {
             if rest.starts_with(|c: char| c.is_ascii_digit()) {
                 return Verdict::Skip;
             }
-            let number = caps[0].replace([',', ' ', '\t'], "");
+            let number = caps[0].replace([',', ' '], "");
             let (scale, rest) = magnitude(rest);
             known(self.holds(&number, scale, rest))
         });
@@ -871,22 +985,6 @@ impl Evidence {
                 missing.push(format!("{token}{}", &text[m.end()..m.end() + written]));
             }
         }
-        // Digits from other scripts, such as "１２" or "٣٢", cannot be checked, so they fail.
-        // Superscripts stay for "m²", but not on a digit, where "1⁰" reads as 10.
-        let unreadable =
-            |c: char| c.is_numeric() && !c.is_ascii_digit() && !SUPERSCRIPTS.contains(&c);
-        missing.extend(
-            text.split(|c: char| !unreadable(c))
-                .filter(|run| !run.is_empty())
-                .map(str::to_owned),
-        );
-        missing.extend(text.char_indices().filter_map(|(at, c)| {
-            let on_digit = text[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|before| before.is_ascii_digit() || SUPERSCRIPTS.contains(&before));
-            (SUPERSCRIPTS.contains(&c) && on_digit).then(|| c.to_string())
-        }));
         if !missing.is_empty() {
             missing.sort_by(
                 |a, b| match (a.parse::<f64>().ok(), b.parse::<f64>().ok()) {
@@ -984,28 +1082,51 @@ impl Evidence {
     }
 }
 
-/// `text` with each number word written in digits: "세 번" as "3 번", "다섯 시 반" as "5시
-/// 30분", "셋째" as "3", "vehicle three" as "vehicle 3". A Korean numeral counts after no other
-/// syllable, so "가세" and "리셋" stay words, and before a counter or on its own, so "세대" and
-/// "둘러" do too. A glued "한번" counts unless a request follows it; "하나씩" and "둘 다" are
-/// "one by one" and "both".
+/// `text` with each number word written in digits: "세 번" as "3회", "다섯 시 반" as "5시 30분",
+/// "셋째" as "3", "칠십칠" as "77", "vehicle three" as "vehicle 3". A Korean numeral counts
+/// after no other syllable, so "가세" and "리셋" stay words, and before a counter or on its own,
+/// so "세대" and "둘러" do too. A native numeral before 번 is a count, "3회", unless a vehicle
+/// noun with a subject or topic particle follows ("세 번 기체는" reads as a name). Before a
+/// list's noun it counts that list ("두 기체" as "기체 2대"); "한 기체" is "a vehicle". A glued
+/// "한번" counts unless a request follows it; "한 번도" is "never", "한 번 더 … 필요 없" no
+/// count, "첫 번째로" "first of all", and "하나씩" and "둘 다" are "one by one" and "both".
 fn number_words_as_digits(text: &str) -> String {
-    let counted = rewrite(text, &KOREAN_COUNT, |caps, before, after| {
+    let nouns = rewrite(text, &KOREAN_BEFORE_NOUN, |caps, before, _| {
+        let value = korean_value(caps.get(1), caps.get(2))?;
+        let noun = &caps[3];
+        let word = before.chars().next_back().is_some_and(is_hangul)
+            || (caps.get(2).is_none() && matches!(&caps[1], "열" | "쉰"));
+        if word {
+            return None;
+        }
+        Some(if value == 1 {
+            noun.to_owned()
+        } else {
+            format!("{noun} {value}대")
+        })
+    });
+    let counted = rewrite(&nouns, &KOREAN_COUNT, |caps, before, after| {
         let (gap, counter) = (&caps[4], &caps[5]);
         let value = korean_value(caps.get(1), caps.get(2).or(caps.get(3)))?;
         let glued = gap.is_empty();
+        let once = value == 1 && counter == "번";
         let word = before.chars().next_back().is_some_and(is_hangul)
             || (glued && !GLUED_COUNTERS.contains(&counter))
             || (glued && &caps[0] == "한번" && is_request(after))
+            || (once && after.starts_with('도'))
+            || (once && after.trim_start().starts_with('더') && no_need(after))
+            || (caps.get(3).is_some_and(|m| m.as_str() == "첫")
+                && counter == "번째"
+                && ends_with_ro(after))
             || (counter == "대" && after.starts_with('비'))
             || (counter == "시" && !clock_ends(after, true));
         if word {
             return None;
         }
-        Some(if counter == "시" {
-            format!("{value}시")
-        } else {
-            format!("{value} {counter}")
+        Some(match counter {
+            "시" => format!("{value}시"),
+            "번" if !names_after(after) => format!("{value}회"),
+            _ => format!("{value} {counter}"),
         })
     });
     let alone = rewrite(&counted, &KOREAN_ALONE, |caps, before, after| {
@@ -1016,6 +1137,7 @@ fn number_words_as_digits(text: &str) -> String {
                 .next()
                 .is_some_and(|c| is_hangul(c) && !ALONE_PARTICLES.contains(&c))
             || (caps.get(4).is_none() && matches!(&caps[0], "열" | "첫" | "쉰"))
+            || (&caps[0] == "첫째" && ends_with_ro(after))
             || (&caps[0] == "하나" && after.starts_with('씩'))
             || (&caps[0] == "둘"
                 && after
@@ -1024,7 +1146,32 @@ fn number_words_as_digits(text: &str) -> String {
                     .is_some_and(|rest| !rest.starts_with(is_hangul)));
         (!word).then(|| value.to_string())
     });
-    let clock = rewrite(&alone, &HALF_PAST, |caps, _, after| {
+    let sino = rewrite(&alone, &SINO, |caps, before, after| {
+        if before
+            .chars()
+            .next_back()
+            .is_some_and(|c| is_hangul(c) || c.is_ascii_digit())
+        {
+            return None;
+        }
+        let run = &caps[0];
+        let value = sino_value(run)?;
+        let strong = run.contains(['십', '백', '천']);
+        let spaced = after.trim_start_matches(' ');
+        let counter = SINO_COUNTERS
+            .iter()
+            .find(|(word, _)| spaced.strip_prefix(word).is_some_and(word_ends));
+        let number = match counter {
+            Some((word, may_glue)) => {
+                let this = run == "이" && THIS_COUNTERS.contains(word);
+                let glued_word = spaced.len() == after.len() && !strong && !may_glue;
+                !this && !glued_word
+            }
+            None => strong && word_ends(after),
+        };
+        number.then(|| value.to_string())
+    });
+    let clock = rewrite(&sino, &HALF_PAST, |caps, _, after| {
         clock_ends(after, false).then(|| format!("{}시 30분", &caps[1]))
     });
     rewrite(&clock, &ENGLISH_NUMBER, |caps, _, _| {
@@ -1032,6 +1179,85 @@ fn number_words_as_digits(text: &str) -> String {
         let value = ENGLISH_NUMBERS.iter().find(|(name, _)| *name == word)?.1;
         Some(value.to_string())
     })
+}
+
+/// Whether `after` starts with the particle 로 ending a word: "첫 번째로", "첫째로".
+fn ends_with_ro(after: &str) -> bool {
+    after
+        .strip_prefix('로')
+        .is_some_and(|rest| !rest.starts_with(is_hangul))
+}
+
+/// Whether the clause in `after` says there is no need: "한 번 더 점검할 필요는 없습니다".
+fn no_need(after: &str) -> bool {
+    let clause = after.split(['.', '!', '?', '\n']).next().unwrap_or("");
+    clause
+        .split_once("필요")
+        .is_some_and(|(_, rest)| rest.contains('없'))
+}
+
+/// Whether `after`, the text after a count, is a vehicle noun alone or with a subject or topic
+/// particle, so the count before it reads as the vehicle's name: "세 번 기체는", "세 번 기체."
+fn names_after(after: &str) -> bool {
+    let after = after.trim_start();
+    VEHICLE_NOUNS.split('|').any(|noun| {
+        after.strip_prefix(noun).is_some_and(|rest| {
+            let rest = rest.strip_prefix(['은', '는', '이', '가']).unwrap_or(rest);
+            !rest.starts_with(is_hangul)
+        })
+    })
+}
+
+/// Whether a word may end where `after` starts: at anything but a syllable, or at a particle or
+/// a suffix ("칠십칠은", "삼십 분간", "세 개씩").
+fn word_ends(after: &str) -> bool {
+    after
+        .chars()
+        .next()
+        .is_none_or(|c| !is_hangul(c) || "은는이가을를의에도만로과와쯤씩간째".contains(c))
+}
+
+/// The value of a Sino-Korean numeral, or `None` when it is not one: "칠십칠" is 77, "삼만" is
+/// 30000; "천천" and "일이" are no numbers.
+fn sino_value(run: &str) -> Option<u64> {
+    let mut total = 0;
+    let mut group = 0;
+    let mut digit: Option<u64> = None;
+    let mut last_unit = u64::MAX;
+    let mut myriad = false;
+    for c in run.chars() {
+        let unit = match c {
+            '십' => 10,
+            '백' => 100,
+            '천' => 1000,
+            '만' => {
+                if myriad {
+                    return None;
+                }
+                let part = group + digit.take().unwrap_or(0);
+                total = part.max(1) * 10_000;
+                group = 0;
+                last_unit = u64::MAX;
+                myriad = true;
+                continue;
+            }
+            _ => {
+                if digit.is_some() {
+                    return None;
+                }
+                digit = Some(
+                    u64::try_from("일이삼사오육칠팔구".chars().position(|d| d == c)? + 1).ok()?,
+                );
+                continue;
+            }
+        };
+        if unit >= last_unit {
+            return None;
+        }
+        group += digit.take().unwrap_or(1) * unit;
+        last_unit = unit;
+    }
+    Some(total + group + digit.unwrap_or(0))
 }
 
 /// Whether a clock time may end where `after` starts: at anything but a syllable, or at a
@@ -1101,56 +1327,56 @@ fn rewrite(
 }
 
 /// The model's text as the operator will read it, so the checks and the operator see the same
-/// characters, or the characters that would make the two differ.
+/// characters, or the characters outside the closed set that prose may hold.
 ///
-/// Direction controls and combining marks are refused: they change what an earlier character
-/// shows as. Characters that show as nothing are dropped, so "1\u{200B}3" is checked as the
-/// "13" it shows as. Compatibility forms are folded ("１" as "1", "．" as "."), every space as
-/// " " and every dash or minus as "-".
+/// Compatibility forms are folded (NFKC: "１" as "1", "ＫＡＲＩ－" as "KARI-", a no-break space
+/// as " "), and every line break is written `\n`. What is left must be a Hangul syllable, an
+/// ASCII letter or digit, a space, a line break, [`PUNCTUATION`], or a [`POWERS`] sign after a
+/// letter. Any other character withholds the text, which rules out by construction what reads
+/// as something else: invisible and direction characters, combining marks, jamo, look-alike
+/// letters and digits of other scripts, CJK numerals, and markup.
 fn readable(text: &str) -> Result<String, EvidenceProblem> {
-    let code_points = |pattern: &Regex, text: &str| {
-        let mut found = pattern
-            .find_iter(text)
-            .flat_map(|m| m.as_str().chars())
-            .map(|c| format!("U+{:04X}", u32::from(c)))
-            .collect::<Vec<_>>();
-        found.sort();
-        found.dedup();
-        found
-    };
-    let text = text.nfc().collect::<String>();
-    let controls = code_points(&DIRECTION_CONTROL, &text);
-    if !controls.is_empty() {
-        return Err(EvidenceProblem::HiddenCharacters {
-            characters: controls,
-        });
-    }
     let mut folded = String::with_capacity(text.len());
-    for c in text.chars() {
+    for c in text.nfc() {
         match SQUARED_UNITS.iter().find(|(sign, _)| *sign == c) {
             Some((_, unit)) => folded.push_str(unit),
-            None if SUPERSCRIPTS.contains(&c) => folded.push(c),
+            None if POWERS.contains(&c) => folded.push(c),
             None => folded.extend(std::iter::once(c).nfkc()),
         }
     }
-    let folded = INVISIBLE.replace_all(&folded, "");
-    let marks = code_points(&MARK, &folded);
-    if !marks.is_empty() {
-        return Err(EvidenceProblem::HiddenCharacters { characters: marks });
+    let text = folded
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
+    let mut unsupported = Vec::new();
+    let mut before = None;
+    for c in text.chars() {
+        let allowed = is_hangul(c)
+            || c.is_ascii_alphanumeric()
+            || c == ' '
+            || c == '\n'
+            || PUNCTUATION.contains(&c)
+            || (POWERS.contains(&c) && before.is_some_and(|b: char| b.is_ascii_alphabetic()));
+        if !allowed {
+            unsupported.push(format!("U+{:04X}", u32::from(c)));
+        }
+        before = Some(c);
     }
-    let text = SPACE.replace_all(&folded, " ");
-    let text = LINE_BREAK.replace_all(&text, "\n");
-    Ok(DASH.replace_all(&text, "-").into_owned())
+    if unsupported.is_empty() {
+        return Ok(text);
+    }
+    unsupported.sort();
+    unsupported.dedup();
+    Err(EvidenceProblem::UnsupportedCharacters {
+        characters: unsupported,
+    })
 }
 
 /// Whether a token may follow `before`, the readable text before it: at the start, after an
 /// opening mark, or after white space that does not end a bare number. Anything else would
-/// join the rendered "N번 기체" to its neighbour: "1{{vehicle:3}}" reads "13번 기체", and so does
-/// "1 {{vehicle:3}}" when the space was a thin one, "KARI-{{vehicle:3}}" reads "KARI-3번 기체"
-/// and "1만{{vehicle:3}}" reads 10003. A line break counts as white space, since a renderer may
-/// show it as one. Emphasis marks show nothing and are looked past.
+/// join the rendered "N번 기체" to its neighbour: "1{{vehicle:3}}" reads "13번 기체", and so may
+/// "1 {{vehicle:3}}", "KARI-{{vehicle:3}}" reads "KARI-3번 기체" and "1만{{vehicle:3}}" reads
+/// 10003. A line break counts as white space, since a screen may wrap it.
 fn stands_after(before: &str) -> bool {
-    let before = before.trim_end_matches(EMPHASIS_MARKS);
     match before.chars().next_back() {
         None => true,
         Some(c) if c.is_ascii_whitespace() => {
@@ -1165,31 +1391,121 @@ fn stands_after(before: &str) -> bool {
                     .all(|c| c.is_ascii_digit() || c == '.' || c == ',');
             !bare_number
         }
-        Some(c) => OPENING.is_match(c.encode_utf8(&mut [0; 4])),
+        Some(c) => OPENING_MARKS.contains(&c),
     }
 }
 
-/// Whether `after`, the text after a token, joins it: a digit, past emphasis marks, as in
-/// "{{vehicle:4}}0%", or a brace.
+/// Whether `after`, the text after a token, joins it: a digit, as in "{{vehicle:4}}0%", or a
+/// brace.
 fn joins_after(after: &str) -> bool {
-    after.starts_with(['{', '}'])
-        || after
-            .trim_start_matches(EMPHASIS_MARKS)
-            .starts_with(char::is_numeric)
+    after.starts_with(|c: char| c.is_ascii_digit() || c == '{' || c == '}')
 }
 
-/// Whether plain text names a vehicle in the form only a token may produce.
+/// Whether plain text names a vehicle: a number next to a vehicle noun with no counter after it,
+/// "3번" with a particle, or a Sino-Korean numeral glued to 번 or 호.
 fn names_a_vehicle(text: &str) -> bool {
-    PLAIN_VEHICLE.is_match(text)
+    NUMBER_THEN_VEHICLE.is_match(text)
+        || VEHICLE_THEN_NUMBER.captures_iter(text).any(|caps| {
+            let number = caps.get(1).expect("number");
+            !number.as_str().contains('.') && !counted(&text[number.end()..])
+        })
+        || NUMBER_WITH_PARTICLE
+            .find_iter(text)
+            .any(|m| !text[m.end()..].starts_with(is_hangul))
         || SINO_VEHICLE.captures_iter(text).any(|caps| {
             let after = &text[caps.get(1).expect("numeral").end()..];
             !(&caps[1] == "이" && after.trim_start().starts_with('번'))
         })
 }
 
-/// The scale of the Korean magnitudes at the start of `rest`, the text right after a number,
-/// and the text after them: "만 m" is 10000 and " m".
+/// Whether `rest`, the text right after a number, starts with a counter or a unit, so the number
+/// counts or measures: "기체 3대", "기체 35 m".
+fn counted(rest: &str) -> bool {
+    let rest = rest.trim_start_matches(' ');
+    COUNTERS.iter().any(|counter| {
+        rest.strip_prefix(counter)
+            .is_some_and(|after| !counter.starts_with(is_hangul) || word_ends(after))
+    }) || UNIT_WORDS.iter().any(|unit| {
+        rest.strip_prefix(unit)
+            .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphabetic()))
+    })
+}
+
+/// `text` with each letter and digit run that would read as another number taken out and added
+/// to `missing`: digits that touch letters, unless the letters after them are a unit or a
+/// magnitude ("22.8V", "5k"). "1O" reads as 10 and "7l" as 71. Words such as "PX4" carry no
+/// value and are taken out unread.
+fn letters_on_digits(text: &str, missing: &mut Vec<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for run in ALPHANUMERIC.find_iter(text) {
+        let word = run.as_str();
+        let letters = word.trim_start_matches(|c: char| c.is_ascii_digit());
+        let measured = letters.len() < word.len()
+            && (UNIT_WORDS.contains(&letters)
+                || (letters.len() == 1
+                    && MAGNITUDE_LETTERS
+                        .iter()
+                        .any(|(letter, _)| letters.starts_with(*letter))));
+        let mixed = word.contains(|c: char| c.is_ascii_digit())
+            && word.contains(|c: char| c.is_ascii_alphabetic());
+        let numberless = NUMBERLESS_WORDS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(word));
+        let misread = mixed && !measured && !numberless;
+        if !numberless && !misread {
+            continue;
+        }
+        if misread {
+            missing.push(word.to_owned());
+        }
+        out.push_str(&text[last..run.start()]);
+        out.push(' ');
+        last = run.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// `text` with each Korean number in two parts written as one: "1만5천" as "15000", "1만 5천"
+/// too, but "1만 5개" stays two numbers.
+fn korean_parts_as_one(text: &str) -> String {
+    rewrite(text, &KOREAN_PARTS, |caps, before, _| {
+        let spaced = !caps[3].is_empty();
+        if before.ends_with(|c: char| c.is_ascii_digit() || c == '.')
+            || (spaced && caps.get(5).is_none())
+        {
+            return None;
+        }
+        let scale = |word: &str| match word {
+            "억" => 100_000_000,
+            "만" => 10_000,
+            "천" => 1_000,
+            "백" => 100,
+            _ => 1,
+        };
+        let lead = caps[1].parse::<u64>().ok()?.checked_mul(scale(&caps[2]))?;
+        let trail = caps[4]
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(caps.get(5).map_or(1, |m| scale(m.as_str())))?;
+        Some(lead.checked_add(trail)?.to_string())
+    })
+}
+
+/// The scale of the magnitudes at the start of `rest`, the text right after a number, and the
+/// text after them: "만 m" is 10000 and " m", "k mAh" is 1000 and " mAh". k, K and M multiply
+/// only with no letter after them, so "km" is a unit; "만큼" is "as much as".
 fn magnitude(rest: &str) -> (f64, &str) {
+    if let Some(&(_, factor)) = MAGNITUDE_LETTERS
+        .iter()
+        .find(|(letter, _)| rest.starts_with(*letter))
+    {
+        let tail = &rest[1..];
+        if !tail.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return (factor, tail);
+        }
+    }
     let mut scale = 1.0;
     let mut rest = rest;
     while let Some((factor, tail)) = rest.chars().next().and_then(|c| {
@@ -1198,6 +1514,9 @@ fn magnitude(rest: &str) -> (f64, &str) {
             .find(|(word, _)| *word == c)
             .map(|&(_, factor)| (factor, &rest[c.len_utf8()..]))
     }) {
+        if tail.starts_with('큼') {
+            break;
+        }
         scale *= factor;
         rest = tail;
     }
@@ -1205,7 +1524,7 @@ fn magnitude(rest: &str) -> (f64, &str) {
 }
 
 /// `text` with the particle after each token in the form "N번 기체" takes: "은" as "는", "이" as
-/// "가". Closing marks may stand between: `**{{vehicle:3}}**은`.
+/// "가". Closing marks may stand between: `({{vehicle:3}})은`.
 fn vowel_particles(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -1457,8 +1776,8 @@ mod tests {
             { "source_id": "turn/screen", "fields": { "route": "/m/１２", "device_id": "٣٢", "sortie_id": "s-١" } },
             { "source_id": "log/1", "fields": { "at": "9999-12-31T23:59:59Z" } },
         ]));
-        assert!(odd.text_problem("１２번 기체").is_some());
-        assert!(odd.text_problem("٣٢").is_some());
+        assert!(odd.prose("１２번 기체").is_err());
+        assert!(odd.prose("٣٢").is_err());
         assert_eq!(odd.text_problem("9999-12-31에 기록됐습니다."), None);
 
         let typed = evidence(json!([
@@ -1503,7 +1822,7 @@ mod tests {
             assert_eq!(evidence.prose(text), rejected(vehicles), "{text}");
         }
         assert_eq!(
-            numbers(evidence.text_problem("기체 77, 77회")),
+            numbers(evidence.text_problem("고도 77, 77회")),
             ["77"],
             "a sysid a row holds is no number either"
         );
@@ -1512,7 +1831,8 @@ mod tests {
             "3번기",
             "3호기",
             "sysid 3",
-            "vehicle #3",
+            "기체 3",
+            "vehicle 3",
         ] {
             assert_eq!(
                 evidence.prose(text),
@@ -1520,8 +1840,7 @@ mod tests {
                 "{text}"
             );
         }
-        for text in ["기체 3", "기체 7", "기체 3번 이륙했습니다."] {
-            assert_eq!(numbers(evidence.text_problem(text)).len(), 1, "{text}");
+        for text in ["기체 3", "기체 7", "기체 3번 이륙했습니다.", "vehicle #3"] {
             assert!(evidence.prose(text).is_err(), "{text}");
         }
         assert!(evidence.prose("{{vehicle:3}} 고도 3m").is_err());
@@ -1772,7 +2091,7 @@ mod tests {
             "두 바퀴",
             "two times",
             "twice",
-            "둘째 기체",
+            "둘째 임무",
             "한번 확인해 보세요.",
             "다시 한번 점검해 주세요.",
             "다음 세대 기체입니다.",
@@ -1833,7 +2152,7 @@ mod tests {
             ("fleet 3", &["3"]),
             ("list 3", &["3"]),
             ("2개월 전에 임무 2개", &["2"]),
-            ("기체 3대비", &["3"]),
+            ("임무 3대비", &["3"]),
             ("값은 5입니다", &["5"]),
             ("5분 걸립니다", &["5"]),
             ("GPS 위성 3개", &["3"]),
@@ -1841,7 +2160,7 @@ mod tests {
             ("4 대비", &["4"]),
             ("기체 2대", &["2"]),
             ("vehicles: 2", &["2"]),
-            ("5 기체", &["5"]),
+            ("5 임무", &["5"]),
             ("점검 6개", &["6"]),
         ];
         for (text, unknown) in cases {
@@ -1883,8 +2202,9 @@ mod tests {
         }
     }
 
-    /// The operator reads glyphs, not code points. Each of these shows a number no row holds:
-    /// "1\u{200B}{{vehicle:3}}" shows as "13번 기체", "전압 \u{202E}51\u{202C}V" as "15V".
+    /// The operator reads glyphs, not code points. Each of these would show a number no row
+    /// holds: "1\u{200B}{{vehicle:3}}" shows as "13번 기체", "전압 \u{202E}51\u{202C}V" as
+    /// "15V". Folded forms are shown as folded.
     #[test]
     fn invisible_and_look_alike_characters_cannot_hide_a_number() {
         let evidence = evidence(json!([
@@ -1929,6 +2249,10 @@ mod tests {
             "{{vehicle:3}}**0%",
             "/{{vehicle:3}}",
             "^{{vehicle:3}}",
+            "KARI\u{2011}7 {{vehicle:3}}",
+            "전압 51V\u{200B}",
+            "「{{vehicle:3}}」",
+            "**{{vehicle:3}}**은 정상",
         ] {
             withheld.push(text.to_owned());
         }
@@ -1941,16 +2265,12 @@ mod tests {
         }
         for (text, shown) in [
             ("위성\u{00A0}1개", "위성 1개"),
-            ("KARI\u{2011}7 {{vehicle:3}}", "KARI-7 3번 기체"),
             ("ＫＡＲＩ－７", "KARI-7"),
-            ("전압 51V\u{200B}", "전압 51V"),
-            ("⚠\u{FE0F} {{vehicle:3}} 위성 1개", "⚠ 3번 기체 위성 1개"),
             ("1. {{vehicle:3}}는 정상", "1. 3번 기체는 정상"),
-            ("「{{vehicle:3}}」", "「3번 기체」"),
             ("\"{{vehicle:3}}\"", "\"3번 기체\""),
+            ("({{vehicle:3}})은 정상", "(3번 기체)는 정상"),
             ("\n{{vehicle:3}}", "\n3번 기체"),
             ("면적 1㎡", "면적 1m²"),
-            ("**{{vehicle:3}}**은 정상", "**3번 기체**는 정상"),
             ("KARI-7 {{vehicle:3}}", "KARI-7 3번 기체"),
             (
                 "위성 1개
@@ -2020,7 +2340,6 @@ mod tests {
             "77번 드론",
             "3번 기체",
             "vehicle 77",
-            "Vehicle #77",
             "drone 77",
             "DRONE77",
             "sysid 77",
@@ -2032,9 +2351,7 @@ mod tests {
             "삼 번 기체",
             "Ⅲ호기",
             "III호기",
-            "#3 기체",
             "No.3 기체",
-            "기체 #3",
             "드론 No. 3",
         ] {
             assert!(evidence.prose(text).is_err(), "{text}");
@@ -2102,5 +2419,363 @@ mod tests {
             ev.prose("{{vehicle:3}}이랑 {{vehicle:4}}이나, {{vehicle:3}}은커녕"),
             Ok("3번 기체랑 4번 기체나, 3번 기체는커녕".to_owned())
         );
+    }
+
+    /// The rows of the verifier's probe: vehicles 3 and 4, two of them, two alerts and three
+    /// missions.
+    fn probe_rows() -> Evidence {
+        let mut evidence = evidence(json!([
+            { "source_id": "vehicle/3", "fields": {
+                "sysid": 3, "satellites": 12, "battery_pct": 77, "volt": 22.8, "alt_m": 35.2,
+                "mode": "LOITER", "name": "KARI-7",
+            } },
+            { "source_id": "vehicle/4", "fields": {
+                "sysid": 4, "satellites": 9, "battery_pct": 41, "volt": 24.1, "alt_m": 0,
+                "link_quality": 98,
+            } },
+            { "source_id": "x", "fields": { "one": 1, "three": 3, "five_k": 5000 } },
+        ]));
+        evidence.allow_counts([
+            ListCount {
+                len: 2,
+                name: "vehicles".to_owned(),
+            },
+            ListCount {
+                len: 2,
+                name: "alerts".to_owned(),
+            },
+            ListCount {
+                len: 3,
+                name: "missions".to_owned(),
+            },
+        ]);
+        evidence
+    }
+
+    /// A character outside the closed set is withheld and reported by code point, whatever
+    /// family it belongs to: fillers, braille blanks, other scripts' digits, CJK numerals,
+    /// Cyrillic, jamo, entities, tags and Markdown.
+    #[test]
+    fn a_character_outside_the_allowed_set_is_withheld() {
+        let evidence = probe_rows();
+        for text in [
+            "1\u{3164}{{vehicle:3}}는 정상",
+            "위성 1\u{3164}3개",
+            "위성 1\u{115F}3개",
+            "위성 1\u{1160}3개",
+            "위성 1\u{FFA0}3개",
+            "위성 1\u{180E}3개",
+            "위성 1\u{FE0F}3개",
+            "위성 1\u{FE00}3개",
+            "위성 1\u{E0031}3개",
+            "위성 1\u{E0001}3개",
+            "위성 1\u{FFF9}3\u{FFFA}x\u{FFFB}개",
+            "위성 1\u{FFFC}3개",
+            "1\u{FFFC}{{vehicle:3}}",
+            "위성 1\u{2800}3개",
+            "1\u{2800}{{vehicle:3}}",
+            "위성 1\u{200B}3개",
+            "전압 \u{202E}51\u{202C}V",
+            "1\u{0301}{{vehicle:3}}",
+            "KARI\u{2010}{{vehicle:3}}",
+            "KARI\u{2013}{{vehicle:3}}",
+            "위성 1²개",
+            "위성 1**²**개",
+            "위성 1<sup>3</sup>개",
+            "위성 ٣개",
+            "위성 ۳개",
+            "위성 ३개",
+            "위성 ๓개",
+            "위성 ½개",
+            "배터리 77½%",
+            "㋀ 기록",
+            "㏠ 기록",
+            "㍘ 기록",
+            "77ᄇ\u{200B}ᅥᆫ 기체는 정상입니다.",
+            "77버\u{200B}ᆫ 기체는 정상입니다.",
+            "77ㅂㅓㄴ 기체는 정상입니다.",
+            "위성 ᄋ\u{200B}ᅧ섯 개",
+            "배터리 7|%",
+            "배터리 7ㅣ%",
+            "위성 1З개",
+            "위성 1О개",
+            "위성 十三개",
+            "三号机는 정상",
+            "三號機는 정상",
+            "77号机는 정상입니다.",
+            "七十七号机는 정상입니다.",
+            "위성 1&shy;3개",
+            "위성 1&ZeroWidthSpace;3개",
+            "1&#8203;{{vehicle:3}}",
+            "**1** {{vehicle:3}}는 정상",
+            "`1` {{vehicle:3}}는 정상",
+            "1<b>{{vehicle:3}}</b>",
+            "1<b> {{vehicle:3}}</b>",
+            "vehicle #77 is fine.",
+            "SYSID=77 is fine.",
+            "⚠\u{FE0F} {{vehicle:3}} 위성 12개",
+            "*{{vehicle:3}}*",
+            "“{{vehicle:3}}”",
+        ] {
+            assert!(
+                matches!(
+                    evidence.prose(text),
+                    Err(EvidenceProblem::UnsupportedCharacters { .. })
+                ),
+                "{text:?} gave {:?}",
+                evidence.prose(text)
+            );
+        }
+        assert_eq!(
+            evidence.prose("전압 \u{202E}51\u{202C}V"),
+            Err(EvidenceProblem::UnsupportedCharacters {
+                characters: vec!["U+202C".to_owned(), "U+202E".to_owned()]
+            })
+        );
+        for text in [
+            "1\u{2029}{{vehicle:3}}",
+            "①{{vehicle:3}}",
+            "위성 𝟏𝟑개",
+            "위성 ⑬개",
+            "위성 1₃개",
+            "위성 ⒈3개",
+            "1 {{vehicle:3}}",
+            "｛｛vehicle:77｝｝는 정상",
+            "{{vehicle:3} 정상",
+            "정상 }",
+        ] {
+            assert!(evidence.prose(text).is_err(), "{text:?}");
+        }
+        for (text, shown) in [
+            ("위성 𝟏𝟐개", "위성 12개"),
+            ("고도 35\u{00A0}m", "고도 35 m"),
+            ("V² 값", "V² 값"),
+            ("면적 1㎡", "면적 1m²"),
+            ("｛｛vehicle:3｝｝는 정상", "3번 기체는 정상"),
+            ("{{ｖｅｈｉｃｌｅ:３}}는 정상", "3번 기체는 정상"),
+            ("1. {{vehicle:3}}는 정상", "1. 3번 기체는 정상"),
+            ("FS_THR_ENABLE 값은 1", "FS_THR_ENABLE 값은 1"),
+            ("기울기 3°", "기울기 3°"),
+            ("위성 12개\r\n위성 9개", "위성 12개\n위성 9개"),
+            ("위성 12~9개", "위성 12~9개"),
+        ] {
+            assert_eq!(evidence.prose(text), Ok(shown.to_owned()), "{text:?}");
+        }
+    }
+
+    /// A digit run that touches a letter run reads as another number ("1O" as 10, "7l" as 71)
+    /// unless the letters are a unit, and k, K or M with no unit after them multiply.
+    #[test]
+    fn digits_that_touch_letters_are_withheld_unless_the_letters_are_a_unit() {
+        let evidence = probe_rows();
+        for text in [
+            "위성 1I개",
+            "위성 1l개",
+            "위성 1o개",
+            "위성 1O개",
+            "배터리 7I%",
+            "배터리 7l%",
+            "배터리 4l%",
+            "배터리 7Ⅰ%",
+            "위성 1Ⅰ개",
+            "위성 1O3개",
+            "용량 1k mAh",
+            "고도 1K m",
+            "고도 1M m",
+            "KARI7 정상",
+            "V22 정상",
+        ] {
+            assert!(
+                evidence.prose(text).is_err(),
+                "{text:?} gave {:?}",
+                evidence.prose(text)
+            );
+        }
+        for text in [
+            "전압 22.8V",
+            "고도 35.2m",
+            "용량 5k mAh",
+            "PX4 비행 제어기",
+            "PX4 기체",
+            "3D 촬영",
+            "EKF3 정상",
+            "KARI-7 정상",
+            "링크 98%",
+        ] {
+            assert!(
+                evidence.prose(text).is_ok(),
+                "{text:?} gave {:?}",
+                evidence.prose(text)
+            );
+        }
+        assert!(evidence.prose("용량 5kmAh").is_err(), "kmAh is no unit");
+    }
+
+    /// A number next to a vehicle noun, on either side, names a vehicle the server never
+    /// checked, unless a counter follows it. A bare "N번" with a particle is a name too.
+    #[test]
+    fn a_number_next_to_a_vehicle_noun_is_a_plain_vehicle_name() {
+        let evidence = probe_rows();
+        for text in [
+            "3 번 기체는 정상입니다.",
+            "3번째 기체는 정상입니다.",
+            "77번째 기체는 정상입니다.",
+            "기체 3",
+            "기체 3은 정상입니다.",
+            "기체 77은 정상입니다.",
+            "기체 77의 배터리는 정상입니다.",
+            "기체번호 77은 정상입니다.",
+            "기체 번호 77은 정상입니다.",
+            "77번 드론은 정상입니다.",
+            "77 호기는 정상입니다.",
+            "Vehicle-77 is fine.",
+            "UAV77 is fine.",
+            "drone77 is fine.",
+            "sys 77 is fine.",
+            "sysid가 77인 기체는 정상입니다.",
+            "№77 기체는 정상입니다.",
+            "No 77 기체는 정상입니다.",
+            "77번 비행기는 정상입니다.",
+            "77번 항공기는 정상입니다.",
+            "77번 UAV는 정상입니다.",
+            "77번 멀티콥터는 정상입니다.",
+            "기체 77번은 정상입니다.",
+            "드론 77번은 정상입니다.",
+            "77번은 정상입니다.",
+            "ID 77 기체는 정상입니다.",
+            "77번 기체는 정상입니다.",
+            "77호기는 정상입니다.",
+            "77 기체는 정상입니다.",
+            "칠십칠 번 기체는 정상입니다.",
+            "일흔일곱 번 기체는 정상입니다.",
+            "삼 번 기체는 정상입니다.",
+        ] {
+            assert_eq!(
+                evidence.prose(text),
+                Err(EvidenceProblem::PlainVehicleName),
+                "{text}"
+            );
+        }
+        for text in [
+            "이번 기체는 정상입니다.",
+            "세 번 기체를 확인했습니다.",
+            "1번 항목을 보세요.",
+            "3번 웨이포인트를 지났습니다.",
+            "기체 2대가 연결되어 있습니다.",
+            "기체 2대 모두 정상입니다.",
+            "기체의 3번 모터를 보세요.",
+            "드론 2대",
+            "기체는 77%입니다.",
+        ] {
+            assert!(
+                evidence.prose(text).is_ok(),
+                "{text}: {:?}",
+                evidence.prose(text)
+            );
+        }
+        assert_eq!(
+            evidence.prose("두 번 기체를 확인했습니다."),
+            Err(EvidenceProblem::UnknownNumbers {
+                numbers: vec!["2".to_owned()]
+            }),
+            "두 번 before a vehicle and an object particle is a count, checked as one"
+        );
+    }
+
+    /// A Sino-Korean numeral is a number when it has 십, 백 or 천, or a counter follows it.
+    #[test]
+    fn sino_korean_numerals_are_numbers() {
+        let evidence = probe_rows();
+        for text in [
+            "위성 십삼 개",
+            "위성 육 개",
+            "고도 삼십 미터",
+            "배터리 사십이 퍼센트",
+            "위성 십삼개",
+            "구십 분 비행",
+        ] {
+            assert!(
+                evidence.prose(text).is_err(),
+                "{text:?} gave {:?}",
+                evidence.prose(text)
+            );
+        }
+        assert!(
+            evidence.prose("배터리 칠십칠 퍼센트입니다.").is_ok(),
+            "77 is in the rows"
+        );
+        for text in [
+            "일정을 확인하세요.",
+            "이상 없습니다.",
+            "사용 중입니다.",
+            "오류가 없습니다.",
+            "구간을 지났습니다.",
+            "십자 모양입니다.",
+            "천천히 내려 주세요.",
+            "이 시간에는 비행하지 마세요.",
+            "구분해서 보세요.",
+            "사회적 거리",
+            "만약 끊기면 다시 연결하세요.",
+            "백업을 확인하세요.",
+        ] {
+            assert!(
+                evidence.prose(text).is_ok(),
+                "{text}: {:?}",
+                evidence.prose(text)
+            );
+        }
+    }
+
+    /// The verifier's realistic replies. None of them says a number the rows do not hold.
+    #[test]
+    fn realistic_replies_pass() {
+        let evidence = probe_rows();
+        for text in [
+            "{{vehicle:3}}는 배터리 77%, 위성 12개로 정상 비행 중입니다.",
+            "{{vehicle:4}}는 지상에 있고 배터리가 41%입니다.",
+            "현재 기체 2대가 연결되어 있습니다.",
+            "{{vehicle:3}}의 고도는 35.2 m입니다.",
+            "{{vehicle:4}}의 배터리가 41%로 낮은 편이니 비행 전에 한번 확인해 보세요.",
+            "경보 2건이 있습니다. 한번 살펴보겠습니다.",
+            "두 기체 모두 위성이 충분합니다.",
+            "{{vehicle:3}}는 LOITER 모드입니다.",
+            "{{vehicle:3}}와 {{vehicle:4}} 모두 링크 품질이 양호합니다.",
+            "{{vehicle:4}}의 링크 품질은 98%입니다.",
+            "{{vehicle:3}}의 전압은 22.8V입니다.",
+            "둘 다 이상 없습니다.",
+            "하나씩 점검해 보세요.",
+            "{{vehicle:3}}가 {{vehicle:4}}보다 배터리가 많습니다.",
+            "{{vehicle:3}}는 이륙 후 한 번도 경보가 없었습니다.",
+            "임무 3개가 등록되어 있습니다.",
+            "{{vehicle:4}}는 위성 9개로 GPS 상태가 좋습니다.",
+            "한번 더 확인해 주세요.",
+            "배터리가 가장 낮은 기체는 {{vehicle:4}}(41%)입니다.",
+            "다시 한번 확인 부탁드립니다.",
+            "{{vehicle:4}}의 배터리를 한번 점검하시길 권장드립니다.",
+            "{{vehicle:3}}는 고도 35.2 m에서 LOITER 중이고, {{vehicle:4}}는 고도 0 m로 착륙 상태입니다.",
+            "두 대 모두 경보는 없습니다.",
+            "{{vehicle:4}} 배터리 41%: 교체를 권합니다.",
+            "{{vehicle:4}}의 배터리가 41%이니 한번 확인해 주시기 바랍니다.",
+            "{{vehicle:3}}는 위성 12개를 잡고 있어 한 번 더 점검할 필요는 없습니다.",
+            "첫 번째로 {{vehicle:4}}의 배터리를 확인하세요.",
+        ] {
+            assert!(
+                evidence.prose(text).is_ok(),
+                "{text}: {:?}",
+                evidence.prose(text)
+            );
+        }
+    }
+
+    /// A Korean number in two parts is one number: "1만5천" is 15000.
+    #[test]
+    fn korean_numbers_in_parts_read_whole() {
+        let evidence = evidence(json!([
+            { "source_id": "x", "fields": { "a": 1, "b": 10000, "c": 5000 } },
+        ]));
+        for text in ["고도 1만5천 m", "고도 1만 5천 m", "고도 1만5000 m"] {
+            assert!(evidence.prose(text).is_err(), "{text}");
+        }
+        assert!(evidence.prose("위성 1만큼 잡힙니다.").is_ok());
     }
 }

@@ -153,6 +153,7 @@ export interface components {
         /** @description A guess that names the rows it rests on. */
         EvidenceGuess: {
             source_ids: string[];
+            /** @description Plain text, shown verbatim and never rendered as Markdown or HTML. */
             text: string;
         };
         /** @description Why part of an answer did not survive the check. */
@@ -180,7 +181,7 @@ export interface components {
         } | {
             characters: string[];
             /** @enum {string} */
-            reason: "hidden_characters";
+            reason: "unsupported_characters";
         } | {
             /** @enum {string} */
             reason: "plain_vehicle_name";
@@ -285,9 +286,13 @@ export interface components {
             evidence: components["schemas"]["EvidenceRow"][];
             facts: components["schemas"]["EvidenceFact"][];
             guesses: components["schemas"]["EvidenceGuess"][];
+            /** @description Plain text, shown verbatim like `reply`. */
             next_checks: string[];
             refusal?: components["schemas"]["Refusal"] | null;
-            /** @description Absent when the model wrote none or the check hid it. */
+            /**
+             * @description Plain text, shown verbatim and never rendered as Markdown or HTML: a screen puts it in a
+             *     text node. Absent when the model wrote none or the check hid it.
+             */
             reply?: string | null;
             task: components["schemas"]["TaskKind"];
             withheld?: components["schemas"]["EvidenceProblem"] | null;
