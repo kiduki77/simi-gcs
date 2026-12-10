@@ -1129,3 +1129,40 @@ async fn a06_a_command_is_judged_by_the_registry_as_it_stands() {
     assert_eq!(goto.y, (clamp.applied.lon_deg * 1e7).round() as i32);
     assert!(clamp.applied.lon_deg < 127.0012, "95 m east, not 880 m");
 }
+
+/// Spec A-19. A goto waits for its fence clamp on a blocking thread before it goes out. A return
+/// the operator sends meanwhile goes first, and the goto never follows it onto the wire: it would
+/// take the vehicle out of RTL.
+#[tokio::test(start_paused = true)]
+async fn a19_a_request_overtaken_while_it_waits_never_goes_out() {
+    let rig = Rig::new();
+    flying(&rig);
+    settle().await;
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let goto = tokio::spawn({
+        let commander = commander.clone();
+        async move {
+            let goto = Command::Goto {
+                lat: Lat::new(37.51).unwrap(),
+                lon: Lon::new(127.01).unwrap(),
+                alt_m: AltM::new(30.0).unwrap(),
+            };
+            commander
+                .issue(sysid(1), goto, CommandSource::Operator)
+                .await
+        }
+    });
+    tokio::task::yield_now().await;
+    commander
+        .issue(sysid(1), Command::Rtl, CommandSource::Operator)
+        .await
+        .unwrap();
+    assert!(goto.await.unwrap().is_err());
+    let sent = link.messages();
+    assert_eq!(sent.len(), 1, "only the return went out: {sent:?}");
+    assert_eq!(
+        long_command(&sent[0]).0,
+        MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH
+    );
+}

@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -15,10 +15,10 @@ use ops_vehicle::fence::FenceSet;
 use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavMessage,
+    GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavCmd, MavMessage,
     MavModeFlag, MavType,
 };
-use simi_mavlink::{MavCommand, ParamType, Target};
+use simi_mavlink::{MavCommand, ParamType, Target, Wire};
 use tokio::sync::{broadcast, watch};
 
 pub const L1: LinkId = LinkId::new(1);
@@ -288,13 +288,26 @@ pub type Answer = Option<Result<(), SendError>>;
 /// A link manager that records each command and answers with the next scripted result, `Ok`
 /// once the script runs out. A result scripted as `None` never answers, like a vehicle that
 /// stays silent. It also records each vehicle whose resends it was told to stop.
+///
+/// It keeps the copies the real link manager would still send (spec A-19): a command whose repeat
+/// means the same thing has copies once it goes out, a later command ends them, and a command
+/// refused before it went out ends every copy but those of the same command.
 #[derive(Clone, Default)]
 pub struct FakeControl {
     sent: Arc<Mutex<Vec<Sent>>>,
     stopped: Arc<Mutex<Vec<Sysid>>>,
+    resending: Arc<Mutex<HashMap<Sysid, Wire>>>,
     answers: Arc<Mutex<VecDeque<Answer>>>,
     delay: Arc<Mutex<Duration>>,
 }
+
+const RESENDABLE: [MavCmd; 5] = [
+    MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+    MavCmd::MAV_CMD_NAV_LAND,
+    MavCmd::MAV_CMD_DO_SET_MODE,
+    MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+    MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+];
 
 impl FakeControl {
     pub fn answer(&self, result: Answer) {
@@ -316,6 +329,18 @@ impl FakeControl {
 
     pub fn stopped(&self) -> Vec<Sysid> {
         self.stopped.lock().unwrap().clone()
+    }
+
+    /// The command whose copies the link manager would still send to `sysid`.
+    pub fn resending(&self, sysid: Sysid) -> Option<Wire> {
+        self.resending.lock().unwrap().get(&sysid).copied()
+    }
+
+    fn keep_resending(&self, sysid: Sysid, keep: Option<Wire>) {
+        let mut resending = self.resending.lock().unwrap();
+        if resending.get(&sysid).copied() != keep {
+            resending.remove(&sysid);
+        }
     }
 }
 
@@ -349,6 +374,16 @@ impl LinkControl for FakeControl {
             .unwrap()
             .pop_front()
             .unwrap_or(Some(Ok(())));
+        let wire = command.wire();
+        match answer {
+            Some(Err(SendError::RequestInFlight | SendError::LinkUnavailable(_))) => {
+                self.keep_resending(sysid, Some(wire));
+            }
+            _ if RESENDABLE.contains(&command.command()) => {
+                self.resending.lock().unwrap().insert(sysid, wire);
+            }
+            _ => self.keep_resending(sysid, None),
+        }
         let delay = *self.delay.lock().unwrap();
         Box::pin(async move {
             tokio::time::sleep(delay).await;
@@ -361,6 +396,7 @@ impl LinkControl for FakeControl {
 
     fn stop_resends(&self, sysid: Sysid) -> BoxFuture<'_, ()> {
         self.stopped.lock().unwrap().push(sysid);
+        self.keep_resending(sysid, None);
         Box::pin(std::future::ready(()))
     }
 

@@ -244,3 +244,133 @@ async fn a19_a_refused_request_still_stops_the_copies_of_earlier_commands() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(link.stopped(), [sysid(1), sysid(1)]);
 }
+
+/// The command route over `commander`, with its audit store in `dir`.
+async fn command_route(dir: &TempDir, commander: ops_vehicle::Commander) -> axum::Router {
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
+        .nest("/api/ops/v1", ops_vehicle::command::http::routes(commander))
+        .into_parts();
+    router
+}
+
+fn post(body: &str) -> Request<Body> {
+    Request::post("/api/ops/v1/vehicles/1/commands")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+/// Spec A-19. The operator presses the same button twice. The first command's frame was lost
+/// and it waits for its ACK, so the link refuses the repeat as `request_in_flight`. The first
+/// command's copies go on: the repeat asked for the same thing.
+#[tokio::test]
+async fn a19_a_repeat_of_the_waiting_command_keeps_its_copies() {
+    for (body, armed, verb) in [
+        (
+            r#"{"verb":"rtl"}"#,
+            true,
+            MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+        ),
+        (r#"{"verb":"land"}"#, true, MavCmd::MAV_CMD_NAV_LAND),
+        (
+            r#"{"verb":"set_mode","mode":"LOITER"}"#,
+            true,
+            MavCmd::MAV_CMD_DO_SET_MODE,
+        ),
+        (
+            r#"{"verb":"arm"}"#,
+            false,
+            MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let router = command_route(&dir, commander(&rig, &link, None)).await;
+        rig.identity(1, IdentityState::Ok);
+        rig.send(L1, 1, heartbeat(GUIDED, armed));
+        rig.send(L1, 1, home(HOME_LAT_E7));
+        rig.send(L1, 1, report(HOME_LAT_E7));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        link.answer(None);
+        let _first = tokio::spawn(router.clone().oneshot(post(body)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        link.answer(Some(Err(ops_api::SendError::RequestInFlight)));
+        let response = router.oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{body}");
+        let first = link.sent()[0].command;
+        assert_eq!(first.command(), verb, "{body}");
+        assert_eq!(
+            link.resending(sysid(1)),
+            Some(first.wire()),
+            "{body}: the first command's copies go on"
+        );
+    }
+}
+
+/// Spec A-19. A camera or gimbal request cannot contradict a flight command, so a return whose
+/// frame was lost keeps its copies.
+#[tokio::test]
+async fn a19_a_payload_request_keeps_the_copies_of_a_flight_command() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, None)).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(HOME_LAT_E7));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    link.answer(None);
+    let _rtl = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"rtl"}"#)));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let rtl = link.sent()[0].command.wire();
+    for body in [
+        r#"{"verb":"capture"}"#,
+        r#"{"verb":"gimbal","pitch":-30,"yaw":10}"#,
+    ] {
+        let _ = router.clone().oneshot(post(body)).await.unwrap();
+        assert_eq!(link.resending(sysid(1)), Some(rtl), "{body}");
+    }
+}
+
+struct SlowCompanion;
+
+impl ops_vehicle::LogYield for SlowCompanion {
+    fn pause_log_download(&self, _: ops_api::Sysid) -> ops_api::link::BoxFuture<'_, bool> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            true
+        })
+    }
+}
+
+/// Spec A-23. A request that does not parse is still a request to the vehicle, so it cancels an
+/// arm that waits for the log download.
+#[tokio::test]
+async fn a23_a_request_that_does_not_parse_cancels_a_waiting_arm() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, Some(Arc::new(SlowCompanion)))).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let arm = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let response = router
+        .oneshot(post(r#"{"verb":"fly_away"}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = arm.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(link.sent().is_empty(), "no arm went out");
+}

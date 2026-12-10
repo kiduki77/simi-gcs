@@ -420,3 +420,100 @@ async fn only_a_heartbeat_from_a_trusted_link_keeps_the_copies_going() {
         "the kept board went quiet; the dropped board's HEARTBEAT says nothing about it"
     );
 }
+
+/// The operator presses the same button twice: the first command's frame was lost, and the
+/// repeat 300 ms later is refused as `request_in_flight` while the first waits for its ACK.
+#[tokio::test(start_paused = true)]
+async fn a_repeat_of_the_waiting_command_keeps_its_copies() {
+    for (command, name) in [
+        (CommandLong::rtl(), RTL),
+        (CommandLong::land(), LAND),
+        (guided(), SET_MODE),
+        (CommandLong::arm(), ARM),
+    ] {
+        let (manager, fake) = one_link().await;
+        let beat = heartbeat(name != ARM, LOITER);
+        fake.deliver(beat.clone());
+        settle_all().await;
+        let t0 = now();
+        let _first = send(&manager, 11, command);
+        run_until(t0 + Duration::from_millis(300)).await;
+        let repeat = send(&manager, 11, command);
+        settle_all().await;
+        assert_eq!(
+            repeat.await.unwrap(),
+            Err(SendError::RequestInFlight),
+            "{name:?}"
+        );
+        beating_until(&fake, t0 + ACK_TIMEOUT, &beat).await;
+        assert_eq!(
+            copies(&fake, name),
+            [0, 1, 2],
+            "{name:?}: the repeat asked for the same thing, so the first command's copies go on"
+        );
+    }
+}
+
+/// Two boards answer as sysid 11 on two links, and nobody has acknowledged either (A-15). The
+/// return goes out on both links and its frames are lost.
+async fn conflicted_return() -> (FakeLink, FakeLink) {
+    let net = FakeNet::default();
+    let manager = net.manager();
+    let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550));
+    for at in [&a, &b] {
+        manager
+            .add_link(spec(at.clone(), LinkRole::Primary))
+            .await
+            .unwrap();
+    }
+    settle_all().await;
+    let (a, b) = (net.link(&a), net.link(&b));
+    for (fake, uid) in [(&a, 1), (&b, 2)] {
+        fake.deliver(heartbeat(true, LOITER));
+        settle_all().await;
+        fake.deliver(autopilot_version(11, uid));
+        settle_all().await;
+    }
+    let _rtl = send(&manager, 11, CommandLong::rtl());
+    settle_all().await;
+    (a, b)
+}
+
+#[tokio::test(start_paused = true)]
+async fn during_an_identity_conflict_each_board_keeps_the_copies_going() {
+    let (a, b) = conflicted_return().await;
+    let t0 = now();
+    let step = Duration::from_millis(500);
+    while now() + step <= t0 + ACK_TIMEOUT {
+        a.deliver(heartbeat(true, LOITER));
+        b.deliver(heartbeat(true, LOITER));
+        run_until(now() + step).await;
+    }
+    run_until(t0 + ACK_TIMEOUT).await;
+    assert_eq!(copies(&a, RTL), [0, 1, 2], "board 1 still shows LOITER");
+    assert_eq!(copies(&b, RTL), [0, 1, 2], "board 2 still shows LOITER");
+}
+
+#[tokio::test(start_paused = true)]
+async fn during_an_identity_conflict_one_board_in_rtl_stops_every_copy() {
+    let (a, b) = conflicted_return().await;
+    let t0 = now();
+    a.deliver(heartbeat(true, LOITER));
+    b.deliver(heartbeat(true, LOITER));
+    run_until(t0 + Duration::from_millis(1200)).await;
+    assert_eq!(copies(&a, RTL), [0, 1]);
+    assert_eq!(copies(&b, RTL), [0, 1]);
+    let step = Duration::from_millis(500);
+    while now() + step <= t0 + ACK_TIMEOUT {
+        a.deliver(heartbeat(true, LOITER));
+        b.deliver(heartbeat(true, RTL_MODE));
+        run_until(now() + step).await;
+    }
+    run_until(t0 + ACK_TIMEOUT).await;
+    assert_eq!(
+        copies(&a, RTL),
+        [0, 1],
+        "board 2 shows RTL, so no copy goes to either board"
+    );
+    assert_eq!(copies(&b, RTL), [0, 1]);
+}
