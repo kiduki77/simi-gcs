@@ -484,7 +484,14 @@ impl Runs {
                 })
                 .collect(),
         };
-        insert_run(&self.inner.store, actor, &run, &acknowledged).await?;
+        insert_run(
+            &self.inner.store,
+            actor,
+            &run,
+            &acknowledged,
+            request.confirm_link_change,
+        )
+        .await?;
         self.inner.latest.send_replace(Some(run.clone()));
         let runner = self.clone();
         let actor = actor.clone();
@@ -707,6 +714,7 @@ async fn insert_run(
     actor: &Actor,
     run: &Run,
     acknowledged: &[u8],
+    confirm_link_change: bool,
 ) -> Result<(), RunError> {
     let saved = run.clone();
     let actor = actor.clone();
@@ -754,6 +762,7 @@ async fn insert_run(
                     "kind": saved.kind,
                     "sysids": saved.sysids(),
                     "acknowledge_plaintext_key": acknowledged,
+                    "confirm_link_change": confirm_link_change,
                 }),
             )?;
             Ok::<_, RunError>(())
