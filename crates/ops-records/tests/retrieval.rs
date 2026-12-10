@@ -283,15 +283,38 @@ impl Vehicles {
 
 impl VehicleStates for Fleet {
     fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+        self.restamp();
         self.0.borrow().get(&sysid).cloned()
     }
 
     fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+        self.restamp();
         self.0.subscribe()
     }
 }
 
 impl Fleet {
+    /// Stamps every armed sample with the time of this read, without waking anyone, as the vehicle
+    /// actor keeps publishing while telemetry arrives. Freshness is read on the wall clock, so a
+    /// sample stamped once at setup goes stale after `STALE_AFTER` on a loaded machine.
+    fn restamp(&self) {
+        let now = Stamp::now();
+        self.0.send_if_modified(|fleet| {
+            let restamped = fleet
+                .iter()
+                .map(|(sysid, vehicle)| {
+                    let mut vehicle = VehicleSnapshot::clone(vehicle);
+                    if let Some(armed) = vehicle.armed.value().copied() {
+                        vehicle.armed = Fresh::observed(armed, now);
+                    }
+                    (*sysid, Arc::new(vehicle))
+                })
+                .collect();
+            *fleet = Arc::new(restamped);
+            false
+        });
+    }
+
     /// Vehicle 3 on a live link, last seen `armed` just now.
     fn put(&self, armed: Armed) {
         self.put_each(&[(3, armed)]);
