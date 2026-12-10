@@ -84,9 +84,21 @@ pub struct Agent {
 }
 
 /// Paired companions by sysid, each applying pushes as the drone does. A MAVLink key a push
-/// delivers goes to the vehicle's flight controller, which signs with it on the links.
+/// delivers goes to the vehicle's flight controller, which signs with it on the links. The third
+/// field holds back the next `GET` of one path until the test lets it answer.
 #[derive(Default)]
-pub struct Agents(pub Mutex<BTreeMap<u8, Agent>>, pub Arc<Links>);
+pub struct Agents(
+    pub Mutex<BTreeMap<u8, Agent>>,
+    pub Arc<Links>,
+    pub Mutex<Option<Hold>>,
+);
+
+/// The next `GET` of `path` says it arrived on `reached` and answers once `release` fires.
+pub struct Hold {
+    pub path: &'static str,
+    pub reached: tokio::sync::oneshot::Sender<()>,
+    pub release: tokio::sync::oneshot::Receiver<()>,
+}
 
 impl Agents {
     pub fn pair(&self, sysid: u8) {
@@ -120,6 +132,71 @@ impl Agents {
 
     pub fn received(&self, sysid: u8) -> usize {
         self.0.lock().unwrap()[&sysid].received
+    }
+
+    /// Holds back the next `GET` of `path`. Await the first receiver to know it arrived; send on
+    /// the second to let it answer.
+    pub fn hold(
+        &self,
+        path: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, arrived) = tokio::sync::oneshot::channel();
+        let (go, release) = tokio::sync::oneshot::channel();
+        *self.2.lock().unwrap() = Some(Hold {
+            path,
+            reached,
+            release,
+        });
+        (arrived, go)
+    }
+
+    fn answer(&self, sysid: Sysid, path: &str) -> Result<AgentAnswer, Unreachable> {
+        let agents = self.0.lock().unwrap();
+        let agent = &agents[&sysid.get()];
+        if path == "/api/v1/capabilities" {
+            // As dxsky_ai/runtime.py reports it: revision 0 and no id without a profile.
+            let profile = &agent.document["ai"]["task_profile"];
+            let runtime = if agent.runs_profile && profile.is_object() {
+                json!({ "state": "running", "profile_revision": profile["revision"],
+                        "profile_id": profile["profile_id"] })
+            } else {
+                json!({ "state": "running", "profile_revision": 0, "profile_id": null })
+            };
+            Ok(answer(
+                200,
+                &json!({
+                    "capabilities": agent.capabilities,
+                    "ai": { "schema_version": 1,
+                            "workloads": { "camera.detection": { "runtime": runtime } } },
+                }),
+            ))
+        } else if path == "/api/v1/config" {
+            Ok(answer(
+                200,
+                &json!({
+                    "digest": digest_of(&agent.document),
+                    "document": agent.document,
+                    "document_error": null,
+                    "secrets_meta": agent.installed.iter().map(|(reference, (version, digest))| {
+                        (reference.clone(), json!({
+                            "version": version,
+                            "installed_digest": digest,
+                        }))
+                    }).collect::<serde_json::Map<_, _>>(),
+                    "push_enabled": true,
+                    "runtime": null,
+                }),
+            ))
+        } else {
+            let request = path.strip_prefix("/api/v1/config/requests/").unwrap();
+            Ok(match agent.jobs.get(request) {
+                Some(status) => answer(200, status),
+                None => answer(404, &json!({ "detail": { "code": "job_not_found" } })),
+            })
+        }
     }
 
     pub fn unpair(&self, sysid: u8) {
@@ -158,48 +235,27 @@ impl Companions for Agents {
     }
 
     fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
-        let agents = self.0.lock().unwrap();
-        let agent = &agents[&sysid.get()];
-        let answered = if path == "/api/v1/capabilities" {
-            let profile = &agent.document["ai"]["task_profile"];
-            let runtime = if agent.runs_profile && profile.is_object() {
-                json!({ "state": "running", "profile_revision": profile["revision"],
-                        "profile_id": profile["profile_id"] })
-            } else {
-                json!({ "state": "running" })
-            };
-            Ok(answer(
-                200,
-                &json!({
-                    "capabilities": agent.capabilities,
-                    "ai": { "schema_version": 1,
-                            "workloads": { "camera.detection": { "runtime": runtime } } },
-                }),
-            ))
-        } else if path == "/api/v1/config" {
-            Ok(answer(
-                200,
-                &json!({
-                    "digest": digest_of(&agent.document),
-                    "document": agent.document,
-                    "document_error": null,
-                    "secrets_meta": agent.installed.iter().map(|(reference, (version, digest))| {
-                        (reference.clone(), json!({
-                            "version": version,
-                            "installed_digest": digest,
-                        }))
-                    }).collect::<serde_json::Map<_, _>>(),
-                    "push_enabled": true,
-                    "runtime": null,
-                }),
-            ))
-        } else {
-            let request = path.strip_prefix("/api/v1/config/requests/").unwrap();
-            Ok(match agent.jobs.get(request) {
-                Some(status) => answer(200, status),
-                None => answer(404, &json!({ "detail": { "code": "job_not_found" } })),
-            })
+        let held = {
+            let mut hold = self.2.lock().unwrap();
+            match hold.take() {
+                Some(held) if held.path == path => Some(held),
+                other => {
+                    *hold = other;
+                    None
+                }
+            }
         };
+        if let Some(Hold {
+            reached, release, ..
+        }) = held
+        {
+            let _ = reached.send(());
+            return Box::pin(async move {
+                let _ = release.await;
+                self.answer(sysid, &path)
+            });
+        }
+        let answered = self.answer(sysid, &path);
         Box::pin(async move { answered })
     }
 

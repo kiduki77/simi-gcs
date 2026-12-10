@@ -7,7 +7,8 @@
 //!
 //! Applying a profile pushes the vehicle's config only when every changed path is under `ai.`,
 //! through appendix B `AiProfileApply`, so it works while the vehicle is armed. The vehicle
-//! confirms it by reporting the revision it runs, within [`PROFILE_APPLY_WINDOW`] (spec C-3).
+//! confirms it by reporting the revision it runs, within [`PROFILE_APPLY_WINDOW`] of the push
+//! (plan appendix C-3).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,7 +21,8 @@ use simi_http::{Actor, BoxFuture};
 use simi_store::rusqlite::{self, Connection, OptionalExtension, params};
 use simi_store::{Durability, Store, StoreError};
 use simi_wire::ai::{
-    ARMED_APPLY_EXCEPTION_PREFIX, AiCapability, CapabilityReport, TaskProfileBody, TaskProfileError,
+    ARMED_APPLY_EXCEPTION_PREFIX, AiCapability, CapabilityReport, REVISION_MIN, TaskProfileBody,
+    TaskProfileError,
 };
 use simi_wire::config_digest;
 use utoipa::ToSchema;
@@ -28,11 +30,11 @@ use utoipa::ToSchema;
 use crate::approval::actor_name;
 use crate::error::{ConfigPushError, WorkProfileError};
 use crate::profiles::WorkProfileId;
-use crate::push::{ConfigState, PushRequest, VehicleConfigs, now_ms, refusal};
+use crate::push::{AiSource, ConfigState, VehicleConfigs, now_ms, refusal};
 
 /// The only workload a profile drives.
 pub const DEFAULT_WORKLOAD: &str = "camera.detection";
-/// How long a vehicle has to report the revision it was sent (spec C-3).
+/// How long a vehicle has to report the revision it was sent (plan appendix C-3).
 pub const PROFILE_APPLY_WINDOW: Duration = Duration::from_secs(60);
 const CAPABILITIES_PATH: &str = "/api/v1/capabilities";
 const MAX_NAME_CHARS: usize = 100;
@@ -258,6 +260,8 @@ impl RunningProfile {
             .as_ref()
             .and_then(|runtime| Some((runtime.profile_revision?, &runtime.profile_id)))
         {
+            // The drone's word for no profile (dxsky_ai/runtime.py): revision 0 and no id.
+            Some((revision, None)) if revision < REVISION_MIN => RunningProfile::NoProfile,
             Some((revision, profile_id)) => RunningProfile::Running {
                 profile_id: profile_id.clone(),
                 revision,
@@ -575,7 +579,8 @@ impl WorkProfiles {
             .await?)
     }
 
-    /// Records the vehicle's new assignment. Returns the one it replaces, for [`Self::restore`].
+    /// Records the vehicle's new assignment. Returns the row as written, for [`Self::set_rollout`]
+    /// and [`Self::restore`], and the assignment it replaces.
     pub async fn assign(
         &self,
         actor: &Actor,
@@ -585,100 +590,138 @@ impl WorkProfiles {
         if self.inner.configs.vehicle_name(sysid).await.is_none() {
             return Err(WorkProfileError::DeviceNotPaired);
         }
-        let target = match request.profile_id {
-            None => None,
-            Some(id) => {
-                let profile = self.get(&id).await?;
-                if request.revision != Some(profile.revision) {
-                    return Err(WorkProfileError::ProfileRevisionStale {
-                        latest: profile.revision,
-                    });
-                }
-                Some(id)
-            }
-        };
         let by = actor_name(actor);
-        let previous = self
-            .inner
+        self.inner
             .store
             .write(Durability::Normal, move |tx| {
-                let previous = read_assignment(tx, sysid)?;
-                if let Some(id) = &target
-                    && latest_revision(tx, id)?.is_none()
-                {
-                    return Err(WorkProfileError::WorkProfileNotFound);
+                if let Some(id) = &request.profile_id {
+                    let (latest, _) =
+                        latest_revision(tx, id)?.ok_or(WorkProfileError::WorkProfileNotFound)?;
+                    if request.revision != Some(latest) {
+                        return Err(WorkProfileError::ProfileRevisionStale { latest });
+                    }
                 }
+                let previous = read_assignment(tx, sysid)?;
                 tx.execute(
                     "INSERT INTO vehicle_work_profiles (sysid, profile_id, assigned_by, assigned_at) \
                      VALUES (?1, ?2, ?3, ?4) ON CONFLICT (sysid) DO UPDATE SET \
                      profile_id = excluded.profile_id, assigned_by = excluded.assigned_by, \
                      assigned_at = excluded.assigned_at, rollout_id = NULL",
-                    params![sysid.get(), target.as_ref().map(WorkProfileId::as_str), by, now_ms()],
+                    params![
+                        sysid.get(),
+                        request.profile_id.as_ref().map(WorkProfileId::as_str),
+                        by,
+                        now_ms()
+                    ],
                 )?;
-                Ok::<_, WorkProfileError>(previous)
+                let written = read_assignment(tx, sysid)?.ok_or(WorkProfileError::Internal)?;
+                Ok((written, previous))
             })
-            .await?;
-        let assigned = self
-            .assignment(sysid)
-            .await?
-            .ok_or(WorkProfileError::Internal)?;
-        Ok((assigned, previous))
+            .await
     }
 
     /// Puts back the assignment [`Self::assign`] replaced, when its apply job could not start.
+    /// Only while the row is still the one `written` names; a later assignment stays. A previous
+    /// profile deleted since comes back as a cleared assignment.
     pub async fn restore(
         &self,
         sysid: Sysid,
+        written: &Assignment,
         previous: Option<Assignment>,
     ) -> Result<(), WorkProfileError> {
+        let written = written.clone();
         self.inner
             .store
             .write(Durability::Normal, move |tx| {
-                match previous {
-                    None => {
-                        tx.execute(
-                            "DELETE FROM vehicle_work_profiles WHERE sysid = ?1",
-                            [sysid.get()],
-                        )?;
-                    }
-                    Some(previous) => {
-                        tx.execute(
-                            "UPDATE vehicle_work_profiles SET profile_id = ?2, assigned_by = ?3, \
-                             assigned_at = ?4, rollout_id = ?5 WHERE sysid = ?1",
-                            params![
-                                sysid.get(),
-                                previous.profile.as_ref().map(|p| p.id.as_str()),
-                                previous.assigned_by,
-                                previous.assigned_at,
-                                previous.rollout_id
-                            ],
-                        )?;
-                    }
+                if !still_written(tx, sysid, &written)? {
+                    return Ok(());
+                }
+                let Some(previous) = previous else {
+                    tx.execute(
+                        "DELETE FROM vehicle_work_profiles WHERE sysid = ?1",
+                        [sysid.get()],
+                    )?;
+                    return Ok(());
+                };
+                let mut profile = previous.profile.as_ref().map(|p| p.id.clone());
+                if let Some(id) = &profile
+                    && latest_revision(tx, id)?.is_none()
+                {
+                    profile = None;
+                }
+                tx.execute(
+                    "UPDATE vehicle_work_profiles SET profile_id = ?2, assigned_by = ?3, \
+                     assigned_at = ?4, rollout_id = ?5 WHERE sysid = ?1",
+                    params![
+                        sysid.get(),
+                        profile.as_ref().map(WorkProfileId::as_str),
+                        previous.assigned_by,
+                        previous.assigned_at,
+                        previous.rollout_id
+                    ],
+                )?;
+                Ok::<_, WorkProfileError>(())
+            })
+            .await
+    }
+
+    /// Records the rollout applying the assignment `written`, while the row is still that one.
+    pub async fn set_rollout(
+        &self,
+        sysid: Sysid,
+        written: &Assignment,
+        rollout_id: String,
+    ) -> Result<(), WorkProfileError> {
+        let written = written.clone();
+        self.inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                if still_written(tx, sysid, &written)? {
+                    tx.execute(
+                        "UPDATE vehicle_work_profiles SET rollout_id = ?2 WHERE sysid = ?1",
+                        params![sysid.get(), rollout_id],
+                    )?;
                 }
                 Ok::<_, WorkProfileError>(())
             })
             .await
     }
 
-    /// Records the rollout applying the vehicle's assignment.
-    pub async fn set_rollout(
-        &self,
-        sysid: Sysid,
-        rollout_id: String,
-    ) -> Result<(), WorkProfileError> {
+    /// Records when an apply job's push started, so its window survives a GCS restart.
+    pub async fn record_push(&self, job: String, at_ms: i64) -> Result<(), WorkProfileError> {
         self.inner
             .store
             .write(Durability::Normal, move |tx| {
                 tx.execute(
-                    "UPDATE vehicle_work_profiles SET rollout_id = ?2 WHERE sysid = ?1",
-                    params![sysid.get(), rollout_id],
+                    "INSERT INTO work_profile_pushes (job_id, pushed_at) VALUES (?1, ?2) \
+                     ON CONFLICT (job_id) DO UPDATE SET pushed_at = excluded.pushed_at",
+                    params![job, at_ms],
                 )?;
                 Ok::<_, WorkProfileError>(())
             })
             .await
     }
 
-    /// Pushes the vehicle's assigned profile, if it is still `target`, as an `ai.`-only change.
+    /// When the apply job `job` last started a push, in Unix milliseconds.
+    pub async fn pushed_at(&self, job: String) -> Result<Option<i64>, WorkProfileError> {
+        Ok(self
+            .inner
+            .store
+            .read(move |conn| {
+                Ok::<_, StoreError>(
+                    conn.query_row(
+                        "SELECT pushed_at FROM work_profile_pushes WHERE job_id = ?1",
+                        [job],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
+                )
+            })
+            .await?)
+    }
+
+    /// Pushes `target` to the vehicle as an `ai.`-only change, if it is still the vehicle's
+    /// assignment. The document composes `target` itself, never a newer read of the assignment.
     pub async fn apply(
         &self,
         actor: &Actor,
@@ -716,7 +759,7 @@ impl WorkProfiles {
         }
         let configs = &self.inner.configs;
         let candidate = configs
-            .candidate(sysid)
+            .candidate(sysid, AiSource::Revision(target))
             .await
             .map_err(|error| match error {
                 ConfigPushError::DeviceNotPaired => ApplyRefusal::DeviceNotPaired,
@@ -771,13 +814,10 @@ impl WorkProfiles {
                 code: "internal_error".to_owned(),
             });
         };
-        let request = PushRequest {
-            token,
-            dry_run: false,
-            link: None,
-            confirm_link_change: false,
-        };
-        match configs.push(actor, sysid, request).await {
+        match configs
+            .push_profile(actor, sysid, token, target, &candidate.changed)
+            .await
+        {
             Ok(job) => Ok(Applied::Pushed {
                 config_job: job.job_id,
             }),
@@ -898,33 +938,45 @@ pub(crate) async fn desired_task_profile(
 ) -> Result<Option<config_digest::TaskProfile>, StoreError> {
     store
         .read(move |conn| {
-            let Some(assigned) = read_assignment(conn, sysid)? else {
+            let Some(target) = read_assignment(conn, sysid)?.and_then(|a| a.target()) else {
                 return Ok(None);
             };
-            let Some(target) = assigned.target() else {
-                return Ok(None);
-            };
-            let Some(body) = revision_body(conn, &target.id, target.revision)? else {
-                return Ok(None);
-            };
-            let wire = body.wire().map_err(|_| bad_body(&target.id))?;
-            let section = json!({
-                "profile_id": target.id.as_str(),
-                "revision": target.revision,
-                "body": wire,
-            });
-            serde_json::from_value(section)
-                .map(Some)
-                .map_err(|_| StoreError::from(bad_body(&target.id)))
+            Ok(Some(task_profile_in(conn, &target)?))
         })
         .await
+}
+
+/// `target` as the agent reads it in `ai.task_profile`.
+pub(crate) async fn task_profile(
+    store: &Store,
+    target: &TargetRevision,
+) -> Result<config_digest::TaskProfile, StoreError> {
+    let target = target.clone();
+    store
+        .read(move |conn| Ok(task_profile_in(conn, &target)?))
+        .await
+}
+
+fn task_profile_in(
+    conn: &Connection,
+    target: &TargetRevision,
+) -> rusqlite::Result<config_digest::TaskProfile> {
+    let body =
+        revision_body(conn, &target.id, target.revision)?.ok_or_else(|| bad_body(&target.id))?;
+    let wire = body.wire().map_err(|_| bad_body(&target.id))?;
+    let section = json!({
+        "profile_id": target.id.as_str(),
+        "revision": target.revision,
+        "body": wire,
+    });
+    serde_json::from_value(section).map_err(|_| bad_body(&target.id))
 }
 
 fn bad_body(id: &WorkProfileId) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         0,
         rusqlite::types::Type::Text,
-        format!("work profile {} has a body the agent refuses", id.as_str()).into(),
+        format!("work profile {} has no body the agent takes", id.as_str()).into(),
     )
 }
 
@@ -1062,6 +1114,18 @@ fn read_revisions(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(revisions)
+}
+
+/// Whether the vehicle's row is still the one `written` read: the same profile, the same
+/// assignment time and author, and no rollout recorded since.
+fn still_written(conn: &Connection, sysid: Sysid, written: &Assignment) -> rusqlite::Result<bool> {
+    let profile_of = |a: &Assignment| a.profile.as_ref().map(|p| p.id.clone());
+    Ok(read_assignment(conn, sysid)?.is_some_and(|current| {
+        profile_of(&current) == profile_of(written)
+            && current.assigned_by == written.assigned_by
+            && current.assigned_at == written.assigned_at
+            && current.rollout_id == written.rollout_id
+    }))
 }
 
 fn read_assignment(conn: &Connection, sysid: Sysid) -> rusqlite::Result<Option<Assignment>> {

@@ -35,6 +35,7 @@ use crate::job::{
     AgentJob, AgentStatus, ConfigJob, ConfigJobs, JobState, NotApplied, UnknownReason, agent_job,
     load_latest_jobs, state_json,
 };
+use crate::work_profile::TargetRevision;
 
 const PUSH: EventKind = EventKind::setting("fleet.config.push");
 const CONFIG_PATH: &str = "/api/v1/config";
@@ -291,6 +292,26 @@ struct Claims {
     next: u64,
 }
 
+/// Where a document takes the vehicle's `ai.task_profile` from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AiSource<'a> {
+    /// The vehicle's assignment as it reads now.
+    Assigned,
+    /// One apply job's revision, `None` to clear.
+    Revision(Option<&'a TargetRevision>),
+}
+
+/// Who a push is for. An apply job's push composes its own revision and changes exactly the
+/// paths the apply checked against appendix B `AiProfileApply`; anything else is refused.
+#[derive(Debug, Clone, Copy)]
+enum Plan<'a> {
+    Operator,
+    Profile {
+        target: Option<&'a TargetRevision>,
+        changed: &'a [String],
+    },
+}
+
 /// Everything a preview found, before it is shown to a caller.
 struct Inspection {
     report: AgentReport,
@@ -390,7 +411,9 @@ impl VehicleConfigs {
         sysid: Sysid,
         request: ConfigPreviewRequest,
     ) -> Result<ConfigPreview, ConfigPushError> {
-        let inspection = self.inspect(sysid, request.link).await?;
+        let inspection = self
+            .inspect(sysid, request.link, AiSource::Assigned)
+            .await?;
         let saved = approval::load(&self.inner.store, sysid.get()).await?;
         let changed = inspection.changed_paths();
         let live_only = desired::live_only(&changed);
@@ -450,7 +473,9 @@ impl VehicleConfigs {
         sysid: Sysid,
         request: ApproveRequest,
     ) -> Result<ApprovalView, ConfigPushError> {
-        let inspection = self.inspect(sysid, request.link).await?;
+        let inspection = self
+            .inspect(sysid, request.link, AiSource::Assigned)
+            .await?;
         let (Some(token), Some(composed)) = (inspection.token, inspection.composed) else {
             return Err(refusal(&inspection.state));
         };
@@ -477,8 +502,38 @@ impl VehicleConfigs {
         sysid: Sysid,
         request: PushRequest,
     ) -> Result<ConfigJob, ConfigPushError> {
+        self.push_as(actor, sysid, request, Plan::Operator).await
+    }
+
+    /// Pushes an apply job's `target`. `token` and `changed` are what the apply's
+    /// [`Self::candidate`] read; a push that would change other paths is `preview_stale`.
+    pub(crate) async fn push_profile(
+        &self,
+        actor: &Actor,
+        sysid: Sysid,
+        token: String,
+        target: Option<&TargetRevision>,
+        changed: &[String],
+    ) -> Result<ConfigJob, ConfigPushError> {
+        let request = PushRequest {
+            token,
+            dry_run: false,
+            link: None,
+            confirm_link_change: false,
+        };
+        self.push_as(actor, sysid, request, Plan::Profile { target, changed })
+            .await
+    }
+
+    async fn push_as(
+        &self,
+        actor: &Actor,
+        sysid: Sysid,
+        request: PushRequest,
+        plan: Plan<'_>,
+    ) -> Result<ConfigJob, ConfigPushError> {
         let busy = self.claim(sysid)?;
-        let (job, outgoing) = self.start(actor, sysid, request).await?;
+        let (job, outgoing) = self.start(actor, sysid, request, plan).await?;
         let pusher = self.clone();
         let started = job.clone();
         tokio::spawn(async move {
@@ -493,8 +548,13 @@ impl VehicleConfigs {
         actor: &Actor,
         sysid: Sysid,
         request: PushRequest,
+        plan: Plan<'_>,
     ) -> Result<(ConfigJob, OutgoingJob), ConfigPushError> {
-        let inspection = self.inspect(sysid, request.link).await?;
+        let ai = match plan {
+            Plan::Operator => AiSource::Assigned,
+            Plan::Profile { target, .. } => AiSource::Revision(target),
+        };
+        let inspection = self.inspect(sysid, request.link, ai).await?;
         if !matches!(
             inspection.state,
             ConfigState::NeverPushed | ConfigState::Pending | ConfigState::Drifted
@@ -508,6 +568,13 @@ impl VehicleConfigs {
             return Err(ConfigPushError::PreviewStale);
         }
         let changed = inspection.changed_paths();
+        if let Plan::Profile {
+            changed: checked, ..
+        } = plan
+            && changed != checked
+        {
+            return Err(ConfigPushError::PreviewStale);
+        }
         if !request.confirm_link_change && !desired::link_paths(&changed).is_empty() {
             return Err(ConfigPushError::LinkChangeUnconfirmed);
         }
@@ -858,8 +925,12 @@ impl VehicleConfigs {
 
     /// What a push to `sysid` would start from now: its state, the token a push of it takes,
     /// and the paths it changes.
-    pub(crate) async fn candidate(&self, sysid: Sysid) -> Result<Candidate, ConfigPushError> {
-        let inspection = self.inspect(sysid, None).await?;
+    pub(crate) async fn candidate(
+        &self,
+        sysid: Sysid,
+        ai: AiSource<'_>,
+    ) -> Result<Candidate, ConfigPushError> {
+        let inspection = self.inspect(sysid, None, ai).await?;
         Ok(Candidate {
             changed: inspection.changed_paths(),
             state: inspection.state,
@@ -905,8 +976,16 @@ impl VehicleConfigs {
         &self,
         sysid: Sysid,
         actual: &DesiredConfig,
+        ai: AiSource<'_>,
     ) -> Result<Option<desired::OwnedAi>, ConfigPushError> {
-        let profile = crate::work_profile::desired_task_profile(&self.inner.store, sysid).await?;
+        let store = &self.inner.store;
+        let profile = match ai {
+            AiSource::Assigned => crate::work_profile::desired_task_profile(store, sysid).await?,
+            AiSource::Revision(None) => None,
+            AiSource::Revision(Some(target)) => {
+                Some(crate::work_profile::task_profile(store, target).await?)
+            }
+        };
         let on_vehicle = actual
             .ai
             .as_ref()
@@ -939,6 +1018,7 @@ impl VehicleConfigs {
         &self,
         sysid: Sysid,
         link: Option<LinkSettings>,
+        ai: AiSource<'_>,
     ) -> Result<Inspection, ConfigPushError> {
         let companion = self
             .inner
@@ -988,7 +1068,7 @@ impl VehicleConfigs {
             site: self.inner.profiles.site_of(sysid).await?,
             signing: crate::signing::owned_signing(&self.inner.store, sysid).await?,
             link,
-            ai: self.owned_ai(sysid, &actual).await?,
+            ai: self.owned_ai(sysid, &actual, ai).await?,
         };
         let mut composed =
             match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {

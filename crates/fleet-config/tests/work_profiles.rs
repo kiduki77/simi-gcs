@@ -1,5 +1,6 @@
 //! Detection work profiles and their apply to a vehicle (spec DEP-07, DEP-09, appendix B
-//! `AiProfileApply`, appendix C-3), against fake agents that apply and report as the drone does.
+//! `AiProfileApply`, plan appendix C-3), against fake agents that apply and report as the drone
+//! does.
 
 mod support;
 
@@ -397,6 +398,184 @@ async fn an_apply_follows_the_current_assignment_only() {
         Err(ApplyRefusal::AssignmentChanged)
     );
     assert_eq!(gcs.agents.received(1), 0);
+}
+
+/// The drone reports `profile_revision: 0, profile_id: null` once it runs no profile
+/// (`dxsky_ai/runtime.py`). A clear job must read that as the clear it asked for.
+#[tokio::test]
+async fn a_clear_job_passes_on_the_drone_report_of_no_profile() {
+    let gcs = gcs().await;
+    let profile = create(&gcs, body()).await;
+    let one = Sysid::new(1).unwrap();
+    let target = assign(&gcs, 1, Some(&profile)).await;
+    let Applied::Pushed { config_job } = gcs
+        .work_profiles
+        .apply(&admin(), one, target.as_ref())
+        .await
+        .unwrap()
+    else {
+        panic!("the profile is pushed");
+    };
+    assert_eq!(settled(&gcs, 1, &config_job).await, "applied");
+
+    assert_eq!(assign(&gcs, 1, None).await, None);
+    let Applied::Pushed { config_job } =
+        gcs.work_profiles.apply(&admin(), one, None).await.unwrap()
+    else {
+        panic!("the clear is pushed");
+    };
+    assert_eq!(settled(&gcs, 1, &config_job).await, "applied");
+    assert!(gcs.agents.document_of(1)["ai"]["task_profile"].is_null());
+    let running = gcs.work_profiles.running(one).await;
+    assert_eq!(running, RunningProfile::NoProfile);
+    assert_eq!(
+        judge(None, &running, Duration::ZERO),
+        ApplyVerdict::Applied,
+        "the clear is applied as soon as the vehicle says so"
+    );
+}
+
+/// The profile is edited while its apply job is on the way to the vehicle. The job sends the
+/// revision it was made for, never the one the edit made.
+#[tokio::test]
+async fn an_apply_sends_its_own_revision_when_the_profile_changes_meanwhile() {
+    let gcs = gcs().await;
+    let profile = create(&gcs, body()).await;
+    let one = Sysid::new(1).unwrap();
+    let target = assign(&gcs, 1, Some(&profile)).await.unwrap();
+    assert_eq!(target.revision, 1);
+
+    let (arrived, go) = gcs.agents.hold("/api/v1/capabilities");
+    let apply = tokio::spawn({
+        let profiles = gcs.work_profiles.clone();
+        let target = target.clone();
+        async move { profiles.apply(&admin(), one, Some(&target)).await }
+    });
+    arrived.await.unwrap();
+    let mut tuned = body();
+    tuned["top_k"] = json!(10);
+    let (status, edited) = gcs
+        .call(
+            ADMIN,
+            "PUT",
+            &format!("/work-profiles/{}", profile["id"].as_str().unwrap()),
+            Some(json!({ "name": "Patrol", "body": tuned, "expected_revision": 1 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["revision"], 2);
+    go.send(()).unwrap();
+
+    let Applied::Pushed { config_job } = apply.await.unwrap().unwrap() else {
+        panic!("revision 1 is pushed");
+    };
+    assert_eq!(settled(&gcs, 1, &config_job).await, "applied");
+    let sent = &gcs.agents.document_of(1)["ai"]["task_profile"];
+    assert_eq!(sent["revision"], 1);
+    assert_eq!(sent["profile_id"], profile["id"]);
+    assert_eq!(sent["body"]["top_k"], 100);
+}
+
+/// The vehicle's own config changes outside `ai.` between the apply's check and its push. The
+/// document the GCS wants is the same, so the push token still matches; the push sends nothing
+/// rather than carry that change along with the profile.
+#[tokio::test]
+async fn an_apply_push_refuses_paths_its_check_did_not_see() {
+    let gcs = gcs().await;
+    let profile = create(&gcs, body()).await;
+    let one = Sysid::new(1).unwrap();
+    let target = assign(&gcs, 1, Some(&profile)).await.unwrap();
+
+    // The apply reads the vehicle's config twice: once to check, once to push.
+    let (checked, go) = gcs.agents.hold("/api/v1/config");
+    let apply = tokio::spawn({
+        let profiles = gcs.work_profiles.clone();
+        async move { profiles.apply(&admin(), one, Some(&target)).await }
+    });
+    checked.await.unwrap();
+    go.send(()).unwrap();
+    let (pushing, go) = gcs.agents.hold("/api/v1/config");
+    pushing.await.unwrap();
+    gcs.agents.edit_document(1, |document| {
+        document["vehicle"]["name"] = json!("renamed-onboard");
+    });
+    go.send(()).unwrap();
+
+    assert_eq!(
+        apply.await.unwrap(),
+        Err(ApplyRefusal::ConfigRejected {
+            code: "preview_stale".to_owned()
+        })
+    );
+    assert_eq!(gcs.agents.received(1), 0, "nothing reached the vehicle");
+}
+
+/// A PUT whose job could not start puts the old assignment back, but never over a later write,
+/// and never back onto a profile deleted meanwhile.
+#[tokio::test]
+async fn a_restore_undoes_only_its_own_write() {
+    let gcs = gcs().await;
+    let first = create(&gcs, body()).await;
+    let second = create(&gcs, body()).await;
+    let one = Sysid::new(1).unwrap();
+    let request = |profile: &Value| AssignRequest {
+        profile_id: Some(id_of(profile)),
+        revision: Some(1),
+    };
+    let profile_of = |assignment: Option<fleet_config::Assignment>| {
+        assignment.and_then(|a| a.profile).map(|p| p.id)
+    };
+    let profiles = &gcs.work_profiles;
+
+    let (wrote_first, none) = profiles
+        .assign(&admin(), one, request(&first))
+        .await
+        .unwrap();
+    assert_eq!(none, None);
+    let (wrote_second, before) = profiles
+        .assign(&admin(), one, request(&second))
+        .await
+        .unwrap();
+    profiles.restore(one, &wrote_first, None).await.unwrap();
+    assert_eq!(
+        profile_of(profiles.assignment(one).await.unwrap()),
+        Some(id_of(&second)),
+        "a restore over a later write leaves it"
+    );
+    profiles
+        .set_rollout(one, &wrote_first, "stale".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        profiles.assignment(one).await.unwrap().unwrap().rollout_id,
+        None
+    );
+
+    profiles.restore(one, &wrote_second, before).await.unwrap();
+    assert_eq!(
+        profile_of(profiles.assignment(one).await.unwrap()),
+        Some(id_of(&first))
+    );
+
+    let (wrote_again, before) = profiles
+        .assign(&admin(), one, request(&second))
+        .await
+        .unwrap();
+    let (status, _) = gcs
+        .call(
+            ADMIN,
+            "DELETE",
+            &format!("/work-profiles/{}", first["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    profiles.restore(one, &wrote_again, before).await.unwrap();
+    let restored = profiles.assignment(one).await.unwrap().unwrap();
+    assert_eq!(
+        restored.profile, None,
+        "a deleted profile comes back cleared"
+    );
 }
 
 #[test]

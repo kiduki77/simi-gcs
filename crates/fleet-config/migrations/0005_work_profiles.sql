@@ -30,3 +30,10 @@ CREATE TABLE vehicle_work_profiles (
     assigned_at INTEGER NOT NULL,
     rollout_id TEXT
 ) STRICT;
+
+-- When each apply job last started its push. The 60 s window (plan appendix C-3) counts from it,
+-- also after a GCS restart. `job_id` is the deploy job's id.
+CREATE TABLE work_profile_pushes (
+    job_id TEXT PRIMARY KEY,
+    pushed_at INTEGER NOT NULL
+) STRICT;
