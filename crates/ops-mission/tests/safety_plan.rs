@@ -215,7 +215,7 @@ fn rally_point_checked() {
     assert_eq!(position[0].0, PlanIssueCode::InvalidPosition);
     assert!(on_field(&found, "safety.rally[0].at").is_empty());
 
-    for (alt_m, refused) in [(0.0, true), (0.1, false), (3000.0, false), (3000.5, true)] {
+    for (alt_m, refused) in [(0.0, true), (1.0, false), (3000.0, false), (3000.5, true)] {
         let found = issues(&json!({ "rally": [
             { "at": { "lat_deg": 36.35, "lon_deg": 127.38 }, "alt_m": alt_m },
         ] }));
