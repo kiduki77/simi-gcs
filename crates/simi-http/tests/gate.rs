@@ -9,8 +9,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use simi_http::{
-    Actor, ApiError, AssistantClass, Audit, Auth, DomainError, EventKind, Params, Role, RouteSpec,
-    Routes, Scope,
+    Actor, ApiError, AssistantClass, Audit, AuditOutcome, Auth, DomainError, EventKind, Params,
+    Role, RouteSpec, Routes, Scope,
 };
 use simi_store::Store;
 
@@ -87,6 +87,16 @@ async fn command(State(probe): State<Probe>, actor: Actor, body: String) -> Stri
     format!("{actor:?} {body}")
 }
 
+/// A command the handler can tell more about once it ran.
+#[utoipa::path(post, path = "/vehicles/{sysid}/confirmed", params(("sysid" = u8, Path)))]
+async fn confirmed() -> (axum::Extension<AuditOutcome>, StatusCode) {
+    let outcome = serde_json::json!({"confirmed_by": "telemetry"});
+    let serde_json::Value::Object(outcome) = outcome else {
+        unreachable!("an object literal")
+    };
+    (axum::Extension(AuditOutcome(outcome)), StatusCode::OK)
+}
+
 #[utoipa::path(post, path = "/sim/attach")]
 async fn attach() -> StatusCode {
     StatusCode::NO_CONTENT
@@ -147,6 +157,14 @@ fn routes(probe: Probe) -> Routes {
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::Audited(EventKind::flight_command("test.vehicle.command")),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(confirmed),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::Audited(EventKind::flight_command("test.vehicle.confirmed")),
                 assistant: AssistantClass::Forbidden,
             },
         )
@@ -457,6 +475,36 @@ async fn flight_command_is_audited_with_its_actor() {
         if rows.first().is_some_and(|row| row.4 == "accepted") {
             assert_eq!(rows[0].0, "user:operator");
             assert_eq!(rows[0].3, r#"{"sysid":"3"}"#);
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "command audit never closed: {rows:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// What the handler learned by running goes into the row; the response does not carry it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_outcome_goes_into_the_row() {
+    let (api, _) = api().await;
+    let command = request("POST", "/api/test/v1/vehicles/3/confirmed")
+        .header("x-test-actor", "operator")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&api.router, command).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let rows = audit_rows(&api.store).await;
+        if rows.first().is_some_and(|row| row.4 == "accepted") {
+            assert_eq!(
+                rows[0].3,
+                r#"{"sysid":"3","outcome":{"confirmed_by":"telemetry"}}"#
+            );
             break;
         }
         assert!(

@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 
 use crate::ApiContext;
-use crate::audit::{self, AuditResult, AuditRow};
+use crate::audit::{self, AuditOutcome, AuditResult, AuditRow};
 use crate::auth::{Actor, authorize};
 use crate::error::{ApiError, HttpError, envelope_stray_error};
 use crate::origin::{is_websocket_upgrade, origin_allowed};
@@ -128,22 +128,26 @@ async fn audited(
                     return ApiError::from(HttpError::AuditUnavailable).into_response();
                 }
             };
-            let Some(response) = run(next, request).await else {
+            let Some(mut response) = run(next, request).await else {
                 return panicked();
             };
-            audit::close(store, id, AuditResult::of(response.status()));
+            let outcome = response.extensions_mut().remove::<AuditOutcome>();
+            audit::close(store, id, AuditResult::of(response.status()), outcome);
             response
         }
         OnAuditFailure::Proceed => {
             let opened = audit::open(store, row, kind.durability());
-            let response = run(next, request).await;
-            let result = response.as_ref().map(|r| AuditResult::of(r.status()));
+            let mut response = run(next, request).await;
+            let closing = response.as_mut().map(|response| {
+                let outcome = response.extensions_mut().remove::<AuditOutcome>();
+                (AuditResult::of(response.status()), outcome)
+            });
             let store = store.clone();
             tokio::spawn(async move {
                 match opened.await {
                     Ok(id) => {
-                        if let Some(result) = result {
-                            audit::close(&store, id, result);
+                        if let Some((result, outcome)) = closing {
+                            audit::close(&store, id, result, outcome);
                         }
                     }
                     Err(error) => {

@@ -21,6 +21,12 @@ pub(crate) struct AuditRow {
     pub(crate) params_json: String,
 }
 
+/// What the handler learned only by running, such as how a flight command was confirmed. Put
+/// it in the response's extensions; the second phase stores it under `outcome` in the row's
+/// params.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditOutcome(pub serde_json::Map<String, serde_json::Value>);
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum AuditResult {
     Accepted,
@@ -107,11 +113,17 @@ pub(crate) fn open(
 /// Queues the second phase without making the response wait for it. If it
 /// fails the row stays `result_unknown`, which is still true, and the
 /// failure is logged.
-pub(crate) fn close(store: &Store, id: i64, result: AuditResult) {
+pub(crate) fn close(store: &Store, id: i64, result: AuditResult, outcome: Option<AuditOutcome>) {
+    let outcome =
+        outcome.map(|AuditOutcome(outcome)| serde_json::Value::Object(outcome).to_string());
     let closed = store.write(Durability::Normal, move |tx| {
         tx.execute(
-            "UPDATE audit_events SET result = ?2 WHERE id = ?1",
-            (id, result.as_str()),
+            "UPDATE audit_events
+             SET result = ?2,
+                 params_json = CASE WHEN ?3 IS NULL THEN params_json
+                     ELSE json_set(params_json, '$.outcome', json(?3)) END
+             WHERE id = ?1",
+            (id, result.as_str(), outcome),
         )?;
         Ok::<_, StoreError>(())
     });
