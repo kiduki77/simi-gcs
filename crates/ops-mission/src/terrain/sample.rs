@@ -8,6 +8,7 @@ use simi_geo::LonLat;
 use simi_geo::raster::{ChunkCache, GeoRaster, bilinear};
 
 use super::glo30::{TileKey, Tiles};
+use super::package::{PackageCeiling, higher};
 use super::{
     Elevation, PathLeg, PathProfile, PathSample, TerrainSource, UnknownElevation, leg_length_m,
 };
@@ -55,11 +56,7 @@ impl<'a> Posts<'a> {
             tracing::warn!(?key, %error, "terrain chunk unreadable");
             UnknownElevation::Unreadable
         })?;
-        if raster.is_void(value) {
-            Err(UnknownElevation::Void)
-        } else {
-            Ok(f64::from(value))
-        }
+        value.map(f64::from).ok_or(UnknownElevation::Void)
     }
 }
 
@@ -196,7 +193,11 @@ impl Leg {
         }
     }
 
+    /// GLO-30's ceiling. A leg that stays in place has the ground at its point.
     fn ceiling(&self, posts: &mut Posts<'_>) -> Elevation {
+        if self.a == self.b {
+            return point(posts, self.a);
+        }
         let mut highest = f64::NEG_INFINITY;
         for (ix, iy) in self.cells.cells() {
             for post in corners(ix, iy) {
@@ -301,10 +302,11 @@ pub fn stations(legs: &[Leg]) -> Vec<LonLat> {
     out
 }
 
-/// Heights a world package already gave, by station and by leg. GLO-30 fills the rest.
+/// Heights a world package already gave, by station, and what the packages say about each leg's
+/// ceiling. GLO-30 fills the rest.
 pub struct Known {
     pub stations: Vec<Option<Elevation>>,
-    pub ceilings: Vec<Option<Elevation>>,
+    pub ceilings: Vec<PackageCeiling>,
 }
 
 pub fn path(posts: &mut Posts<'_>, legs: &[Leg], known: Known) -> PathProfile {
@@ -331,7 +333,16 @@ pub fn path(posts: &mut Posts<'_>, legs: &[Leg], known: Known) -> PathProfile {
         distance_m += leg.length_m;
         out.push(PathLeg {
             length_m: leg.length_m,
-            ceiling: ceiling.unwrap_or_else(|| leg.ceiling(posts)),
+            ceiling: match ceiling {
+                PackageCeiling::Whole((amsl_m, source)) => Elevation::Known { amsl_m, source },
+                PackageCeiling::WithGlo30(package) => match leg.ceiling(posts) {
+                    Elevation::Known { amsl_m, source } => {
+                        let (amsl_m, source) = higher(package, (amsl_m, source));
+                        Elevation::Known { amsl_m, source }
+                    }
+                    unknown => unknown,
+                },
+            },
         });
     }
     PathProfile { samples, legs: out }

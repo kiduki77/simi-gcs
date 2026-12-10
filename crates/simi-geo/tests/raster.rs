@@ -46,8 +46,7 @@ fn fixtures() -> PathBuf {
 }
 
 fn read(cache: &ChunkCache, raster: &GeoRaster, row: u32, col: u32) -> Option<f64> {
-    let value = cache.post(raster, row, col).unwrap();
-    (!raster.is_void(value)).then_some(f64::from(value))
+    cache.post(raster, row, col).unwrap().map(f64::from)
 }
 
 #[test]
@@ -159,4 +158,58 @@ fn chunk_cache_never_holds_more_than_its_budget() {
         full.post(&raster, 0, 0).unwrap()
     );
     assert_eq!(tiny.resident_bytes(), 0);
+}
+
+/// A one-row GeoTIFF of `values` at 37.5N 127E.
+fn one_row<C>(name: &str, values: &[C::Inner], nodata: &str) -> PathBuf
+where
+    C: tiff::encoder::colortype::ColorType,
+    [C::Inner]: tiff::encoder::TiffValue,
+{
+    use tiff::encoder::TiffEncoder;
+    use tiff::tags::Tag;
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let mut encoder = TiffEncoder::new(std::fs::File::create(&path).unwrap()).unwrap();
+    let width = u32::try_from(values.len()).unwrap();
+    let mut image = encoder.new_image::<C>(width, 1).unwrap();
+    let tags = image.encoder();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[0.001, 0.001, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0, 0.0, 0.0, 127.0, 37.5, 0.0][..],
+    )
+    .unwrap();
+    let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 2, 2048, 0, 1, 4326];
+    tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap();
+    tags.write_tag(Tag::GdalNodata, nodata).unwrap();
+    image.write_data(values).unwrap();
+    path
+}
+
+#[test]
+fn nodata_is_matched_in_the_band_type() {
+    use tiff::encoder::colortype::{Gray32Float, GrayI32};
+    let cache = ChunkCache::new(1 << 20);
+
+    // 0.1 is not exact in f32: the fill is 0.1f32, never the f64 0.1.
+    let raster = GeoRaster::open(&one_row::<Gray32Float>(
+        "nodata_f32.tif",
+        &[0.1, 0.2],
+        "0.1",
+    ))
+    .unwrap();
+    assert_eq!(read(&cache, &raster, 0, 0), None);
+    assert_eq!(read(&cache, &raster, 0, 1), Some(f64::from(0.2_f32)));
+
+    // 16777217 and 16777216 are one f32. Only the integer the tag names is void.
+    let cache = ChunkCache::new(1 << 20);
+    let raster = GeoRaster::open(&one_row::<GrayI32>(
+        "nodata_i32.tif",
+        &[16_777_217, 16_777_216],
+        "16777217",
+    ))
+    .unwrap();
+    assert_eq!(read(&cache, &raster, 0, 0), None);
+    assert_eq!(read(&cache, &raster, 0, 1), Some(16_777_216.0));
 }
