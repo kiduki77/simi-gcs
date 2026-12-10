@@ -60,6 +60,10 @@ pub enum PlanIssueCode {
     JumpSelf,
     /// The jump goes past the step that ends the mission.
     JumpAfterEnd,
+    /// The jump goes to a return to launch or to another jump, `params.target`. The steps between
+    /// a jump and a return never fly, and a jump to a jump runs that jump's own count, so neither
+    /// is a loop an operator means.
+    JumpTargetUnsupported,
     /// The survey's path is missing or was planned for other geometry.
     SurveyNotPlanned,
     /// Distance photos need a distance above 0.
@@ -117,6 +121,16 @@ pub enum PlanIssueCode {
     ShareTooThin,
     /// A split piece falls apart in two, because the area is concave.
     ShareDisjoint,
+    /// The path meets a blocking airspace zone (spec appendix C-6). `params.layer`,
+    /// `params.zone_name`, `params.feature_id`, `params.limits`. Upload needs an approval number.
+    AirspaceProhibited,
+    /// Warning. The path meets an advisory airspace zone. Params as for `AirspaceProhibited`.
+    AirspaceAdvisory,
+    /// The airspace along the path could not be checked. `params.reason` (`no_data`,
+    /// `missing_layer`, `stale`, `partial`, `clock_untrusted`, `unreadable_zone`,
+    /// `home_unknown`, `loiter_radius_unknown`, `unknown_command`) and its fields. Upload needs
+    /// the operator's acknowledgement.
+    AirspaceUnverified,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.
@@ -132,7 +146,7 @@ pub enum IssueSeverity {
 impl PlanIssueCode {
     pub fn severity(self) -> IssueSeverity {
         match self {
-            Self::HomeAmslDisagrees => IssueSeverity::Warning,
+            Self::HomeAmslDisagrees | Self::AirspaceAdvisory => IssueSeverity::Warning,
             _ => IssueSeverity::Error,
         }
     }
@@ -599,6 +613,18 @@ fn jump_issues(
             }
             if end.is_some_and(|end| to > end) {
                 issues.at(PlanIssueCode::JumpAfterEnd, at, json!({ "target": target }));
+            }
+            if to != index
+                && matches!(
+                    order[to].1.item,
+                    MissionItem::Rtl | MissionItem::Jump { .. }
+                )
+            {
+                issues.at(
+                    PlanIssueCode::JumpTargetUnsupported,
+                    at,
+                    json!({ "target": target }),
+                );
             }
         }
     }
