@@ -11,7 +11,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::client::legacy::connect::HttpConnector;
 use ops_mission::terrain::{Download, Glo30Remote, Terrain, TerrainConfig};
-use ops_mission::world_import::{DEFAULT_MAX_UPLOAD_BYTES, WorldPackages, WorldPackagesConfig};
+use ops_mission::world_import::{WorldPackages, WorldPackagesConfig};
 use simi_http::{BoxFuture, Routes};
 use simi_store::Store;
 use tokio::io::AsyncWriteExt;
@@ -145,10 +145,7 @@ pub async fn world_packages(
 ) -> Result<WorldPackages, String> {
     WorldPackages::open(
         store,
-        WorldPackagesConfig {
-            dir: var.join("world-packages"),
-            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
-        },
+        WorldPackagesConfig::new(var.join("world-packages")),
         terrain.clone(),
     )
     .await

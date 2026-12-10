@@ -17,6 +17,8 @@ use crate::world_import::{WorldImportError, WorldPackageList, WorldPackageView, 
 
 /// Room for the multipart framing around the file.
 const FORM_OVERHEAD_BYTES: u64 = 1024 * 1024;
+/// Free disk left over once an upload's archive and staged blobs are written.
+const DISK_MARGIN_BYTES: u64 = 1 << 30;
 
 pub fn routes(packages: WorldPackages) -> Routes {
     let admin = |name| RouteSpec {
@@ -62,46 +64,67 @@ fn multipart_error(error: &multer::Error) -> WorldImportError {
     }
 }
 
-/// Streams the one `file` part to `path`.
+/// Streams the one `file` part to `path`, dropping an upload that stalls for `upload_idle` or
+/// runs past `upload_total`.
 async fn receive(
     packages: &WorldPackages,
     form: &mut multer::Multipart<'static>,
     path: &std::path::Path,
 ) -> Result<(), WorldImportError> {
-    let mut received = false;
-    while let Some(mut field) = form
-        .next_field()
-        .await
-        .map_err(|error| multipart_error(&error))?
-    {
-        if field.name() != Some("file") || received {
-            return Err(WorldImportError::BadUpload);
-        }
-        received = true;
-        let mut file = tokio::fs::File::create(path)
+    let config = packages.config();
+    let idle = config.upload_idle;
+    let timed = async {
+        let mut received = false;
+        while let Some(mut field) = tokio::time::timeout(idle, form.next_field())
             .await
-            .map_err(|_| WorldImportError::Storage)?;
-        let mut size = 0u64;
-        while let Some(chunk) = field
-            .chunk()
-            .await
+            .map_err(|_| WorldImportError::UploadTimeout)?
             .map_err(|error| multipart_error(&error))?
         {
-            size += chunk.len() as u64;
-            if size > packages.max_upload_bytes() {
-                return Err(WorldImportError::UploadTooLarge);
+            if field.name() != Some("file") || received {
+                return Err(WorldImportError::BadUpload);
             }
-            file.write_all(&chunk)
+            received = true;
+            let mut file = tokio::fs::File::create(path)
                 .await
                 .map_err(|_| WorldImportError::Storage)?;
+            let mut size = 0u64;
+            while let Some(chunk) = tokio::time::timeout(idle, field.chunk())
+                .await
+                .map_err(|_| WorldImportError::UploadTimeout)?
+                .map_err(|error| multipart_error(&error))?
+            {
+                size += chunk.len() as u64;
+                if size > config.max_upload_bytes {
+                    return Err(WorldImportError::UploadTooLarge);
+                }
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|_| WorldImportError::Storage)?;
+            }
+            file.flush().await.map_err(|_| WorldImportError::Storage)?;
         }
-        file.flush().await.map_err(|_| WorldImportError::Storage)?;
+        if received {
+            Ok(())
+        } else {
+            Err(WorldImportError::BadUpload)
+        }
+    };
+    tokio::time::timeout(config.upload_total, timed)
+        .await
+        .map_err(|_| WorldImportError::UploadTimeout)?
+}
+
+/// Refuses an upload of `length` bytes unless the disk holds it twice (the archive and its staged
+/// blobs) with [`DISK_MARGIN_BYTES`] to spare.
+fn room_for(length: u64, available_bytes: u64) -> Result<(), WorldImportError> {
+    let needed_bytes = length.saturating_mul(2).saturating_add(DISK_MARGIN_BYTES);
+    if available_bytes < needed_bytes {
+        return Err(WorldImportError::DiskSpace {
+            needed_bytes,
+            available_bytes,
+        });
     }
-    if received {
-        Ok(())
-    } else {
-        Err(WorldImportError::BadUpload)
-    }
+    Ok(())
 }
 
 /// Imports a `gcs` profile world package. Every embedded artifact must match its sha256 and
@@ -112,7 +135,13 @@ async fn receive(
     responses(
         (status = 201, body = WorldPackageView),
         (status = 200, body = WorldPackageView),
+        (status = 408, description = "`upload_timeout`: nothing arrived for 60 s, or the upload \
+            ran past 4 h"),
+        (status = 409, description = "`world_import_busy`: another upload is running"),
         (status = 413, description = "`payload_too_large`"),
+        (status = 507, description = "`insufficient_disk_space` with `needed_bytes` and \
+            `available_bytes`: the disk must hold the upload twice plus 1 GiB. Without a \
+            Content-Length the upload is counted at the size limit"),
         (status = 422, description = "`world_package_invalid` with `reason` (and `artifact_id` \
             where one is at fault), `world_package_checksum_mismatch` with `artifact_id`, \
             `world_package_profile_unsupported` with `profile`, `terrain_datum_unsupported` with \
@@ -126,7 +155,7 @@ async fn import(
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<WorldPackageView>), WorldImportError> {
-    let limit = packages.max_upload_bytes() + FORM_OVERHEAD_BYTES;
+    let limit = packages.config().max_upload_bytes + FORM_OVERHEAD_BYTES;
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -141,6 +170,13 @@ async fn import(
         .ok_or(WorldImportError::BadUpload)?;
     let constraints =
         multer::Constraints::new().size_limit(multer::SizeLimit::new().whole_stream(limit));
+    let _uploading = packages.try_upload()?;
+    let dir = packages.config().dir.clone();
+    let available = tokio::task::spawn_blocking(move || fs4::available_space(dir))
+        .await
+        .map_err(|_| WorldImportError::Storage)?
+        .map_err(|_| WorldImportError::Storage)?;
+    room_for(declared.unwrap_or(limit), available)?;
     let mut form =
         multer::Multipart::with_constraints(body.into_data_stream(), boundary, constraints);
     let upload = packages.incoming_path();
@@ -186,6 +222,9 @@ impl DomainError for WorldImportError {
         match self {
             WorldImportError::BadUpload => "bad_request",
             WorldImportError::UploadTooLarge => "payload_too_large",
+            WorldImportError::Busy => "world_import_busy",
+            WorldImportError::DiskSpace { .. } => "insufficient_disk_space",
+            WorldImportError::UploadTimeout => "upload_timeout",
             WorldImportError::Invalid { .. } => "world_package_invalid",
             WorldImportError::ChecksumMismatch { .. } => "world_package_checksum_mismatch",
             WorldImportError::ProfileUnsupported { .. } => "world_package_profile_unsupported",
@@ -202,6 +241,9 @@ impl DomainError for WorldImportError {
         match self {
             WorldImportError::BadUpload => StatusCode::BAD_REQUEST,
             WorldImportError::UploadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            WorldImportError::Busy => StatusCode::CONFLICT,
+            WorldImportError::DiskSpace { .. } => StatusCode::INSUFFICIENT_STORAGE,
+            WorldImportError::UploadTimeout => StatusCode::REQUEST_TIMEOUT,
             WorldImportError::Invalid { .. }
             | WorldImportError::ChecksumMismatch { .. }
             | WorldImportError::ProfileUnsupported { .. }
@@ -240,8 +282,17 @@ impl DomainError for WorldImportError {
             WorldImportError::ProfileUnsupported { profile } => {
                 params.insert("profile".into(), (*profile).into());
             }
+            WorldImportError::DiskSpace {
+                needed_bytes,
+                available_bytes,
+            } => {
+                params.insert("needed_bytes".into(), (*needed_bytes).into());
+                params.insert("available_bytes".into(), (*available_bytes).into());
+            }
             WorldImportError::BadUpload
             | WorldImportError::UploadTooLarge
+            | WorldImportError::Busy
+            | WorldImportError::UploadTimeout
             | WorldImportError::UnknownPackage
             | WorldImportError::Storage => {}
         }
@@ -256,5 +307,24 @@ impl DomainError for WorldImportError {
 impl IntoResponse for WorldImportError {
     fn into_response(self) -> Response {
         ApiError::from(self).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_needs_room_for_itself_twice_and_a_margin() {
+        let length = 10 << 30;
+        assert_eq!(room_for(length, 2 * length + DISK_MARGIN_BYTES), Ok(()));
+        assert_eq!(
+            room_for(length, 2 * length + DISK_MARGIN_BYTES - 1),
+            Err(WorldImportError::DiskSpace {
+                needed_bytes: 2 * length + DISK_MARGIN_BYTES,
+                available_bytes: 2 * length + DISK_MARGIN_BYTES - 1,
+            })
+        );
+        assert!(room_for(u64::MAX, u64::MAX - 1).is_err());
     }
 }

@@ -426,3 +426,17 @@ fn base_256_sizes_read() {
     let package = verify(Cursor::new(archive), &mut Discard).unwrap();
     assert_eq!(package.id.to_string(), MINIMAL_ID);
 }
+
+#[test]
+fn a_signed_octal_field_is_not_a_number() {
+    let mut archive = minimal_package();
+    assert_eq!(archive[124], b'0');
+    archive[124] = b'+';
+    archive[148..156].fill(b' ');
+    let sum: u32 = archive[..512].iter().map(|&b| u32::from(b)).sum();
+    archive[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    assert_eq!(
+        verify(Cursor::new(archive), &mut Discard).map(|_| ()),
+        Err(PackageError::NotArchive)
+    );
+}

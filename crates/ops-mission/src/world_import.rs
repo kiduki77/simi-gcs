@@ -21,6 +21,7 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use simi_geo::raster::GeoRaster;
@@ -41,11 +42,29 @@ pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 16 << 30;
 /// The terrain payload this GCS reads: a single-band GeoTIFF in EPSG:4326.
 pub const TERRAIN_SCHEMA: u32 = 1;
 
+/// An upload that sends nothing for this long is dropped.
+pub const DEFAULT_UPLOAD_IDLE: Duration = Duration::from_secs(60);
+/// An upload still running after this long is dropped: 16 GiB at about 1.2 MB/s.
+pub const DEFAULT_UPLOAD_TOTAL: Duration = Duration::from_secs(4 * 60 * 60);
+
 #[derive(Debug, Clone)]
 pub struct WorldPackagesConfig {
     /// `var/world-packages`.
     pub dir: PathBuf,
     pub max_upload_bytes: u64,
+    pub upload_idle: Duration,
+    pub upload_total: Duration,
+}
+
+impl WorldPackagesConfig {
+    pub fn new(dir: PathBuf) -> WorldPackagesConfig {
+        WorldPackagesConfig {
+            dir,
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            upload_idle: DEFAULT_UPLOAD_IDLE,
+            upload_total: DEFAULT_UPLOAD_TOTAL,
+        }
+    }
 }
 
 /// The imported packages. Cheap to clone.
@@ -60,6 +79,8 @@ struct Inner {
     terrain: Terrain,
     /// One import at a time, so two uploads of one package cannot both commit.
     importing: tokio::sync::Mutex<()>,
+    /// One upload at a time, so two cannot fill the disk together.
+    uploading: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -112,6 +133,15 @@ pub enum WorldImportError {
     /// Not `multipart/form-data` with one `file` part.
     BadUpload,
     UploadTooLarge,
+    /// Another upload is running.
+    Busy,
+    /// The disk has less room than the upload needs: its archive, its staged blobs and a margin.
+    DiskSpace {
+        needed_bytes: u64,
+        available_bytes: u64,
+    },
+    /// The upload stalled or ran too long.
+    UploadTimeout,
     /// The archive or its manifest breaks the format. `reason` is [`PackageError::reason`].
     Invalid {
         reason: &'static str,
@@ -272,6 +302,7 @@ impl WorldPackages {
                 config,
                 terrain,
                 importing: tokio::sync::Mutex::new(()),
+                uploading: tokio::sync::Mutex::new(()),
             }),
         };
         tokio::fs::create_dir_all(&packages.inner.config.dir)
@@ -291,8 +322,16 @@ impl WorldPackages {
         Ok(packages)
     }
 
-    pub fn max_upload_bytes(&self) -> u64 {
-        self.inner.config.max_upload_bytes
+    pub fn config(&self) -> &WorldPackagesConfig {
+        &self.inner.config
+    }
+
+    /// The right to receive an upload, held until it is imported or refused.
+    pub fn try_upload(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, WorldImportError> {
+        self.inner
+            .uploading
+            .try_lock()
+            .map_err(|_| WorldImportError::Busy)
     }
 
     /// A new path for an upload to stream to. [`WorldPackages::open`] removes it if the process

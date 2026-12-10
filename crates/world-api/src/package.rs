@@ -288,6 +288,9 @@ fn number(field: &[u8]) -> Option<u64> {
 fn octal(field: &[u8]) -> Option<u64> {
     let text = std::str::from_utf8(field).ok()?;
     let digits = text.trim_matches(|c: char| c == '\0' || c == ' ');
+    if !digits.bytes().all(|byte| (b'0'..=b'7').contains(&byte)) {
+        return None;
+    }
     u64::from_str_radix(digits, 8).ok()
 }
 
