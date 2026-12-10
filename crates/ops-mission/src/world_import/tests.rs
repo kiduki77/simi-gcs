@@ -9,8 +9,7 @@ use world_api::{BlobSink, Sha256};
 
 use super::*;
 use crate::terrain::{
-    Download, Elevation, Glo30Remote, MAX_PATH_CELLS, TerrainConfig, TerrainRefusal, TerrainSource,
-    UnknownElevation,
+    Download, Elevation, Glo30Remote, TerrainConfig, TerrainSource, UnknownElevation,
 };
 
 use TerrainSource::{
@@ -76,11 +75,9 @@ impl Fixture {
     }
 
     async fn import(&self, archive: &[u8]) -> Result<(WorldPackageView, bool), WorldImportError> {
-        let upload = self.packages.incoming_path();
-        std::fs::write(&upload, archive).unwrap();
-        let imported = self.packages.import(&upload, "admin".into()).await;
-        std::fs::remove_file(&upload).unwrap();
-        imported
+        let upload = self.packages.incoming();
+        std::fs::write(upload.path(), archive).unwrap();
+        self.packages.import(upload.path(), "admin".into()).await
     }
 
     /// Puts a GLO-30 tile at a constant `amsl_m` under the fixture.
@@ -608,6 +605,32 @@ async fn a_dtm_never_undercuts_glo30() {
 }
 
 #[tokio::test]
+async fn an_in_place_leg_reads_every_package_that_covers_it() {
+    let fixture = Fixture::new().await;
+    let mut heights = slope();
+    heights[2][1] = 120.0;
+    heights[2][2] = 120.0;
+    let (manifest, blobs) = with_dsm(dtm(heights, Some("-32768")));
+    fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+    // A newer version of the world with only a DTM there is read first.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (mut manifest, blobs) = minimal_parts();
+    manifest["world"]["version"] = json!(2);
+    fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+    fixture.glo30(40.0);
+    assert_package_height(fixture.height(ON_DTM).await, 51.5);
+    assert_height(fixture.ceiling(ON_DTM, ON_DTM).await, (120.0, PackageDsm));
+    let south_east = LonLat {
+        lon: 127.0035,
+        lat: 37.4965,
+    };
+    assert_height(
+        fixture.ceiling(ON_DTM, south_east).await,
+        (120.0, PackageDsm),
+    );
+}
+
+#[tokio::test]
 async fn a_dsm_over_the_whole_leg_is_the_ceiling_without_glo30() {
     let south_east = LonLat {
         lon: 127.0035,
@@ -669,9 +692,9 @@ async fn a_tall_building_on_a_partly_covered_leg_raises_the_ceiling() {
 }
 
 #[tokio::test]
-async fn a_package_too_fine_to_bound_a_leg_refuses_the_path() {
+async fn a_leg_too_long_to_walk_post_by_post_still_plans() {
     let fixture = Fixture::new().await;
-    let width = MAX_PATH_CELLS as u32 + 100;
+    let width = 10_100;
     let dsm = geotiff(width, 1e-6, &vec![50.0; width as usize * 2], Some("-32768"));
     let (mut manifest, blobs) = with_dsm(dsm);
     manifest["extent"] = json!([
@@ -681,23 +704,15 @@ async fn a_package_too_fine_to_bound_a_leg_refuses_the_path() {
         { "lat": 37.5, "lon": 127.0 }
     ]);
     fixture.import(&archive(&manifest, &blobs)).await.unwrap();
-    fixture.glo30(40.0);
     let along = |lon| LonLat {
         lon,
         lat: 37.5 - 0.5e-6,
     };
-    let refused = fixture
-        .terrain
-        .path(
-            &[along(127.0), along(127.0 + 1e-6 * f64::from(width))],
-            10.0,
-        )
-        .await;
-    assert!(
-        matches!(refused, Err(TerrainRefusal::PathTooLong { cells, .. }) if cells > MAX_PATH_CELLS),
-        "{refused:?}"
-    );
-    // A leg that stays out of the package's box is read as before.
+    let leg = [along(127.0), along(127.0 + 1e-6 * f64::from(width))];
+    // Two rows of posts: every block reaches past the raster, so GLO-30 answers as well.
+    assert_glo30_answers(fixture.ceiling(leg[0], leg[1]).await);
+    fixture.glo30(40.0);
+    assert_height(fixture.ceiling(leg[0], leg[1]).await, (50.0, PackageDsm));
     assert_height(fixture.ceiling(OFF_DTM, along(127.1)).await, (40.0, Glo30));
 }
 
@@ -739,4 +754,58 @@ async fn a_point_off_the_map_is_never_a_package_height() {
             "{p:?}"
         );
     }
+}
+
+#[test]
+fn a_dropped_import_leaves_no_staging_folder() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // Big enough that staging takes a while: 16 MB of DSM and its pyramid.
+    let width = 2000;
+    let dsm = geotiff(
+        width,
+        1e-6,
+        &vec![50.0; (width * width) as usize],
+        Some("-32768"),
+    );
+    let (manifest, blobs) = with_dsm(dsm);
+    let archive = archive(&manifest, &blobs);
+    let fixture = runtime.block_on(async {
+        let fixture = Fixture::new().await;
+        let upload = fixture.packages.incoming();
+        std::fs::write(upload.path(), &archive).unwrap();
+        let import = tokio::spawn({
+            let packages = fixture.packages.clone();
+            async move {
+                let _upload = upload;
+                packages.import(_upload.path(), "admin".into()).await
+            }
+        });
+        let staging = || {
+            fixture
+                .on_disk()
+                .iter()
+                .any(|name| name.starts_with(".staging-"))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !staging() {
+            assert!(
+                !import.is_finished(),
+                "the import finished before it was dropped"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "staging never started"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        import.abort();
+        assert!(import.await.unwrap_err().is_cancelled());
+        fixture
+    });
+    // Waits for the staging that was still running.
+    runtime.shutdown_timeout(Duration::from_secs(60));
+    assert_eq!(fixture.on_disk(), Vec::<String>::new());
 }

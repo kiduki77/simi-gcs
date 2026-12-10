@@ -12,8 +12,11 @@
 //! **World packages.** Terrain layers of imported world packages (G4-06) are read before GLO-30:
 //! the newest package first, and in a package its DSM before its DTM, since a clearance over
 //! trees and roofs is the safe one. Where no package covers a point, GLO-30 answers. A leg's
-//! ceiling is never lower than any source that covers part of it, and a package DTM, which is
-//! bare earth, never undercuts GLO-30's surface. See [`package`].
+//! ceiling, in place too, is never lower than any source that covers part of it, and a package
+//! DTM, which is bare earth, never undercuts GLO-30's surface. A point's height is the newest
+//! layer's, because home is the datum every altitude is flown above. A long leg over a fine
+//! package is bounded with the layer's max pyramid, within one walk budget for the whole path.
+//! See [`package`] and [`pyramid`].
 //!
 //! **Heights.** GLO-30 is a surface model (DSM): it includes trees and buildings. Its heights are
 //! orthometric over the EGM2008 geoid, which is what MAVLink calls AMSL. They are served as they
@@ -39,6 +42,7 @@
 mod glo30;
 pub mod http;
 mod package;
+mod pyramid;
 mod sample;
 
 use std::collections::{BTreeSet, HashMap};
@@ -55,8 +59,9 @@ use utoipa::ToSchema;
 use crate::plan::PlanPoint;
 
 pub use glo30::{GLO30_ATTRIBUTION, GLO30_BASE_URL, glo30_tile_name};
-use package::PackageCeiling;
 pub use package::PackageLayer;
+use package::{PackageCeiling, WalkBudget};
+pub use pyramid::Pyramid;
 
 /// Shown for heights from a world package. Each package lists its sources in its licenses.
 pub const WORLD_PACKAGE_ATTRIBUTION: &str = "Imported world package; see the package licenses";
@@ -73,8 +78,14 @@ pub const MAX_POINTS: usize = 500;
 pub const MAX_PATH_POINTS: usize = 500;
 pub const MIN_SPACING_M: f64 = 1.0;
 pub const MAX_PATH_SAMPLES: usize = 10_000;
-/// Cells a path's ceilings may walk through: about 200 km of diagonal legs over GLO-30.
+/// GLO-30 cells a path's ceilings may walk through: about 200 km of diagonal legs.
 pub const MAX_PATH_CELLS: usize = 10_000;
+/// Cells or pyramid blocks of world package layers one leg, and a whole path, may visit. A path
+/// of [`MAX_PATH_POINTS`] points over a 10 cm package stays well under a second.
+const WALK_BUDGET: WalkBudget = WalkBudget {
+    leg: 10_000,
+    path: 100_000,
+};
 /// Old `terrain_grid.MAX_SPAN_DEG`.
 pub const MAX_GRID_SPAN_DEG: f64 = 0.25;
 pub const MAX_GRID_CELLS: u32 = 192;
@@ -216,8 +227,7 @@ pub struct GridHeights {
 pub enum TerrainRefusal {
     /// The request needs more than [`MAX_TILES`] tiles.
     TooManyTiles { needed: usize },
-    /// The path needs more than [`MAX_PATH_SAMPLES`] samples or [`MAX_PATH_CELLS`] cells, or a
-    /// world package's part of one leg crosses more than [`MAX_PATH_CELLS`] of its cells.
+    /// The path needs more than [`MAX_PATH_SAMPLES`] samples or [`MAX_PATH_CELLS`] GLO-30 cells.
     PathTooLong { samples: usize, cells: usize },
 }
 
@@ -379,22 +389,14 @@ impl Terrain {
         let stations = sample::stations(&legs);
         let (legs, ceilings, stations) = self
             .read_packages(move |layers, cache| {
-                let ceilings: Result<Vec<PackageCeiling>, usize> = legs
-                    .iter()
-                    .map(|leg| {
-                        let (a, b) = leg.ends();
-                        layers.ceiling(cache, a, b)
-                    })
-                    .collect();
+                let ends: Vec<(LonLat, LonLat)> = legs.iter().map(sample::Leg::ends).collect();
+                let ceilings = layers.ceilings(cache, &ends, WALK_BUDGET);
                 let stations: Vec<Option<Elevation>> =
                     stations.iter().map(|&p| layers.point(cache, p)).collect();
                 (legs, ceilings, stations)
             })
             .await;
-        let known = sample::Known {
-            stations,
-            ceilings: ceilings.map_err(|cells| TerrainRefusal::PathTooLong { samples, cells })?,
-        };
+        let known = sample::Known { stations, ceilings };
         let mut needed = BTreeSet::new();
         for (leg, ceiling) in legs.iter().zip(&known.ceilings) {
             if matches!(ceiling, PackageCeiling::WithGlo30(_)) {

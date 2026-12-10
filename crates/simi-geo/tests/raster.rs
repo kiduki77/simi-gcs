@@ -160,6 +160,29 @@ fn chunk_cache_never_holds_more_than_its_budget() {
     assert_eq!(tiny.resident_bytes(), 0);
 }
 
+#[test]
+fn chunks_hold_every_post_once_as_the_cache_reads_it() {
+    let cache = ChunkCache::new(1 << 20);
+    for name in ["glo30_N37E127.tif", "area_lzw_nodata.tif"] {
+        let raster = GeoRaster::open(&fixtures().join(name)).unwrap();
+        let mut seen = vec![0u8; raster.width() as usize * raster.height() as usize];
+        for index in 0..raster.chunk_count() {
+            let chunk = raster.chunk(index).unwrap();
+            for (i, &value) in chunk.posts.iter().enumerate() {
+                let i = u32::try_from(i).unwrap();
+                let (row, col) = (
+                    chunk.first_row + i / chunk.width,
+                    chunk.first_col + i % chunk.width,
+                );
+                seen[(row * raster.width() + col) as usize] += 1;
+                let value = Some(value).filter(|v| !v.is_nan());
+                assert_eq!(value, cache.post(&raster, row, col).unwrap(), "{name}");
+            }
+        }
+        assert!(seen.iter().all(|&n| n == 1), "{name}");
+    }
+}
+
 /// A one-row GeoTIFF of `values` at 37.5N 127E.
 fn one_row<C>(name: &str, values: &[C::Inner], nodata: &str) -> PathBuf
 where

@@ -1,4 +1,5 @@
-//! World package uploads over HTTP: one at a time, and a stalled one is dropped.
+//! World package uploads over HTTP: one at a time, a stalled one is dropped, and a dropped one
+//! leaves nothing behind.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -144,6 +145,31 @@ async fn one_upload_at_a_time_and_a_stalled_one_times_out() {
     let (status, body) = stalled.await.unwrap();
     assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{body}");
     assert_eq!(body["code"], "upload_timeout");
+    let (status, body) = post(&router, false).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn a_dropped_upload_leaves_no_file() {
+    let dir = TempDir::new().unwrap();
+    let router = router(&dir, Duration::from_secs(60)).await;
+    let stalled = tokio::spawn({
+        let router = router.clone();
+        async move { post(&router, true).await }
+    });
+    let packages = dir.path().join("world-packages");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !receiving(&packages) {
+        assert!(
+            Instant::now() < deadline,
+            "the stalled upload never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // As when the client goes away: the request is dropped mid-body.
+    stalled.abort();
+    assert!(stalled.await.unwrap_err().is_cancelled());
+    assert!(!receiving(&packages));
     let (status, body) = post(&router, false).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

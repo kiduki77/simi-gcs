@@ -179,17 +179,11 @@ async fn import(
     room_for(declared.unwrap_or(limit), available)?;
     let mut form =
         multer::Multipart::with_constraints(body.into_data_stream(), boundary, constraints);
-    let upload = packages.incoming_path();
-    let imported = match receive(&packages, &mut form, &upload).await {
-        Ok(()) => {
-            packages
-                .import(&upload, crate::library::updated_by(&actor))
-                .await
-        }
-        Err(error) => Err(error),
-    };
-    let _ = tokio::fs::remove_file(&upload).await;
-    let (view, created) = imported?;
+    let upload = packages.incoming();
+    receive(&packages, &mut form, upload.path()).await?;
+    let (view, created) = packages
+        .import(upload.path(), crate::library::updated_by(&actor))
+        .await?;
     let status = if created {
         StatusCode::CREATED
     } else {

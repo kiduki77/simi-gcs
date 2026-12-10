@@ -13,8 +13,12 @@
 //! schema other than 1, are ignored: they are listed and never read. Licenses are information
 //! and refuse nothing.
 //!
-//! **Crashes.** A staging folder, an upload left behind, or a package folder with no row is
-//! removed when the service opens, so an import cut short leaves nothing in use.
+//! **Terrain pyramids.** Each terrain layer's max pyramid is built at import, which reads every
+//! post once, and kept next to its raster (see [`crate::terrain::Pyramid`]).
+//!
+//! **Crashes.** An upload or a staging folder is removed when its request or import is dropped,
+//! once nothing writes to it any more. One a crash left behind, and a package folder with no row,
+//! are removed when the service opens, so an import cut short leaves nothing in use.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -35,7 +39,7 @@ use world_api::{
     Sha256, Storage, VerticalDatum, WorldRef, read_manifest,
 };
 
-use crate::terrain::{PackageLayer, Terrain, TerrainSurface};
+use crate::terrain::{PackageLayer, Pyramid, Terrain, TerrainSurface};
 
 /// A `Gcs` package carries terrain, obstacles, buildings, roads and ortho imagery for one site.
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 16 << 30;
@@ -278,6 +282,32 @@ impl BlobSink for Staging {
     }
 }
 
+/// A file or folder that is removed when this is dropped.
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = if self.0.is_dir() {
+            std::fs::remove_dir_all(&self.0)
+        } else {
+            std::fs::remove_file(&self.0)
+        };
+        match removed {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(path = %self.0.display(), %error, "world package leftover not removed yet");
+            }
+        }
+    }
+}
+
 fn fresh_name(prefix: &str) -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS random source works");
@@ -334,10 +364,10 @@ impl WorldPackages {
             .map_err(|_| WorldImportError::Busy)
     }
 
-    /// A new path for an upload to stream to. [`WorldPackages::open`] removes it if the process
-    /// stops before the caller does.
-    pub fn incoming_path(&self) -> PathBuf {
-        self.inner.config.dir.join(fresh_name(".incoming-"))
+    /// A new path for an upload to stream to, removed when dropped, or by
+    /// [`WorldPackages::open`] if the process stops first.
+    pub(crate) fn incoming(&self) -> Scratch {
+        Scratch(self.inner.config.dir.join(fresh_name(".incoming-")))
     }
 
     /// Imports the `.simiworld` file at `archive`, which the caller removes afterwards. `true`
@@ -348,26 +378,22 @@ impl WorldPackages {
         imported_by: String,
     ) -> Result<(WorldPackageView, bool), WorldImportError> {
         let _importing = self.inner.importing.lock().await;
-        let staging = self.inner.config.dir.join(fresh_name(".staging-"));
+        let staging = Scratch(self.inner.config.dir.join(fresh_name(".staging-")));
         let archive = archive.to_owned();
-        let staged = staging.clone();
-        let checked = tokio::task::spawn_blocking(move || stage(&archive, &staged))
-            .await
-            .map_err(|_| WorldImportError::Storage)?;
-        let (package, accepted) = match checked {
-            Ok(checked) => checked,
-            Err(error) => {
-                remove_dir(&staging).await;
-                return Err(error);
-            }
-        };
+        // The blocking task holds the staging folder until it returns, so an import dropped
+        // meanwhile removes the folder once nothing writes to it.
+        let (staging, checked) = tokio::task::spawn_blocking(move || {
+            let checked = stage(&archive, staging.path());
+            (staging, checked)
+        })
+        .await
+        .map_err(|_| WorldImportError::Storage)?;
+        let (package, accepted) = checked?;
         let id = package.id.to_string();
         if let Some(row) = self.rows().await?.into_iter().find(|row| row.id == id) {
-            remove_dir(&staging).await;
             return Ok((row.view(), false));
         }
         let Ok(manifest) = String::from_utf8(package.manifest_json) else {
-            remove_dir(&staging).await;
             return Err(WorldImportError::Invalid {
                 reason: "manifest_not_json",
                 artifact_id: None,
@@ -375,8 +401,7 @@ impl WorldPackages {
         };
         let target = self.inner.config.dir.join(&id);
         remove_dir(&target).await;
-        if tokio::fs::rename(&staging, &target).await.is_err() {
-            remove_dir(&staging).await;
+        if tokio::fs::rename(staging.path(), &target).await.is_err() {
             return Err(WorldImportError::Storage);
         }
         let row = Row {
@@ -576,12 +601,12 @@ fn stage(
         },
     )?;
     let accepted = accept(&package.manifest.artifacts, &package.manifest.profile)?;
-    if extent_polygon(&package.manifest.extent).is_none() {
+    let Some(extent) = extent_polygon(&package.manifest.extent) else {
         return Err(WorldImportError::Invalid {
             reason: "extent_invalid",
             artifact_id: None,
         });
-    }
+    };
     for (sha256, _) in &accepted.terrain {
         let artifact_id = || {
             package
@@ -592,9 +617,17 @@ fn stage(
                 .map(|artifact| artifact.id.clone())
                 .unwrap_or_default()
         };
-        match GeoRaster::open(&staging.join(sha256.to_string())) {
-            Ok(raster) if raster.nodata().is_some() => {}
-            Ok(_) => {
+        let path = staging.join(sha256.to_string());
+        let opened = GeoRaster::open(&path).and_then(|raster| {
+            if raster.nodata().is_some() {
+                Pyramid::load_or_build(&path, &raster, &extent).map(Some)
+            } else {
+                Ok(None)
+            }
+        });
+        match opened {
+            Ok(Some(_)) => {}
+            Ok(None) => {
                 return Err(WorldImportError::TerrainNodataMissing {
                     artifact_id: artifact_id(),
                 });
@@ -635,12 +668,18 @@ fn terrain_layers(dir: &Path, rows: &[Row]) -> Vec<PackageLayer> {
             continue;
         };
         for (sha256, surface) in accepted.terrain {
-            match GeoRaster::open(&dir.join(&row.id).join(sha256.to_string())) {
-                Ok(raster) => layers.push(PackageLayer {
+            let path = dir.join(&row.id).join(sha256.to_string());
+            let opened = GeoRaster::open(&path).and_then(|raster| {
+                let pyramid = Pyramid::load_or_build(&path, &raster, &extent)?;
+                Ok((raster, pyramid))
+            });
+            match opened {
+                Ok((raster, pyramid)) => layers.push(PackageLayer {
                     package: row.id.clone(),
                     surface,
                     raster,
                     extent: extent.clone(),
+                    pyramid,
                 }),
                 Err(error) => {
                     tracing::error!(id = %row.id, %error, "world package terrain unreadable; GLO-30 answers there");

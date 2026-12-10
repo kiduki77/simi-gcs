@@ -202,6 +202,31 @@ impl GeoRaster {
         inside.then_some((row as u32, col as u32))
     }
 
+    /// Chunks in the file, for [`GeoRaster::chunk`].
+    pub fn chunk_count(&self) -> u32 {
+        self.chunks_across * self.height.div_ceil(self.chunk_height)
+    }
+
+    /// Chunk `index` decoded, for a pass over every post without a [`ChunkCache`].
+    pub fn chunk(&self, index: u32) -> Result<RasterChunk, RasterError> {
+        let first_col = index % self.chunks_across * self.chunk_width;
+        let first_row = index / self.chunks_across * self.chunk_height;
+        let width = self.chunk_width.min(self.width - first_col);
+        let rows = self.chunk_height.min(self.height - first_row);
+        let mut posts = self.read_chunk(index)?.into_vec();
+        let len = width as usize * rows as usize;
+        if posts.len() < len {
+            return Err(RasterError::Tiff(format!("chunk {index} is short")));
+        }
+        posts.truncate(len);
+        Ok(RasterChunk {
+            first_row,
+            first_col,
+            width,
+            posts: posts.into_boxed_slice(),
+        })
+    }
+
     /// The chunk holding post `(row, col)` and the post's index in it. Edge chunks are only as
     /// wide as the data in them.
     fn chunk_of(&self, row: u32, col: u32) -> (u32, usize) {
@@ -241,6 +266,17 @@ impl GeoRaster {
         };
         Ok(values)
     }
+}
+
+/// One TIFF tile or strip, cut at the raster's edges.
+#[derive(Debug)]
+pub struct RasterChunk {
+    pub first_row: u32,
+    pub first_col: u32,
+    /// Posts a row.
+    pub width: u32,
+    /// Row by row, void ones NaN.
+    pub posts: Box<[f32]>,
 }
 
 fn void_as_nan<T: Copy>(

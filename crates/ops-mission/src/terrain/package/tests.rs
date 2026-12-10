@@ -1,0 +1,407 @@
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use simi_geo::raster::{ChunkCache, GeoRaster};
+use simi_geo::{LonLat, ValidPolygon};
+
+use super::super::WALK_BUDGET;
+use super::super::pyramid::{BLOCK_POSTS, Pyramid};
+use super::super::sample::{CellWalk, corners};
+use super::*;
+
+/// 10 cm north-south at 37.5N, in degrees.
+const STEP_LAT: f64 = 0.1 / 111_320.0;
+
+fn step_lon(step_lat: f64) -> f64 {
+    step_lat / 37.5_f64.to_radians().cos()
+}
+
+/// The place of post position `(col, row)` in a raster whose north-west post is at 37.5N 127E.
+fn at((col, row): (f64, f64), step_lat: f64) -> LonLat {
+    LonLat {
+        lon: 127.0 + col * step_lon(step_lat),
+        lat: 37.5 - row * step_lat,
+    }
+}
+
+/// Square tiles of `tile` posts, uncompressed. Tile `(tx, ty)` holds `kinds[kind_of(tx, ty)]`,
+/// row by row, and each kind is written once however many tiles share it, so a raster of
+/// hundreds of millions of posts stays a small file. Posts `step_lat` apart north-south and
+/// square on the ground at 37.5N, the north-west one at 37.5N 127E. Void is -32768.
+fn tiled_geotiff(
+    tile: u32,
+    tiles: (u32, u32),
+    step_lat: f64,
+    kinds: &[Vec<f32>],
+    kind_of: impl Fn(u32, u32) -> usize,
+) -> Vec<u8> {
+    let count = (tiles.0 * tiles.1) as usize;
+    let tile_bytes = (tile * tile * 4) as usize;
+    let entry = |tag: u16, kind: u16, count: usize, data: Vec<u8>| (tag, kind, count, data);
+    let shorts = |v: &[u16]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let longs = |v: &[u32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let doubles = |v: &[f64]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 2, 2048, 0, 1, 4326];
+    let mut entries = vec![
+        entry(256, 4, 1, longs(&[tile * tiles.0])),
+        entry(257, 4, 1, longs(&[tile * tiles.1])),
+        entry(258, 3, 1, shorts(&[32])),
+        entry(259, 3, 1, shorts(&[1])),
+        entry(262, 3, 1, shorts(&[1])),
+        entry(277, 3, 1, shorts(&[1])),
+        entry(322, 4, 1, longs(&[tile])),
+        entry(323, 4, 1, longs(&[tile])),
+        entry(324, 4, count, vec![0; count * 4]),
+        entry(325, 4, count, longs(&vec![tile_bytes as u32; count])),
+        entry(339, 3, 1, shorts(&[3])),
+        entry(33550, 12, 3, doubles(&[step_lon(step_lat), step_lat, 0.0])),
+        entry(33922, 12, 6, doubles(&[0.0, 0.0, 0.0, 127.0, 37.5, 0.0])),
+        entry(34735, 3, 16, shorts(&keys)),
+        entry(42113, 2, 7, b"-32768\0".to_vec()),
+    ];
+    let ifd_end = 8 + 2 + 12 * entries.len() + 4;
+    let extra: usize = entries
+        .iter()
+        .filter(|e| e.3.len() > 4)
+        .map(|e| e.3.len().next_multiple_of(4))
+        .sum();
+    let payload = ifd_end + extra;
+    let offsets: Vec<u32> = (0..tiles.1)
+        .flat_map(|ty| (0..tiles.0).map(move |tx| (tx, ty)))
+        .map(|(tx, ty)| (payload + kind_of(tx, ty) * tile_bytes) as u32)
+        .collect();
+    entries[8].3 = longs(&offsets);
+    let mut out = b"II".to_vec();
+    out.extend(42u16.to_le_bytes());
+    out.extend(8u32.to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    let mut data = Vec::new();
+    for (tag, kind, count, bytes) in &entries {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend((*count as u32).to_le_bytes());
+        if bytes.len() <= 4 {
+            let mut inline = bytes.clone();
+            inline.resize(4, 0);
+            out.extend(inline);
+        } else {
+            out.extend(((ifd_end + data.len()) as u32).to_le_bytes());
+            data.extend(bytes);
+            data.resize(data.len().next_multiple_of(4), 0);
+        }
+    }
+    out.extend(0u32.to_le_bytes());
+    out.extend(data);
+    for kind in kinds {
+        assert_eq!(kind.len(), (tile * tile) as usize);
+        out.extend(kind.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    out
+}
+
+/// A rectangle `inset` posts inside a `width` by `height` raster, its edges zigzagging by 5 posts
+/// so its `vertices` are never in line.
+fn zigzag_extent(
+    width: f64,
+    height: f64,
+    inset: f64,
+    vertices: usize,
+    step_lat: f64,
+) -> ValidPolygon {
+    let corners = [
+        (inset, inset),
+        (width - inset, inset),
+        (width - inset, height - inset),
+        (inset, height - inset),
+    ];
+    let inward = [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
+    let mut ring = Vec::with_capacity(vertices);
+    for side in 0..4 {
+        let along = vertices / 4 + usize::from(side < vertices % 4);
+        let (from, to) = (corners[side], corners[(side + 1) % 4]);
+        for i in 0..along {
+            let t = i as f64 / along as f64;
+            let zig = if i % 2 == 1 { 5.0 } else { 0.0 };
+            let col = from.0 + (to.0 - from.0) * t + inward[side].0 * zig;
+            let row = from.1 + (to.1 - from.1) * t + inward[side].1 * zig;
+            ring.push(at((col, row), step_lat));
+        }
+    }
+    assert_eq!(ring.len(), vertices);
+    ValidPolygon::from_ring(ring).unwrap()
+}
+
+fn layer(
+    dir: &Path,
+    name: &str,
+    tiff: &[u8],
+    surface: TerrainSurface,
+    extent: ValidPolygon,
+) -> PackageLayer {
+    let path = dir.join(name);
+    std::fs::write(&path, tiff).unwrap();
+    let raster = GeoRaster::open(&path).unwrap();
+    let pyramid = Pyramid::load_or_build(&path, &raster, &extent).unwrap();
+    PackageLayer {
+        package: name.to_owned(),
+        surface,
+        raster,
+        extent,
+        pyramid,
+    }
+}
+
+const TILE: u32 = 256;
+/// 56 tiles of 256 posts 10 cm apart: 1.43 km a side.
+const TILES: u32 = 56;
+
+/// A spike: its post `(col, row)` and height.
+type Spike = ((u32, u32), f32);
+/// On the diagonal from the north-west corner.
+const ON_LEG: Spike = ((5220, 5220), 70.0);
+/// 20 posts off the diagonal, within one block of it.
+const NEAR_LEG: Spike = ((5496, 5476), 75.0);
+/// 512 posts off the diagonal.
+const FAR_FROM_LEG: Spike = ((5732, 5220), 90.0);
+
+/// Flat tiles of 50, 53 and 51 m, and three tiles of 50 m holding one spike each.
+fn kinds() -> Vec<Vec<f32>> {
+    let flat = |h: f32| vec![h; (TILE * TILE) as usize];
+    let mut kinds = vec![flat(50.0), flat(53.0), flat(51.0)];
+    for ((col, row), height) in [ON_LEG, NEAR_LEG, FAR_FROM_LEG] {
+        let mut kind = flat(50.0);
+        kind[((row % TILE) * TILE + col % TILE) as usize] = height;
+        kinds.push(kind);
+    }
+    kinds
+}
+
+fn kind_of(tx: u32, ty: u32) -> usize {
+    let spike = |((col, row), _): Spike| (col / TILE, row / TILE) == (tx, ty);
+    [ON_LEG, NEAR_LEG, FAR_FROM_LEG]
+        .into_iter()
+        .position(spike)
+        .map_or(((tx * 7 + ty * 3) % 3) as usize, |i| 3 + i)
+}
+
+fn height_at(kinds: &[Vec<f32>], col: u32, row: u32) -> f32 {
+    kinds[kind_of(col / TILE, row / TILE)][((row % TILE) * TILE + col % TILE) as usize]
+}
+
+struct Fine {
+    _dir: tempfile::TempDir,
+    layers: Layers,
+    cache: ChunkCache,
+    kinds: Vec<Vec<f32>>,
+}
+
+/// A 10 cm DSM of 205 million posts with a 999-vertex extent, built once for the tests here.
+fn fine() -> &'static Fine {
+    static FINE: OnceLock<Fine> = OnceLock::new();
+    FINE.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let kinds = kinds();
+        let tiff = tiled_geotiff(TILE, (TILES, TILES), STEP_LAT, &kinds, kind_of);
+        let side = f64::from(TILE * TILES);
+        let extent = zigzag_extent(side, side, 20.0, 999, STEP_LAT);
+        let started = Instant::now();
+        let layer = layer(dir.path(), "dsm", &tiff, TerrainSurface::Dsm, extent);
+        eprintln!(
+            "pyramid over {} posts built in {:?}",
+            (TILE * TILES).pow(2),
+            started.elapsed()
+        );
+        Fine {
+            _dir: dir,
+            layers: Layers(vec![layer]),
+            cache: ChunkCache::new(64 << 20),
+            kinds,
+        }
+    })
+}
+
+fn ceiling_amsl_m(ceiling: PackageCeiling) -> f64 {
+    match ceiling {
+        PackageCeiling::Whole((amsl_m, TerrainSource::WorldPackageDsm)) => amsl_m,
+        other => panic!("the DSM covers the leg: {other:?}"),
+    }
+}
+
+#[test]
+fn a_2km_diagonal_leg_over_a_10cm_dsm_has_a_ceiling_within_a_block_of_the_true_one() {
+    let fine = fine();
+    let (from, to) = ((60.5, 60.5), (14280.5, 14280.5));
+    let (a, b) = (at(from, STEP_LAT), at(to, STEP_LAT));
+    let length_m = super::super::leg_length_m(a, b);
+    assert!(length_m > 2000.0, "{length_m}");
+
+    let cells = CellWalk::new((from.0, -from.1), (to.0, -to.1)).cells();
+    let posts: Vec<(u32, u32)> = cells
+        .iter()
+        .flat_map(|&(ix, iy)| corners(ix, iy))
+        .map(|(ix, iy)| (ix as u32, (-iy) as u32))
+        .collect();
+    let true_max = posts
+        .iter()
+        .map(|&(col, row)| height_at(&fine.kinds, col, row))
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!(true_max, ON_LEG.1);
+    // What stands within one block (and the post more around it) of a post the leg reaches.
+    let reach = BLOCK_POSTS + 2;
+    let within_reach = |((col, row), _): Spike| {
+        posts
+            .iter()
+            .any(|&(c, r)| c.abs_diff(col) <= reach && r.abs_diff(row) <= reach)
+    };
+    let bound = [ON_LEG, NEAR_LEG, FAR_FROM_LEG]
+        .into_iter()
+        .filter(|&spike| within_reach(spike))
+        .map(|(_, height)| height)
+        .fold(53.0, f32::max);
+    assert_eq!(bound, NEAR_LEG.1);
+
+    let ceiling = ceiling_amsl_m(fine.layers.ceilings(&fine.cache, &[(a, b)], WALK_BUDGET)[0]);
+    assert!(ceiling >= f64::from(true_max), "{ceiling}");
+    assert!(ceiling <= f64::from(bound), "{ceiling}");
+}
+
+#[test]
+fn a_500_point_survey_over_a_10cm_dsm_is_bounded_in_time() {
+    let fine = fine();
+    let points: Vec<LonLat> = (0..500u32)
+        .map(|k| {
+            let row = 100.0 + f64::from(k / 2) * 56.0;
+            let east = (k % 4 == 1) || (k % 4 == 2);
+            at((if east { 14200.0 } else { 100.0 }, row), STEP_LAT)
+        })
+        .collect();
+    let legs: Vec<(LonLat, LonLat)> = points.windows(2).map(|w| (w[0], w[1])).collect();
+    let started = Instant::now();
+    let ceilings = fine.layers.ceilings(&fine.cache, &legs, WALK_BUDGET);
+    let elapsed = started.elapsed();
+    eprintln!("{} legs in {elapsed:?}", legs.len());
+    assert_eq!(ceilings.len(), 499);
+    for ceiling in ceilings {
+        assert!(ceiling_amsl_m(ceiling) >= 50.0);
+    }
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+/// 128 by 128 posts 1 m apart: blocks 1 and 2 of each axis reach no post past the raster.
+fn small(dir: &Path, name: &str, height: f32, void: Option<(u32, u32)>) -> PackageLayer {
+    let step_lat = 1.0 / 111_320.0;
+    let tile = 16;
+    let mut kinds = vec![vec![height; 256]];
+    let mut holed = kinds[0].clone();
+    if let Some((col, row)) = void {
+        holed[((row % tile) * tile + col % tile) as usize] = -32768.0;
+    }
+    kinds.push(holed);
+    let tiff = tiled_geotiff(tile, (8, 8), step_lat, &kinds, |tx, ty| {
+        usize::from(void.is_some_and(|(col, row)| (col / tile, row / tile) == (tx, ty)))
+    });
+    let corner = |col: f64, row: f64| at((col, row), step_lat);
+    let extent = ValidPolygon::from_ring(vec![
+        corner(-1.0, -1.0),
+        corner(128.0, -1.0),
+        corner(128.0, 128.0),
+        corner(-1.0, 128.0),
+    ])
+    .unwrap();
+    layer(dir, name, &tiff, TerrainSurface::Dsm, extent)
+}
+
+#[test]
+fn a_void_in_a_block_leaves_the_leg_to_older_layers_and_glo30() {
+    let dir = tempfile::tempdir().unwrap();
+    let step_lat = 1.0 / 111_320.0;
+    let leg = [(at((40.5, 40.5), step_lat), at((90.5, 40.5), step_lat))];
+    // 51 cells between posts, two blocks.
+    let blocks = WalkBudget { leg: 10, path: 10 };
+    let posts = WalkBudget {
+        leg: 100,
+        path: 100,
+    };
+    let cache = ChunkCache::new(1 << 20);
+    let dsm = PackageCeiling::Whole;
+    let source = TerrainSource::WorldPackageDsm;
+
+    let whole = Layers(vec![small(dir.path(), "whole", 50.0, None)]);
+    assert_eq!(whole.ceilings(&cache, &leg, blocks), [dsm((50.0, source))]);
+
+    // The void is in a block the leg crosses, but not at a cell it crosses.
+    let void = (60, 44);
+    let holed = Layers(vec![small(dir.path(), "holed", 50.0, Some(void))]);
+    assert_eq!(holed.ceilings(&cache, &leg, posts), [dsm((50.0, source))]);
+    assert_eq!(
+        holed.ceilings(&cache, &leg, blocks),
+        [PackageCeiling::WithGlo30(Some((50.0, source)))]
+    );
+
+    let older = Layers(vec![
+        small(dir.path(), "newer", 50.0, Some(void)),
+        small(dir.path(), "older", 60.0, None),
+    ]);
+    assert_eq!(older.ceilings(&cache, &leg, blocks), [dsm((60.0, source))]);
+}
+
+#[test]
+fn a_kept_pyramid_is_read_back_and_one_built_from_other_inputs_is_built_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = small(dir.path(), "dsm", 50.0, Some((60, 44)));
+    let path = dir.path().join("dsm");
+    let kept = dir.path().join("dsm.pyramid");
+    let read =
+        |extent: &ValidPolygon| Pyramid::load_or_build(&path, &built.raster, extent).unwrap();
+    assert_eq!(read(&built.extent), built.pyramid);
+
+    std::fs::write(&kept, b"SIMIPYR1 cut short").unwrap();
+    assert_eq!(read(&built.extent), built.pyramid);
+    assert!(std::fs::read(&kept).unwrap().len() > 100);
+
+    let step_lat = 1.0 / 111_320.0;
+    let corner = |col: f64, row: f64| at((col, row), step_lat);
+    let half = ValidPolygon::from_ring(vec![
+        corner(-1.0, -1.0),
+        corner(64.0, -1.0),
+        corner(64.0, 128.0),
+        corner(-1.0, 128.0),
+    ])
+    .unwrap();
+    let other = read(&half);
+    assert_ne!(other, built.pyramid);
+    assert_eq!(other, Pyramid::build(&built.raster, &half).unwrap());
+}
+
+#[test]
+fn the_extent_index_agrees_with_the_polygon_test_at_every_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let step_lat = 1.0 / 111_320.0;
+    let raster = small(dir.path(), "dsm", 50.0, None).raster;
+    let corner = |col: f64, row: f64| at((col, row), step_lat);
+    let on_post_lines = ValidPolygon::from_ring(vec![
+        corner(10.0, 7.0),
+        corner(100.0, 7.0),
+        corner(100.0, 64.0),
+        corner(70.0, 90.0),
+        corner(10.0, 90.0),
+    ])
+    .unwrap();
+    for extent in [
+        on_post_lines,
+        zigzag_extent(128.0, 128.0, 9.5, 61, step_lat),
+    ] {
+        let pyramid = Pyramid::build(&raster, &extent).unwrap();
+        let (mut inside, mut outside) = (0, 0);
+        for row in 0..raster.height() {
+            for col in 0..raster.width() {
+                let expected = covers(extent.ring(), raster.georef().post(row, col));
+                let got = pyramid.contains(raster.georef(), extent.ring(), row, col);
+                assert_eq!(got, expected, "post ({row}, {col})");
+                *if expected { &mut inside } else { &mut outside } += 1;
+            }
+        }
+        assert!(inside > 1000 && outside > 1000, "{inside} {outside}");
+    }
+}

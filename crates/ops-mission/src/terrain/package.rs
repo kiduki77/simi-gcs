@@ -6,30 +6,43 @@
 //! area with a constant, so the extent, not the raster, says where the package has heights.
 //!
 //! A leg's ceiling bounds every height drawn along it and is never lower than what is known to
-//! stand there. A DTM is bare earth, so it never undercuts GLO-30's surface model.
+//! stand there. A DTM is bare earth, so it never undercuts GLO-30's surface model. Every layer
+//! that covers any part of the leg is read, newest first, until one DSM covers all of it.
 //! - When a package DSM covers every cell along the whole leg, the ceiling is its highest post
-//!   (and that of any newer layer that covers part of the leg). GLO-30 is not read.
+//!   and that of every newer layer that covers part of the leg. GLO-30 is not read.
 //! - Otherwise the ceiling is the highest of GLO-30's ceiling and the highest covered post of
 //!   every layer that covers any part of the leg. Where GLO-30 is unknown, the ceiling is
 //!   unknown, even if a package covers the leg.
-//! - A leg that stays in place has the ground at its point: a package DSM's height, or the higher
-//!   of a package DTM's and GLO-30's, or GLO-30's.
+//! - A leg that stays in place is read the same way, with the height at its point in place of
+//!   a layer's highest post. So an older DSM under a newer DTM still raises it.
 //!
-//! A layer's part of a leg is walked inside the box around the layer's extent. A part that
-//! crosses more than [`MAX_PATH_CELLS`] of the layer's cells refuses the path.
+//! A layer's part of a leg is walked inside the box around the layer's extent, over the cells
+//! between its posts, or over the blocks of its [`Pyramid`] when that is too many cells. Each
+//! part is walked at the finest scale that visits at most [`WalkBudget::leg`] cells or blocks,
+//! and while a path's parts together visit more than [`WalkBudget::path`], the part that visits
+//! most moves to blocks twice as wide. A block's highest is never below a post in it, so a coarser
+//! walk only raises the ceiling, by at most what stands within one block of the leg. A block that
+//! is not wholly covered leaves the leg partly covered, so GLO-30 and the older layers answer
+//! there too.
+//!
+//! Point heights (`/elevations`, home, heights above the ground, the drawn samples) come from the
+//! newest layer that covers the point, DSM before DTM in a package. They are not raised to the
+//! highest source as the ceiling is. Home is the datum every altitude is flown above, so a home
+//! ground set too high lowers every flown altitude by as much. Clearance is the ceiling's job.
 
 use std::ops::RangeInclusive;
 
 use simi_geo::raster::{ChunkCache, GeoRaster, bilinear};
 use simi_geo::{LonLat, ValidPolygon};
 
+use super::pyramid::{Block, Pyramid};
 use super::sample::{CellWalk, corners, on_map, snap, weighted_at};
-use super::{Elevation, MAX_PATH_CELLS, TerrainSource, TerrainSurface};
+use super::{Elevation, TerrainSource, TerrainSurface};
 
 /// Heights below the Dead Sea shore or above Everest are fill, not ground.
-const PLAUSIBLE_AMSL_M: RangeInclusive<f64> = -500.0..=9000.0;
+pub(super) const PLAUSIBLE_AMSL_M: RangeInclusive<f64> = -500.0..=9000.0;
 /// A post this close to an extent edge, in degrees (0.1 mm), is on it.
-const EXTENT_EDGE_DEG: f64 = 1e-9;
+pub(super) const EXTENT_EDGE_DEG: f64 = 1e-9;
 
 /// One terrain raster of an imported package: a single-band GeoTIFF in EPSG:4326 over EGM2008.
 #[derive(Debug)]
@@ -40,6 +53,16 @@ pub struct PackageLayer {
     pub raster: GeoRaster,
     /// The package's extent. Posts outside it are never read.
     pub extent: ValidPolygon,
+    pub pyramid: Pyramid,
+}
+
+/// How many cells or blocks the walks over package layers may visit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkBudget {
+    /// For one layer's part of one leg.
+    pub leg: usize,
+    /// For every part of a path together.
+    pub path: usize,
 }
 
 /// Layers in the order they are read.
@@ -80,46 +103,96 @@ impl Layers {
         })
     }
 
-    /// `Err` with the cells a layer's part of the leg crosses when that is more than
-    /// [`MAX_PATH_CELLS`].
-    pub fn ceiling(
+    /// Each leg's ceiling, as far as the package layers know it.
+    pub fn ceilings(
+        &self,
+        cache: &ChunkCache,
+        legs: &[(LonLat, LonLat)],
+        budget: WalkBudget,
+    ) -> Vec<PackageCeiling> {
+        let mut walks: Vec<Vec<Option<Walk>>> = legs
+            .iter()
+            .map(|&(a, b)| {
+                self.0
+                    .iter()
+                    .map(|layer| layer.plan(a, b, budget.leg))
+                    .collect()
+            })
+            .collect();
+        fit(walks.iter_mut().flatten().flatten(), budget.path);
+        legs.iter()
+            .zip(&walks)
+            .map(|(&(a, b), walks)| self.ceiling(cache, a, b, walks))
+            .collect()
+    }
+
+    fn ceiling(
         &self,
         cache: &ChunkCache,
         a: LonLat,
         b: LonLat,
-    ) -> Result<PackageCeiling, usize> {
-        if a == b {
-            return Ok(self.ground(cache, a));
-        }
+        walks: &[Option<Walk>],
+    ) -> PackageCeiling {
         let mut highest = None;
-        for layer in &self.0 {
-            match layer.cover(cache, a, b)? {
+        for (layer, walk) in self.0.iter().zip(walks) {
+            let cover = if a == b {
+                layer.point(cache, a).map_or(Cover::None, Cover::Whole)
+            } else {
+                walk.as_ref()
+                    .map_or(Cover::None, |walk| layer.cover(cache, walk))
+            };
+            match cover {
                 Cover::None => {}
                 Cover::Whole(amsl_m) if layer.surface == TerrainSurface::Dsm => {
-                    return Ok(PackageCeiling::Whole(higher(
-                        highest,
-                        (amsl_m, layer.source()),
-                    )));
+                    return PackageCeiling::Whole(higher(highest, (amsl_m, layer.source())));
                 }
                 Cover::Part(amsl_m) | Cover::Whole(amsl_m) => {
                     highest = Some(higher(highest, (amsl_m, layer.source())));
                 }
             }
         }
-        Ok(PackageCeiling::WithGlo30(highest))
+        PackageCeiling::WithGlo30(highest)
     }
+}
 
-    fn ground(&self, cache: &ChunkCache, p: LonLat) -> PackageCeiling {
-        let first = self
-            .0
-            .iter()
-            .find_map(|layer| layer.point(cache, p).map(|amsl_m| (layer, amsl_m)));
-        match first {
-            Some((layer, amsl_m)) if layer.surface == TerrainSurface::Dsm => {
-                PackageCeiling::Whole((amsl_m, layer.source()))
-            }
-            Some((layer, amsl_m)) => PackageCeiling::WithGlo30(Some((amsl_m, layer.source()))),
-            None => PackageCeiling::WithGlo30(None),
+/// One layer's part of one leg and the scale it is walked at: 0 for the cells between posts,
+/// `k` for the blocks of pyramid level `k - 1`.
+#[derive(Debug)]
+struct Walk {
+    /// The part's ends in [`PackageLayer::local`] units.
+    ends: ((f64, f64), (f64, f64)),
+    /// The leg runs past the layer's box.
+    clipped: bool,
+    /// Cells or blocks visited at each scale, finest first.
+    visits: Vec<usize>,
+    scale: usize,
+}
+
+impl Walk {
+    fn visits(&self) -> usize {
+        self.visits[self.scale]
+    }
+}
+
+/// Moves the walk that visits most to the next coarser scale until all of them together visit
+/// at most `budget`, or none can move.
+fn fit<'a>(walks: impl Iterator<Item = &'a mut Walk>, budget: usize) {
+    let mut walks: Vec<&mut Walk> = walks.collect();
+    let mut total: usize = walks.iter().map(|walk| walk.visits()).sum();
+    let mut heap: std::collections::BinaryHeap<(usize, usize)> = walks
+        .iter()
+        .enumerate()
+        .map(|(index, walk)| (walk.visits(), index))
+        .collect();
+    while total > budget {
+        let Some((visits, index)) = heap.pop() else {
+            break;
+        };
+        let walk = &mut walks[index];
+        if walk.scale + 1 < walk.visits.len() {
+            walk.scale += 1;
+            total = total - visits + walk.visits();
+            heap.push((walk.visits(), index));
         }
     }
 }
@@ -154,7 +227,10 @@ impl PackageLayer {
         let row = u32::try_from(-iy)
             .ok()
             .filter(|&r| r < self.raster.height())?;
-        if !covers(self.extent.ring(), self.raster.georef().post(row, col)) {
+        if !self
+            .pyramid
+            .contains(self.raster.georef(), self.extent.ring(), row, col)
+        {
             return None;
         }
         match cache.post(&self.raster, row, col) {
@@ -179,30 +255,67 @@ impl PackageLayer {
         Some(bilinear(values, east, north))
     }
 
-    fn cover(&self, cache: &ChunkCache, a: LonLat, b: LonLat) -> Result<Cover, usize> {
-        let (ga, gb) = (self.local(a), self.local(b));
-        let Some((ca, cb)) = clip(ga, gb, self.posts_box()) else {
-            return Ok(Cover::None);
-        };
-        let walk = CellWalk::new(ca, cb);
-        if walk.count() > MAX_PATH_CELLS {
-            return Err(walk.count());
+    /// The walk of this layer's part of the leg from `a` to `b`, at the finest scale that visits
+    /// at most `budget`. `None` when the leg stays in place or misses the layer's box.
+    fn plan(&self, a: LonLat, b: LonLat, budget: usize) -> Option<Walk> {
+        if a == b {
+            return None;
         }
-        let mut highest = None;
-        let mut whole = (ca, cb) == (ga, gb);
-        for (ix, iy) in walk.cells() {
-            for post in corners(ix, iy) {
-                match self.post(cache, post) {
-                    Some(height) => highest = Some(highest.map_or(height, |h: f64| h.max(height))),
-                    None => whole = false,
+        let (ga, gb) = (self.local(a), self.local(b));
+        let ends = clip(ga, gb, self.posts_box())?;
+        let visits: Vec<usize> = (0..=self.pyramid.levels())
+            .map(|scale| self.cells(scale, ends).count())
+            .collect();
+        let scale = visits
+            .iter()
+            .position(|&visits| visits <= budget)
+            .unwrap_or(visits.len() - 1);
+        Some(Walk {
+            ends,
+            clipped: ends != (ga, gb),
+            visits,
+            scale,
+        })
+    }
+
+    /// The cells of `scale` the part from `a` to `b` passes: between posts, in local units, or
+    /// blocks by column and row from the north-west one.
+    fn cells(&self, scale: usize, (a, b): ((f64, f64), (f64, f64))) -> CellWalk {
+        if scale == 0 {
+            return CellWalk::new(a, b);
+        }
+        let size = f64::from(Pyramid::block_posts(scale - 1));
+        CellWalk::new((a.0 / size, -a.1 / size), (b.0 / size, -b.1 / size))
+    }
+
+    fn cover(&self, cache: &ChunkCache, walk: &Walk) -> Cover {
+        let mut highest: Option<f64> = None;
+        let mut whole = !walk.clipped;
+        let mut raise = |height: f64| highest = Some(highest.map_or(height, |h| h.max(height)));
+        let cells = self.cells(walk.scale, walk.ends).cells();
+        if walk.scale == 0 {
+            for (ix, iy) in cells {
+                for post in corners(ix, iy) {
+                    match self.post(cache, post) {
+                        Some(height) => raise(height),
+                        None => whole = false,
+                    }
                 }
             }
+        } else {
+            for (col, row) in cells {
+                let block = self.pyramid.block(walk.scale - 1, col, row);
+                if let Some(height) = block.and_then(Block::highest) {
+                    raise(height);
+                }
+                whole &= block.is_some_and(Block::covered);
+            }
         }
-        Ok(match highest {
+        match highest {
             None => Cover::None,
             Some(height) if whole => Cover::Whole(height),
             Some(height) => Cover::Part(height),
-        })
+        }
     }
 
     /// Lower and upper corners, in [`Self::local`] units, of a box that holds every cell with a
@@ -237,7 +350,7 @@ impl PackageLayer {
 
 /// The part of the segment from `a` to `b` inside the box `(low, high)`, or `None` when no part
 /// of it is. An end inside the box is returned unchanged.
-fn clip(
+pub(super) fn clip(
     a: (f64, f64),
     b: (f64, f64),
     (low, high): ((f64, f64), (f64, f64)),
@@ -275,18 +388,29 @@ fn clip(
 
 /// Inside `ring` or on its boundary, with edges straight in longitude and latitude as the
 /// manifest writes them, so an edge along a parallel holds the posts on that parallel.
-fn covers(ring: &[LonLat], p: LonLat) -> bool {
-    let mut inside = false;
-    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-        let (dx, dy) = (b.lon - a.lon, b.lat - a.lat);
-        let t =
-            (((p.lon - a.lon) * dx + (p.lat - a.lat) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        if (a.lon + t * dx - p.lon).hypot(a.lat + t * dy - p.lat) <= EXTENT_EDGE_DEG {
-            return true;
-        }
-        if (a.lat > p.lat) != (b.lat > p.lat) && p.lon < a.lon + (p.lat - a.lat) / dy * dx {
-            inside = !inside;
-        }
-    }
-    inside
+pub(super) fn covers(ring: &[LonLat], p: LonLat) -> bool {
+    let edges = || (0..ring.len()).map(|i| edge(ring, i));
+    edges().any(|(a, b)| on_edge(a, b, p))
+        || edges().filter(|&(a, b)| crosses(a, b, p)).count() % 2 == 1
 }
+
+/// Edge `i` of `ring`, from vertex `i` to the next.
+pub(super) fn edge(ring: &[LonLat], i: usize) -> (LonLat, LonLat) {
+    (ring[i], ring[(i + 1) % ring.len()])
+}
+
+/// Within [`EXTENT_EDGE_DEG`] of the edge from `a` to `b`.
+pub(super) fn on_edge(a: LonLat, b: LonLat, p: LonLat) -> bool {
+    let (dx, dy) = (b.lon - a.lon, b.lat - a.lat);
+    let t = (((p.lon - a.lon) * dx + (p.lat - a.lat) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (a.lon + t * dx - p.lon).hypot(a.lat + t * dy - p.lat) <= EXTENT_EDGE_DEG
+}
+
+/// The edge from `a` to `b` crosses the ray east from `p`. An odd count of crossings is inside.
+pub(super) fn crosses(a: LonLat, b: LonLat, p: LonLat) -> bool {
+    let (dx, dy) = (b.lon - a.lon, b.lat - a.lat);
+    (a.lat > p.lat) != (b.lat > p.lat) && p.lon < a.lon + (p.lat - a.lat) / dy * dx
+}
+
+#[cfg(test)]
+mod tests;
