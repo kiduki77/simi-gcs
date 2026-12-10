@@ -2,7 +2,7 @@
 //! descends in. Higher layers leave first: a vehicle that reached its layer is paused until every
 //! higher one is clear above it. Lower layers land first: a vehicle at its mission end is paused
 //! until every lower one is at its mission end or on the ground. The order pauses and resumes
-//! with its own commands (`CommandSource::PadOrder`) and never starts a vehicle.
+//! with its own commands (`InternalKind::PadOrder`) and never starts a vehicle.
 //!
 //! Operator commands meet the order just before they are sent ([`PadOrders::gate`]). A
 //! mission_start to a vehicle the order holds is refused, and any other command that is not
@@ -21,7 +21,8 @@ use tokio::task::AbortHandle;
 
 use super::{Seen, horizontal_distance_m};
 use crate::actor::{Input, now};
-use crate::command::issue::{CommandSource, Commander};
+use crate::command::issue::{CommandSource, Commander, Internal};
+use crate::command::lane::InternalKind;
 use crate::command::types::Command;
 use crate::fleet::Fleet;
 
@@ -313,7 +314,10 @@ impl PadOrders {
         source: CommandSource,
     ) -> Result<(), Gate> {
         let mut orders = self.lock();
-        if source == CommandSource::PadOrder {
+        if matches!(
+            source,
+            CommandSource::Internal(Internal(InternalKind::PadOrder { .. }))
+        ) {
             return match orders.member(sysid) {
                 Some(_) => Ok(()),
                 None => Err(Gate::Released),
@@ -609,7 +613,11 @@ async fn send_step(commander: Commander, id: PadOrderId, sysid: Sysid) {
         Step::Resume(_) => Command::Continue,
     };
     let sent = commander
-        .issue(sysid, command, CommandSource::PadOrder)
+        .issue(
+            sysid,
+            command,
+            CommandSource::Internal(Internal(InternalKind::PadOrder { order: id })),
+        )
         .await;
     if let Err(error) = &sent {
         tracing::warn!(

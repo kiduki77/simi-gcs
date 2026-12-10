@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
-    IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState, LinkStatus,
-    MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RouteSummary, SendError, Stamp,
-    Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    EarlierCopies, IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState,
+    LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Priority, QueuedBy,
+    RouteSummary, SendError, Stamp, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
 use ops_vehicle::fence::FenceSet;
 use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
@@ -19,7 +19,7 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavModeFlag, MavType,
 };
 use simi_mavlink::{MavCommand, ParamType, Target, Wire};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 pub const L1: LinkId = LinkId::new(1);
 pub const L2: LinkId = LinkId::new(2);
@@ -275,6 +275,8 @@ pub struct Sent {
     pub sysid: Sysid,
     pub component: TargetComponent,
     pub command: MavCommand,
+    pub by: QueuedBy,
+    pub earlier: EarlierCopies,
 }
 
 impl Sent {
@@ -291,23 +293,81 @@ impl Sent {
     }
 }
 
+/// What the issuer asked the link manager, in the order each call completed.
+#[derive(Debug, Clone)]
+pub enum Call {
+    Stop { sysid: Sysid, keep: Option<Wire> },
+    Queue(Sent),
+}
+
 /// A scripted result; `None` never answers.
 pub type Answer = Option<Result<(), SendError>>;
+
+/// One call to the fake link manager kept from completing until [`Hold::release`]. Dropping it
+/// releases the call too, so a failed test never hangs on it.
+pub struct Hold {
+    reached: Arc<AtomicBool>,
+    release: Option<oneshot::Sender<()>>,
+}
+
+impl Hold {
+    /// The held call was made and waits.
+    pub fn reached(&self) -> bool {
+        self.reached.load(Ordering::SeqCst)
+    }
+
+    pub fn release(mut self) {
+        self.open();
+    }
+
+    fn open(&mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.open();
+    }
+}
+
+/// The waiting end of a [`Hold`].
+struct Gate {
+    reached: Arc<AtomicBool>,
+    release: oneshot::Receiver<()>,
+}
+
+impl Gate {
+    async fn pass(self) {
+        self.reached.store(true, Ordering::SeqCst);
+        let _ = self.release.await;
+    }
+}
+
+#[derive(Default)]
+struct Holds {
+    stops: HashMap<Sysid, VecDeque<Gate>>,
+    queues: HashMap<Sysid, VecDeque<Gate>>,
+    panics: HashMap<Sysid, usize>,
+}
 
 /// A link manager that records each command and answers with the next scripted result, `Ok`
 /// once the script runs out. A result scripted as `None` never answers, like a vehicle that
 /// stays silent.
 ///
 /// It keeps the copies the real link manager would still send (spec A-19): a command to the
-/// autopilot whose repeat means the same thing has copies once it goes out, a later command to
-/// the autopilot ends them, and one refused before it went out ends every copy but those of the
-/// same command.
+/// autopilot whose repeat means the same thing has copies once it goes out. A command queued
+/// with [`EarlierCopies::Stop`] ends every other command's copies, refused or not; one queued
+/// with [`EarlierCopies::Keep`] leaves them. `stop_resends` ends every copy but those of `keep`.
 #[derive(Clone, Default)]
 pub struct FakeControl {
-    sent: Arc<Mutex<Vec<Sent>>>,
-    resending: Arc<Mutex<HashMap<Sysid, Wire>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    resending: Arc<Mutex<HashMap<Sysid, Vec<Wire>>>>,
     answers: Arc<Mutex<VecDeque<Answer>>>,
     delay: Arc<Mutex<Duration>>,
+    holds: Arc<Mutex<Holds>>,
 }
 
 const RESENDABLE: [MavCmd; 5] = [
@@ -317,6 +377,19 @@ const RESENDABLE: [MavCmd; 5] = [
     MavCmd::MAV_CMD_DO_CHANGE_SPEED,
     MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
 ];
+
+fn hold(gates: &mut HashMap<Sysid, VecDeque<Gate>>, sysid: Sysid) -> Hold {
+    let reached = Arc::new(AtomicBool::new(false));
+    let (release, waiting) = oneshot::channel();
+    gates.entry(sysid).or_default().push_back(Gate {
+        reached: Arc::clone(&reached),
+        release: waiting,
+    });
+    Hold {
+        reached,
+        release: Some(release),
+    }
+}
 
 impl FakeControl {
     pub fn answer(&self, result: Answer) {
@@ -328,24 +401,93 @@ impl FakeControl {
         *self.delay.lock().unwrap() = delay;
     }
 
+    /// Every command queued, refused ones included, in the order each was queued.
     pub fn sent(&self) -> Vec<Sent> {
-        self.sent.lock().unwrap().clone()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|call| match call {
+                Call::Queue(sent) => Some(sent.clone()),
+                Call::Stop { .. } => None,
+            })
+            .collect()
     }
 
     pub fn messages(&self) -> Vec<MavMessage> {
         self.sent().iter().map(Sent::message).collect()
     }
 
-    /// The command whose copies the link manager would still send to `sysid`.
-    pub fn resending(&self, sysid: Sysid) -> Option<Wire> {
-        self.resending.lock().unwrap().get(&sysid).copied()
+    /// Every call that completed, in order.
+    pub fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
     }
 
-    fn keep_resending(&self, sysid: Sysid, keep: Option<Wire>) {
+    /// The command whose copies the link manager would still send to `sysid`, the newest when
+    /// several have copies.
+    pub fn resending(&self, sysid: Sysid) -> Option<Wire> {
+        self.copies(sysid).last().copied()
+    }
+
+    /// Every command whose copies the link manager would still send to `sysid`, oldest first.
+    pub fn copies(&self, sysid: Sysid) -> Vec<Wire> {
+        self.resending
+            .lock()
+            .unwrap()
+            .get(&sysid)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The next `queue_command` to `sysid` waits before the command is in the queue.
+    pub fn hold_queue(&self, sysid: Sysid) -> Hold {
+        hold(&mut self.holds.lock().unwrap().queues, sysid)
+    }
+
+    /// The next `stop_resends` for `sysid` waits before any copy stops.
+    pub fn hold_stop(&self, sysid: Sysid) -> Hold {
+        hold(&mut self.holds.lock().unwrap().stops, sysid)
+    }
+
+    /// The next `stop_resends` for `sysid` panics, as a bug in the link manager would.
+    pub fn panic_on_stop(&self, sysid: Sysid) {
+        *self.holds.lock().unwrap().panics.entry(sysid).or_default() += 1;
+    }
+
+    fn keep_only(&self, sysid: Sysid, keep: Option<Wire>) {
         let mut resending = self.resending.lock().unwrap();
-        if resending.get(&sysid).copied() != keep {
-            resending.remove(&sysid);
+        if let Some(wires) = resending.get_mut(&sysid) {
+            wires.retain(|wire| Some(*wire) == keep);
         }
+    }
+
+    fn queued(&self, sent: Sent) -> Answer {
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Some(Ok(())));
+        let wire = sent.command.wire();
+        let refused = matches!(
+            answer,
+            Some(Err(
+                SendError::RequestInFlight { .. } | SendError::LinkUnavailable(_)
+            ))
+        );
+        if sent.earlier == EarlierCopies::Stop {
+            self.keep_only(sent.sysid, Some(wire));
+        }
+        let resends = sent.component == TargetComponent::Autopilot
+            && RESENDABLE.contains(&sent.command.command());
+        if resends && !refused {
+            let mut resending = self.resending.lock().unwrap();
+            let wires = resending.entry(sent.sysid).or_default();
+            wires.retain(|earlier| *earlier != wire);
+            wires.push(wire);
+        }
+        self.calls.lock().unwrap().push(Call::Queue(sent));
+        answer
     }
 }
 
@@ -367,43 +509,59 @@ impl LinkControl for FakeControl {
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
+        by: QueuedBy,
+        earlier: EarlierCopies,
     ) -> BoxFuture<'_, CommandAnswer> {
-        self.sent.lock().unwrap().push(Sent {
-            sysid,
-            component,
-            command,
-        });
-        let answer = self
-            .answers
+        let gate = self
+            .holds
             .lock()
             .unwrap()
-            .pop_front()
-            .unwrap_or(Some(Ok(())));
-        let wire = command.wire();
-        match answer {
-            _ if component != TargetComponent::Autopilot => {}
-            Some(Err(SendError::RequestInFlight | SendError::LinkUnavailable(_))) => {
-                self.keep_resending(sysid, Some(wire));
+            .queues
+            .get_mut(&sysid)
+            .and_then(VecDeque::pop_front);
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.pass().await;
             }
-            _ if RESENDABLE.contains(&command.command()) => {
-                self.resending.lock().unwrap().insert(sysid, wire);
-            }
-            _ => self.keep_resending(sysid, None),
-        }
-        let delay = *self.delay.lock().unwrap();
-        let answer: CommandAnswer = Box::pin(async move {
-            tokio::time::sleep(delay).await;
-            match answer {
-                Some(result) => result,
-                None => std::future::pending().await,
-            }
-        });
-        Box::pin(std::future::ready(answer))
+            let answer = self.queued(Sent {
+                sysid,
+                component,
+                command,
+                by,
+                earlier,
+            });
+            let delay = *self.delay.lock().unwrap();
+            let answer: CommandAnswer = Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                match answer {
+                    Some(result) => result,
+                    None => std::future::pending().await,
+                }
+            });
+            answer
+        })
     }
 
     fn stop_resends(&self, sysid: Sysid, keep: Option<MavCommand>) -> BoxFuture<'_, ()> {
-        self.keep_resending(sysid, keep.map(|command| command.wire()));
-        Box::pin(std::future::ready(()))
+        let (gate, panics) = {
+            let mut holds = self.holds.lock().unwrap();
+            let gate = holds.stops.get_mut(&sysid).and_then(VecDeque::pop_front);
+            let panics = holds.panics.get_mut(&sysid).is_some_and(|left| {
+                let due = *left > 0;
+                *left = left.saturating_sub(1);
+                due
+            });
+            (gate, panics)
+        };
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.pass().await;
+            }
+            assert!(!panics, "the link manager panicked in stop_resends");
+            let keep = keep.map(|command| command.wire());
+            self.keep_only(sysid, keep);
+            self.calls.lock().unwrap().push(Call::Stop { sysid, keep });
+        })
     }
 
     fn read_param(

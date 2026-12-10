@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use ops_api::{
-    Armed, Firmware, GimbalPointing, LinkControl, PadOrderId, RejectReason, SendError, Sysid,
-    TargetComponent, VehicleSnapshot, VehicleStates,
+    Armed, EarlierCopies, Firmware, GimbalPointing, LinkControl, PadOrderId, QueuedBy,
+    RejectReason, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, MotorTest, Yaw,
@@ -23,6 +23,7 @@ use crate::command::arm_yield::{self, LogYield};
 pub use crate::command::confirm::CONFIRM_WINDOW;
 use crate::command::confirm::Witness;
 use crate::command::gimbal;
+use crate::command::lane::InternalKind;
 use crate::command::latest::{Latest, Ticket};
 use crate::command::types::{Clamp, Command, Reach, YawTarget};
 use crate::command::validate::{self, Validated, validate};
@@ -35,11 +36,13 @@ use crate::sequencer::pad_order::{Gate, Layer, PadOrders};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandSource {
     Operator,
-    /// The landing a land_here wait sends on arrival (spec A-5).
-    LandHere,
-    /// A pad order's pause or resume (spec A-22). It skips the order's own gate.
-    PadOrder,
+    /// Built only inside this crate: a client can never claim it (A-22).
+    Internal(Internal),
 }
+
+/// A command the server sends on its own: a pad order's pause or resume, or a land_here landing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Internal(pub(crate) InternalKind);
 
 /// What made the server call a command done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,6 +101,11 @@ pub enum IssueError {
     SequencerReleased,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
     Send(SendError),
+    /// The same request to the vehicle is still deciding (A-17). Nothing was sent for this one.
+    Repeat,
+    /// Too many requests wait for the vehicle's turn, or the fleet could not take the gimbal
+    /// take-back in time. Nothing was sent.
+    Busy,
     /// No clean ACK came, and telemetry after the send shows a mode that is neither the requested
     /// one nor the one before the send, such as a failsafe RTL. The vehicle may or may not have
     /// taken the command first.
@@ -248,8 +256,17 @@ impl Commander {
         });
         let send = async {
             let queue = || {
-                self.link
-                    .queue_command(sysid, outgoing.component, outgoing.command)
+                let earlier = match outgoing.component {
+                    TargetComponent::Autopilot => EarlierCopies::Stop,
+                    TargetComponent::Id(_) => EarlierCopies::Keep,
+                };
+                self.link.queue_command(
+                    sysid,
+                    outgoing.component,
+                    outgoing.command,
+                    QueuedBy::Operator,
+                    earlier,
+                )
             };
             Some(self.latest.in_turn(ticket, queue).await?.await)
         };
@@ -499,3 +516,7 @@ fn encode(
     };
     Ok(outgoing)
 }
+
+#[cfg(test)]
+#[path = "issue_tests.rs"]
+mod tests;

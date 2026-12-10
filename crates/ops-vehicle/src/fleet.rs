@@ -289,3 +289,39 @@ impl Router {
         })
     }
 }
+
+#[cfg(test)]
+impl Fleet {
+    /// This fleet's snapshots behind an input queue nobody reads, already full: a router that
+    /// stalled.
+    pub(crate) fn stalled(&self) -> (Fleet, StalledInputs) {
+        let (inputs, queued) = mpsc::channel(INPUT_QUEUE);
+        let filler = Sysid::new(250).expect("250 is a sysid");
+        while inputs.try_send(RouterInput::Forget(filler)).is_ok() {}
+        let fleet = Fleet {
+            inputs,
+            snapshots: self.snapshots.clone(),
+            events: self.events.clone(),
+            runs: Arc::clone(&self.runs),
+        };
+        (fleet, StalledInputs(queued))
+    }
+}
+
+/// The queue of a stalled fleet.
+#[cfg(test)]
+pub(crate) struct StalledInputs(mpsc::Receiver<RouterInput>);
+
+#[cfg(test)]
+impl StalledInputs {
+    /// Every vehicle input that reached the queue, the filler left out.
+    pub(crate) fn vehicle_inputs(&mut self) -> Vec<(Sysid, Input)> {
+        let mut found = Vec::new();
+        while let Ok(input) = self.0.try_recv() {
+            if let RouterInput::Vehicle(sysid, input) = input {
+                found.push((sysid, input));
+            }
+        }
+        found
+    }
+}

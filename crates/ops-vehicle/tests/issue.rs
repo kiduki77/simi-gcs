@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use ops_api::link::BoxFuture;
 use ops_api::{
-    Armed, ArmedBasis, ComponentAddress, GimbalPointing, IdentityState, RejectReason, SendError,
-    Sysid, TargetComponent, TargetIntel, VehicleResult,
+    Armed, ArmedBasis, ComponentAddress, GimbalPointing, IdentityState, QueuedBy, RejectReason,
+    SendError, Sysid, TargetComponent, TargetIntel, VehicleResult,
 };
 use ops_vehicle::{
     AckGap, AltM, CONFIRM_WINDOW, Command, CommandSource, Confirmation, GimbalPitch, GimbalYaw,
@@ -991,7 +991,9 @@ async fn link_results_reach_the_caller_as_they_are() {
     for error in [
         SendError::NoAck,
         SendError::Superseded,
-        SendError::RequestInFlight,
+        SendError::RequestInFlight {
+            by: Some(QueuedBy::Operator),
+        },
         SendError::VehicleRejected(VehicleResult::Denied),
     ] {
         link.answer(Some(Err(error)));
@@ -1164,5 +1166,51 @@ async fn a19_a_request_overtaken_while_it_waits_never_goes_out() {
     assert_eq!(
         long_command(&sent[0]).0,
         MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH
+    );
+}
+
+/// Spec A-19. The telemetry witness starts when the command is queued, not when it was asked
+/// for. An arm waits for its turn behind a photo after the log download paused; meanwhile the
+/// pilot arms by RC. That report came before the arm went out, so it confirms nothing.
+#[tokio::test(start_paused = true)]
+async fn a19_the_witness_starts_when_the_command_is_queued() {
+    let rig = Rig::new();
+    on_ground(&rig);
+    settle().await;
+    let link = FakeControl::default();
+    let quick = Companion::new(Some(Duration::from_millis(300)));
+    let commander = commander(&rig, &link, Some(quick));
+    link.answer(Some(Ok(())));
+    link.answer(Some(Err(SendError::NoAck)));
+    let arming = issue_later(&commander, Command::Arm);
+    settle().await;
+
+    let turn = link.hold_queue(sysid(1));
+    let photo = issue_later(&commander, Command::Capture);
+    settle().await;
+    assert!(turn.reached(), "the photo holds the vehicle's turn");
+    advance(Duration::from_millis(300)).await;
+    advance(Duration::from_millis(500)).await;
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    settle().await;
+    advance(Duration::from_millis(200)).await;
+    turn.release();
+    settle().await;
+
+    photo.await.unwrap().unwrap();
+    assert_eq!(
+        arming.await.unwrap(),
+        Err(IssueError::Send(SendError::NoAck)),
+        "armed before the arm was queued: telemetry cannot tell"
+    );
+    assert_eq!(
+        link.sent()
+            .iter()
+            .map(|sent| sent.command.command())
+            .collect::<Vec<_>>(),
+        [
+            MavCmd::MAV_CMD_IMAGE_START_CAPTURE,
+            MavCmd::MAV_CMD_COMPONENT_ARM_DISARM
+        ]
     );
 }

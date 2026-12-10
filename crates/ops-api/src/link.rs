@@ -464,11 +464,34 @@ pub enum VehicleResult {
     Cancelled,
 }
 
+/// Spec A-19. What a queued command does to the copies of earlier commands to the vehicle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EarlierCopies {
+    /// An operator flight request. Every earlier copy stops; if the link refuses this command,
+    /// copies of the same command go on.
+    Stop,
+    /// A payload, take-back or internal command. No copy changes.
+    Keep,
+}
+
+/// Spec A-17, A-22. Who queued a command. A label the link stores with the command and returns
+/// when a later identical command is refused. It carries no authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueuedBy {
+    Operator,
+    PadOrder,
+    LandHere,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SendError {
     LinkUnavailable(LinkUnavailable),
-    /// The same (sysid, command, component) is already waiting for its ACK (spec A-17).
-    RequestInFlight,
+    /// The same (sysid, command, component) is already waiting for its ACK (spec A-17). `by`
+    /// names who queued the waiting command; `None` when a parameter or mission transfer holds
+    /// the key.
+    RequestInFlight {
+        by: Option<QueuedBy>,
+    },
     /// No ACK within the deadline. The vehicle may or may not have acted.
     NoAck,
     VehicleRejected(VehicleResult),
@@ -616,16 +639,27 @@ pub trait LinkControl: Send + Sync {
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
+        by: QueuedBy,
+        earlier: EarlierCopies,
     ) -> BoxFuture<'_, CommandAnswer>;
 
-    /// Queues the command and waits for its answer.
+    /// Queues the command as the operator's and waits for its answer. A command to the autopilot
+    /// stops the copies of earlier commands.
     fn send_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
     ) -> BoxFuture<'_, Result<(), SendError>> {
-        Box::pin(async move { self.queue_command(sysid, component, command).await.await })
+        let earlier = match component {
+            TargetComponent::Autopilot => EarlierCopies::Stop,
+            TargetComponent::Id(_) => EarlierCopies::Keep,
+        };
+        Box::pin(async move {
+            self.queue_command(sysid, component, command, QueuedBy::Operator, earlier)
+                .await
+                .await
+        })
     }
 
     /// Spec A-19. Stops every copy still due of an earlier command to `sysid`, except the copies

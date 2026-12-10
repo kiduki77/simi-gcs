@@ -24,11 +24,11 @@ use std::time::{Duration, Instant};
 
 use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
-    BoardId, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId,
-    LinkOrigin, LinkPhase, LinkRole, LinkSigningStatus, LinkSpec, LinkState, LinkStatus,
-    LinkUnavailable, MavlinkFrame, ParamError, ParamName, ParamReading, RadioStatus, SendError,
-    SigningFloors, SigningObservations, SigningSave, SigningTable, SigningTimestampStore, Stamp,
-    Sysid, TargetComponent, VersionedKey,
+    BoardId, EarlierCopies, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl,
+    LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole, LinkSigningStatus, LinkSpec, LinkState,
+    LinkStatus, LinkUnavailable, MavlinkFrame, ParamError, ParamName, ParamReading, QueuedBy,
+    RadioStatus, SendError, SigningFloors, SigningObservations, SigningSave, SigningTable,
+    SigningTimestampStore, Stamp, Sysid, TargetComponent, VersionedKey,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavMessage, PARAM_SET_DATA, RADIO_STATUS_DATA,
@@ -521,6 +521,8 @@ impl LinkControl for LinkManager {
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
+        _by: QueuedBy,
+        _earlier: EarlierCopies,
     ) -> BoxFuture<'_, CommandAnswer> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();
@@ -734,7 +736,7 @@ fn queue_error(error: QueueError) -> SendError {
 fn to_param_error(error: SendError) -> ParamError {
     match error {
         SendError::LinkUnavailable(unavailable) => ParamError::LinkUnavailable(unavailable),
-        SendError::RequestInFlight => ParamError::RequestInFlight,
+        SendError::RequestInFlight { .. } => ParamError::RequestInFlight,
         SendError::NoAck
         | SendError::VehicleRejected(_)
         | SendError::Superseded

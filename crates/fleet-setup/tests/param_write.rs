@@ -123,6 +123,8 @@ impl LinkControl for FakeLink {
         _: Sysid,
         _: TargetComponent,
         _: MavCommand,
+        _: ops_api::QueuedBy,
+        _: ops_api::EarlierCopies,
     ) -> BoxFuture<'_, CommandAnswer> {
         unreachable!("params never send commands")
     }

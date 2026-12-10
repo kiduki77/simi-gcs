@@ -268,7 +268,7 @@ impl InFlight {
     pub fn claim(&self, key: FlightKey) -> Result<Flight, SendError> {
         let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !keys.insert(key.clone()) {
-            return Err(SendError::RequestInFlight);
+            return Err(SendError::RequestInFlight { by: None });
         }
         Ok(Flight {
             key,
@@ -465,7 +465,7 @@ impl CommandWaits {
             })
         });
         if blocked {
-            return Err(SendError::RequestInFlight);
+            return Err(SendError::RequestInFlight { by: None });
         }
         Ok(())
     }
@@ -880,7 +880,7 @@ mod tests {
         let first = flights.claim(key.clone()).unwrap();
         assert_eq!(
             flights.claim(key.clone()).unwrap_err(),
-            SendError::RequestInFlight
+            SendError::RequestInFlight { by: None }
         );
         drop(first);
         assert!(flights.claim(key).is_ok());

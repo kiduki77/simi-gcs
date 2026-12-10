@@ -218,6 +218,12 @@ impl Command {
 
     /// What the command moves. Only a command to the flight controller can contradict an earlier
     /// flight command, so only such a command overrides one (spec A-19, A-23).
+    /// Spec A-26. Return, land, mode change, pause, continue and speed change: the operator can
+    /// always send these, and nothing the server does on its own holds them back.
+    pub(crate) fn emergency(&self) -> bool {
+        todo!()
+    }
+
     pub(crate) fn reach(&self) -> Reach {
         match self {
             Self::Arm

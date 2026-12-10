@@ -10,7 +10,9 @@
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-use ops_api::{GimbalPointing, LinkControl, TargetComponent, VehicleSnapshot};
+use ops_api::{
+    EarlierCopies, GimbalPointing, LinkControl, QueuedBy, TargetComponent, VehicleSnapshot,
+};
 use simi_mavlink::CommandLong;
 
 use crate::actor::Input;
@@ -50,7 +52,13 @@ pub(crate) async fn take_back(
     let sysid = vehicle.sysid;
     let stop = CommandLong::stop_tracking().into();
     let answer = link
-        .queue_command(sysid, TargetComponent::Id(tracking), stop)
+        .queue_command(
+            sysid,
+            TargetComponent::Id(tracking),
+            stop,
+            QueuedBy::Operator,
+            EarlierCopies::Keep,
+        )
         .await;
     tokio::spawn(async move {
         if let Err(error) = answer.await {

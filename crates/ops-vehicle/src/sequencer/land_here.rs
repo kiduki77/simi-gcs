@@ -13,7 +13,8 @@ use tokio::task::AbortHandle;
 
 use super::{Seen, Speed, horizontal_distance_m};
 use crate::actor::{Input, now};
-use crate::command::issue::{CommandSource, Commander};
+use crate::command::issue::{CommandSource, Commander, Internal};
+use crate::command::lane::InternalKind;
 use crate::command::types::Command;
 use crate::fleet::Fleet;
 
@@ -74,12 +75,19 @@ struct Slot {
 }
 
 /// The vehicle's input count right after a command's own cancel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Generation(u64);
 
 impl LandHere {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Sysid, Slot>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The vehicle's input count now. A landing goes out only while it is still the one its wait
+    /// started at.
+    pub fn generation(&self, sysid: Sysid) -> Generation {
+        let _ = sysid;
+        todo!()
     }
 
     /// Records an input to the vehicle and ends its wait, if any, without landing.
@@ -189,7 +197,11 @@ async fn run(
                 // Removed first: the landing is the next command, and would cancel this wait.
                 if commander.land_here().finish(commander.fleet(), sysid, id) {
                     let landed = commander
-                        .issue(sysid, Command::Land, CommandSource::LandHere)
+                        .issue(
+                            sysid,
+                            Command::Land,
+                            CommandSource::Internal(Internal(InternalKind::LandHere { wait: id })),
+                        )
                         .await;
                     match landed {
                         Ok(_) => tracing::info!(sysid = sysid.get(), "land_here arrived; landing"),

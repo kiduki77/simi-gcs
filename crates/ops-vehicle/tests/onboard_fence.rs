@@ -173,6 +173,8 @@ impl LinkControl for Vehicle {
         _: Sysid,
         _: TargetComponent,
         _: MavCommand,
+        _: ops_api::QueuedBy,
+        _: ops_api::EarlierCopies,
     ) -> BoxFuture<'_, CommandAnswer> {
         unimplemented!("parameters only")
     }

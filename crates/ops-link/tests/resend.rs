@@ -14,7 +14,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use ops_api::{
-    BoardId, LinkAdmin, LinkControl, LinkRole, SendError, TargetComponent, VehicleResult,
+    BoardId, LinkAdmin, LinkControl, LinkRole, QueuedBy, SendError, TargetComponent, VehicleResult,
 };
 use ops_link::{ACK_TIMEOUT, LinkManager, RESEND_AFTER};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
@@ -338,7 +338,12 @@ async fn a_refused_later_command_still_stops_the_copies_of_an_earlier_one() {
     run_until(t0 + Duration::from_millis(300)).await;
     let disarm = send(&manager, 11, CommandLong::disarm());
     settle_all().await;
-    assert_eq!(disarm.await.unwrap(), Err(SendError::RequestInFlight));
+    assert_eq!(
+        disarm.await.unwrap(),
+        Err(SendError::RequestInFlight {
+            by: Some(QueuedBy::Operator)
+        })
+    );
     beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(false, LOITER)).await;
     assert_eq!(
         copies(&fake, ARM),
@@ -461,7 +466,9 @@ async fn a_repeat_of_the_waiting_command_keeps_its_copies() {
         settle_all().await;
         assert_eq!(
             repeat.await.unwrap(),
-            Err(SendError::RequestInFlight),
+            Err(SendError::RequestInFlight {
+                by: Some(QueuedBy::Operator)
+            }),
             "{name:?}"
         );
         beating_until(&fake, t0 + ACK_TIMEOUT, &beat).await;

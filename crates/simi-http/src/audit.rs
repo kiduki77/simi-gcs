@@ -4,11 +4,14 @@
 //! client went away, the handler panicked, or the second phase failed while
 //! the handler ran, so nobody knows whether the change took effect.
 
+use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use simi_store::rusqlite::{self, Transaction};
 use simi_store::{Durability, MigrationSet, Store, StoreError};
 
 use crate::auth::Actor;
+use crate::error::ApiError;
 use crate::route::EventKind;
 
 /// The `audit_events` table. Apply it with the other domains' sets.
@@ -26,6 +29,32 @@ pub(crate) struct AuditRow {
 /// params.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditOutcome(pub serde_json::Map<String, serde_json::Value>);
+
+/// The second phase of a flight command's row, for a handler that finishes the command on a task
+/// of its own. A handler that takes it owns the row: the gate no longer closes it, so the row
+/// gets the command's real end even after the client went away. Dropped without closing, as when
+/// the task panicked, the row stays `result_unknown`.
+pub struct AuditCloser {
+    _owned: (),
+}
+
+impl AuditCloser {
+    /// Sets the row's result from `status` and stores `outcome`, as the gate does for a handler
+    /// that answers.
+    pub fn close(self, status: StatusCode, outcome: Option<AuditOutcome>) {
+        let _ = (status, outcome, self._owned);
+        todo!()
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for AuditCloser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let _ = parts;
+        todo!()
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum AuditResult {

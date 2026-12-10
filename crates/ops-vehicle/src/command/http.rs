@@ -360,13 +360,14 @@ impl DomainError for CommandError {
                     "link_signing_pending"
                 }
                 SendError::LinkUnavailable(LinkUnavailable::Congested) => "link_congested",
-                SendError::RequestInFlight => "request_in_flight",
+                SendError::RequestInFlight { .. } => "request_in_flight",
                 SendError::NoAck => "ack_timeout",
                 SendError::VehicleRejected(_) => "vehicle_rejected",
                 SendError::Superseded => "superseded",
                 SendError::AckAmbiguous => "ack_ambiguous",
             },
             Self::Issue(IssueError::OtherMode { .. }) => "vehicle_in_other_mode",
+            Self::Issue(IssueError::Repeat | IssueError::Busy) => todo!(),
         }
     }
 
@@ -385,13 +386,14 @@ impl DomainError for CommandError {
                     LinkUnavailable::NoRoute | LinkUnavailable::Congested,
                 ) => StatusCode::SERVICE_UNAVAILABLE,
                 SendError::LinkUnavailable(_)
-                | SendError::RequestInFlight
+                | SendError::RequestInFlight { .. }
                 | SendError::VehicleRejected(_)
                 | SendError::Superseded => StatusCode::CONFLICT,
                 // Sent, and the vehicle may or may not have acted.
                 SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
             },
             Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
+            Self::Issue(IssueError::Repeat | IssueError::Busy) => todo!(),
         }
     }
 

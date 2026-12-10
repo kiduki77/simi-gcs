@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ops_api::{
     BoardId, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkRole,
-    LinkUnavailable, ParamError, ParamName, SendError, SigningFloors, SigningSave,
+    LinkUnavailable, ParamError, ParamName, QueuedBy, SendError, SigningFloors, SigningSave,
     SigningTimestampStore, TargetComponent, VehicleKeys, VehicleSigning,
 };
 use ops_link::{
@@ -190,7 +190,9 @@ async fn an_identical_retry_supersedes_the_quarantine_and_resolves_normally() {
         .await;
     assert_eq!(
         disarm,
-        Err(SendError::RequestInFlight),
+        Err(SendError::RequestInFlight {
+            by: Some(QueuedBy::Operator)
+        }),
         "a different, non-emergency command waits out the quarantine"
     );
     let mark = fake.sent().len();
@@ -255,7 +257,9 @@ async fn an_emergency_command_supersedes_a_waiting_one() {
         .await;
     assert_eq!(
         same_hold,
-        Err(SendError::RequestInFlight),
+        Err(SendError::RequestInFlight {
+            by: Some(QueuedBy::Operator)
+        }),
         "the same HOLD is still waiting for its answer"
     );
     fake.deliver(accepted(11, SET_MODE));
