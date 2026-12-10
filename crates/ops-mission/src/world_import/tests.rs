@@ -9,7 +9,12 @@ use world_api::{BlobSink, Sha256};
 
 use super::*;
 use crate::terrain::{
-    Download, Elevation, Glo30Remote, TerrainConfig, TerrainSource, UnknownElevation,
+    Download, Elevation, Glo30Remote, MAX_PATH_CELLS, TerrainConfig, TerrainRefusal, TerrainSource,
+    UnknownElevation,
+};
+
+use TerrainSource::{
+    CopernicusGlo30 as Glo30, WorldPackageDsm as PackageDsm, WorldPackageDtm as PackageDtm,
 };
 
 const MINIMAL: &[u8] = include_bytes!("../../../world-api/tests/fixtures/minimal.simiworld");
@@ -23,6 +28,9 @@ const OFF_DTM: LonLat = LonLat {
     lon: 127.1,
     lat: 37.498,
 };
+
+/// GLO-30 posts a degree in these tests, so a tile is small.
+const GLO30_PPD: u32 = 10;
 
 struct Offline;
 
@@ -50,7 +58,10 @@ impl Fixture {
         let store = Store::open(&dir.path().join("gcs.db")).unwrap();
         store.migrate(&[crate::MIGRATIONS]).await.unwrap();
         let terrain = Terrain::new(
-            TerrainConfig::glo30(dir.path().join("glo30")),
+            TerrainConfig {
+                posts_per_degree: GLO30_PPD,
+                ..TerrainConfig::glo30(dir.path().join("glo30"))
+            },
             Arc::new(Offline),
         );
         let var = dir.path().join("world-packages");
@@ -72,6 +83,21 @@ impl Fixture {
         imported
     }
 
+    /// Puts a GLO-30 tile at a constant `amsl_m` under the fixture.
+    fn glo30(&self, amsl_m: f32) {
+        let dir = self._dir.path().join("glo30");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{}.tif", crate::terrain::glo30_tile_name(37, 127))),
+            crate::terrain::tests::tile_bytes(37, 127, GLO30_PPD, |_| amsl_m),
+        )
+        .unwrap();
+    }
+
+    async fn ceiling(&self, a: LonLat, b: LonLat) -> Elevation {
+        self.terrain.path(&[a, b], 10.0).await.unwrap().legs[0].ceiling
+    }
+
     async fn height(&self, p: LonLat) -> Elevation {
         self.terrain.elevations(&[p]).await.unwrap()[0]
     }
@@ -90,10 +116,7 @@ impl Fixture {
 async fn open(store: &Store, var: &Path, terrain: &Terrain) -> WorldPackages {
     WorldPackages::open(
         store.clone(),
-        WorldPackagesConfig {
-            dir: var.to_owned(),
-            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
-        },
+        WorldPackagesConfig::new(var.to_owned()),
         terrain.clone(),
     )
     .await
@@ -167,13 +190,7 @@ async fn imported_terrain_comes_before_glo30() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        profile.legs[0].ceiling,
-        Elevation::Known {
-            amsl_m: 54.0,
-            source: TerrainSource::WorldPackageDtm
-        }
-    );
+    assert_glo30_answers(profile.legs[0].ceiling);
 }
 
 #[tokio::test]
@@ -412,14 +429,22 @@ async fn roads_listed_for_road_avoidance() {
 /// A 5 by 5 GeoTIFF on the fixture DTM's posts: 0.001 degrees apart, the north-west one at 37.5N
 /// 127E. `rows[0]` is the north row.
 fn dtm(rows: [[f32; 5]; 5], nodata: Option<&str>) -> Vec<u8> {
+    let values: Vec<f32> = rows.into_iter().flatten().collect();
+    geotiff(5, 0.001, &values, nodata)
+}
+
+/// A GeoTIFF `width` posts wide, `step` degrees apart, its north-west post at 37.5N 127E.
+fn geotiff(width: u32, step: f64, values: &[f32], nodata: Option<&str>) -> Vec<u8> {
     use tiff::encoder::{TiffEncoder, colortype};
     use tiff::tags::Tag;
-    let values: Vec<f32> = rows.into_iter().flatten().collect();
+    let height = u32::try_from(values.len()).unwrap() / width;
     let mut bytes = Cursor::new(Vec::new());
     let mut encoder = TiffEncoder::new(&mut bytes).unwrap();
-    let mut image = encoder.new_image::<colortype::Gray32Float>(5, 5).unwrap();
+    let mut image = encoder
+        .new_image::<colortype::Gray32Float>(width, height)
+        .unwrap();
     let tags = image.encoder();
-    tags.write_tag(Tag::ModelPixelScaleTag, &[0.001, 0.001, 0.0][..])
+    tags.write_tag(Tag::ModelPixelScaleTag, &[step, step, 0.0][..])
         .unwrap();
     tags.write_tag(
         Tag::ModelTiepointTag,
@@ -432,7 +457,7 @@ fn dtm(rows: [[f32; 5]; 5], nodata: Option<&str>) -> Vec<u8> {
     if let Some(nodata) = nodata {
         tags.write_tag(Tag::GdalNodata, nodata).unwrap();
     }
-    image.write_data(&values).unwrap();
+    image.write_data(values).unwrap();
     bytes.into_inner()
 }
 
@@ -450,6 +475,31 @@ fn with_dtm(dtm: Vec<u8>) -> (Value, Vec<Vec<u8>>) {
     manifest["artifacts"][0]["storage"]["path"] = json!(sha256.blob_path());
     blobs[0] = dtm;
     (manifest, blobs)
+}
+
+/// The fixture with its DTM replaced by a DSM `dsm`.
+fn with_dsm(dsm: Vec<u8>) -> (Value, Vec<Vec<u8>>) {
+    let (mut manifest, blobs) = with_dtm(dsm);
+    manifest["artifacts"][0]["kind"] = json!({ "type": "dsm" });
+    (manifest, blobs)
+}
+
+/// The fixture's extent cut at 127.0025E.
+fn west_half(manifest: &mut Value) {
+    manifest["extent"] = json!([
+        { "lat": 37.496, "lon": 127.0 },
+        { "lat": 37.496, "lon": 127.0025 },
+        { "lat": 37.5, "lon": 127.0025 },
+        { "lat": 37.5, "lon": 127.0 }
+    ]);
+}
+
+fn assert_height(height: Elevation, (expected, expected_source): (f64, TerrainSource)) {
+    let Elevation::Known { amsl_m, source } = height else {
+        panic!("{height:?}");
+    };
+    assert!((amsl_m - expected).abs() < 1e-6, "{amsl_m}");
+    assert_eq!(source, expected_source);
 }
 
 fn assert_package_height(height: Elevation, expected: f64) {
@@ -487,12 +537,7 @@ async fn fill_outside_extent_falls_back() {
         row[4] = 0.0;
     }
     let (mut manifest, blobs) = with_dtm(dtm(heights, Some("-32768")));
-    manifest["extent"] = json!([
-        { "lat": 37.496, "lon": 127.0 },
-        { "lat": 37.496, "lon": 127.0025 },
-        { "lat": 37.5, "lon": 127.0025 },
-        { "lat": 37.5, "lon": 127.0 }
-    ]);
+    west_half(&mut manifest);
     fixture.import(&archive(&manifest, &blobs)).await.unwrap();
     assert_package_height(fixture.height(ON_DTM).await, 51.5);
     let east = LonLat {
@@ -530,6 +575,130 @@ async fn implausible_height_is_void() {
             .await,
         53.0,
     );
+}
+
+#[tokio::test]
+async fn nodata_a_float_band_cannot_hold_exactly_is_still_void() {
+    let fixture = Fixture::new().await;
+    let mut heights = slope();
+    heights[2][1] = 0.1;
+    let (manifest, blobs) = with_dtm(dtm(heights, Some("0.1")));
+    fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+    assert_glo30_answers(fixture.height(ON_DTM).await);
+}
+
+#[tokio::test]
+async fn a_dtm_never_undercuts_glo30() {
+    let south_east = LonLat {
+        lon: 127.0035,
+        lat: 37.4965,
+    };
+    for (glo30, leg, in_place) in [
+        (40.0, (54.0, PackageDtm), (51.5, PackageDtm)),
+        (60.0, (60.0, Glo30), (60.0, Glo30)),
+    ] {
+        let fixture = Fixture::new().await;
+        fixture.import(MINIMAL).await.unwrap();
+        fixture.glo30(glo30);
+        assert_height(fixture.ceiling(ON_DTM, south_east).await, leg);
+        assert_height(fixture.ceiling(ON_DTM, ON_DTM).await, in_place);
+        // The drawn heights are still the package's.
+        assert_package_height(fixture.height(ON_DTM).await, 51.5);
+    }
+}
+
+#[tokio::test]
+async fn a_dsm_over_the_whole_leg_is_the_ceiling_without_glo30() {
+    let south_east = LonLat {
+        lon: 127.0035,
+        lat: 37.4965,
+    };
+    for glo30 in [None, Some(60.0)] {
+        let fixture = Fixture::new().await;
+        let (manifest, blobs) = with_dsm(dtm(slope(), Some("-32768")));
+        fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+        if let Some(glo30) = glo30 {
+            fixture.glo30(glo30);
+        }
+        assert_height(
+            fixture.ceiling(ON_DTM, south_east).await,
+            (54.0, PackageDsm),
+        );
+        assert_height(fixture.ceiling(ON_DTM, ON_DTM).await, (51.5, PackageDsm));
+    }
+}
+
+#[tokio::test]
+async fn a_tall_building_on_a_partly_covered_leg_raises_the_ceiling() {
+    let east = LonLat {
+        lon: 127.0035,
+        lat: 37.498,
+    };
+    for (glo30, ceiling) in [
+        (None, None),
+        (Some(40.0), Some((120.0, PackageDsm))),
+        (Some(130.0), Some((130.0, Glo30))),
+    ] {
+        let fixture = Fixture::new().await;
+        let mut heights = slope();
+        heights[2][2] = 120.0;
+        let (mut manifest, blobs) = with_dsm(dtm(heights, Some("-32768")));
+        west_half(&mut manifest);
+        fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+        if let Some(glo30) = glo30 {
+            fixture.glo30(glo30);
+        }
+        let profile = fixture.terrain.path(&[ON_DTM, east], 10.0).await.unwrap();
+        let Some(ceiling) = ceiling else {
+            // Unknown ground beyond the package is never trusted, however high the building.
+            assert_glo30_answers(profile.legs[0].ceiling);
+            continue;
+        };
+        assert_height(profile.legs[0].ceiling, ceiling);
+        let drawn: Vec<f64> = profile
+            .samples
+            .iter()
+            .map(|sample| match sample.elevation {
+                Elevation::Known { amsl_m, .. } => amsl_m,
+                Elevation::Unknown { reason } => panic!("{reason:?}"),
+            })
+            .collect();
+        assert!(drawn.iter().any(|&h| h > 100.0), "{drawn:?}");
+        assert!(drawn.iter().all(|&h| h <= ceiling.0), "{drawn:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_package_too_fine_to_bound_a_leg_refuses_the_path() {
+    let fixture = Fixture::new().await;
+    let width = MAX_PATH_CELLS as u32 + 100;
+    let dsm = geotiff(width, 1e-6, &vec![50.0; width as usize * 2], Some("-32768"));
+    let (mut manifest, blobs) = with_dsm(dsm);
+    manifest["extent"] = json!([
+        { "lat": 37.496, "lon": 127.0 },
+        { "lat": 37.496, "lon": 127.02 },
+        { "lat": 37.5, "lon": 127.02 },
+        { "lat": 37.5, "lon": 127.0 }
+    ]);
+    fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+    fixture.glo30(40.0);
+    let along = |lon| LonLat {
+        lon,
+        lat: 37.5 - 0.5e-6,
+    };
+    let refused = fixture
+        .terrain
+        .path(
+            &[along(127.0), along(127.0 + 1e-6 * f64::from(width))],
+            10.0,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(TerrainRefusal::PathTooLong { cells, .. }) if cells > MAX_PATH_CELLS),
+        "{refused:?}"
+    );
+    // A leg that stays out of the package's box is read as before.
+    assert_height(fixture.ceiling(OFF_DTM, along(127.1)).await, (40.0, Glo30));
 }
 
 #[tokio::test]

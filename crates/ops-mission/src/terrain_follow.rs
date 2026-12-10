@@ -10,9 +10,11 @@
 //! [`PlanIssueCode::HomeAmslDisagrees`] as a warning.
 //!
 //! **Clearance.** Each stretch between two path points is read with the terrain's path profile.
-//! Its ceiling (the highest post of every cell it crosses) bounds the ground along the whole
-//! stretch, and the vehicle flies a straight line, so the lower end is the closest it comes. Two
-//! points at one place are a climb or descent in place, judged against the ground right there.
+//! Its ceiling (the highest post of every cell it crosses, in every source that covers part of
+//! it) bounds the ground along the whole stretch, and the vehicle flies a straight line, so the
+//! lower end is the closest it comes. Where a world package has only a DTM, the ceiling is the
+//! higher of that DTM and GLO-30's surface model. Two points at one place are a climb or descent
+//! in place, judged against the ground right there, by the same rule.
 //! Between two terrain-following points the lower end must stay `clearance_ratio` of the requested
 //! height above the ceiling at least. Where it does not, a point is added halfway, at the
 //! requested height above the ground there. A stretch no longer than the terrain's resolution
@@ -471,19 +473,10 @@ fn assess(
     }
 }
 
-/// What bounds the ground on stretch `leg` of `profile`: its ceiling, or for a stretch that stays
-/// in place the ground at its end.
-fn leg_ground(profile: &PathProfile, leg: usize, in_place: bool) -> Result<f64, Value> {
-    if in_place {
-        let end = profile
-            .samples
-            .iter()
-            .rfind(|sample| sample.leg as usize == leg)
-            .expect("every leg ends in a sample");
-        ceiling_of(end.elevation)
-    } else {
-        ceiling_of(profile.legs[leg].ceiling)
-    }
+/// What bounds the ground on stretch `leg` of `profile`: its ceiling, which for a stretch that
+/// stays in place is the ground at its end.
+fn leg_ground(profile: &PathProfile, leg: usize) -> Result<f64, Value> {
+    ceiling_of(profile.legs[leg].ceiling)
 }
 
 fn ceiling_of(elevation: Elevation) -> Result<f64, Value> {
@@ -524,10 +517,7 @@ fn judge(
         let (a, b) = (&path[from], &path[from + 1]);
         let in_place = a.at == b.at;
         let (length_m, ground) = match profile {
-            Ok(profile) => (
-                profile.legs[from].length_m,
-                leg_ground(profile, from, in_place),
-            ),
+            Ok(profile) => (profile.legs[from].length_m, leg_ground(profile, from)),
             Err(reason) => (0.0, Err(reason.clone())),
         };
         let step = &items[a.item()].from;
@@ -590,7 +580,7 @@ async fn judge_jumps(
         };
         let (a, b) = (&path[from], &path[to]);
         let ground = match terrain.path(&[a.at, b.at], config.max_spacing_m).await {
-            Ok(profile) => leg_ground(&profile, 0, a.at == b.at),
+            Ok(profile) => leg_ground(&profile, 0),
             Err(refusal) => Err(refusal_reason(refusal)),
         };
         match assess(a, b, &ground, grounded, config) {

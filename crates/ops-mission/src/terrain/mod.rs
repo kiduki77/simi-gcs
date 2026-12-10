@@ -11,8 +11,9 @@
 //!
 //! **World packages.** Terrain layers of imported world packages (G4-06) are read before GLO-30:
 //! the newest package first, and in a package its DSM before its DTM, since a clearance over
-//! trees and roofs is the safe one. Where no package covers a point, GLO-30 answers. See
-//! [`package`].
+//! trees and roofs is the safe one. Where no package covers a point, GLO-30 answers. A leg's
+//! ceiling is never lower than any source that covers part of it, and a package DTM, which is
+//! bare earth, never undercuts GLO-30's surface. See [`package`].
 //!
 //! **Heights.** GLO-30 is a surface model (DSM): it includes trees and buildings. Its heights are
 //! orthometric over the EGM2008 geoid, which is what MAVLink calls AMSL. They are served as they
@@ -29,7 +30,8 @@
 //!
 //! **Paths.** A path is sampled every `max_spacing_m` at most, for drawing. A ridge between two
 //! samples is still caught by the leg's ceiling: the highest post of every cell the leg passes
-//! through, which bounds the interpolated surface along the whole leg.
+//! through, which bounds the interpolated surface along the whole leg. A leg that stays in place
+//! has the ground at its point.
 //!
 //! **Memory.** Tiles are read one 1024 by 1024 post chunk at a time, and decoded chunks are kept
 //! up to [`TerrainConfig::memory_budget_bytes`].
@@ -53,6 +55,7 @@ use utoipa::ToSchema;
 use crate::plan::PlanPoint;
 
 pub use glo30::{GLO30_ATTRIBUTION, GLO30_BASE_URL, glo30_tile_name};
+use package::PackageCeiling;
 pub use package::PackageLayer;
 
 /// Shown for heights from a world package. Each package lists its sources in its licenses.
@@ -190,8 +193,9 @@ pub struct PathSample {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
 pub struct PathLeg {
     pub length_m: f64,
-    /// The highest post of every cell the leg passes through. No height along the leg is above
-    /// it, so a clearance check against it cannot miss a ridge between samples.
+    /// The highest post of every cell the leg passes through, in every source that covers part
+    /// of it. No height drawn along the leg is above it, so a clearance check against it cannot
+    /// miss a ridge between samples. A leg that stays in place has the ground at its point.
     pub ceiling: Elevation,
 }
 
@@ -212,7 +216,8 @@ pub struct GridHeights {
 pub enum TerrainRefusal {
     /// The request needs more than [`MAX_TILES`] tiles.
     TooManyTiles { needed: usize },
-    /// The path needs more than [`MAX_PATH_SAMPLES`] samples or [`MAX_PATH_CELLS`] cells.
+    /// The path needs more than [`MAX_PATH_SAMPLES`] samples or [`MAX_PATH_CELLS`] cells, or a
+    /// world package's part of one leg crosses more than [`MAX_PATH_CELLS`] of its cells.
     PathTooLong { samples: usize, cells: usize },
 }
 
@@ -372,24 +377,27 @@ impl Terrain {
             return Err(TerrainRefusal::PathTooLong { samples, cells });
         }
         let stations = sample::stations(&legs);
-        let (legs, known) = self
+        let (legs, ceilings, stations) = self
             .read_packages(move |layers, cache| {
-                let known = sample::Known {
-                    stations: stations.iter().map(|&p| layers.point(cache, p)).collect(),
-                    ceilings: legs
-                        .iter()
-                        .map(|leg| {
-                            let (a, b) = leg.ends();
-                            layers.ceiling(cache, a, b)
-                        })
-                        .collect(),
-                };
-                (legs, known)
+                let ceilings: Result<Vec<PackageCeiling>, usize> = legs
+                    .iter()
+                    .map(|leg| {
+                        let (a, b) = leg.ends();
+                        layers.ceiling(cache, a, b)
+                    })
+                    .collect();
+                let stations: Vec<Option<Elevation>> =
+                    stations.iter().map(|&p| layers.point(cache, p)).collect();
+                (legs, ceilings, stations)
             })
             .await;
+        let known = sample::Known {
+            stations,
+            ceilings: ceilings.map_err(|cells| TerrainRefusal::PathTooLong { samples, cells })?,
+        };
         let mut needed = BTreeSet::new();
         for (leg, ceiling) in legs.iter().zip(&known.ceilings) {
-            if ceiling.is_none() {
+            if matches!(ceiling, PackageCeiling::WithGlo30(_)) {
                 needed.extend(leg.tiles(ppd));
             }
         }
