@@ -142,13 +142,22 @@ pub(crate) struct Pending {
     claimed_at: Instant,
 }
 
-/// `dx-` and 16 Crockford base32 digits, as `simi_wire::signing::device_id_for` writes them. Looser
-/// here: ASCII letters, digits and `-`, 3 to 64 characters, as the agent bounds it.
-pub(crate) fn is_device_id(text: &str) -> bool {
-    (3..=64).contains(&text.len())
+/// The one spelling of a device id, or `None` when `text` is not one. A real id is `dx-` and 16
+/// Crockford base32 digits, as `simi_wire::signing::device_id_for` writes them. Looser here: ASCII
+/// letters, digits and `-`, 3 to 64 characters, as the agent bounds it. Windows folds case in
+/// paths, so two spellings of one id would share an archive directory. The canonical spelling is
+/// the drone's: lowercase through the first `-`, uppercase after it.
+pub(crate) fn canonical_device_id(text: &str) -> Option<String> {
+    let valid = (3..=64).contains(&text.len())
         && text
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    if !valid {
+        return None;
+    }
+    let split = text.find('-').map_or(0, |dash| dash + 1);
+    let (prefix, digits) = text.split_at(split);
+    Some(prefix.to_ascii_lowercase() + &digits.to_ascii_uppercase())
 }
 
 const DEVICE_COLUMNS: &str = "device_id, public_key, address, sysid, encryption_key, \
@@ -277,14 +286,14 @@ impl Registry {
     /// hidden, and only when both its sysid and its device are new to this GCS.
     pub(crate) async fn enroll_as(
         &self,
-        request: EnrollRequest,
+        mut request: EnrollRequest,
         origin: RegistryOrigin,
         pairing: &dyn DevicePairing,
         actor: Actor,
     ) -> Result<Enrollment, RegistryError> {
-        if !is_device_id(&request.device_id) {
-            return Err(RegistryError::InvalidDeviceId);
-        }
+        request.device_id =
+            canonical_device_id(&request.device_id).ok_or(RegistryError::InvalidDeviceId)?;
+        self.refuse_case_variant(&request.device_id)?;
         let code = pairing
             .code_digest(&request.pairing_code)
             .ok_or(RegistryError::PairingCodeInvalid)?;
@@ -425,6 +434,7 @@ impl Registry {
         actor: Actor,
     ) -> Result<Enrollment, RegistryError> {
         let _write = self.inner.writes.lock().await;
+        self.refuse_case_variant(device_id)?;
         let sim = origin != RegistryOrigin::Real;
         if sim {
             self.refuse_sim(requested, device_id)?;
@@ -568,6 +578,21 @@ impl Registry {
             .map(|device| device.sysid);
         match sim_row.or(sim_device) {
             Some(sysid) => Err(RegistryError::SimVehicle { sysid: sysid.get() }),
+            None => Ok(()),
+        }
+    }
+
+    /// A stored device whose id differs from `device_id` only in case, as a row written before ids
+    /// had one spelling, would share its archive directory on Windows.
+    fn refuse_case_variant(&self, device_id: &str) -> Result<(), RegistryError> {
+        match self
+            .devices()
+            .keys()
+            .find(|stored| *stored != device_id && stored.eq_ignore_ascii_case(device_id))
+        {
+            Some(stored) => Err(RegistryError::DeviceIdCaseVariant {
+                device_id: stored.clone(),
+            }),
             None => Ok(()),
         }
     }

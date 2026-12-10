@@ -127,8 +127,11 @@ fn sortie_listing_reads_version_one_defaults() {
 #[test]
 fn sortie_listing_refuses_what_the_ground_cannot_trust() {
     type Mutation = fn(&mut Value);
-    let mutations: [(&str, Mutation); 22] = [
+    let mutations: [(&str, Mutation); 23] = [
         ("generation zero", |r| r["generation"] = json!(0)),
+        ("generation over i64", |r| {
+            r["generation"] = json!(1_u64 << 63);
+        }),
         ("generation bool", |r| r["generation"] = json!(true)),
         ("generation null", |r| r["generation"] = json!(null)),
         ("state", |r| r["state"] = json!("open")),
@@ -244,10 +247,11 @@ fn a_repeated_sortie_id_refuses_every_copy() {
 
 #[test]
 fn files_that_share_an_archive_name_refuse_the_sortie() {
-    let clashes: [(&[&str], &str); 5] = [
+    let clashes: [(&[&str], &str); 6] = [
         (&["a", "a"], "a"),
         (&["a.bin", "A.bin"], "A.bin"),
         (&["Photos/É.jpg", "photos/é.jpg"], "photos/é.jpg"),
+        (&["οδός.txt", "οδόσ.txt"], "οδόσ.txt"),
         (&["a", "a/b"], "a"),
         (&["x/y/z", "X/Y"], "X/Y"),
     ];
