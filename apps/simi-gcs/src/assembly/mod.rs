@@ -304,16 +304,15 @@ pub fn assemble(
     // The assistant's tools go through this same router, Host check and gate included.
     assistant.connect_tools(tools, router.clone());
     // A vehicle token names a vehicle the registry or the live fleet holds, never one a tool
-    // answered about.
+    // answered about. Registered names are withheld in the assistant's prose.
     let (registered, live) = (registry.clone(), Arc::clone(&ops.vehicles));
     assistant.connect_vehicles(Arc::new(move || {
         let live = live.subscribe().borrow().clone();
-        registered
-            .vehicles()
-            .keys()
-            .chain(live.keys())
-            .map(|sysid| sysid.get())
-            .collect()
+        let mut fleet: ::assistant::Fleet = live.keys().map(|sysid| (sysid.get(), None)).collect();
+        for (sysid, vehicle) in registered.vehicles().iter() {
+            fleet.insert(sysid.get(), Some(vehicle.name.as_str().to_owned()));
+        }
+        fleet
     }));
     (router, openapi)
 }

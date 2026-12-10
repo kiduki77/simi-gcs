@@ -107,7 +107,8 @@ async fn call(
         }
         body => body?,
     };
-    let rows = ToolRows::of(&tool.name, call, body);
+    let read_at_ms = crate::now_ms((assistant.inner.clock)());
+    let rows = ToolRows::of(&tool.name, call, arguments.clone(), read_at_ms, body);
     grant.keep(rows.clone());
     Ok(rows)
 }

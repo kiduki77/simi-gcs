@@ -23,7 +23,7 @@ use simi_secrets::Secret;
 use tower::ServiceExt;
 use utoipa::openapi::OpenApi;
 
-use crate::evidence::{EvidenceRow, ListCount};
+use crate::evidence::EvidenceRow;
 use crate::provider::VEHICLE_RULE;
 
 /// Tool calls one turn may make.
@@ -360,21 +360,42 @@ fn uri(tool: &Tool, arguments: &Map<String, Value>) -> Result<String, CallError>
     }
 }
 
-/// What a tool returned, as evidence rows.
+/// What a tool returned, as evidence rows, with the call it came from.
 ///
 /// Rows are named `<tool>#<call>`. A list, at the top or in a field, gives one row per item,
 /// `<tool>#<call>/<i>` or `<tool>#<call>/<field>/<i>`; the other fields of an object stay in
-/// its own row. Each list's length is a count a reply may say next to the list's noun ("점검 5개"
-/// for `checks`): the last word of the field's name, or of the tool's for a list the tool
-/// returned whole.
+/// its own row. Each list's length may be cited as a list-length card.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolRows {
+    pub(crate) tool: String,
+    pub(crate) call: usize,
+    /// The arguments the model gave the call. A leaf equal to one of them is not a fact.
+    pub(crate) arguments: Map<String, Value>,
+    /// The turn clock when the route answered, Unix milliseconds.
+    pub(crate) read_at_ms: i64,
     pub(crate) rows: Vec<EvidenceRow>,
     pub(crate) counts: Vec<ListCount>,
 }
 
+/// The length of a list a call returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListCount {
+    pub(crate) len: usize,
+    /// The last word of the list's field name, or of the tool's for a list the tool returned
+    /// whole: `vehicles` for `fleet_list_vehicles`.
+    pub(crate) name: String,
+    /// The list's field, `None` for a list the tool returned whole.
+    pub(crate) field: Option<String>,
+}
+
 impl ToolRows {
-    pub(crate) fn of(tool: &str, call: usize, body: Value) -> ToolRows {
+    pub(crate) fn of(
+        tool: &str,
+        call: usize,
+        arguments: Map<String, Value>,
+        read_at_ms: i64,
+        body: Value,
+    ) -> ToolRows {
         let base = format!("{tool}#{call}");
         let mut rows = Vec::new();
         let mut counts = Vec::new();
@@ -383,6 +404,7 @@ impl ToolRows {
                 counts.push(ListCount {
                     len: items.len(),
                     name: last_word(tool).to_owned(),
+                    field: None,
                 });
                 rows.extend(items_as_rows(&base, items));
             }
@@ -394,6 +416,7 @@ impl ToolRows {
                             counts.push(ListCount {
                                 len: items.len(),
                                 name: last_word(&field).to_owned(),
+                                field: Some(field.clone()),
                             });
                             rows.extend(items_as_rows(&format!("{base}/{field}"), items));
                         }
@@ -418,7 +441,14 @@ impl ToolRows {
                 fields: Map::from_iter([("value".to_owned(), scalar)]),
             }),
         }
-        ToolRows { rows, counts }
+        ToolRows {
+            tool: tool.to_owned(),
+            call,
+            arguments,
+            read_at_ms,
+            rows,
+            counts,
+        }
     }
 }
 
@@ -514,6 +544,8 @@ mod tests {
         let rows = ToolRows::of(
             "ops_list_vehicles",
             2,
+            Map::new(),
+            7,
             json!({ "vehicles": [{ "sysid": 3 }, { "sysid": 4 }], "mono_ms": 7, "tags": ["a"] }),
         );
         let ids: Vec<&str> = rows.rows.iter().map(|r| r.source_id.as_str()).collect();
@@ -530,18 +562,28 @@ mod tests {
             rows.counts,
             [ListCount {
                 len: 2,
-                name: "vehicles".to_owned()
+                name: "vehicles".to_owned(),
+                field: Some("vehicles".to_owned()),
             }]
         );
         assert_eq!(
-            ToolRows::of("fleet_list_vehicles", 1, json!([1, 2, 3])).counts,
+            (rows.tool.as_str(), rows.call, rows.read_at_ms),
+            ("ops_list_vehicles", 2, 7),
+            "the rows keep the call they came from"
+        );
+        assert_eq!(
+            ToolRows::of("fleet_list_vehicles", 1, Map::new(), 7, json!([1, 2, 3])).counts,
             [ListCount {
                 len: 3,
-                name: "vehicles".to_owned()
+                name: "vehicles".to_owned(),
+                field: None,
             }],
             "a whole list is named by the tool name's last word, not fleet or list"
         );
-        assert_eq!(ToolRows::of("t", 1, json!(5)).rows[0].fields["value"], 5);
+        assert_eq!(
+            ToolRows::of("t", 1, Map::new(), 7, json!(5)).rows[0].fields["value"],
+            5
+        );
     }
 
     fn sample() -> Tool {

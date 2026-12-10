@@ -292,8 +292,8 @@ mod tests {
     /// Every Read tool an admin is offered, called against a server whose root is an absolute
     /// path. Every tool but those in [`MAY_FAIL`] answers with rows, and no result carries that
     /// path, so no account name reaches a provider. Asked about sysid 77, which is no vehicle, no
-    /// tool that takes a sysid answers with a row that holds 77 as a sysid: none makes up a
-    /// vehicle. An empty answer, such as no messages, is no vehicle.
+    /// tool that takes a sysid answers with a row that holds 77 as a sysid, and no leaf of what
+    /// they answered becomes a card of vehicle 77.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_tool_result_carries_the_absolute_root() {
         let (prober, served, cookie, mission) = probed().await;
@@ -366,26 +366,69 @@ mod tests {
             "the root {} leaked: {leaks:#?}",
             root.display()
         );
-        let (_, regions) = results
-            .iter()
-            .find(|(name, _)| name == "ops_list_basemap_regions")
-            .unwrap();
-        let regions: Value = serde_json::from_str(regions).unwrap();
+
+        let regions_call = tools_call(1, &json!("ops_list_basemap_regions"), &json!({}));
+        let regions = prober
+            .turn(
+                &served.router,
+                &cookie,
+                &mut conversation,
+                vec![regions_call.clone()],
+            )
+            .await;
+        let regions: Value =
+            serde_json::from_str(regions[0]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let region = regions["rows"][0]["source_id"].as_str().unwrap().to_owned();
+        *prober.answer.lock().unwrap() = serde_json::from_value(json!({
+            "reply": "기본 지도 경로는 카드에 있습니다.",
+            "facts": [{ "source_id": region, "path": "/path" }],
+        }))
+        .unwrap();
+        let (_, reply) = prober
+            .answered(
+                &served.router,
+                &cookie,
+                &mut conversation,
+                vec![regions_call],
+            )
+            .await;
         assert_eq!(
-            regions["rows"][0]["fields"]["path"], "basemap.mbtiles",
-            "relative to the root, which holds the file here: {regions}"
+            reply["facts"][0]["value"],
+            json!({ "type": "text", "value": "basemap.mbtiles" }),
+            "relative to the root, which holds the file here: {reply}"
         );
 
         let mut answered = Vec::new();
+        let mut cited = 0;
         for batch in strangers.chunks(assistant::MAX_CALLS_PER_TURN) {
+            *prober.answer.lock().unwrap() = RawAnswer::default();
             let replies = prober
                 .turn(&served.router, &cookie, &mut conversation, batch.to_vec())
                 .await;
+            let mut addresses = Vec::new();
             for (call, reply) in batch.iter().zip(replies) {
                 let text = reply["result"]["content"][0]["text"].as_str().unwrap();
                 let result: Value = serde_json::from_str(text).unwrap();
                 if holds_sysid(&result["rows"], 77) {
                     answered.push(format!("{}: {text}", call["params"]["name"]));
+                }
+                for row in result["rows"].as_array().into_iter().flatten() {
+                    let source_id = row["source_id"].as_str().unwrap();
+                    for path in leaves(&row["fields"], String::new()) {
+                        addresses.push(json!({ "source_id": source_id, "path": path }));
+                    }
+                }
+            }
+            for chunk in addresses.chunks(24) {
+                *prober.answer.lock().unwrap() =
+                    serde_json::from_value(json!({ "reply": null, "facts": chunk })).unwrap();
+                let (_, reply) = prober
+                    .answered(&served.router, &cookie, &mut conversation, batch.to_vec())
+                    .await;
+                cited += chunk.len();
+                for card in reply["facts"].as_array().unwrap() {
+                    assert_ne!(card["vehicle"], 77, "a card of vehicle 77: {card}");
                 }
             }
         }
@@ -393,6 +436,29 @@ mod tests {
             answered.is_empty(),
             "answered for a vehicle that does not exist: {answered:#?}"
         );
+        assert!(cited > 0, "the strangers' rows were cited");
+    }
+
+    /// The JSON Pointer of every scalar leaf under `value`.
+    fn leaves(value: &Value, at: String) -> Vec<String> {
+        match value {
+            Value::Object(fields) => fields
+                .iter()
+                .flat_map(|(key, value)| {
+                    leaves(
+                        value,
+                        format!("{at}/{}", key.replace('~', "~0").replace('/', "~1")),
+                    )
+                })
+                .collect(),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .flat_map(|(i, value)| leaves(value, format!("{at}/{i}")))
+                .collect(),
+            Value::Null => Vec::new(),
+            _ => vec![at],
+        }
     }
 
     /// Whether a field named `sysid`, `sysids` or `*_sysid` anywhere in `value` holds `sysid`.
@@ -441,10 +507,105 @@ mod tests {
             "{text}"
         );
         assert_eq!(reply["reply"], Value::Null, "{reply}");
-        assert_eq!(
-            reply["withheld"],
-            json!({ "reason": "unknown_vehicles", "vehicles": ["vehicle:77"] })
-        );
+        assert_eq!(reply["withheld"], json!({ "reason": "unknown_vehicle" }));
         assert_eq!(reply["next_checks"], json!(["3번 기체는 정상입니다."]));
+    }
+
+    /// The fleet the assistant reads at turn start carries the registry's names, so a vehicle's
+    /// registered name is withheld in prose. Its token still shows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_registered_name_is_withheld_in_prose() {
+        let (prober, served, cookie, _) = probed().await;
+        let (status, _, body) = call(
+            &served.router,
+            "PATCH",
+            &format!("/api/fleet/v1/vehicles/{SYSID}"),
+            Some(&cookie),
+            Some(json!({ "name": "Hawk" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        for (written, withheld) in [
+            ("Hawk 기체는 정상입니다.", Some("plain_vehicle_name")),
+            ("hawk는 정상입니다.", Some("plain_vehicle_name")),
+            ("{{vehicle:3}}는 정상입니다.", None),
+        ] {
+            *prober.answer.lock().unwrap() =
+                serde_json::from_value(json!({ "reply": written })).unwrap();
+            let (_, reply) = prober
+                .answered(&served.router, &cookie, &mut None, Vec::new())
+                .await;
+            match withheld {
+                Some(reason) => {
+                    assert_eq!(reply["reply"], Value::Null, "{written}: {reply}");
+                    assert_eq!(reply["withheld"], json!({ "reason": reason }), "{written}");
+                }
+                None => assert_eq!(reply["reply"], "3번 기체는 정상입니다.", "{reply}"),
+            }
+        }
+    }
+
+    /// Every integer field the API documents as Unix milliseconds is shown as an instant, never
+    /// as a number of milliseconds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_unix_millisecond_field_is_an_instant() {
+        let (_, served, cookie, _) = probed().await;
+        let (status, _, document) = call(
+            &served.router,
+            "GET",
+            "/api/gcs/v1/openapi.json",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let mut keys = std::collections::BTreeSet::new();
+        documented_millis(&document, &mut keys);
+        assert!(keys.contains("registered_at"), "{keys:?}");
+        let missed: Vec<&String> = keys
+            .iter()
+            .filter(|key| !assistant::is_instant_key(key))
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "documented as Unix milliseconds: {missed:?}"
+        );
+    }
+
+    /// The names of integer properties whose description says Unix milliseconds.
+    fn documented_millis(value: &Value, keys: &mut std::collections::BTreeSet<String>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(Value::Object(properties)) = fields.get("properties") {
+                    for (name, property) in properties {
+                        let integer = match &property["type"] {
+                            Value::String(kind) => kind == "integer",
+                            Value::Array(kinds) => kinds.iter().any(|kind| kind == "integer"),
+                            _ => false,
+                        };
+                        let description = property["description"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_lowercase();
+                        if integer
+                            && (description.contains("unix milliseconds")
+                                || description.contains("unix time in milliseconds"))
+                        {
+                            keys.insert(name.clone());
+                        }
+                    }
+                }
+                for value in fields.values() {
+                    documented_millis(value, keys);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    documented_millis(item, keys);
+                }
+            }
+            _ => {}
+        }
     }
 }

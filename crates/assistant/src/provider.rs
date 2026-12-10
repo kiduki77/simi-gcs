@@ -6,7 +6,6 @@
 use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use simi_secrets::Secret;
 use utoipa::ToSchema;
 
@@ -110,26 +109,33 @@ pub struct ToolAccess {
     pub credential: Secret,
 }
 
-/// A model's answer before the evidence check.
+/// A model's answer before the check.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct RawAnswer {
     pub reply: Option<String>,
+    /// Addresses of the values to show with the reply.
+    #[serde(default)]
     pub facts: Vec<RawFact>,
+    #[serde(default)]
     pub guesses: Vec<RawGuess>,
+    #[serde(default)]
     pub next_checks: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// One value in a kept row. Any other key, such as a `value`, is ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RawFact {
     pub source_id: String,
-    pub field: String,
-    pub value: Value,
+    /// RFC 6901 JSON Pointer into the row's fields. `""` for a list the tool returned whole.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RawGuess {
     pub text: String,
-    pub source_ids: Vec<String>,
+    /// The values the guess rests on. At least one.
+    #[serde(default)]
+    pub facts: Vec<RawFact>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,4 +154,59 @@ pub trait Provider: Send + Sync + 'static {
         request: ProviderRequest,
         key: Option<Secret>,
     ) -> BoxFuture<'a, Result<ProviderAnswer, ProviderFailure>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_old_fact_shape_is_not_a_raw_answer() {
+        for facts in [
+            json!([{ "source_id": "ops_get_vehicle#1", "field": "battery_pct", "value": 81.5 }]),
+            json!(["ops_get_vehicle#1"]),
+            json!(5),
+            json!([{ "path": "/battery_pct" }]),
+        ] {
+            let answer =
+                json!({ "reply": null, "facts": facts.clone(), "guesses": [], "next_checks": [] });
+            assert!(
+                serde_json::from_value::<RawAnswer>(answer).is_err(),
+                "{facts} is not a list of addresses, so the adapter answers BadAnswer"
+            );
+        }
+        let old_guess =
+            json!({ "reply": null, "guesses": [{ "text": "약합니다.", "facts": ["turn/now"] }] });
+        assert!(serde_json::from_value::<RawAnswer>(old_guess).is_err());
+    }
+
+    #[test]
+    fn omitted_lists_are_empty() {
+        assert_eq!(
+            serde_json::from_value::<RawAnswer>(json!({ "reply": "네." })).unwrap(),
+            RawAnswer {
+                reply: Some("네.".to_owned()),
+                facts: Vec::new(),
+                guesses: Vec::new(),
+                next_checks: Vec::new(),
+            }
+        );
+        let answer: RawAnswer = serde_json::from_value(json!({
+            "reply": null,
+            "facts": [{ "source_id": "ops_get_vehicle#1", "path": "/battery/value/remaining_pct", "value": 99 }],
+            "guesses": [{ "text": "곧 바닥납니다." }],
+        }))
+        .unwrap();
+        assert_eq!(
+            answer.facts,
+            [RawFact {
+                source_id: "ops_get_vehicle#1".to_owned(),
+                path: "/battery/value/remaining_pct".to_owned(),
+            }],
+            "a value the model wrote is ignored"
+        );
+        assert_eq!(answer.guesses[0].facts, []);
+    }
 }

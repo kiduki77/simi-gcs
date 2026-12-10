@@ -1,0 +1,21 @@
+이 배터리는 교체가 필요합니다.	shown	이 배터리는 교체가 필요합니다.
+이 프로펠러를 교체하세요.	shown	이 프로펠러를 교체하세요.
+이 장비는 점검이 필요합니다.	shown	이 장비는 점검이 필요합니다.
+이 주변에 장애물이 있습니다.	shown	이 주변에 장애물이 있습니다.
+이건 GPS 문제입니다.	shown	이건 GPS 문제입니다.
+이곳에서 이륙하세요.	shown	이곳에서 이륙하세요.
+이달에는 경보가 없었습니다.	shown	이달에는 경보가 없었습니다.
+이 일정대로 진행하세요.	shown	이 일정대로 진행하세요.
+구 배터리는 교체하세요.	shown	구 배터리는 교체하세요.
+데이터에 공백이 있습니다.	shown	데이터에 공백이 있습니다.
+실내 비행 시 천장에 주의하세요.	shown	실내 비행 시 천장에 주의하세요.
+배터리 잔량은 백분율로 표시됩니다.	shown	배터리 잔량은 백분율로 표시됩니다.
+{{vehicle:3}}의 모터 3번이 과열 상태입니다.	withheld	number_in_prose
+{{vehicle:3}}는 웨이포인트 3번까지 비행했습니다.	withheld	number_in_prose
+{{vehicle:3}}는 오늘 세 번째 비행 중입니다.	withheld	number_in_prose
+{{vehicle:4}}는 두 번째로 배터리가 낮습니다.	withheld	number_in_prose
+{{vehicle:3}}의 위성 수는 12입니다.	withheld	number_in_prose
+{{vehicle:4}}의 RSSI는 -71 dBm입니다.	withheld	number_in_prose
+{{vehicle:3}}는 웨이포인트 3/7을 지나고 있습니다.	withheld	number_in_prose
+배터리 A 77%, 배터리 B 41%	withheld	unsupported_characters
+비행기록 기준 GPS fix 값은 3입니다.	withheld	number_in_prose

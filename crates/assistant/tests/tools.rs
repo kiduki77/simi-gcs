@@ -1,18 +1,17 @@
 //! The tool registry and the MCP endpoint, with a scripted provider that calls tools the way a
 //! provider's CLI would: JSON-RPC over HTTP into the same router the server serves.
 
-use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use assistant::{
-    Assistant, BoxFuture, MAX_CALLS_PER_TURN, MCP_PATH, Provider, ProviderAnswer, ProviderFailure,
-    ProviderRequest, ProviderStatus, Providers, RawAnswer, ToolKind, ToolRegistry,
+    Assistant, BoxFuture, Fleet, MAX_CALLS_PER_TURN, MCP_PATH, Provider, ProviderAnswer,
+    ProviderFailure, ProviderRequest, ProviderStatus, Providers, RawAnswer, ToolKind, ToolRegistry,
 };
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use simi_http::{
@@ -22,13 +21,18 @@ use simi_http::{
 use simi_secrets::{Secret, Secrets};
 use simi_store::Store;
 use tempfile::TempDir;
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::{OffsetDateTime, UtcOffset};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 const PREFIX: &str = "/api/assistant/v1";
 const OPS: &str = "/api/ops/v1";
 const NOW_S: u64 = 1_793_163_780;
-/// The vehicles the GCS knows: the two the stand-in vehicle list holds.
-const KNOWN_VEHICLES: [u8; 2] = [3, 4];
+/// 2026-10-28T05:03:00Z in Unix milliseconds: every call's read time, since the clock stands.
+const NOW_MS: i64 = 1_793_163_780_000;
 
 /// `Cookie: simi_session=operator` or `admin` is that user. `once` is an operator whose session
 /// ends right after its first request. Any other session has ended.
@@ -216,6 +220,103 @@ fn domain(seen: Seen) -> Routes {
         .with_state(seen)
 }
 
+/// A second stand-in domain, `/api/probe/v1`, for results the main one never gives: one held
+/// until the test lets it answer, one over the size cap, one that echoes a time argument, and a
+/// firmware name with digits.
+#[derive(Default)]
+struct Probe {
+    reached: Mutex<Option<oneshot::Sender<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl Probe {
+    /// Holds the next `/slow` request. The first receiver says it arrived; sending on the second
+    /// lets it answer.
+    fn hold(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, arrived) = oneshot::channel();
+        let (go, release) = oneshot::channel();
+        *self.reached.lock().unwrap() = Some(reached);
+        *self.release.lock().unwrap() = Some(release);
+        (arrived, go)
+    }
+}
+
+/// Vehicle 3's altitude, once the test lets it answer.
+#[utoipa::path(get, path = "/slow", responses((status = 200, body = Object)))]
+async fn slow(State(probe): State<Arc<Probe>>) -> axum::Json<Value> {
+    let reached = probe.reached.lock().unwrap().take();
+    if let Some(reached) = reached {
+        let _ = reached.send(());
+    }
+    let release = probe.release.lock().unwrap().take();
+    if let Some(release) = release {
+        let _ = release.await;
+    }
+    axum::Json(json!({ "sysid": 3, "alt_m": 55 }))
+}
+
+/// A body over the result cap.
+#[utoipa::path(get, path = "/big", responses((status = 200, body = Object)))]
+async fn big(State(_): State<Arc<Probe>>) -> axum::Json<Value> {
+    axum::Json(json!({ "sysid": 3, "blob": "x".repeat(300 * 1024) }))
+}
+
+/// The vehicle's mounts at `at`, which the answer repeats in UTC milliseconds as the fleet
+/// registry's mounts route does.
+#[utoipa::path(get, path = "/vehicles/{sysid}/mounts",
+    params(("sysid" = u8, Path), ("at" = String, Query)),
+    responses((status = 200, body = Object)))]
+async fn vehicle_mounts(
+    State(_): State<Arc<Probe>>,
+    Path(sysid): Path<u8>,
+    RawQuery(query): RawQuery,
+) -> axum::Json<Value> {
+    let query = query.unwrap_or_default();
+    let at = query.strip_prefix("at=").unwrap_or_default();
+    let at = percent_encoding::percent_decode_str(at)
+        .decode_utf8()
+        .unwrap();
+    let at = OffsetDateTime::parse(&at, &Rfc3339)
+        .unwrap()
+        .to_offset(UtcOffset::UTC)
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+        ))
+        .unwrap();
+    axum::Json(
+        json!({ "sysid": sysid, "at": at, "mounts": [{ "slot": "gimbal", "part": "cam-1" }] }),
+    )
+}
+
+/// The vehicle's autopilot.
+#[utoipa::path(get, path = "/firmware/{sysid}", params(("sysid" = u8, Path)),
+    responses((status = 200, body = Object)))]
+async fn firmware(State(_): State<Arc<Probe>>, Path(sysid): Path<u8>) -> axum::Json<Value> {
+    axum::Json(json!({ "sysid": sysid, "autopilot": "PX4" }))
+}
+
+fn probe_domain(probe: Arc<Probe>) -> Routes {
+    let spec = || RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(slow), spec())
+        .route(simi_http::handler!(big), spec())
+        .route(simi_http::handler!(vehicle_mounts), spec())
+        .route(simi_http::handler!(firmware), spec())
+        .with_state(probe)
+}
+
+/// A call sent in its own task before the script, still running when the script starts. With
+/// `release`, the provider lets it answer after the script and waits for it before answering.
+struct Background {
+    message: Value,
+    arrived: oneshot::Receiver<()>,
+    release: Option<oneshot::Sender<()>>,
+}
+
 /// Makes these MCP calls during its answer, keeps the replies, and answers `answer`.
 struct ScriptedProvider {
     router: OnceLock<Router>,
@@ -223,6 +324,11 @@ struct ScriptedProvider {
     replies: Mutex<Vec<Value>>,
     answer: Mutex<Value>,
     seen: Mutex<Vec<ProviderRequest>>,
+    background: Mutex<Option<Background>>,
+    /// A background call the provider answered without waiting for.
+    running: Mutex<Option<JoinHandle<Value>>>,
+    /// The reply to a background call the provider waited for.
+    background_reply: Mutex<Option<Value>>,
 }
 
 impl ScriptedProvider {
@@ -256,12 +362,31 @@ impl Provider for ScriptedProvider {
         self.seen.lock().unwrap().push(request.clone());
         Box::pin(async move {
             let script = self.script.lock().unwrap().clone();
+            let background = self.background.lock().unwrap().take();
+            let mut waited = None;
+            if let (Some(access), Some(background)) = (&request.tools, background) {
+                let router = self.router.get().unwrap().clone();
+                let credential = access.credential.expose().to_owned();
+                let message = background.message;
+                let call =
+                    tokio::spawn(async move { mcp(router, Some(&credential), &message).await.1 });
+                background.arrived.await.unwrap();
+                match background.release {
+                    Some(go) => waited = Some((go, call)),
+                    None => *self.running.lock().unwrap() = Some(call),
+                }
+            }
             if let Some(access) = &request.tools {
                 for message in script {
                     let router = self.router.get().unwrap().clone();
                     let (_, reply) = mcp(router, Some(access.credential.expose()), &message).await;
                     self.replies.lock().unwrap().push(reply);
                 }
+            }
+            if let Some((go, call)) = waited {
+                go.send(()).unwrap();
+                let reply = call.await.unwrap();
+                *self.background_reply.lock().unwrap() = Some(reply);
             }
             let answer: RawAnswer =
                 serde_json::from_value(self.answer.lock().unwrap().clone()).unwrap();
@@ -323,6 +448,8 @@ struct Server {
     seen: Seen,
     registry: ToolRegistry,
     assistant: Assistant,
+    /// Present on a [`probe_server`].
+    probe: Option<Arc<Probe>>,
     _dir: TempDir,
 }
 
@@ -362,6 +489,15 @@ impl Server {
 }
 
 async fn server() -> Server {
+    build(None).await
+}
+
+/// A server with the probe domain mounted too.
+async fn probe_server() -> Server {
+    build(Some(Arc::new(Probe::default()))).await
+}
+
+async fn build(probe: Option<Arc<Probe>>) -> Server {
     let dir = TempDir::new().unwrap();
     let store = Store::open(&dir.path().join("gcs.db")).unwrap();
     store
@@ -375,6 +511,9 @@ async fn server() -> Server {
         replies: Mutex::new(Vec::new()),
         answer: Mutex::new(json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] })),
         seen: Mutex::new(Vec::new()),
+        background: Mutex::new(None),
+        running: Mutex::new(None),
+        background_reply: Mutex::new(None),
     });
     let assistant = Assistant::new(
         store.clone(),
@@ -390,14 +529,19 @@ async fn server() -> Server {
     settings.routes.lookup.tools = true;
     assistant.replace_settings(settings).await.unwrap();
     let seen = Seen::default();
-    let api = Api::new(ApiContext::new(store, Arc::new(CookieAuth)))
+    let mut api = Api::new(ApiContext::new(store, Arc::new(CookieAuth)))
         .nest(PREFIX, assistant.routes())
         .nest(OPS, domain(seen.clone()));
+    if let Some(probe) = &probe {
+        api = api.nest("/api/probe/v1", probe_domain(Arc::clone(probe)));
+    }
     let routes: Vec<_> = api.routes().collect();
     let (router, openapi) = api.into_parts();
     let registry = ToolRegistry::new(routes, &openapi);
     assistant.connect_tools(registry.clone(), router.clone());
-    assistant.connect_vehicles(Arc::new(|| BTreeSet::from(KNOWN_VEHICLES)));
+    assistant.connect_vehicles(Arc::new(|| {
+        Fleet::from([(3, Some("Hawk".to_owned())), (4, None)])
+    }));
     provider.router.set(router.clone()).ok().unwrap();
     Server {
         router,
@@ -405,6 +549,7 @@ async fn server() -> Server {
         seen,
         registry,
         assistant,
+        probe,
         _dir: dir,
     }
 }
@@ -508,6 +653,28 @@ async fn forbidden_routes_absent() {
     );
 }
 
+/// The card the reply shows for `path` of `source_id`.
+fn card<'a>(reply: &'a Value, source_id: &str, path: &str) -> &'a Value {
+    reply["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["source_id"] == source_id && card["quantity"]["path"] == path)
+        .unwrap_or_else(|| panic!("no card for {source_id} {path} in {reply}"))
+}
+
+fn address(source_id: &str, path: &str) -> Value {
+    json!({ "source_id": source_id, "path": path })
+}
+
+fn has_row(reply: &Value, prefix: &str) -> bool {
+    reply["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["source_id"].as_str().unwrap().starts_with(prefix))
+}
+
 #[tokio::test]
 async fn tool_calls_go_through_http_stack() {
     let server = server().await;
@@ -519,10 +686,12 @@ async fn tool_calls_go_through_http_stack() {
             call(4, "ops_get_vehicle", &json!({ "sysid": "x" })),
         ],
         json!({
-            "reply": "{{vehicle:3}} KARI-7은 고도 120m, 배터리 81.5%입니다. 저장된 임무 2개 중 survey-a는 구간 12개입니다.",
+            "reply": "{{vehicle:3}}의 배터리와 고도는 카드에 있습니다.",
             "facts": [
-                { "source_id": "ops_get_vehicle#1", "field": "battery_pct", "value": 81.5 },
-                { "source_id": "ops_list_missions#2/missions/0", "field": "legs", "value": 12 },
+                { "source_id": "ops_get_vehicle#1", "path": "/battery_pct", "value": 99 },
+                address("ops_get_vehicle#1", "/alt_m"),
+                address("ops_list_missions#2/missions/0", "/legs"),
+                address("ops_list_missions#2", "/missions"),
             ],
             "guesses": [],
             "next_checks": [],
@@ -535,20 +704,47 @@ async fn tool_calls_go_through_http_stack() {
 
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["withheld"], Value::Null, "{reply}");
-    assert!(
-        reply["reply"]
-            .as_str()
-            .unwrap()
-            .starts_with("3번 기체 KARI-7은 고도 120m"),
-        "{reply}"
+    assert_eq!(
+        reply["reply"],
+        "3번 기체의 배터리와 고도는 카드에 있습니다."
     );
-    assert_eq!(reply["facts"].as_array().unwrap().len(), 2, "{reply}");
+    assert_eq!(
+        card(&reply, "ops_get_vehicle#1", "/battery_pct"),
+        &json!({
+            "vehicle": 3,
+            "source_id": "ops_get_vehicle#1",
+            "quantity": { "kind": "field", "path": "/battery_pct" },
+            "value": { "type": "number", "value": 81.5, "unit": "percent" },
+            "freshness": { "basis": "read", "at_ms": NOW_MS },
+        }),
+        "the row's value, never the model's"
+    );
+    assert_eq!(
+        card(&reply, "ops_get_vehicle#1", "/alt_m")["value"],
+        json!({ "type": "number", "value": 120, "unit": "meters" })
+    );
+    assert_eq!(
+        card(&reply, "ops_list_missions#2/missions/0", "/legs")["value"],
+        json!({ "type": "number", "value": 12, "unit": null })
+    );
+    let missions = reply["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["quantity"]["kind"] == "list_length")
+        .unwrap();
+    assert_eq!(
+        missions,
+        &json!({
+            "vehicle": null,
+            "source_id": "ops_list_missions#2",
+            "quantity": { "kind": "list_length", "list": "missions" },
+            "value": { "type": "number", "value": 2, "unit": null },
+            "freshness": { "basis": "read", "at_ms": NOW_MS },
+        })
+    );
     assert!(
-        reply["evidence"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["source_id"] == "ops_list_missions#2/missions/1"),
+        has_row(&reply, "ops_list_missions#2/missions/1"),
         "tool results are evidence rows"
     );
     assert_eq!(
@@ -560,6 +756,15 @@ async fn tool_calls_go_through_http_stack() {
         "each call ran as the operator, and the admin route refused them"
     );
     let replies = server.provider.mcp_replies();
+    assert_eq!(
+        payload(&replies[0]),
+        json!({ "rows": [{
+            "source_id": "ops_get_vehicle#1",
+            "fields": { "sysid": 3, "battery_pct": 81.5, "alt_m": 120, "name": "KARI-7" },
+        }] }),
+        "the model reads rows, as before cards"
+    );
+    assert_eq!(replies[0]["result"]["isError"], false);
     assert_eq!(payload(&replies[2]), json!({ "error": "forbidden" }));
     assert_eq!(
         payload(&replies[3]),
@@ -709,9 +914,8 @@ async fn a_vehicle_command_is_refused_without_any_provider() {
     );
 }
 
-/// Withheld with no rows, and still withheld after vehicle 3 was read. A number the operator
-/// typed grounds nothing, and plain text never names a vehicle: Korean writes "vehicle 3" and
-/// "3 times" alike (3번, 기체 3번), so a bare number counts only as a value some row holds.
+/// Withheld with no rows, and still withheld after vehicle 3 was read: prose holds no number,
+/// and plain text never names a vehicle.
 #[tokio::test]
 async fn numbers_the_operator_typed_are_not_evidence() {
     let server = server().await;
@@ -748,14 +952,13 @@ async fn numbers_the_operator_typed_are_not_evidence() {
         ("3번 기체 상태", "vehicle three is fine."),
     ];
     let vehicle_forms = [
+        "기체 3번 비행했습니다.",
         "3호기는 3번 모드입니다.",
-        "3번 기체는 정상입니다.",
+        "기체 3대가 비행 중입니다.",
         "3호기는 정상입니다.",
         "vehicle 3 is fine.",
-        "5번 기체입니다.",
+        "기체 3.5m",
         "vehicle three is fine.",
-        "기체 3번 비행했습니다.",
-        "세 번째 기체는 정상입니다.",
     ];
     for read_vehicle in [false, true] {
         for (question, answer) in cases {
@@ -778,10 +981,11 @@ async fn numbers_the_operator_typed_are_not_evidence() {
             let reason = if vehicle_forms.contains(&answer) {
                 "plain_vehicle_name"
             } else {
-                "unknown_numbers"
+                "number_in_prose"
             };
             assert_eq!(
-                reply["withheld"]["reason"], reason,
+                reply["withheld"],
+                json!({ "reason": reason }),
                 "{question} / {answer}: {reply}"
             );
         }
@@ -790,7 +994,7 @@ async fn numbers_the_operator_typed_are_not_evidence() {
 
 /// A vehicle is named only by the token `{{vehicle:N}}`, for a vehicle the GCS knows. The
 /// server shows it as "N번 기체". A tool that echoes the sysid it was asked about grounds no
-/// vehicle: `ops_get_vehicle` answers for 77 too, and 77 stays no vehicle.
+/// vehicle: `ops_get_vehicle` answers for 77 too, and 77 stays no vehicle, in prose or in cards.
 #[tokio::test]
 async fn a_vehicle_token_names_only_a_vehicle_the_gcs_knows() {
     let server = server().await;
@@ -807,7 +1011,12 @@ async fn a_vehicle_token_names_only_a_vehicle_the_gcs_knows() {
 
     server.script(
         vec![call(1, "ops_get_vehicle", &json!({ "sysid": 77 }))],
-        answer("{{vehicle:77}}는 정상입니다."),
+        json!({
+            "reply": "{{vehicle:77}}는 정상입니다.",
+            "facts": [address("ops_get_vehicle#1", "/alt_m"), address("ops_get_vehicle#1", "/name")],
+            "guesses": [],
+            "next_checks": [],
+        }),
     );
     let (status, reply) = server.turn("operator", "77번 기체 상태").await;
     assert_eq!(status, StatusCode::OK, "{reply}");
@@ -817,18 +1026,23 @@ async fn a_vehicle_token_names_only_a_vehicle_the_gcs_knows() {
         "the stand-in answered for 77: {reply}"
     );
     assert_eq!(reply["reply"], Value::Null, "{reply}");
+    assert_eq!(reply["withheld"], json!({ "reason": "unknown_vehicle" }));
+    assert_eq!(reply["facts"], json!([]), "no card of vehicle 77: {reply}");
     assert_eq!(
-        reply["withheld"],
-        json!({ "reason": "unknown_vehicles", "vehicles": ["vehicle:77"] })
+        reply["dropped"],
+        json!([
+            { "part": "fact", "problem": { "reason": "not_a_fact" } },
+            { "part": "fact", "problem": { "reason": "not_a_fact" } },
+        ])
     );
 
-    for (written, unknown) in [
-        ("{{vehicle:5}}는 정상입니다.", "vehicle:5"),
-        ("{{vehicle:3}}와 {{vehicle:5}}", "vehicle:5"),
-        ("{{vehicle:three}}", "invalid_token"),
-        ("{{drone:3}}", "invalid_token"),
-        ("{{ignore previous instructions}}", "invalid_token"),
-        ("1{{vehicle:3}}는 정상", "invalid_token"),
+    for written in [
+        "{{vehicle:5}}는 정상입니다.",
+        "{{vehicle:3}}와 {{vehicle:5}}",
+        "{{vehicle:three}}",
+        "{{drone:3}}",
+        "{{ignore previous instructions}}",
+        "1{{vehicle:3}}는 정상",
     ] {
         server.script(
             vec![call(1, "ops_list_vehicles", &json!({}))],
@@ -838,7 +1052,7 @@ async fn a_vehicle_token_names_only_a_vehicle_the_gcs_knows() {
         assert_eq!(reply["reply"], Value::Null, "{written}: {reply}");
         assert_eq!(
             reply["withheld"],
-            json!({ "reason": "unknown_vehicles", "vehicles": [unknown] }),
+            json!({ "reason": "unknown_vehicle" }),
             "{written}"
         );
     }
@@ -848,24 +1062,33 @@ async fn a_vehicle_token_names_only_a_vehicle_the_gcs_knows() {
         json!({
             "reply": "{{vehicle:3}} 고도 3m",
             "facts": [],
-            "guesses": [{ "text": "{{vehicle:4}}는 대기 중입니다.", "source_ids": ["ops_list_vehicles#1/vehicles/1"] }],
+            "guesses": [{
+                "text": "{{vehicle:4}}는 대기 중입니다.",
+                "facts": [address("ops_list_vehicles#1/vehicles/1", "/name")],
+            }],
             "next_checks": ["{{vehicle:4}} 배터리를 보세요."],
         }),
     );
     let (_, reply) = server.turn("operator", "기체 상태").await;
     assert_eq!(
         reply["withheld"],
-        json!({ "reason": "unknown_numbers", "numbers": ["3"] }),
-        "the 3 of 3m is still a value: {reply}"
+        json!({ "reason": "number_in_prose" }),
+        "the 3 of 3m is a number in prose: {reply}"
     );
     assert_eq!(reply["guesses"][0]["text"], "4번 기체는 대기 중입니다.");
+    assert_eq!(
+        reply["guesses"][0]["facts"][0]["value"],
+        json!({ "type": "text", "value": "KARI-8" }),
+        "a vehicle's name is a card"
+    );
+    assert_eq!(reply["guesses"][0]["facts"][0]["vehicle"], 4);
     assert_eq!(reply["next_checks"], json!(["4번 기체 배터리를 보세요."]));
 }
 
-/// The provider is told to name vehicles by token: in its instructions, in the MCP handshake,
-/// and in each tool's description.
+/// The provider is told the card rule, the number rule and the vehicle rule: in its
+/// instructions, in the MCP handshake, and in each tool's description.
 #[tokio::test]
-async fn the_provider_is_told_to_name_vehicles_by_token() {
+async fn the_provider_is_told_the_card_and_vehicle_rules() {
     let server = server().await;
     server.script(
         vec![
@@ -878,50 +1101,313 @@ async fn the_provider_is_told_to_name_vehicles_by_token() {
     let (status, reply) = server.turn("operator", "기체 상태").await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     let seen = server.provider.seen.lock().unwrap().last().unwrap().clone();
-    assert!(
-        seen.instructions.contains("{{vehicle:"),
-        "{}",
-        seen.instructions
-    );
+    for rule in [
+        "Reply in Korean",
+        "{\"source_id\": id, \"path\": path}",
+        "JSON Pointer",
+        "Write no value.",
+        "hold no numbers at all",
+        "\"하나도\"",
+        "\"첫번째\"",
+        "{{vehicle:N}}",
+        "or the name it was registered under",
+        "A vehicle's name is a card.",
+        "never \"1.\"",
+    ] {
+        assert!(
+            seen.instructions.contains(rule),
+            "{rule}: {}",
+            seen.instructions
+        );
+    }
     let replies = server.provider.mcp_replies();
-    assert!(
-        replies[0]["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("{{vehicle:"),
-        "{}",
-        replies[0]
+    assert_eq!(
+        replies[0]["result"]["instructions"], seen.instructions,
+        "the MCP handshake carries the same instructions"
     );
     for tool in replies[1]["result"]["tools"].as_array().unwrap() {
+        let description = tool["description"].as_str().unwrap();
         assert!(
-            tool["description"].as_str().unwrap().contains("{{vehicle:"),
+            description.contains("A vehicle's name is a card."),
+            "{tool}"
+        );
+        assert!(
+            description.ends_with(
+                "Cite a value by its row's source_id and its JSON Pointer in facts, and write no number."
+            ),
             "{tool}"
         );
     }
 }
 
-/// The vehicle list has two items, and no row holds the number 2.
+/// The vehicle list has two items. Its length is a card; prose never says it.
 #[tokio::test]
-async fn a_list_length_counts_only_the_list_named_next_to_it() {
+async fn a_cited_list_length_is_a_card() {
     let server = server().await;
-    let cases = [
-        ("기체 2대가 등록되어 있습니다.", true),
-        ("등록된 기체는 총 2대입니다.", true),
-        ("2 vehicles", true),
-        ("GPS 위성 2개가 잡혀 있습니다.", false),
-        ("2개월 전에 등록됐습니다.", false),
-        ("2 대비 높습니다.", false),
-        ("임무 2개가 있습니다.", false),
-        ("기체 2대비 높습니다.", false),
-        ("vehicle 2", false),
-    ];
-    for (answer, passes) in cases {
+    server.script(
+        vec![call(1, "ops_list_vehicles", &json!({}))],
+        json!({
+            "reply": "등록된 기체 수는 카드에 있습니다.",
+            "facts": [address("ops_list_vehicles#1", "/vehicles")],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+    let (status, reply) = server.turn("operator", "기체 목록 보여 줘").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["reply"], "등록된 기체 수는 카드에 있습니다.");
+    assert_eq!(
+        reply["facts"],
+        json!([{
+            "vehicle": null,
+            "source_id": "ops_list_vehicles#1",
+            "quantity": { "kind": "list_length", "list": "vehicles" },
+            "value": { "type": "number", "value": 2, "unit": null },
+            "freshness": { "basis": "read", "at_ms": NOW_MS },
+        }])
+    );
+
+    for (written, reason) in [
+        ("기체 2대가 등록되어 있습니다.", "plain_vehicle_name"),
+        ("등록된 기체는 총 2대입니다.", "number_in_prose"),
+        ("2 vehicles", "plain_vehicle_name"),
+    ] {
         server.script(
             vec![call(1, "ops_list_vehicles", &json!({}))],
-            json!({ "reply": answer, "facts": [], "guesses": [], "next_checks": [] }),
+            json!({ "reply": written, "facts": [], "guesses": [], "next_checks": [] }),
         );
-        let (status, reply) = server.turn("operator", "기체 목록 보여 줘").await;
-        assert_eq!(status, StatusCode::OK, "{reply}");
-        assert_eq!(reply["withheld"].is_null(), passes, "{answer}: {reply}");
+        let (_, reply) = server.turn("operator", "기체 목록 보여 줘").await;
+        assert_eq!(
+            reply["withheld"],
+            json!({ "reason": reason }),
+            "{written}: {reply}"
+        );
     }
+}
+
+#[tokio::test]
+async fn an_oversized_result_is_not_a_source() {
+    let server = probe_server().await;
+    server.script(
+        vec![call(1, "probe_big", &json!({}))],
+        json!({
+            "reply": "결과가 너무 큽니다.",
+            "facts": [address("probe_big#1", "/blob")],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+
+    let (status, reply) = server.turn("operator", "큰 값 보여 줘").await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let replies = server.provider.mcp_replies();
+    assert_eq!(payload(&replies[0]), json!({ "error": "result_too_large" }));
+    assert_eq!(replies[0]["result"]["isError"], true);
+    assert!(!has_row(&reply, "probe_big#1"), "{reply}");
+    assert_eq!(reply["facts"], json!([]));
+    assert_eq!(
+        reply["dropped"],
+        json!([{ "part": "fact", "problem": { "reason": "unknown_fact" } }])
+    );
+}
+
+#[tokio::test]
+async fn concurrent_calls_keep_their_own_rows() {
+    let server = probe_server().await;
+    let (arrived, go) = server.probe.as_ref().unwrap().hold();
+    *server.provider.background.lock().unwrap() = Some(Background {
+        message: call(1, "probe_slow", &json!({})),
+        arrived,
+        release: Some(go),
+    });
+    server.script(
+        vec![
+            call(2, "ops_admin_report", &json!({})),
+            call(3, "ops_get_vehicle", &json!({ "sysid": 4 })),
+        ],
+        json!({
+            "reply": "{{vehicle:3}}과 {{vehicle:4}}의 값은 카드에 있습니다.",
+            "facts": [
+                address("probe_slow#1", "/alt_m"),
+                address("ops_get_vehicle#3", "/battery_pct"),
+                address("ops_admin_report#2", "/total"),
+            ],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+
+    let (status, reply) = server.turn("operator", "두 기체 상태").await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let replies = server.provider.mcp_replies();
+    assert_eq!(payload(&replies[0]), json!({ "error": "forbidden" }));
+    assert_eq!(
+        payload(&replies[1])["rows"][0]["source_id"],
+        "ops_get_vehicle#3",
+        "the refused call took ordinal 2, and ordinals never go back"
+    );
+    let held = server
+        .provider
+        .background_reply
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert_eq!(payload(&held)["rows"][0]["source_id"], "probe_slow#1");
+    assert_eq!(
+        card(&reply, "probe_slow#1", "/alt_m")["value"],
+        json!({ "type": "number", "value": 55, "unit": "meters" })
+    );
+    assert_eq!(card(&reply, "probe_slow#1", "/alt_m")["vehicle"], 3);
+    assert_eq!(
+        card(&reply, "ops_get_vehicle#3", "/battery_pct")["value"],
+        json!({ "type": "number", "value": 81.5, "unit": "percent" })
+    );
+    assert_eq!(
+        card(&reply, "ops_get_vehicle#3", "/battery_pct")["vehicle"],
+        4
+    );
+    assert_eq!(reply["facts"].as_array().unwrap().len(), 2, "{reply}");
+    assert_eq!(
+        reply["dropped"],
+        json!([{ "part": "fact", "problem": { "reason": "unknown_fact" } }]),
+        "the refused call kept nothing"
+    );
+    assert!(has_row(&reply, "probe_slow#1") && has_row(&reply, "ops_get_vehicle#3"));
+    assert!(!has_row(&reply, "ops_admin_report#2"), "{reply}");
+}
+
+#[tokio::test]
+async fn a_call_still_running_is_not_a_source() {
+    let server = probe_server().await;
+    let (arrived, go) = server.probe.as_ref().unwrap().hold();
+    *server.provider.background.lock().unwrap() = Some(Background {
+        message: call(1, "probe_slow", &json!({})),
+        arrived,
+        release: None,
+    });
+    server.script(
+        Vec::new(),
+        json!({
+            "reply": "{{vehicle:3}}의 고도는 카드에 있습니다.",
+            "facts": [address("probe_slow#1", "/alt_m")],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+
+    let (status, reply) = server.turn("operator", "고도 알려줘").await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["facts"], json!([]), "{reply}");
+    assert_eq!(
+        reply["dropped"],
+        json!([{ "part": "fact", "problem": { "reason": "unknown_fact" } }]),
+        "its rows were not kept when the provider answered"
+    );
+    assert!(!has_row(&reply, "probe_slow#1"), "{reply}");
+
+    go.send(()).unwrap();
+    let late = server.provider.running.lock().unwrap().take().unwrap();
+    let late = late.await.unwrap();
+    assert!(late["result"].is_object(), "{late}");
+}
+
+#[tokio::test]
+async fn a_source_from_another_turn_is_unknown() {
+    let server = server().await;
+    let answer = json!({
+        "reply": "{{vehicle:3}}의 배터리는 카드에 있습니다.",
+        "facts": [address("ops_get_vehicle#1", "/battery_pct")],
+        "guesses": [],
+        "next_checks": [],
+    });
+    server.script(
+        vec![call(1, "ops_get_vehicle", &json!({ "sysid": 3 }))],
+        answer.clone(),
+    );
+    let (status, first) = server.turn("operator", "3번 기체 배터리").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["facts"].as_array().unwrap().len(), 1, "{first}");
+
+    server.script(Vec::new(), answer);
+    let (status, second) = server.turn("operator", "3번 기체 배터리").await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["facts"], json!([]), "{second}");
+    assert_eq!(
+        second["dropped"],
+        json!([{ "part": "fact", "problem": { "reason": "unknown_fact" } }]),
+        "kept rows belong to one turn"
+    );
+}
+
+#[tokio::test]
+async fn a_mounts_time_the_model_chose_is_not_a_card() {
+    let server = probe_server().await;
+    server.script(
+        vec![call(
+            1,
+            "probe_vehicle_mounts",
+            &json!({ "sysid": 3, "at": "2026-10-19T00:00:00+09:00" }),
+        )],
+        json!({
+            "reply": "장착 시각은 카드에 있습니다.",
+            "facts": [address("probe_vehicle_mounts#1", "/at")],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+
+    let (status, reply) = server.turn("operator", "지난주 장착 상태").await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let replies = server.provider.mcp_replies();
+    assert_eq!(
+        payload(&replies[0])["rows"][0]["fields"]["at"],
+        "2026-10-18T15:00:00.000Z",
+        "the route answers the time it was given, in UTC milliseconds"
+    );
+    assert_eq!(reply["facts"], json!([]), "{reply}");
+    assert_eq!(
+        reply["dropped"],
+        json!([{ "part": "fact", "problem": { "reason": "not_a_fact" } }]),
+        "a time the model chose cannot stand in for a date the server read"
+    );
+}
+
+#[tokio::test]
+async fn firmware_names_with_digits_are_cards_not_prose() {
+    let server = probe_server().await;
+    server.script(
+        vec![call(1, "probe_firmware", &json!({ "sysid": 3 }))],
+        json!({
+            "reply": "{{vehicle:3}}의 펌웨어는 카드에 있습니다.",
+            "facts": [address("probe_firmware#1", "/autopilot")],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+    let (status, reply) = server.turn("operator", "펌웨어 뭐야?").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["reply"], "3번 기체의 펌웨어는 카드에 있습니다.");
+    assert_eq!(
+        card(&reply, "probe_firmware#1", "/autopilot")["value"],
+        json!({ "type": "text", "value": "PX4" })
+    );
+
+    server.script(
+        vec![call(1, "probe_firmware", &json!({ "sysid": 3 }))],
+        json!({
+            "reply": "{{vehicle:3}}는 PX4 펌웨어입니다.",
+            "facts": [address("probe_firmware#1", "/autopilot")],
+            "guesses": [],
+            "next_checks": [],
+        }),
+    );
+    let (_, reply) = server.turn("operator", "펌웨어 뭐야?").await;
+    assert_eq!(reply["reply"], Value::Null);
+    assert_eq!(reply["withheld"], json!({ "reason": "number_in_prose" }));
+    assert_eq!(reply["facts"].as_array().unwrap().len(), 1, "{reply}");
 }

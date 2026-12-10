@@ -1,16 +1,18 @@
-//! The assistant: one turn at a time, answers checked against the turn's evidence, the provider
+//! The assistant: one turn at a time, answers whose values are fact cards, the provider
 //! each kind of task goes to, and the providers' state on this PC.
 //!
 //! The assistant reaches nothing on its own. A provider gets the question, the conversation so
 //! far, the turn's evidence rows, and for the length of the turn an MCP credential for the `Read`
 //! tools. Every tool call is a request through the server's own router as the operator, and its
-//! result becomes evidence rows. Approval cards arrive with G7-03.
+//! result becomes evidence rows the answer cites by address. Approval cards arrive with G7-03.
 
 mod error;
 mod evidence;
+mod facts;
 mod fast_path;
 mod mcp;
 mod period;
+mod prose;
 mod provider;
 mod routes;
 mod settings;
@@ -18,7 +20,7 @@ mod tools;
 mod turn;
 mod unit;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -31,9 +33,8 @@ use time::{OffsetDateTime, UtcOffset};
 use utoipa::ToSchema;
 
 pub use error::AssistantError;
-pub use evidence::{
-    AnswerPart, DroppedPart, EvidenceFact, EvidenceGuess, EvidenceProblem, EvidenceRow,
-};
+pub use evidence::{AnswerPart, DroppedPart, EvidenceGuess, EvidenceProblem, EvidenceRow};
+pub use facts::{FactCard, FactFreshness, FactQuantity, FactValue, is_instant_key};
 pub use fast_path::Refusal;
 pub use provider::{
     BoxFuture, INSTRUCTIONS, Message, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
@@ -46,6 +47,7 @@ pub use tools::{MAX_CALLS_PER_TURN, Tool, ToolKind, ToolRegistry};
 pub use turn::{
     AnsweredBy, MAX_CONVERSATIONS_PER_USER, OpenSortie, ScreenContext, TurnReply, TurnRequest,
 };
+pub use unit::FactUnit;
 
 pub const MIGRATIONS: simi_store::MigrationSet =
     simi_store::migrations!("assistant", ["0001_settings"]);
@@ -76,9 +78,13 @@ impl Providers {
 
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
-/// The sysids of the vehicles this GCS knows now: registered, or on a link. Asked once per
-/// answer; a `{{vehicle:N}}` token renders only for one of them.
-pub type KnownVehicles = Arc<dyn Fn() -> BTreeSet<u8> + Send + Sync>;
+/// Every vehicle this GCS knows now, registered or on a link, with its registered name (`None`
+/// for a vehicle only on a link).
+pub type Fleet = BTreeMap<u8, Option<String>>;
+
+/// The vehicles this GCS knows now. Asked once at turn start: a `{{vehicle:N}}` token renders,
+/// and a card names a vehicle, only for one of them, and their names are withheld in prose.
+pub type KnownVehicles = Arc<dyn Fn() -> Fleet + Send + Sync>;
 
 /// A provider as the settings screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -204,7 +210,7 @@ impl Assistant {
         );
     }
 
-    fn known_vehicles(&self) -> BTreeSet<u8> {
+    fn known_vehicles(&self) -> Fleet {
         self.inner
             .vehicles
             .get()
@@ -369,6 +375,7 @@ impl Assistant {
                 .expect("offsets are bounded to ±14 h");
         let now = OffsetDateTime::from((self.inner.clock)()).to_offset(offset);
         let turn_rows = period::turn_rows(now, request.utterance(), &request.context);
+        let fleet = self.known_vehicles();
         if let Some(refusal) = fast_path::vehicle_command(request.utterance()) {
             let conversation_id = self.remember(user_id, &request, None, &[]);
             return Ok(TurnReply {
@@ -435,15 +442,19 @@ impl Assistant {
                 ProviderFailure::RateLimited => AssistantError::RateLimited(provider),
                 ProviderFailure::BadAnswer => AssistantError::OutputRejected(provider),
             })?;
-        let mut rows = turn_rows;
-        let mut counts = Vec::new();
+        let checked = evidence::check(
+            answer.answer,
+            &facts::FactSource {
+                turn_rows: &turn_rows,
+                turn_at_ms: now_ms(now.into()),
+                calls: &results,
+                fleet: &fleet,
+            },
+        );
+        let mut evidence = turn_rows;
         for result in results {
-            rows.extend(result.rows);
-            counts.extend(result.counts);
+            evidence.extend(result.rows);
         }
-        let mut evidence = evidence::Evidence::new(rows, self.known_vehicles(), now);
-        evidence.allow_counts(counts);
-        let checked = evidence.check(answer.answer);
         let conversation_id =
             self.remember(user_id, &request, checked.reply.as_deref(), &checked.facts);
         Ok(TurnReply {
@@ -460,7 +471,7 @@ impl Assistant {
             guesses: checked.guesses,
             next_checks: checked.next_checks,
             dropped: checked.dropped,
-            evidence: evidence.into_rows(),
+            evidence,
         })
     }
 
@@ -469,7 +480,7 @@ impl Assistant {
         user_id: i64,
         request: &TurnRequest,
         reply: Option<&str>,
-        facts: &[EvidenceFact],
+        facts: &[FactCard],
     ) -> String {
         self.inner
             .conversations

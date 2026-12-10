@@ -7,7 +7,8 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::evidence::{DroppedPart, EvidenceFact, EvidenceGuess, EvidenceProblem, EvidenceRow};
+use crate::evidence::{DroppedPart, EvidenceGuess, EvidenceProblem, EvidenceRow};
+use crate::facts::FactCard;
 use crate::fast_path::Refusal;
 use crate::provider::{Message, ProviderStatus, Speaker};
 use crate::settings::{AssistantSettings, ModelName, ProviderId, TaskKind};
@@ -163,8 +164,8 @@ pub enum AnsweredBy {
     },
 }
 
-/// A checked answer and the rows it was checked against.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+/// A checked answer, its fact cards, and the rows of the turn.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct TurnReply {
     pub conversation_id: String,
     pub task: TaskKind,
@@ -174,11 +175,11 @@ pub struct TurnReply {
     /// Plain text, shown verbatim and never rendered as Markdown or HTML: a screen puts it in a
     /// text node. Absent when the model wrote none or the check hid it.
     pub reply: Option<String>,
-    /// Why the check hid the reply. The screen says so and offers to ask again. Numbers and
-    /// code points in it are what the model wrote, not what the server checked, so a screen
-    /// labels them unverified.
+    /// Why the check hid the reply. The screen says so and offers to ask again. The cards still
+    /// show.
     pub withheld: Option<EvidenceProblem>,
-    pub facts: Vec<EvidenceFact>,
+    /// Every value the reply shows, each read from a row the server kept this turn.
+    pub facts: Vec<FactCard>,
     pub guesses: Vec<EvidenceGuess>,
     /// Plain text, shown verbatim like `reply`.
     pub next_checks: Vec<String>,
@@ -359,22 +360,14 @@ impl Conversations {
     }
 }
 
-/// What the next turn's model is told this turn answered. Never more than the check kept, and
-/// never more than [`MAX_REMEMBERED_CHARS`].
-pub(crate) fn remembered(reply: Option<&str>, facts: &[EvidenceFact]) -> Option<Message> {
-    let text = match reply {
-        Some(text) => text.to_owned(),
-        None if !facts.is_empty() => facts
-            .iter()
-            .map(|fact| format!("{} {}={}", fact.source_id, fact.field, fact.value))
-            .collect::<Vec<_>>()
-            .join("; "),
-        None => return None,
-    };
-    Some(Message {
-        speaker: Speaker::Assistant,
-        text: text.chars().take(MAX_REMEMBERED_CHARS).collect(),
-    })
+/// What the next turn's model is told this turn answered: the reply and the shown cards'
+/// vehicle, path and value. Never more than the check kept, and never more than
+/// [`MAX_REMEMBERED_CHARS`].
+pub(crate) fn remembered(reply: Option<&str>, facts: &[FactCard]) -> Option<Message> {
+    if reply.is_none() && facts.is_empty() {
+        return None;
+    }
+    todo!("G7-02 cards: remember the reply and the shown cards")
 }
 
 pub(crate) fn new_id() -> String {
@@ -455,6 +448,47 @@ mod tests {
                 .history(1, &idle, used + CONVERSATION_IDLE)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_conversation_remembers_shown_cards() {
+        let calls = [crate::tools::ToolRows::of(
+            "ops_get_vehicle",
+            1,
+            serde_json::from_value(serde_json::json!({ "sysid": 3 })).unwrap(),
+            1_793_163_781_000,
+            serde_json::json!({ "sysid": 3, "battery": { "remaining_pct": 77 } }),
+        )];
+        let fleet = crate::Fleet::from([(3, None)]);
+        let card = crate::facts::resolve(
+            &crate::facts::FactSource {
+                turn_rows: &[],
+                turn_at_ms: 1_793_163_780_000,
+                calls: &calls,
+                fleet: &fleet,
+            },
+            &crate::provider::RawFact {
+                source_id: "ops_get_vehicle#1".to_owned(),
+                path: "/battery/remaining_pct".to_owned(),
+            },
+        )
+        .unwrap();
+
+        let message = remembered(Some("3번 기체의 배터리가 낮습니다."), &[card.clone()]).unwrap();
+        assert_eq!(message.speaker, Speaker::Assistant);
+        for part in [
+            "3번 기체의 배터리가 낮습니다.",
+            "/battery/remaining_pct",
+            "77",
+            "3",
+        ] {
+            assert!(message.text.contains(part), "{part}: {}", message.text);
+        }
+        let cards_only = remembered(None, &[card]).unwrap().text;
+        for part in ["/battery/remaining_pct", "77"] {
+            assert!(cards_only.contains(part), "{part}: {cards_only}");
+        }
+        assert_eq!(remembered(None, &[]), None);
     }
 
     #[test]

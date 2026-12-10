@@ -144,52 +144,117 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
-        /** @description A fact the rows confirm. `value` is the row's own value. */
-        EvidenceFact: {
-            field: string;
-            source_id: string;
-            value: Record<string, unknown>;
-        };
-        /** @description A guess that names the rows it rests on. */
+        /** @description A guess with the cards it rests on. */
         EvidenceGuess: {
-            source_ids: string[];
+            facts: components["schemas"]["FactCard"][];
             /** @description Plain text, shown verbatim and never rendered as Markdown or HTML. */
             text: string;
         };
-        /** @description Why part of an answer did not survive the check. */
+        /**
+         * @description Why part of an answer did not survive the check. No variant carries text the model wrote;
+         *     the details go to the server log.
+         */
         EvidenceProblem: {
             /** @enum {string} */
-            reason: "not_in_evidence";
+            reason: "unknown_fact";
         } | {
             /** @enum {string} */
-            reason: "value_mismatch";
+            reason: "not_a_fact";
         } | {
             /** @enum {string} */
-            reason: "unknown_source";
+            reason: "too_many_facts";
         } | {
-            numbers: string[];
-            /** @enum {string} */
-            reason: "unknown_numbers";
-        } | {
-            identifiers: string[];
-            /** @enum {string} */
-            reason: "unknown_identifiers";
-        } | {
-            /** @enum {string} */
-            reason: "unknown_vehicles";
-            vehicles: string[];
-        } | {
-            characters: string[];
             /** @enum {string} */
             reason: "unsupported_characters";
         } | {
             /** @enum {string} */
+            reason: "unknown_vehicle";
+        } | {
+            /** @enum {string} */
             reason: "plain_vehicle_name";
+        } | {
+            /** @enum {string} */
+            reason: "number_in_prose";
         };
         /** @description One row the answer may cite: a source id and the fields read under it. */
         EvidenceRow: {
             fields: Record<string, unknown>;
             source_id: string;
+        };
+        /**
+         * @description A value the server read this turn, shown to the operator as a card. Only [`resolve`] builds
+         *     one, from a row the server kept; there is no public constructor and no `Deserialize`.
+         *
+         *     ```compile_fail
+         *     use assistant::{FactCard, FactFreshness, FactQuantity, FactValue};
+         *     let _ = FactCard {
+         *         vehicle: None,
+         *         source_id: String::new(),
+         *         quantity: FactQuantity::ListLength { list: String::new() },
+         *         value: FactValue::Flag { value: true },
+         *         freshness: FactFreshness::Read { at_ms: 0 },
+         *     };
+         *     ```
+         */
+        FactCard: {
+            freshness: components["schemas"]["FactFreshness"];
+            quantity: components["schemas"]["FactQuantity"];
+            /** @description The row it was read from: `<tool>#<call>`, `<tool>#<call>/<field>/<i>`, `turn/now`. */
+            source_id: string;
+            value: components["schemas"]["FactValue"];
+            /**
+             * Format: int32
+             * @description A vehicle known at turn start, or `None` when the row names no vehicle.
+             */
+            vehicle?: number | null;
+        };
+        FactFreshness: {
+            /** Format: int64 */
+            at_ms: number;
+            /** @enum {string} */
+            basis: "observed";
+            stale: boolean;
+        } | {
+            /** Format: int64 */
+            at_ms: number;
+            /** @enum {string} */
+            basis: "read";
+        };
+        FactQuantity: {
+            /** @enum {string} */
+            kind: "field";
+            path: string;
+        } | {
+            /** @enum {string} */
+            kind: "list_length";
+            list: string;
+        };
+        /** @enum {string} */
+        FactUnit: "meters" | "kilometers" | "millis" | "seconds" | "minutes" | "hours" | "percent" | "meters_per_second" | "km_per_hour" | "degrees" | "celsius" | "volts" | "amps" | "milliamp_hours";
+        FactValue: {
+            /** @enum {string} */
+            type: "number";
+            unit?: components["schemas"]["FactUnit"] | null;
+            /** Format: double */
+            value: number;
+        } | {
+            digits: string;
+            /** @enum {string} */
+            type: "big_integer";
+            unit?: components["schemas"]["FactUnit"] | null;
+        } | {
+            /** Format: int64 */
+            at_ms: number;
+            /** @enum {string} */
+            type: "instant";
+        } | {
+            /** @enum {string} */
+            type: "text";
+            value: string;
+        } | {
+            /** @enum {string} */
+            type: "flag";
+            value: boolean;
         };
         /**
          * @description A model name as its provider spells it. It reaches a command line, so only ASCII letters,
@@ -276,7 +341,7 @@ export interface components {
             lookup: components["schemas"]["TaskRoute"];
             summary: components["schemas"]["TaskRoute"];
         };
-        /** @description A checked answer and the rows it was checked against. */
+        /** @description A checked answer, its fact cards, and the rows of the turn. */
         TurnReply: {
             answered_by: components["schemas"]["AnsweredBy"];
             conversation_id: string;
@@ -284,7 +349,8 @@ export interface components {
             dropped: components["schemas"]["DroppedPart"][];
             /** @description Every row of this turn. */
             evidence: components["schemas"]["EvidenceRow"][];
-            facts: components["schemas"]["EvidenceFact"][];
+            /** @description Every value the reply shows, each read from a row the server kept this turn. */
+            facts: components["schemas"]["FactCard"][];
             guesses: components["schemas"]["EvidenceGuess"][];
             /** @description Plain text, shown verbatim like `reply`. */
             next_checks: string[];

@@ -1,12 +1,11 @@
 //! `/api/assistant/v1` over HTTP, with a fake provider. No test reaches a real provider.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use assistant::{
-    Assistant, BoxFuture, MAX_CONVERSATIONS_PER_USER, Provider, ProviderAnswer, ProviderFailure,
-    ProviderRequest, ProviderStatus, Providers, RawAnswer, Speaker,
+    Assistant, BoxFuture, Fleet, MAX_CONVERSATIONS_PER_USER, Provider, ProviderAnswer,
+    ProviderFailure, ProviderRequest, ProviderStatus, Providers, RawAnswer, Speaker,
 };
 use axum::Router;
 use axum::body::Body;
@@ -231,7 +230,9 @@ async fn server() -> Server {
         },
         Arc::new(|| SystemTime::UNIX_EPOCH + Duration::from_secs(NOW_S)),
     );
-    assistant.connect_vehicles(Arc::new(|| BTreeSet::from([3])));
+    assistant.connect_vehicles(Arc::new(|| {
+        Fleet::from([(3, Some("Hawk".to_owned())), (4, None)])
+    }));
     let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
         .nest(PREFIX, assistant.routes())
         .into_parts();
@@ -253,13 +254,23 @@ fn row<'a>(reply: &'a Value, source_id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {source_id} row in {reply}"))
 }
 
+/// The card the reply shows for `path` of `source_id`.
+fn card<'a>(reply: &'a Value, source_id: &str, path: &str) -> &'a Value {
+    reply["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["source_id"] == source_id && card["quantity"]["path"] == path)
+        .unwrap_or_else(|| panic!("no card for {source_id} {path} in {reply}"))
+}
+
 #[tokio::test]
 async fn a_turn_returns_with_its_evidence_rows() {
     let server = server().await;
     server.enable(true, false).await;
     server.claude.answers(json!({
-        "reply": "지금은 14시 3분입니다.",
-        "facts": [{ "source_id": "turn/now", "field": "utc_offset", "value": "+09:00" }],
+        "reply": "현재 시각은 카드에 있습니다.",
+        "facts": [{ "source_id": "turn/now", "path": "/now" }],
         "guesses": [],
         "next_checks": [],
     }));
@@ -267,7 +278,7 @@ async fn a_turn_returns_with_its_evidence_rows() {
     let (status, reply) = server.turn("operator", "지금 몇 시야?", None).await;
 
     assert_eq!(status, StatusCode::OK, "{reply}");
-    assert_eq!(reply["reply"], "지금은 14시 3분입니다.");
+    assert_eq!(reply["reply"], "현재 시각은 카드에 있습니다.");
     assert_eq!(reply["withheld"], Value::Null);
     assert_eq!(
         reply["answered_by"],
@@ -276,7 +287,14 @@ async fn a_turn_returns_with_its_evidence_rows() {
     assert_eq!(reply["task"], "lookup");
     assert_eq!(
         reply["facts"],
-        json!([{ "source_id": "turn/now", "field": "utc_offset", "value": "+09:00" }])
+        json!([{
+            "vehicle": null,
+            "source_id": "turn/now",
+            "quantity": { "kind": "field", "path": "/now" },
+            "value": { "type": "text", "value": "2026-10-28T14:03:00+09:00" },
+            "freshness": { "basis": "read", "at_ms": NOW_S * 1000 },
+        }]),
+        "the time of day reaches the operator only as a card"
     );
     assert_eq!(
         row(&reply, "turn/now")["fields"],
@@ -291,73 +309,164 @@ async fn a_turn_returns_with_its_evidence_rows() {
     assert_eq!(
         serde_json::to_value(&seen.evidence).unwrap(),
         reply["evidence"],
-        "the provider sees the same rows the answer is checked against"
+        "the provider sees the same rows the answer cites"
     );
+}
+
+#[tokio::test]
+async fn the_provider_sees_the_turn_rows() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server
+        .claude
+        .answers(json!({ "reply": "네.", "facts": [], "guesses": [], "next_checks": [] }));
+
+    let (status, reply) = server
+        .turn("operator", "지난주 비행 몇 번 했어?", None)
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let seen = server.claude.last_request();
+    assert_eq!(seen.tools, None, "this server has no tools");
+    let ids: Vec<&str> = seen
+        .evidence
+        .iter()
+        .map(|row| row.source_id.as_str())
+        .collect();
+    assert_eq!(ids, ["turn/now", "turn/period/1", "turn/screen"]);
 }
 
 #[tokio::test]
 async fn evidence_rows_required_for_dates() {
     let server = server().await;
     server.enable(true, false).await;
-    let week = "지난주(10월 19일~25일)에 비행 기록이 없습니다.";
-    server
-        .claude
-        .answers(json!({ "reply": week, "facts": [], "guesses": [], "next_checks": [] }));
+    let period = |path: &str| json!({ "source_id": "turn/period/1", "path": path });
+    server.claude.answers(json!({
+        "reply": "지난주에는 비행 기록이 없습니다.",
+        "facts": [period("/start"), period("/end")],
+        "guesses": [],
+        "next_checks": [],
+    }));
 
     let (status, reply) = server
         .turn("operator", "지난주 비행 몇 번 했어?", None)
         .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
-    assert_eq!(
-        reply["reply"], week,
-        "the dates are the server's own period row"
-    );
+    assert_eq!(reply["reply"], "지난주에는 비행 기록이 없습니다.");
     assert_eq!(
         row(&reply, "turn/period/1")["fields"],
         json!({ "asked": "지난주", "start": "2026-10-19", "end": "2026-10-25" })
     );
-    for counted in [
+    assert_eq!(
+        card(&reply, "turn/period/1", "/start")["value"],
+        json!({ "type": "text", "value": "2026-10-19" })
+    );
+    assert_eq!(
+        card(&reply, "turn/period/1", "/end")["value"],
+        json!({ "type": "text", "value": "2026-10-25" }),
+        "the dates are the server's own period row"
+    );
+
+    for written in [
+        "10월 19일부터 비행 기록이 없습니다.",
         "지난주 7일 동안 기록이 없습니다.",
-        "지난주 GPS가 7번 끊겼습니다.",
     ] {
-        server
-            .claude
-            .answers(json!({ "reply": counted, "facts": [], "guesses": [], "next_checks": [] }));
+        server.claude.answers(json!({
+            "reply": written,
+            "facts": [period("/start")],
+            "guesses": [],
+            "next_checks": [],
+        }));
         let (_, reply) = server
             .turn("operator", "지난주 비행 몇 번 했어?", None)
             .await;
+        assert_eq!(reply["reply"], Value::Null, "{written}: {reply}");
         assert_eq!(
             reply["withheld"],
-            json!({ "reason": "unknown_numbers", "numbers": ["7"] }),
-            "the period's length is not evidence: {counted}"
+            json!({ "reason": "number_in_prose" }),
+            "{written}"
         );
+        assert_eq!(reply["facts"].as_array().unwrap().len(), 1, "{reply}");
     }
-    server
-        .claude
-        .answers(json!({ "reply": week, "facts": [], "guesses": [], "next_checks": [] }));
 
+    server.claude.answers(json!({
+        "reply": "기록이 없습니다.",
+        "facts": [period("/start")],
+        "guesses": [],
+        "next_checks": [],
+    }));
     let (_, reply) = server.turn("operator", "배터리 상태 어때?", None).await;
-    assert_eq!(reply["reply"], Value::Null, "no row holds those dates");
+    assert_eq!(reply["facts"], json!([]), "no period was asked: {reply}");
     assert_eq!(
-        reply["withheld"],
-        json!({ "reason": "unknown_numbers", "numbers": ["10", "19", "25"] })
+        reply["dropped"],
+        json!([{ "part": "fact", "problem": { "reason": "unknown_fact" } }])
     );
+}
 
-    let outside = "10월 18일에 한 번 날았습니다.";
-    server
-        .claude
-        .answers(json!({ "reply": outside, "facts": [], "guesses": [], "next_checks": [] }));
-    let (_, reply) = server
+#[tokio::test]
+async fn cards_survive_a_withheld_reply() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server.claude.answers(json!({
+        "reply": "지금은 14시 3분이고 지난주는 10월 19일에 시작했습니다.",
+        "facts": [
+            { "source_id": "turn/now", "path": "/now" },
+            { "source_id": "turn/period/1", "path": "/start" },
+        ],
+        "guesses": [],
+        "next_checks": ["비행 기록을 다시 확인하세요.", "배터리를 두 번 확인하세요."],
+    }));
+
+    let (status, reply) = server
         .turn("operator", "지난주 비행 몇 번 했어?", None)
         .await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["reply"], Value::Null);
+    assert_eq!(reply["withheld"], json!({ "reason": "number_in_prose" }));
+    assert_eq!(reply["facts"].as_array().unwrap().len(), 2, "{reply}");
+    card(&reply, "turn/now", "/now");
+    card(&reply, "turn/period/1", "/start");
     assert_eq!(
-        reply["reply"],
-        Value::Null,
-        "a day outside the asked week has no row"
+        reply["next_checks"],
+        json!(["비행 기록을 다시 확인하세요."])
     );
     assert_eq!(
-        reply["withheld"],
-        json!({ "reason": "unknown_numbers", "numbers": ["1", "10", "18"] })
+        reply["dropped"],
+        json!([{ "part": "next_check", "problem": { "reason": "number_in_prose" } }])
+    );
+}
+
+#[tokio::test]
+async fn a_model_value_never_becomes_a_card() {
+    let server = server().await;
+    server.enable(true, false).await;
+    server.claude.answers(json!({
+        "reply": "지난주 기록은 카드에 있습니다.",
+        "facts": [{ "source_id": "turn/period/1", "path": "/start", "value": "2026-10-01" }],
+        "guesses": [{
+            "text": "기록이 없을 수 있습니다.",
+            "facts": [{ "source_id": "turn/period/1", "path": "/end", "value": 99 }],
+        }],
+        "next_checks": [],
+    }));
+
+    let (status, reply) = server
+        .turn("operator", "지난주 비행 몇 번 했어?", None)
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        card(&reply, "turn/period/1", "/start")["value"],
+        json!({ "type": "text", "value": "2026-10-19" })
+    );
+    assert_eq!(
+        reply["guesses"][0]["facts"][0]["value"],
+        json!({ "type": "text", "value": "2026-10-25" })
+    );
+    assert!(
+        !reply.to_string().contains("2026-10-01"),
+        "nothing the model wrote as a value reaches the operator: {reply}"
     );
 }
 
@@ -368,14 +477,14 @@ async fn facts_and_guesses_must_name_rows_that_hold_them() {
     server.claude.answers(json!({
         "reply": null,
         "facts": [
-            { "source_id": "turn/screen", "field": "sysid", "value": 3.0 },
-            { "source_id": "turn/screen", "field": "sysid", "value": 4 },
-            { "source_id": "vehicle/3", "field": "battery", "value": 80 },
+            { "source_id": "turn/screen", "path": "/sysid" },
+            { "source_id": "turn/now", "path": "/utc_offset" },
+            { "source_id": "vehicle/3", "path": "/battery" },
         ],
         "guesses": [
-            { "text": "{{vehicle:3}}를 보고 있습니다.", "source_ids": ["turn/screen"] },
-            { "text": "3번 기체를 보고 있습니다.", "source_ids": ["turn/screen"] },
-            { "text": "배터리가 약합니다.", "source_ids": [] },
+            { "text": "{{vehicle:3}}를 보고 있습니다.", "facts": [{ "source_id": "turn/now", "path": "/now" }] },
+            { "text": "3번 기체를 보고 있습니다.", "facts": [{ "source_id": "turn/now", "path": "/now" }] },
+            { "text": "배터리가 약합니다.", "facts": [] },
         ],
         "next_checks": ["KARI-12 점검표를 보세요."],
     }));
@@ -383,25 +492,25 @@ async fn facts_and_guesses_must_name_rows_that_hold_them() {
     let (status, reply) = server.turn("operator", "이 기체 상태", None).await;
 
     assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["facts"].as_array().unwrap().len(), 1, "{reply}");
     assert_eq!(
-        reply["facts"],
-        json!([{ "source_id": "turn/screen", "field": "sysid", "value": 3 }]),
-        "the row's own value is shown"
+        card(&reply, "turn/now", "/utc_offset")["value"],
+        json!({ "type": "text", "value": "+09:00" })
     );
+    assert_eq!(reply["guesses"].as_array().unwrap().len(), 1, "{reply}");
     assert_eq!(
-        reply["guesses"],
-        json!([{ "text": "3번 기체를 보고 있습니다.", "source_ids": ["turn/screen"] }]),
+        reply["guesses"][0]["text"], "3번 기체를 보고 있습니다.",
         "the screen's vehicle may be named by token, and only by token"
     );
     assert_eq!(reply["next_checks"], json!([]));
     assert_eq!(
         reply["dropped"],
         json!([
-            { "part": "fact", "problem": { "reason": "value_mismatch" } },
-            { "part": "fact", "problem": { "reason": "not_in_evidence" } },
-            { "part": "guess", "problem": { "reason": "plain_vehicle_name" } },
-            { "part": "guess", "problem": { "reason": "unknown_source" } },
-            { "part": "next_check", "problem": { "reason": "unknown_identifiers", "identifiers": ["KARI-12"] } },
+            { "part": "fact", "problem": { "reason": "not_a_fact" } },
+            { "part": "fact", "problem": { "reason": "unknown_fact" } },
+            { "part": "guess", "problem": { "reason": "number_in_prose" } },
+            { "part": "guess", "problem": { "reason": "unknown_fact" } },
+            { "part": "next_check", "problem": { "reason": "number_in_prose" } },
         ])
     );
 }
@@ -632,22 +741,28 @@ fn assistant_for(server: &Server) -> Assistant {
 async fn the_screen_route_is_never_evidence_for_a_number() {
     let server = server().await;
     server.enable(true, false).await;
-    server.claude.answers(
-        json!({ "reply": "화면 값은 44입니다.", "facts": [], "guesses": [], "next_checks": [] }),
-    );
+    server.claude.answers(json!({
+        "reply": "화면 값은 44입니다.",
+        "facts": [{ "source_id": "turn/screen", "path": "/route" }],
+        "guesses": [],
+        "next_checks": [],
+    }));
 
     let (status, reply) = server
         .turn_on("/gcs/vehicles/44", "operator", "이 기체 뭐야?", None)
         .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["reply"], Value::Null);
+    assert_eq!(reply["withheld"], json!({ "reason": "number_in_prose" }));
+    assert_eq!(reply["facts"], json!([]));
     assert_eq!(
-        reply["withheld"],
-        json!({ "reason": "unknown_numbers", "numbers": ["44"] })
+        reply["dropped"],
+        json!([{ "part": "fact", "problem": { "reason": "not_a_fact" } }]),
+        "the route the operator is on is operator text"
     );
 
     let (status, reply) = server
-        .turn_on("/m/１２", "operator", "이 기체 뭐야?", None)
+        .turn_on("/m/\u{ff11}\u{ff12}", "operator", "이 기체 뭐야?", None)
         .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
 }
