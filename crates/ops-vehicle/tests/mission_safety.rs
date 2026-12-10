@@ -187,7 +187,7 @@ async fn newer_command_wins_over_verifying_start() {
     assert_eq!(safety.calls().len(), 1, "the start is being checked");
     operator(&commander, 1, Command::Rtl).await.unwrap();
     release.notify_one();
-    assert_eq!(start.await.unwrap(), Err(IssueError::Superseded));
+    assert_eq!(start.await.unwrap(), Err(IssueError::Overtaken));
     let sent: Vec<_> = link.messages();
     assert_eq!(sent.len(), 1, "only the RTL went out: {sent:?}");
 }

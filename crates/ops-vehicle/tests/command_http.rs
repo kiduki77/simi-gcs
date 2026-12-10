@@ -170,9 +170,9 @@ async fn unverified_start_is_safety_unverified() {
     assert!(link.sent().is_empty());
 }
 
-/// G4-22 V14: a start overtaken while its check ran is 409 `command_superseded`.
+/// G4-22 V14: a start overtaken while its check ran is 409 `overtaken`.
 #[tokio::test]
-async fn superseded_start_is_command_superseded() {
+async fn start_overtaken_while_checked_is_overtaken() {
     let rig = Rig::new();
     let link = FakeControl::default();
     let safety = FakeSafety::default();
@@ -197,7 +197,7 @@ async fn superseded_start_is_command_superseded() {
     release.notify_one();
     let (status, body) = start.await.unwrap();
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "command_superseded");
+    assert_eq!(body["code"], "overtaken");
 }
 
 const LOITER: u32 = 5;
