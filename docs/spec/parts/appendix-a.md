@@ -211,6 +211,16 @@
 - Rust: `crates/ops-vehicle/src/command/validate.rs`의 `not_disarmed`.
 - 시험: `a11_mission_start_rejected_when_disarmed`
 - PR: G2-14
+- **결정(2026-12-11, G4-22 시작 전 대조)**: GCS가 임무를 시작하거나 임무로 들어가는 명령(`mission_start`, AUTO/MISSION 계열 `set_mode`, `continue`, 임무 모드의 `arm`)은 보내기 전에 마지막으로 검증한 안전 설정을 기체에서 다시 읽어 대조한다(C-8, 최대 13 s). 다르거나 모르면 409 `safety_unverified { cause }`다. 위 규칙(신선한 armed=false만 거부)은 그대로이고 대조는 그 뒤에 더해진다. 비상 명령과의 관계는 A-26의 같은 날 결정이다.
+  - 대조는 판마다 전제 표(G4-22 설계 §4.12)의 모든 전제와 `keep_vehicle` 기록 비트, 펜스·집결점 단계의 봉인 값, 펌웨어 종류·판·빌드(AUTOPILOT_VERSION의 `flight_sw_version`, `flight_custom_version` 날 바이트)를 본다. 빌드가 다르면 영구 거부 `board_changed`다.
+  - 남는 위험. 아래는 대조가 보지 못한다.
+    - 파라미터는 0인데 실행 중에 켜진 펜스(RC 보조 스위치 `RCx_OPTION = 11`, 다른 GCS의 `MAV_CMD_DO_FENCE_ENABLE`). ArduPilot은 판정보다 낮은 상한으로 복귀를 자른다. Simi는 `DO_FENCE_ENABLE`을 보내지 않는다.
+    - 집결점 목록과 펜스 기하. ArduPilot은 `RALLY_TOTAL`, `FENCE_TOTAL` 봉인이 개수 변화만 잡는다. PX4에서 파라미터를 바꾸지 않고 온보드 펜스만 올리는 경우는 잡지 못한다. G4-37이 닫는다.
+    - 면제 범위 밖 페일세이프(EKF, GPS, 진동, 충돌, ADS-B, 바람, 비행 시간)와 조종기 스위치(`FLTMODE*`, `RCx_OPTION`).
+    - 같은 커밋에서 기능만 다르게 구운 빌드(같은 판, 같은 git 해시). 업로드 때 목록에 없던 이름(예 OA를 넣은 빌드의 `OA_TYPE`)이 생겨도 대조는 그 이름을 읽지 않는다.
+    - `RCMAP_THROTTLE`을 바꾸고 재부팅하지 않은 기체. 파라미터 값과 실제 스로틀 채널이 다르다. 업로드 뒤에 바꾸면 `differs`로 막힌다.
+  - Rust: `crates/ops-mission/src/safety/verify.rs`의 `verify_safety`, `crates/ops-vehicle/src/command/issue.rs`의 `needs_verify`. 시험: `crates/ops-mission/tests/safety_verify.rs`, `safety_premises.rs`의 `every_premise_change_refuses`, `verify_refuses_other_build`, `crates/ops-vehicle/tests/mission_safety.rs`.
+  - PR: G4-22
 
 ### A-12 좌표 명령은 COMMAND_INT
 
@@ -577,8 +587,13 @@
   - (2026-12-10) 모드 확인은 A-19의 결정(2026-12-10, #111 텔레메트리 확인)을 따른다. ACK가 없을 때도 확인한다. 응답의 `confirmed_by` 값은 `mode_observed`에서 `telemetry`로 바뀌었다. 요청하지 않은 제3의 모드는 504 `vehicle_in_other_mode`다.
 - **결정(2026-12-08, G2-14 명령 검증)**: 신원을 믿을 수 없는 동안(A-15의 충돌, `routable`이 빈 제한) 허용하는 비상 명령은 rtl, land, change_speed 셋이다. set_mode, pause, continue는 `IdentityUnverified`로 거부한다. 모드 번호가 펌웨어마다 달라서다(A-15 같은 날 결정). 신원을 믿을 수 있으면 위 규칙대로 여섯 모두 비행 상태로 막지 않는다.
 - **결정(2026-12-10, #104 명령 순서)**: 비상 명령은 자기 기체의 차례만 기다린다(A-19).
-  - 차례는 기체마다 하나다. 한 기체의 차례는 다른 기체의 비상 명령을 기다리게 하지 않는다. 차례는 사본 멈춤 왕복, 대기열 넣기, 짐벌 되찾기 동안만 잡힌다. 펜스 클램프, 로그 양보, ACK, 텔레메트리 창은 차례 밖이다. 비상 명령에는 기다리는 단계가 없어 도착부터 대기열 넣기까지 차례 한 번에 한다.
+  - 차례는 기체마다 하나다. 한 기체의 차례는 다른 기체의 비상 명령을 기다리게 하지 않는다. 차례는 사본 멈춤 왕복, 대기열 넣기, 짐벌 되찾기 동안만 잡힌다. 펜스 클램프, 로그 양보, ACK, 텔레메트리 창은 차례 밖이다. 비상 명령에는 기다리는 단계가 없어 도착부터 대기열 넣기까지 차례 한 번에 한다. 예외는 아래 결정(2026-12-11)의 임무 진입이다.
   - 비상 명령은 뒤에 온 운용자 비행 요청이 이미 링크 대기열에 들어갔을 때만 409 `overtaken`으로 버린다. 뒤 요청이 아직 판정 중이거나, GCS 안에서 거부됐거나(펜스, 검증), 본문을 해석하지 못했으면 버리지 않는다. A-26의 예외가 아니라 규칙이다.
   - 비상 명령은 차선 상한(A-19의 16개)에 세지 않고 503 `vehicle_busy`로 거부하지 않는다. 그래서 RTL 앞에는 비상 명령이 아닌 운용자 요청 16개, 패드 순서 단계 하나, 착륙 하나와 앞서 온 비상 명령만 선다.
   - 가정: 비상 명령의 수는 막지 않는다. 클라이언트가 앞 요청을 취소해도 요청 작업은 끝까지 가므로(A-19), 앞 fetch를 취소하는 화면의 속도 슬라이더가 보낸 change_speed도 모두 나간다. 차례가 요청 하나를 비우는 시간(예산 약 5 ms, 잰 값 아님)보다 천천히 들어오는 동안은 괜찮다. 그보다 빨리 보내는 화면이 생기면 이 가정을 다시 본다.
   - 짐벌 되찾기는 함대 입력을 20 ms(`TAKE_BACK_INPUT_WAIT`)까지만 기다린다. 넘으면 짐벌 요청은 503 `vehicle_busy`로 끝나고 차례를 놓는다. 그래서 짐벌 요청이 RTL을 기다리게 하는 시간에도 상한이 있다.
+- **결정(2026-12-11, G4-22 시작 전 대조와 #104)**: `continue`와 AUTO/MISSION 계열 `set_mode`는 비상 명령이지만 임무 진입이기도 하다. 그래서 C-8 시작 전 대조(A-11 결정, 최대 13 s)를 먼저 하고, 대조가 실패하면 409 `safety_unverified`로 거부한다. 위 규칙("비행 상태로 막지 않는다")의 예외다. 다른 비상 명령(rtl, land, change_speed, pause, 임무 밖 모드로의 set_mode)은 대조를 거치지 않고 기다리지 않는다.
+  - 대조하는 동안 임무 진입 요청은 기체의 차례를 놓는다(`Holds::Two`). 그 사이 온 RTL 같은 명령은 바로 차례를 잡아 대기열에 들어간다. 차례는 tokio의 공정한 FIFO라 이미 기다리던 RTL이 임무 진입의 둘째 차례보다 먼저다.
+  - 대조가 걸친 동안 뒤 요청이 링크 대기열에 들어갔으면, 임무 진입 요청은 대조 뒤 409 `overtaken`으로 버린다(위 #104 결정의 비상 명령 버림 규칙과 같다). 그래서 늦게 끝난 continue나 AUTO 전환이 뒤에 나간 RTL을 되돌리지 않는다.
+  - 남는 위험. 대조하는 동안 그 임무 진입 자체가 늦다(최대 13 s). 대조가 실패하면 멈춘 임무를 continue로 이어 가지 못하고 기체는 멈춘 모드(BRAKE, LOITER)에 남는다. 비상 제어(RTL, land, pause)는 그대로다. 패드 순서의 재개(`continue`)도 같은 대조를 거치고, 실패하면 A-22의 순서가 원인을 보이며 물러선다.
+  - Rust: `crates/ops-vehicle/src/command/issue.rs`의 `needs_verify`와 `Commander::operator`의 `Holds::Two` 갈래, 패드 순서는 `Commander::internal`. 시험: `crates/ops-vehicle/tests/mission_safety.rs`의 `emergency_verbs_never_verify_safety`(V9), `newer_command_wins_over_verifying_start`(V14), `crates/ops-vehicle/tests/command_http.rs`의 `start_overtaken_while_checked_is_overtaken`.
