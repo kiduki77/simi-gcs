@@ -606,6 +606,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/esc-calibration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sets an ArduPilot vehicle to calibrate its ESCs at its next power-up. Needs
+         *     `props_removed: true`, and is refused while the vehicle is armed or its armed state is unknown.
+         */
+        post: operations["esc_calibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/history": {
         parameters: {
             query?: never;
@@ -682,8 +702,52 @@ export interface paths {
         };
         /** The vehicle's list as of its last fetch in this connection, and the fetch's state. */
         get: operations["list_params"];
-        put?: never;
+        /**
+         * Writes one parameter of the vehicle's current list and reads it back. Only that item of the
+         *     list changes. Refused while the vehicle is armed or its armed state is unknown.
+         */
+        put: operations["write_param"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/params/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plans a batch of writes, or with `plan_digest` applies the plan. A batch writes only on a
+         *     firmware series whose descriptions are verified.
+         */
+        post: operations["param_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/params/batch/{id}/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes back the old values of every row the batch touched, in the connection it was written
+         *     in. Rows already holding their old value are not written again.
+         */
+        post: operations["revert_batch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1019,6 +1083,20 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        EscCalibrationBody: {
+            /** @description The operator states that no propeller is mounted: the motors spin to full throttle. */
+            props_removed: boolean;
+        };
+        EscCalibrationSet: {
+            /** Format: double */
+            previous?: number | null;
+            /**
+             * Format: double
+             * @description `ESC_CALIBRATION` as read back. The vehicle calibrates at its next power-up and then sets
+             *     it to 0.
+             */
+            value?: number | null;
+        };
         /**
          * @description Why a preview leaves a vehicle out.
          * @enum {string}
@@ -1290,6 +1368,57 @@ export interface components {
             outputs: components["schemas"]["TensorInfo"][];
             producer?: string | null;
         };
+        ParamBatchBody: {
+            changes: components["schemas"]["ParamChange"][];
+            confirm_out_of_range?: boolean;
+            /**
+             * @description The digest of the plan being confirmed. Without it, the batch is planned and nothing is
+             *     written.
+             */
+            plan_digest?: string | null;
+        };
+        ParamBatchReverted: {
+            /** @description Every row the batch touched holds its old value again, as read back. */
+            complete: boolean;
+            /** Format: int64 */
+            id: number;
+            /** @description Newest first. */
+            rows: components["schemas"]["ParamRevertRow"][];
+        };
+        ParamBatchRow: {
+            name: string;
+            outcome: components["schemas"]["ParamRowOutcome"];
+            /** Format: double */
+            previous?: number | null;
+            /** Format: double */
+            value?: number | null;
+        };
+        ParamBatchView: {
+            plan_digest: string;
+            /** @description By name. */
+            rows: components["schemas"]["ParamPlanRow"][];
+            /** @enum {string} */
+            state: "planned";
+            /** @description Asked-for parameters that already hold the value. */
+            unchanged: string[];
+        } | {
+            /** Format: int64 */
+            id: number;
+            rows: components["schemas"]["ParamBatchRow"][];
+            /** @enum {string} */
+            state: "applied";
+        } | {
+            /** Format: int64 */
+            id: number;
+            rows: components["schemas"]["ParamBatchRow"][];
+            /** @enum {string} */
+            state: "stopped";
+        };
+        ParamChange: {
+            name: string;
+            /** Format: double */
+            value: number;
+        };
         /** @description Why a fetch ended without a list. */
         ParamFetchFailure: {
             /** @enum {string} */
@@ -1381,6 +1510,11 @@ export interface components {
             metadata: components["schemas"]["ParamMetadataChoice"];
             /** @description By name. */
             params: components["schemas"]["ParamRow"][];
+            /**
+             * Format: int64
+             * @description Names this list. A parameter write sends it back as `list_revision`.
+             */
+            revision: number;
             /** @description The setup tabs' groups, filled with the parameters this vehicle has. */
             sections: components["schemas"]["SetupSection"][];
         };
@@ -1423,6 +1557,43 @@ export interface components {
             /** @description The release the descriptions were taken from, such as `stable-4.5.7`. */
             version: string;
         };
+        ParamPlanRow: {
+            name: string;
+            /** Format: double */
+            previous?: number | null;
+            /** @description Applying a row outside its range needs `confirm_out_of_range`. */
+            range: components["schemas"]["ParamRange"];
+            type: components["schemas"]["ParamTypeName"];
+            /** Format: double */
+            value?: number | null;
+        };
+        ParamRange: {
+            /** @enum {string} */
+            state: "within";
+        } | {
+            /** Format: double */
+            max?: number | null;
+            /** Format: double */
+            min?: number | null;
+            /** @enum {string} */
+            state: "outside";
+        } | {
+            /** Format: double */
+            max: number;
+            /** Format: double */
+            min: number;
+            /** @enum {string} */
+            state: "unjudgeable";
+        };
+        ParamRevertRow: {
+            name: string;
+            outcome: components["schemas"]["ParamRowOutcome"];
+            /**
+             * Format: double
+             * @description The value from before the batch.
+             */
+            value?: number | null;
+        };
         ParamRow: {
             /** Format: int32 */
             index: number;
@@ -1435,12 +1606,60 @@ export interface components {
              */
             value?: number | null;
         };
+        ParamRowOutcome: {
+            /** Format: double */
+            read?: number | null;
+            /** @enum {string} */
+            state: "written";
+        } | {
+            /** Format: double */
+            read?: number | null;
+            /** @enum {string} */
+            state: "rejected";
+        } | {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            code: string;
+            /** @enum {string} */
+            state: "failed";
+        } | {
+            /** @enum {string} */
+            state: "not_attempted";
+        };
         /** @enum {string} */
         ParamTypeName: "uint8" | "int8" | "uint16" | "int16" | "uint32" | "int32" | "real32";
         ParamValueName: {
             name: string;
             /** Format: double */
             value: number;
+        };
+        ParamWriteBody: {
+            /**
+             * @description Writes a value outside the descriptions' recommended range, or a range the descriptions
+             *     give inverted. Audited.
+             */
+            confirm_out_of_range?: boolean;
+            /**
+             * Format: int64
+             * @description The `revision` of the list the value was chosen from. A write against another list is
+             *     refused with `param_list_changed`.
+             */
+            list_revision: number;
+            name: string;
+            /** Format: double */
+            value: number;
+        };
+        ParamWritten: {
+            name: string;
+            /** Format: double */
+            previous?: number | null;
+            type: components["schemas"]["ParamTypeName"];
+            /**
+             * Format: double
+             * @description As read back from the vehicle.
+             */
+            value?: number | null;
         };
         /**
          * @description 1 to 100 characters of `a-z`, `0-9`, `-`, and `_`, starting with a
@@ -4045,6 +4264,49 @@ export interface operations {
             };
         };
     };
+    esc_calibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EscCalibrationBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscCalibrationSet"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     vehicle_history: {
         parameters: {
             query?: {
@@ -4241,6 +4503,132 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VehicleParamsView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    write_param: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ParamWriteBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParamWritten"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    param_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ParamBatchBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParamBatchView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revert_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParamBatchReverted"];
                 };
             };
             /** @description ErrorEnvelope */

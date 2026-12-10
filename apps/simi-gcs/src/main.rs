@@ -248,6 +248,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let basemap = assembly::basemap::open(
+        &var,
+        host.vworld.clone(),
+        assembly::platform::settings::Settings::new(store.clone()),
+    )
+    .await?;
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -273,6 +279,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            basemap: &basemap,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -342,6 +349,9 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     }
     if let Err(error) = ops.manager.save_signing_timestamps().await {
         tracing::error!(?error, "signing timestamps not saved");
+    }
+    if let Err(error) = basemap.close().await {
+        tracing::error!(%error, "basemap.mbtiles not closed cleanly");
     }
     if let Err(error) = closing.close().await {
         tracing::error!(%error, "gcs.db not closed cleanly");
@@ -606,6 +616,12 @@ async fn print_openapi() -> Result<(), Error> {
             advertised: None,
         },
     );
+    let basemap = assembly::basemap::open(
+        dir.path(),
+        host.vworld.clone(),
+        assembly::platform::settings::Settings::new(store.clone()),
+    )
+    .await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -639,11 +655,13 @@ async fn print_openapi() -> Result<(), Error> {
                     ops_mission::terrain::GLO30_BASE_URL,
                 ),
             ),
+            basemap: &basemap,
         },
         dir.path(),
         AllowedHosts::new(&[]),
     );
     drop(router);
+    basemap.close().await?;
     store.close().await?;
     println!("{}", openapi.to_pretty_json()?);
     Ok(())

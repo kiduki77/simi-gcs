@@ -805,9 +805,11 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64",
+ "hex",
  "ops-api",
  "serde",
  "serde_json",
+ "sha2",
  "simi-http",
  "simi-mavlink",
  "simi-store",
@@ -1521,6 +1523,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "encoding_rs",
+ "futures-util",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",

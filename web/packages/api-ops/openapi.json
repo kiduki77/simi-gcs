@@ -315,6 +315,214 @@
         ],
         "type": "object"
       },
+      "BasemapDownload": {
+        "description": "The newest download, as the app stream's `ops` `basemap_download` sends it.",
+        "properties": {
+          "already_kept": {
+            "description": "Kept already when the download started.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadEnd",
+                "description": "`None` while it runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed": {
+            "description": "Asked for, and still failing after retries.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fetched": {
+            "description": "Fetched and kept by this download.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "The region it keeps; `DELETE /basemap/downloads/{id}` cancels it.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "layers": {
+            "items": {
+              "$ref": "#/components/schemas/TileLayer"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "description": "Asked for, and outside V-World's service area.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "started_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "description": "Tiles wanted over every layer.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "layers",
+          "started_at",
+          "total",
+          "already_kept",
+          "fetched",
+          "missing",
+          "failed"
+        ],
+        "type": "object"
+      },
+      "BasemapRegion": {
+        "properties": {
+          "bbox": {
+            "$ref": "#/components/schemas/Bbox"
+          },
+          "bytes": {
+            "description": "Their size in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "ended_at": {
+            "description": "Unix milliseconds. `None` while downloading.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "failed": {
+            "description": "Tiles still failing after retries. Downloading the region again asks for them.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "layers": {
+            "items": {
+              "$ref": "#/components/schemas/TileLayer"
+            },
+            "type": "array"
+          },
+          "max_zoom": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_zoom": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "missing": {
+            "description": "Tiles outside V-World's service area, such as open sea.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BasemapRegionStatus"
+          },
+          "tiles": {
+            "description": "Tiles this region holds, some shared with other regions.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "bbox",
+          "layers",
+          "min_zoom",
+          "max_zoom",
+          "status",
+          "tiles",
+          "bytes",
+          "missing",
+          "failed",
+          "created_by",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "BasemapRegionStatus": {
+        "enum": [
+          "downloading",
+          "complete",
+          "partial"
+        ],
+        "type": "string"
+      },
+      "BasemapRegions": {
+        "properties": {
+          "file_bytes": {
+            "description": "The file's size, with its write-ahead log.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_bytes": {
+            "description": "No download starts at or above this size.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "The file on this PC.",
+            "type": "string"
+          },
+          "regions": {
+            "description": "Oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/BasemapRegion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "file_bytes",
+          "max_bytes",
+          "regions"
+        ],
+        "type": "object"
+      },
       "Bbox": {
         "additionalProperties": false,
         "description": "A lon/lat box in EPSG:4326 degrees.",
@@ -1487,6 +1695,97 @@
         ],
         "type": "object"
       },
+      "DownloadEnd": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DownloadOutcome"
+          },
+          {
+            "properties": {
+              "at": {
+                "description": "Unix milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "DownloadOutcome": {
+        "oneOf": [
+          {
+            "description": "Every tile was asked for. `failed` says whether some still failed.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "done"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "cancelled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FetchError"
+              },
+              {
+                "description": "A failure every later tile would share. What arrived is kept.",
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "failed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "A failure every later tile would share. What arrived is kept."
+          },
+          {
+            "description": "Tiles could not be written. What was written is kept.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "not_saved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "DownloadState": {
         "description": "Where a sortie stands between the vehicle and this GCS.",
         "enum": [
@@ -1863,6 +2162,141 @@
           "updated_at_ms"
         ],
         "type": "object"
+      },
+      "FetchError": {
+        "description": "Why a fetch failed. Carries no part of the request URL.",
+        "oneOf": [
+          {
+            "description": "No V-World key is stored.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "no_key"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World refused the key.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "key_rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World could not be reached in time.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unreachable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World answered with this HTTP status.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "http_status"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "V-World answered `ERROR` with this code.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "reason": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The answer was not a `GetFeature` reply, or a feature had no usable geometry.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "malformed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A box needs more than [`MAX_PAGES_PER_BOX`] pages.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "too_many_features"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Every box of a blocking airspace layer answered `NOT_FOUND`, and no answer has confirmed\nthe layer ID.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unconfirmed_not_found"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "FetchStatus": {
         "enum": [
@@ -3930,6 +4364,39 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "NewDownload": {
+        "additionalProperties": false,
+        "description": "What a download asks for.",
+        "properties": {
+          "bbox": {
+            "$ref": "#/components/schemas/Bbox"
+          },
+          "layers": {
+            "description": "One or both, no repeats.",
+            "items": {
+              "$ref": "#/components/schemas/TileLayer"
+            },
+            "type": "array"
+          },
+          "max_zoom": {
+            "description": "6 to 19. Tiles from zoom 6 up to this one.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Trimmed, 1 to 100 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bbox",
+          "layers",
+          "max_zoom"
+        ],
         "type": "object"
       },
       "NewLink": {
@@ -6313,6 +6780,61 @@
         "description": "Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it\nas fields, so a version 1 document reads as \"nothing set\".",
         "type": "object"
       },
+      "SearchHit": {
+        "properties": {
+          "address": {
+            "description": "The road address of a place, or the parcel address of an address.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SearchKind"
+          },
+          "lat": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon": {
+            "format": "double",
+            "type": "number"
+          },
+          "title": {
+            "description": "The place's name, or the road address.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "lon",
+          "lat"
+        ],
+        "type": "object"
+      },
+      "SearchKind": {
+        "enum": [
+          "place",
+          "address"
+        ],
+        "type": "string"
+      },
+      "SearchResults": {
+        "properties": {
+          "hits": {
+            "description": "Places first, then addresses, each in V-World's order.",
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hits"
+        ],
+        "type": "object"
+      },
       "SeparationMinimum": {
         "additionalProperties": false,
         "description": "Below both of these, two legs are in conflict.",
@@ -7308,6 +7830,13 @@
       "TerrainSurface": {
         "enum": [
           "dsm"
+        ],
+        "type": "string"
+      },
+      "TileLayer": {
+        "enum": [
+          "base",
+          "satellite"
         ],
         "type": "string"
       },
@@ -8394,6 +8923,351 @@
           }
         ],
         "summary": "Records that the caller saw the alert. The alert stays until its condition clears; a second\nacknowledgement keeps the first. 404 `unknown_alert` once the condition cleared."
+      }
+    },
+    "/api/ops/v1/basemap/downloads": {
+      "post": {
+        "operationId": "start_basemap_download",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDownload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasemapDownload"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`basemap_download_busy` with the running download's `id`"
+          },
+          "422": {
+            "description": "`basemap_invalid_download` with `field` and `reason`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "507": {
+            "description": "`basemap_full` with `file_bytes` and `max_bytes`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Keeps a new region and starts downloading its tiles, zoom 6 up to `max_zoom`. Tiles another\nregion already keeps are not fetched again. Progress is the app stream's `ops`\n`basemap_download`."
+      }
+    },
+    "/api/ops/v1/basemap/downloads/{id}": {
+      "delete": {
+        "operationId": "cancel_basemap_download",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {},
+          "404": {
+            "description": "`basemap_unknown_region`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Stops a download after the tiles in flight. Its region keeps what arrived and becomes\n`partial`. A download that already ended has nothing to stop."
+      }
+    },
+    "/api/ops/v1/basemap/regions": {
+      "get": {
+        "operationId": "list_basemap_regions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasemapRegions"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The kept regions with their tiles and size, and the file's size and limit."
+      }
+    },
+    "/api/ops/v1/basemap/regions/{id}": {
+      "delete": {
+        "operationId": "delete_basemap_region",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`basemap_unknown_region`"
+          },
+          "409": {
+            "description": "`basemap_download_busy`: this region is downloading"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Forgets a region. Tiles another region holds stay."
+      }
+    },
+    "/api/ops/v1/basemap/search": {
+      "get": {
+        "operationId": "search_places",
+        "parameters": [
+          {
+            "description": "1 to 100 characters.",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`basemap_invalid_query`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "502": {
+            "description": "`basemap_search_failed` with `reason`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Places and road addresses from V-World search. Needs the internet and the map key."
+      }
+    },
+    "/api/ops/v1/basemap/{layer}/{z}/{x}/{y}": {
+      "get": {
+        "operationId": "basemap_tile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "layer",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TileLayer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "z",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 19,
+              "minimum": 6,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "x",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "XYZ row, 0 in the north",
+            "in": "path",
+            "name": "y",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {}
+            },
+            "description": "The tile: png or jpeg"
+          },
+          "404": {
+            "description": "`basemap_tile_not_found`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One map tile, kept on this PC or, when V-World answers within 3 s, from V-World. The\n`x-simi-tile-source` header says which. 404 when neither has it, so a missing tile is never\ndrawn as empty sea."
       }
     },
     "/api/ops/v1/events": {

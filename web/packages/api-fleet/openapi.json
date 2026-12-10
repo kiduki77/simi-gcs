@@ -939,6 +939,39 @@
         ],
         "type": "object"
       },
+      "EscCalibrationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "props_removed": {
+            "description": "The operator states that no propeller is mounted: the motors spin to full throttle.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "props_removed"
+        ],
+        "type": "object"
+      },
+      "EscCalibrationSet": {
+        "properties": {
+          "previous": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "`ESC_CALIBRATION` as read back. The vehicle calibrates at its next power-up and then sets\nit to 0.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Exclusion": {
         "description": "Why a preview leaves a vehicle out.",
         "enum": [
@@ -1923,6 +1956,198 @@
         ],
         "type": "object"
       },
+      "ParamBatchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ParamChange"
+            },
+            "type": "array"
+          },
+          "confirm_out_of_range": {
+            "type": "boolean"
+          },
+          "plan_digest": {
+            "description": "The digest of the plan being confirmed. Without it, the batch is planned and nothing is\nwritten.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "changes"
+        ],
+        "type": "object"
+      },
+      "ParamBatchReverted": {
+        "properties": {
+          "complete": {
+            "description": "Every row the batch touched holds its old value again, as read back.",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/ParamRevertRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "complete",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "ParamBatchRow": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ParamRowOutcome"
+          },
+          "previous": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "ParamBatchView": {
+        "oneOf": [
+          {
+            "description": "Nothing written. Send the same changes with `plan_digest` to apply.",
+            "properties": {
+              "plan_digest": {
+                "type": "string"
+              },
+              "rows": {
+                "description": "By name.",
+                "items": {
+                  "$ref": "#/components/schemas/ParamPlanRow"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "planned"
+                ],
+                "type": "string"
+              },
+              "unchanged": {
+                "description": "Asked-for parameters that already hold the value.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "plan_digest",
+              "rows",
+              "unchanged",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Every row was written and read back.",
+            "properties": {
+              "id": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "items": {
+                  "$ref": "#/components/schemas/ParamBatchRow"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "applied"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "rows",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A row did not land as asked; the rows after it were not attempted. Revert with\n`POST .../params/batch/{id}/revert`.",
+            "properties": {
+              "id": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "items": {
+                  "$ref": "#/components/schemas/ParamBatchRow"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "stopped"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "rows",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ParamChange": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
       "ParamFetchFailure": {
         "description": "Why a fetch ended without a list.",
         "oneOf": [
@@ -2244,6 +2469,12 @@
             },
             "type": "array"
           },
+          "revision": {
+            "description": "Names this list. A parameter write sends it back as `list_revision`.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "sections": {
             "description": "The setup tabs' groups, filled with the parameters this vehicle has.",
             "items": {
@@ -2253,6 +2484,7 @@
           }
         },
         "required": [
+          "revision",
           "firmware",
           "fetched_at",
           "metadata",
@@ -2372,6 +2604,134 @@
         ],
         "type": "object"
       },
+      "ParamPlanRow": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "previous": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "range": {
+            "$ref": "#/components/schemas/ParamRange",
+            "description": "Applying a row outside its range needs `confirm_out_of_range`."
+          },
+          "type": {
+            "$ref": "#/components/schemas/ParamTypeName"
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "range"
+        ],
+        "type": "object"
+      },
+      "ParamRange": {
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "within"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "max": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "outside"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The descriptions give a minimum above the maximum.",
+            "properties": {
+              "max": {
+                "format": "double",
+                "type": "number"
+              },
+              "min": {
+                "format": "double",
+                "type": "number"
+              },
+              "state": {
+                "enum": [
+                  "unjudgeable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "min",
+              "max",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ParamRevertRow": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ParamRowOutcome"
+          },
+          "value": {
+            "description": "The value from before the batch.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "outcome"
+        ],
+        "type": "object"
+      },
       "ParamRow": {
         "properties": {
           "index": {
@@ -2401,6 +2761,102 @@
         ],
         "type": "object"
       },
+      "ParamRowOutcome": {
+        "oneOf": [
+          {
+            "description": "Read back as written.",
+            "properties": {
+              "read": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "written"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The vehicle holds another value.",
+            "properties": {
+              "read": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Sent, and the vehicle could not be read back.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Refused before anything was sent, with the error code.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_attempted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ParamTypeName": {
         "enum": [
           "uint8",
@@ -2427,6 +2883,64 @@
         "required": [
           "value",
           "name"
+        ],
+        "type": "object"
+      },
+      "ParamWriteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_out_of_range": {
+            "description": "Writes a value outside the descriptions' recommended range, or a range the descriptions\ngive inverted. Audited.",
+            "type": "boolean"
+          },
+          "list_revision": {
+            "description": "The `revision` of the list the value was chosen from. A write against another list is\nrefused with `param_list_changed`.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "value",
+          "list_revision"
+        ],
+        "type": "object"
+      },
+      "ParamWritten": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "previous": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "type": {
+            "$ref": "#/components/schemas/ParamTypeName"
+          },
+          "value": {
+            "description": "As read back from the vehicle.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "type"
         ],
         "type": "object"
       },
@@ -7075,6 +7589,71 @@
         "summary": "Links an imported design to a registered vehicle, or unlinks it."
       }
     },
+    "/api/fleet/v1/vehicles/{sysid}/esc-calibration": {
+      "post": {
+        "operationId": "esc_calibration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscCalibrationBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EscCalibrationSet"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Sets an ArduPilot vehicle to calibrate its ESCs at its next power-up. Needs\n`props_removed: true`, and is refused while the vehicle is armed or its armed state is unknown."
+      }
+    },
     "/api/fleet/v1/vehicles/{sysid}/history": {
       "get": {
         "operationId": "vehicle_history",
@@ -7417,6 +7996,199 @@
           }
         ],
         "summary": "The vehicle's list as of its last fetch in this connection, and the fetch's state."
+      },
+      "put": {
+        "operationId": "write_param",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParamWriteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParamWritten"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Writes one parameter of the vehicle's current list and reads it back. Only that item of the\nlist changes. Refused while the vehicle is armed or its armed state is unknown."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/params/batch": {
+      "post": {
+        "operationId": "param_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParamBatchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParamBatchView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Plans a batch of writes, or with `plan_digest` applies the plan. A batch writes only on a\nfirmware series whose descriptions are verified."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/params/batch/{id}/revert": {
+      "post": {
+        "operationId": "revert_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParamBatchReverted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Writes back the old values of every row the batch touched, in the connection it was written\nin. Rows already holding their old value are not written again."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/params/fetch": {
