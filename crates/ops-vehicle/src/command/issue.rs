@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use ops_api::{
     Armed, Firmware, GimbalPointing, IdentityState, LinkControl, PadOrderId, RejectReason,
-    SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, FlightMode, GlobalPoint, MavCommand, Mode,
@@ -73,6 +73,9 @@ pub enum IssueError {
     ArmCancelled,
     /// A pad order's own command for a vehicle the order no longer flies. Nothing was sent.
     SequencerReleased,
+    /// A newer command to the vehicle came while the safety check of this one ran. Nothing was
+    /// sent.
+    Superseded,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
     Send(SendError),
 }
@@ -90,6 +93,8 @@ pub struct Commander {
     link: Arc<dyn LinkControl>,
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
+    #[expect(dead_code, reason = "the mission entry check is not wired yet")]
+    safety: Arc<dyn SafetyVerify>,
     latest: Arc<Latest>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
@@ -103,17 +108,20 @@ struct Outgoing {
 
 impl Commander {
     /// `log_yield` is `None` until a companion can be asked; ArduPilot arms then go out at once.
+    /// `safety` checks a mission entry against the last verified safety push (spec C-8).
     pub fn new(
         fleet: Fleet,
         link: Arc<dyn LinkControl>,
         fences: watch::Receiver<Fences>,
         log_yield: Option<Arc<dyn LogYield>>,
+        safety: Arc<dyn SafetyVerify>,
     ) -> Self {
         Self {
             fleet,
             link,
             fences,
             log_yield,
+            safety,
             latest: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),

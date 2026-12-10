@@ -21,7 +21,8 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MISSION_REQUEST_INT_DATA, MISSION_REQUEST_LIST_DATA, MavMessage, MavMissionResult,
 };
 use simi_mavlink::{
-    FencePolygon, GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, WireItem, fence_codec,
+    FencePolygon, GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, RallyItem, WireItem,
+    fence_codec,
 };
 use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep_until};
@@ -81,6 +82,22 @@ impl LinkManager {
         let wire = drive(tx, frames, Download::new(MissionKind::Fence)).await?;
         let decoded = codec.and_then(|_| fence_codec::decode(&wire));
         Ok(Downloaded { wire, decoded })
+    }
+
+    /// Replaces the vehicle's rally points with `points`. The firmware gate for missions applies.
+    pub async fn upload_rally(
+        &self,
+        _sysid: Sysid,
+        _points: &[RallyItem],
+    ) -> Result<(), MissionError> {
+        todo!()
+    }
+
+    pub async fn download_rally(
+        &self,
+        _sysid: Sysid,
+    ) -> Result<Downloaded<Vec<RallyItem>>, MissionError> {
+        todo!()
     }
 
     /// Clears the vehicle's mission or fence. The firmware gate for missions applies.

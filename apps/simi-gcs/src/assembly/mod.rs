@@ -11,6 +11,7 @@ pub mod ops;
 pub mod platform;
 pub mod records;
 pub mod roi_preview;
+mod safety;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -143,6 +144,7 @@ pub fn assemble(
         }),
     );
     let library = ops_mission::Library::new(store.clone());
+    let safety = safety::routes(ops, store.clone(), library.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
     let audit = platform::audit::routes(store.clone());
@@ -254,6 +256,7 @@ pub fn assemble(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
         )
+        .nest(OPS_API, safety)
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),

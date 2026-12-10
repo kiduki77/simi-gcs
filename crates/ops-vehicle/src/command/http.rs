@@ -314,6 +314,7 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::PointingUnavailable => "pointing_unavailable",
         RejectReason::InvalidParam(ParamFault::UnknownMode) => "unknown_mode",
         RejectReason::InvalidParam(ParamFault::MotorRequired) => "invalid_param",
+        RejectReason::SafetyUnverified(_) => todo!(),
     }
 }
 
@@ -336,6 +337,7 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Rejected(reason)) => reject_code(reason),
             Self::Issue(IssueError::ArmCancelled) => "arm_cancelled",
             Self::Issue(IssueError::SequencerReleased) => "sequencer_released",
+            Self::Issue(IssueError::Superseded) => todo!(),
             Self::Issue(IssueError::Send(error)) => match error {
                 SendError::LinkUnavailable(LinkUnavailable::NoRoute) => "link_down",
                 SendError::LinkUnavailable(LinkUnavailable::IdentityConflict) => {
@@ -361,6 +363,7 @@ impl DomainError for CommandError {
         match self {
             Self::InvalidCommand | Self::InvalidParam(_) => StatusCode::BAD_REQUEST,
             Self::Issue(IssueError::UnknownVehicle) => StatusCode::NOT_FOUND,
+            Self::Issue(IssueError::Superseded) => todo!(),
             Self::Issue(IssueError::Rejected(RejectReason::InvalidParam(_))) => {
                 StatusCode::BAD_REQUEST
             }

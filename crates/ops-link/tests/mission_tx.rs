@@ -753,3 +753,25 @@ async fn a24_another_boards_heartbeat_never_picks_the_codec() {
     );
     assert!(vehicle.sent().is_empty(), "nothing reached the PX4 board");
 }
+
+/// G4-22 R16: a rally download holds the vehicle's one mission slot, so a mission or fence
+/// transfer that comes during it is `mission_busy` (A-17).
+#[tokio::test(start_paused = true)]
+async fn preview_rally_download_holds_mission_slot() {
+    let (manager, _vehicle) = ardupilot().await;
+    let rally = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.download_rally(sysid11()).await.map(drop) }
+    });
+    settle_all().await;
+    assert!(!rally.is_finished(), "the vehicle has not answered the rally download");
+    assert_eq!(
+        manager.upload_mission(sysid11(), &mission()).await,
+        Err(MissionError::Busy)
+    );
+    assert_eq!(
+        manager.download_fence(sysid11()).await,
+        Err(MissionError::Busy)
+    );
+    rally.abort();
+}

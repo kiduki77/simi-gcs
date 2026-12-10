@@ -10,6 +10,7 @@ pub mod mission;
 pub mod pending;
 pub mod permit;
 pub mod readiness;
+pub mod safety;
 pub mod time;
 pub mod vehicle;
 
@@ -36,6 +37,7 @@ pub use pending::{
     LandHereWait, PadBlocker, PadHold, PadOrderId, PadOrderWait, PadPhase, Pending, WaitReason,
 };
 pub use permit::{Permit, PermitError};
+pub use safety::{SafetyVerify, UnverifiedCause, UnverifiedKind, VerifyReuse};
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Altitude, Armed, ArmedBasis, Battery, ComponentAddress, FixType, FleetSnapshot,

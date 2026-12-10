@@ -509,6 +509,59 @@ impl ParamWrites {
     }
 }
 
+/// What a mission safety push asks of one parameter (G4-22).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SafetyWanted {
+    Value(f64),
+    /// Only the bits of `mask` change, to those of `set`; the vehicle keeps every other bit.
+    Bits { mask: u32, set: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SafetyWrite {
+    pub name: ParamName,
+    pub wanted: SafetyWanted,
+}
+
+/// How one row of a mission safety push ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SafetyRow {
+    /// Read right before the write, it already held the wanted value. Nothing was sent.
+    Unchanged(ParamValue),
+    /// Read back as wanted after `sends` PARAM_SETs.
+    Written {
+        previous: ParamValue,
+        read: ParamValue,
+        sends: u8,
+    },
+    /// The vehicle holds `read`, which is neither the wanted value nor, after the last send, a
+    /// lost write.
+    Rejected {
+        previous: ParamValue,
+        read: ParamValue,
+    },
+    /// Sent, and no read says what the vehicle holds.
+    Unknown { previous: ParamValue },
+    /// Refused before this row was sent.
+    Refused(WriteError),
+    NotAttempted,
+}
+
+impl ParamWrites {
+    /// Writes the rows of a mission safety push in order, under the vehicle's write turn, each
+    /// read fresh right before it and passed through `GuardSite::MissionSafetyPush`. Stops at the
+    /// first row that does not end written or unchanged; the rest are `NotAttempted`. Runs to its
+    /// end even if the caller goes away.
+    pub async fn write_mission_safety(
+        &self,
+        _sysid: Sysid,
+        _epoch: LinkEpoch,
+        _writes: Vec<SafetyWrite>,
+    ) -> Result<Vec<SafetyRow>, WriteError> {
+        todo!()
+    }
+}
+
 pub(crate) async fn run_to_end<T: Send + 'static>(
     work: impl Future<Output = Result<T, WriteError>> + Send + 'static,
 ) -> Result<T, WriteError> {

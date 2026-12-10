@@ -131,6 +131,12 @@ pub enum PlanIssueCode {
     /// `home_unknown`, `loiter_radius_unknown`, `unknown_command`) and its fields. Upload needs
     /// the operator's acknowledgement.
     AirspaceUnverified,
+    /// The straight return from `params.point` toward `params.target` (`home`, `rally[i]`) comes
+    /// within `params.clearance_m` of the highest ground under it, under the 10 m margin, at the
+    /// return altitude `params.return_alt_m` (G4-22).
+    RtlBelowTerrain,
+    /// `params.count` rally points, over `params.max`.
+    TooManyRallyPoints,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.

@@ -127,6 +127,7 @@ impl Member {
             phase: self.phase(),
             hold: self.hold,
             waiting_for: self.waiting_for,
+            resume_refused: None,
         })
     }
 }

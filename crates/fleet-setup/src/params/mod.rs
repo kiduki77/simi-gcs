@@ -17,7 +17,8 @@ pub use http::{
 };
 pub use write::{
     Batch, BatchRow, Change, InvalidValue, Landed, MAX_BATCH_ROWS, ParamWrites, Plan, PlanRow,
-    RangeCheck, RevertRow, Reverted, RowOutcome, WriteError, Written,
+    RangeCheck, RevertRow, Reverted, RowOutcome, SafetyRow, SafetyWanted, SafetyWrite, WriteError,
+    Written,
 };
 pub use write_http::{
     EscCalibrationBody, EscCalibrationSet, ParamBatchBody, ParamBatchReverted, ParamBatchRow,

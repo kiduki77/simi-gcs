@@ -5,9 +5,10 @@
 use std::sync::{Arc, OnceLock};
 
 use ops_api::{
-    ArmedGuard, LinkId, SigningFloors, SigningObservations, SigningTable, Sysid, SystemClock,
-    VehicleOrigin, VehicleStates, VersionedKey,
+    ArmedGuard, LinkId, SafetyVerify, SigningFloors, SigningObservations, SigningTable, Sysid,
+    SystemClock, UnverifiedCause, VehicleOrigin, VehicleStates, VerifyReuse, VersionedKey,
 };
+use ops_mission::safety::VehicleTurns;
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
@@ -49,6 +50,8 @@ pub struct Ops {
     pub udp_ports: PortRange,
     /// Signing's standing alerts join the list once `fleet-config` opens its signing.
     pub signings: Arc<OnceLock<fleet_config::VehicleSignings>>,
+    /// Each vehicle's one turn for safety previews, pushes, start checks and readiness reads.
+    pub turns: VehicleTurns,
 }
 
 /// What signing the links start under, read before any link opens so none runs unenforced.
@@ -93,6 +96,7 @@ impl Ops {
             Arc::new(manager.clone()),
             fences.subscribe(),
             None,
+            Arc::new(LateVerify),
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
@@ -140,7 +144,21 @@ impl Ops {
             readiness,
             udp_ports,
             signings,
+            turns: VehicleTurns::new(),
         })
+    }
+}
+
+/// The mission entry check, bound once `ops-mission`'s safety verification is assembled.
+struct LateVerify;
+
+impl SafetyVerify for LateVerify {
+    fn verify(
+        &self,
+        _sysid: Sysid,
+        _reuse: VerifyReuse,
+    ) -> BoxFuture<'_, Result<(), UnverifiedCause>> {
+        todo!()
     }
 }
 
