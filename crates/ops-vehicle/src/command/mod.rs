@@ -2,6 +2,7 @@
 
 pub mod arm_yield;
 pub mod availability;
+mod confirm;
 mod gimbal;
 pub mod http;
 pub mod issue;

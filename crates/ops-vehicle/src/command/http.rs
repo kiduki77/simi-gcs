@@ -4,17 +4,18 @@
 //! `invalid_param` naming the field. The answer is a [`CommandAccepted`] only when the vehicle
 //! accepted the command; every other result is an error code, ambiguity included.
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use ops_api::{
     FieldGroup, LinkUnavailable, ParamFault, RejectReason, SendError, Sysid, VehicleResult,
 };
 use serde::{Deserialize, Serialize};
 use simi_http::{
-    ApiError, AssistantClass, Audit, Auth, DomainError, EventKind, Params, Role, RouteSpec, Routes,
+    ApiError, AssistantClass, Audit, AuditOutcome, Auth, DomainError, EventKind, Params, Role,
+    RouteSpec, Routes,
 };
 use simi_mavlink::Mode;
 use utoipa::ToSchema;
@@ -467,10 +468,11 @@ pub fn routes(commander: Commander) -> Routes {
         .with_state(commander)
 }
 
-/// Sends one command and answers once the vehicle did: its ACK, or for an ambiguous emergency
-/// command its telemetry. Any other end is an error, including `ack_ambiguous` and `superseded`,
-/// where the vehicle may or may not have acted. Any request to the vehicle, even one that does
-/// not parse, first ends its land_here wait (spec A-5).
+/// Sends one command and answers once the vehicle did: its ACK, or for a mode change, arm or
+/// disarm whose ACK was lost or ambiguous, its telemetry. Any other end is an error, including
+/// `ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the vehicle
+/// may or may not have acted. The audit row records which it was. Any request to the vehicle,
+/// even one that does not parse, first ends its land_here wait (spec A-5).
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/commands",
@@ -482,14 +484,55 @@ async fn issue_command(
     State(commander): State<Commander>,
     Path(sysid): Path<u8>,
     body: Bytes,
-) -> Result<Json<CommandAccepted>, CommandError> {
+) -> (
+    Extension<AuditOutcome>,
+    Result<Json<CommandAccepted>, CommandError>,
+) {
+    let result = issue_body(&commander, sysid, &body).await;
+    let audited = audit_outcome(&result);
+    (
+        Extension(audited),
+        result.map(|outcome| Json(CommandAccepted::from(outcome))),
+    )
+}
+
+async fn issue_body(
+    commander: &Commander,
+    sysid: u8,
+    body: &[u8],
+) -> Result<CommandOutcome, CommandError> {
     let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle)?;
     commander.cancel_land_here(sysid);
-    let command = parse(&body)?;
-    let outcome = commander
+    let command = parse(body)?;
+    Ok(commander
         .issue(sysid, command, CommandSource::Operator)
-        .await?;
-    Ok(Json(CommandAccepted::from(outcome)))
+        .await?)
+}
+
+/// What the audit row adds to the request: how the vehicle confirmed the command, or the error
+/// code and params it ended with.
+fn audit_outcome(result: &Result<CommandOutcome, CommandError>) -> AuditOutcome {
+    let mut audited = Params::new();
+    match result {
+        Ok(CommandOutcome { confirmed_by, .. }) => {
+            let (by, ack) = match confirmed_by {
+                Confirmation::Ack => ("ack", None),
+                Confirmation::Telemetry { ack } => ("telemetry", Some(ack_gap(*ack))),
+            };
+            audited.insert("confirmed_by".to_owned(), by.into());
+            if let Some(ack) = ack {
+                audited.insert("ack".to_owned(), ack.into());
+            }
+        }
+        Err(error) => {
+            audited.insert("code".to_owned(), error.code().into());
+            let params = error.params();
+            if !params.is_empty() {
+                audited.insert("params".to_owned(), serde_json::Value::Object(params));
+            }
+        }
+    }
+    AuditOutcome(audited)
 }
 
 /// serde also reads a tagged enum from an array such as `["arm"]`; only an object is a command.

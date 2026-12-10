@@ -644,13 +644,23 @@ async fn a19_a_report_inside_the_window_counts_however_late_the_link_answers() {
 async fn a19_a_new_link_epoch_during_the_wait_confirms_nothing() {
     let rig = Rig::new();
     let pulse = pulsing(&rig, LOITER).await;
-    let result = ack_lost(&rig, &pulse, set_mode("GUIDED"), |pulse| {
-        rig.lost(1);
-        rig.identity(1, IdentityState::Ok);
-        pulse.set(GUIDED);
-    })
-    .await;
-    assert_eq!(result, NO_ACK);
+    let epoch = rig.vehicle(1).link_epoch;
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let guided = issue_later(&commander(&rig, &link, None), set_mode("GUIDED"));
+    run_for(Duration::from_millis(200)).await;
+    rig.lost(1);
+    run_for(Duration::from_millis(200)).await;
+    rig.identity(1, IdentityState::Ok);
+    pulse.set(GUIDED);
+    run_for(LINK_DEADLINE).await;
+    assert_ne!(rig.vehicle(1).link_epoch, epoch);
+    assert_eq!(
+        guided.await.unwrap().map(|outcome| outcome.confirmed_by),
+        NO_ACK
+    );
 }
 
 /// Spec A-19 for arm and disarm: the armed bit changing after the send confirms a lost or

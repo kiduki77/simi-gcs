@@ -41,7 +41,7 @@ def _command(gcs: Gcs, sysid: int, body: dict) -> tuple[int, dict]:
 def _accepted(gcs: Gcs, sysid: int, body: dict) -> dict:
     status, answer = _command(gcs, sysid, body)
     assert status == 200, (body, status, answer)
-    assert answer["confirmed_by"] in ("ack", "mode_observed"), answer
+    assert answer["confirmed_by"] in ("ack", "telemetry"), answer
     return answer
 
 

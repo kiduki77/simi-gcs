@@ -366,7 +366,7 @@
 - 이유: IN_PROGRESS를 거부로 보면 보정 같은 긴 명령이 실패로 보고된다. 최종 ACK를 기다리면 HTTP 요청이 붙잡히고, 같은 command_id의 취소 명령이 단일 비행에 막힌다. `36996d5231`(2026-08-28).
 - 출처: `pymavlink_command_transport.py:77-80`. `pymavlink_shared.py:17`, `:19`.
 - 옛 시험: `test_comms_adapter.py`의 `test_진행_보고는_거부가_아니라_수락이다`, `test_진행_중인_명령을_같은_id로_취소할_수_있다`.
-- Rust: `LinkControl::send_command` 계약(`crates/ops-api/src/link.rs`). 거부 결과는 `VehicleResult`로 나눈다(OPS-06). 시험은 `crates/ops-link/tests/appendix_a.rs`. HTTP는 깨끗한 수락만 200이다. `AckAmbiguous`는 504 `ack_ambiguous`다. 다만 A-26 비상 명령(rtl, land, set_mode, pause, continue)은 기체가 요청한 모드로 바뀌는 것을 텔레메트리가 보이면 `confirmed_by: mode_observed`로 200이다. 송신 직전 모드가 믿는 신원의 신선한 값이고 요청한 모드(rtl, land는 같은 범주)가 아니어야 한다. 송신 뒤 받은 보고가 송신 시각부터 3 s 안에 요청한 모드를 보여야 한다. 기다리는 동안 신원 상태가 송신 때와 달라지면 모호한 채 끝난다(`crates/ops-vehicle/src/command/issue.rs`의 `Candidate`). change_speed는 모드로 확인할 수 없어 모호한 채 끝난다.
+- Rust: `LinkControl::send_command` 계약(`crates/ops-api/src/link.rs`). 거부 결과는 `VehicleResult`로 나눈다(OPS-06). 시험은 `crates/ops-link/tests/appendix_a.rs`. HTTP는 깨끗한 수락이면 `confirmed_by: ack`로 200이다. ACK가 없거나(`NoAck`) 모호하면(`AckAmbiguous`) 모드 전환, arm, disarm은 텔레메트리로 확인한다. 아래 결정(2026-12-10, 텔레메트리 확인)을 따른다(`crates/ops-vehicle/src/command/confirm.rs`의 `Witness`). 확인하지 못하면 `NoAck`는 504 `ack_timeout`, `AckAmbiguous`는 504 `ack_ambiguous`다.
 - 시험: `a19_in_progress_counts_as_accepted`
 - PR: G2-15
 - 참고: 시험은 IN_PROGRESS 뒤 같은 command_id 요청이 단일 비행에 막히지 않는 것까지 본다.
@@ -389,7 +389,7 @@
   - 사본을 보내는 조건은 기체의 최신 HEARTBEAT가 첫 송신 때와 같은 armed 비트와 custom_mode를 보이는 것이다. 그 HEARTBEAT는 2.0 s 안에 받은 것이어야 한다. 둘 중 하나라도 바뀌면 그 명령은 그때부터 다시 보내지 않는다. 다시 원래 값으로 돌아와도 보내지 않는다. 첫 송신 때나 사본을 보낼 때 신선한 HEARTBEAT가 없으면 보내지 않는다.
   - 이 조건이 막는 것은 다른 행위자가 바꾼 상태를 사본이 되돌리는 일이다. 배터리 failsafe가 RTL로 바꾼 뒤 GUIDED 사본이 닿는 경우, 조종사가 RC 모드 스위치를 돌린 경우, 조종사가 RC로 disarm한 뒤 ARM 사본이 지상 요원 옆에서 다시 arm하는 경우다.
   - 남는 위험: 다른 행위자가 상태를 바꾼 뒤 그것을 보이는 HEARTBEAT가 GCS에 닿기 전에 나간 사본은 그 변경을 되돌릴 수 있다. HEARTBEAT는 1 Hz라서 이 창은 보통 1 s에 지연을 더한 만큼이다. HEARTBEAT 하나를 잃으면 2 s까지 늘어난다. 같은 기체 번호를 쓰는 두 장치의 HEARTBEAT가 섞이면 상태가 바뀐 것으로 보여 다시 보내지 않는다.
-  - 남는 한계: 기체가 명령대로 상태를 바꾸고 ACK만 잃은 경우다. 바뀐 상태를 보이는 HEARTBEAT가 다음 사본보다 먼저 닿으면 사본이 나가지 않고 호출자는 `ack_timeout`을 받는다. HEARTBEAT는 1 Hz라서 대개 그렇게 된다. 사본이 지키는 것은 주로 명령 프레임을 잃은 경우다. ACK를 잃은 경우를 텔레메트리로 확인하는 길은 후속 이슈다.
+  - 남는 한계: 기체가 명령대로 상태를 바꾸고 ACK만 잃은 경우다. 바뀐 상태를 보이는 HEARTBEAT가 다음 사본보다 먼저 닿으면 사본이 나가지 않는다. HEARTBEAT는 1 Hz라서 대개 그렇게 된다. 사본이 지키는 것은 주로 명령 프레임을 잃은 경우다. ACK를 잃은 경우는 아래 텔레메트리 확인이 지킨다.
   - 사본이 남은 동안 온 거부는 호출자에게 답하지 않는다. 기체는 사본 하나를 거부하고 다음 사본을 따를 수 있다. ArduCopter는 arm 점검이 실패하면 FAILED로 답하고(`GCS_Common.cpp:4780-4783`), PX4는 TEMPORARILY_REJECTED로 답한다(`Commander.cpp:1122-1123`). 둘 다 1 s 뒤면 풀릴 수 있다.
     - 어느 사본이든 ACCEPTED나 IN_PROGRESS를 받으면 수락이다.
     - 거부를 받으면 더 보내지 않는다. 남은 사본이 기한까지 답이 없으면 `SendError::AckAmbiguous`다.
@@ -399,6 +399,20 @@
   - 사본은 명령, 링크, `confirmation`, 기체 번호와 함께 모두 로그에 남는다.
   - 이유: CI의 swarm SITL에서 mavp2p가 채널의 쓰기 대기열(64 프레임)이 차면 프레임을 말없이 버렸다. 기체는 GUIDED로 바뀌었거나 arm했는데 ACK가 GCS 소켓에 닿지 않아 `ack_timeout`이 났다. 무선 링크도 프레임을 잃는다. 한 번만 보내면 프레임 하나를 잃을 때마다 운용자 명령이 실패한다.
   - 시험은 `crates/ops-link/tests/resend.rs`와 `crates/ops-link/src/ack.rs`의 단위 시험이다.
+- **결정(2026-12-10, #111 텔레메트리 확인)**: ACK가 없거나 모호한 명령은 기체의 텔레메트리로 결과를 확인한다. GCS는 ACK만 성공의 증거로 봤다. 기체가 보내는 보고가 이미 결과를 보이는데도 그랬다.
+  - 대상은 모드 전환(set_mode, rtl, land, pause, continue)과 arm, disarm이다. change_speed, goto, takeoff, mission_start는 모드나 armed 비트로 결과가 보이지 않아 확인하지 않는다.
+  - 송신 직전 상태가 믿는 신원의 신선한 값이어야 한다. 그 값이 요청한 상태가 아니어야 한다. 송신 전부터 요청한 상태였으면 확인하지 않고 링크 결과 그대로 끝난다. 그 보고는 명령이 한 일을 보이지 않는다.
+  - 보고는 송신 뒤에 받은 것이어야 하고, 송신 시각부터 3.0 s 안에 받은 것이어야 한다. 그동안 신원 상태와 `link_epoch`가 송신 때와 같아야 한다. 하나라도 바뀌면 확인하지 않는다. 다른 보드의 보고일 수 있어서다.
+  - 판단은 창 안에서 받은 마지막 보고로 한다. 링크가 답하기를 기다리는 동안에도 보고를 읽는다. 그래서 링크가 창이 끝난 뒤에 답해도 창 안의 보고가 센다.
+  - 마지막 보고가 요청한 모드(rtl, land는 같은 범주)나 armed 비트를 보이면 수락이다. HTTP는 `confirmed_by: telemetry`로 200이다. armed는 텔레메트리에서 온 값만 센다. ACK로 적은 값은 세지 않는다.
+  - 마지막 보고가 송신 전과 같으면 링크 결과 그대로다.
+  - 요청한 모드도 송신 전 모드도 아닌 모드(failsafe RTL 따위)면 성공이 아니다. 504 `vehicle_in_other_mode`로 그 모드(`mode`, 이름을 모르면 `custom_mode`)와 링크 결과(`ack`)를 함께 알린다. 기체가 명령을 따른 뒤에 바뀌었는지는 알 수 없다.
+  - 확인 출처는 명령 결과와 감사 행에 남는다. 감사 행의 `params.outcome`은 `{"confirmed_by":"ack"}`나 `{"confirmed_by":"telemetry","ack":"ack_timeout"}`다. 실패면 `{"code":"ack_timeout"}`처럼 오류 코드와 params를 적는다(`simi_http::AuditOutcome`).
+  - 다시 보내기(위 결정)는 그대로 둔다. 둘은 서로 다른 손실을 지킨다. 명령 프레임을 잃으면 기체는 바뀌지 않아 텔레메트리가 확인할 것이 없다. 이때 HEARTBEAT는 송신 전 상태를 보이므로 사본이 안전하게 나간다. ACK만 잃으면 HEARTBEAT가 바뀐 상태를 보여 사본은 멈추고 텔레메트리가 확인한다.
+  - 남는 한계: 마지막 사본(2 s)이 바꾼 상태를 보이는 HEARTBEAT는 창이 끝난 뒤(3 s 뒤)에 닿을 수 있다. 그 사본의 ACK까지 잃으면 `ack_timeout`이다. 명령 프레임과 ACK를 함께 잃어야 생긴다.
+  - 남는 위험: 창 안에서 다른 행위자(조종사의 RC 스위치)가 기체를 바로 요청한 모드로 바꾸면 수락으로 보고한다. 같은 3 s 안에 같은 모드를 골라야 생긴다.
+  - 이유: pad_order_swarm 간헐 실패에서 기체는 GUIDED로 바뀌었거나 arm했는데 mavp2p가 ACK를 버려 504가 났다. 다시 보내기만으로는 고칠 수 없었다. 기체가 바뀌면 그것을 보이는 HEARTBEAT가 다음 사본보다 먼저 닿아 사본이 나가지 않는다.
+  - 시험은 `crates/ops-vehicle/tests/issue.rs`의 `a19_a_lost_ack_is_confirmed_by_the_mode_change_telemetry_shows`, `a19_a_failsafe_after_the_change_is_not_success`, `a19_a_report_inside_the_window_counts_however_late_the_link_answers`, `a19_a_new_link_epoch_during_the_wait_confirms_nothing`, `a19_arm_and_disarm_are_confirmed_by_the_armed_bit`, `a19_an_ambiguous_disarm_is_confirmed_by_the_armed_bit`와 `crates/ops-vehicle/tests/command_http.rs`의 `a19_the_audit_row_says_how_the_command_was_confirmed`다.
 
 ### A-20 링크 죽음은 침묵으로만
 
@@ -514,4 +528,5 @@
   - 단일 비행(A-17)과 ACK 격리(A-19)는 비상 명령을 막지 않는다. 비상 명령은 앞 명령을 대신한다.
   - 서명 대기(A-16), 경로 없음, 링크 끊김은 그대로 적용된다. 보낼 길이 없거나 FC가 버릴 프레임이기 때문이다.
   - 앞 명령과 섞일 수 있는 ACK는 `SendError::AckAmbiguous`로 끝난다. 화면과 G2-15는 이 결과를 수락으로 보지 않고 텔레메트리로 모드와 위치를 확인한다.
+  - (2026-12-10) 모드 확인은 A-19의 결정(2026-12-10, #111 텔레메트리 확인)을 따른다. ACK가 없을 때도 확인한다. 응답의 `confirmed_by` 값은 `mode_observed`에서 `telemetry`로 바뀌었다. 요청하지 않은 제3의 모드는 504 `vehicle_in_other_mode`다.
 - **결정(2026-12-08, G2-14 명령 검증)**: 신원을 믿을 수 없는 동안(A-15의 충돌, `routable`이 빈 제한) 허용하는 비상 명령은 rtl, land, change_speed 셋이다. set_mode, pause, continue는 `IdentityUnverified`로 거부한다. 모드 번호가 펌웨어마다 달라서다(A-15 같은 날 결정). 신원을 믿을 수 있으면 위 규칙대로 여섯 모두 비행 상태로 막지 않는다.
