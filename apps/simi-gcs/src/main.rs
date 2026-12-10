@@ -268,6 +268,9 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let retrievals =
         assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
             .await?;
+    let records_tasks =
+        assembly::records::RecordsTasks::start(retrievals.clone(), &registry, &agent, &ops);
+    let landing = records_tasks.auto.landing();
     let video = assembly::video::start(
         root,
         &config,
@@ -312,6 +315,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             terrain: &terrain,
             world_packages: &world_packages,
             retrievals: &retrievals,
+            landing: &landing,
             video: &video,
             basemap: &basemap,
         },
@@ -377,7 +381,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     }
     transfer_task.abort();
     ops.recorder.flush().await;
-    retrievals.stop().await;
+    records_tasks.stop().await;
     filler.stop().await;
     if let Err(error) = sortie_cache.close().await {
         tracing::error!(%error, "sortie cache not closed cleanly");
@@ -729,6 +733,7 @@ async fn print_openapi() -> Result<(), Error> {
                 Arc::new(|| {}),
             )
             .await?,
+            landing: &watch::channel(ops_records::auto::LandingBook::new()).1,
             video: &video,
             basemap: &basemap,
         },
