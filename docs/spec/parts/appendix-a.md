@@ -386,8 +386,15 @@
 - **결정(2026-12-10, pad_order_swarm 간헐 실패)**: 다시 보내도 뜻이 같은 명령은 첫 ACK를 기다리는 동안 1.0 s마다 같은 명령을 다시 보낸다. MAVLink 명령 규약이 그렇게 하라고 한다.
   - 대상은 A-26 비상 명령(set_mode, rtl, land, change_speed)과 arm, disarm이다. 두 번째 사본이 닿아도 기체는 이미 그 상태라서 같은 답을 한다. mission_start, takeoff, 사진, 모터 시험처럼 사본마다 다시 움직이는 명령은 한 번만 보낸다.
   - 사본은 0, 1, 2 s에 나간다. 다음 사본은 앞 사본을 보낸 때부터 1.0 s 뒤에 나간다. 그래서 늦게 깬 타이머가 사본 둘을 잇달아 보내지 않는다. COMMAND_LONG은 `confirmation`을 1씩 올린다. 기한 3.0 s와 격리는 그대로다.
-  - 사본을 보내는 조건은 기체의 최신 HEARTBEAT가 첫 송신 때와 같은 armed 비트와 custom_mode를 보이는 것이다. 그 HEARTBEAT는 2.0 s 안에 받은 것이어야 한다. 둘 중 하나라도 바뀌면 그 명령은 그때부터 다시 보내지 않는다. 다시 원래 값으로 돌아와도 보내지 않는다. 첫 송신 때나 사본을 보낼 때 신선한 HEARTBEAT가 없으면 보내지 않는다.
+  - 사본을 보내는 조건은 신원 규칙이 믿는 링크에서 받은 기체의 최신 HEARTBEAT가 첫 송신 때와 같은 armed 비트와 custom_mode를 보이는 것이다. 믿지 않는 링크의 HEARTBEAT는 다른 보드의 것일 수 있어 세지 않는다. 그 HEARTBEAT는 2.0 s 안에 받은 것이어야 한다. 둘 중 하나라도 바뀌면 그 명령은 그때부터 다시 보내지 않는다. 다시 원래 값으로 돌아와도 보내지 않는다. 첫 송신 때나 사본을 보낼 때 신선한 HEARTBEAT가 없으면 보내지 않는다. 믿는 링크에 대한 시험은 `only_a_heartbeat_from_a_trusted_link_keeps_the_copies_going`이다.
   - 이 조건이 막는 것은 다른 행위자가 바꾼 상태를 사본이 되돌리는 일이다. 배터리 failsafe가 RTL로 바꾼 뒤 GUIDED 사본이 닿는 경우, 조종사가 RC 모드 스위치를 돌린 경우, 조종사가 RC로 disarm한 뒤 ARM 사본이 지상 요원 옆에서 다시 arm하는 경우다.
+  - (2026-12-10, 셋째 검토 반영) 같은 기체로 가는 뒤 요청은 앞 명령의 사본을 모두 멈춘다. 키가 달라도 멈춘다. 뒤 요청이 나가든 거부되든 같다. 그래서 사본은 운용자의 마지막 명령을 되돌리지 않는다.
+    - GUIDED 프레임을 잃은 뒤 300 ms에 RTL을 보내 수락받으면, RTL을 보이는 HEARTBEAT가 아직 없어도 1 s의 GUIDED 사본은 나가지 않는다.
+    - ARM 프레임을 잃은 뒤 300 ms에 보낸 DISARM이 `request_in_flight`나 `already_disarmed`로 거부돼도 ARM 사본은 나가지 않는다.
+    - 운용자 요청은 HTTP 처리기에서 해석과 검증보다 먼저 사본을 멈춘다(`Commander::interrupt`, `LinkControl::stop_resends`). A-5의 land_here 취소와 같은 자리다. 그래서 GCS 안에서 거부된 요청과 해석되지 않는 요청도 사본을 멈춘다. 멈춘 뒤에 답하므로 운용자가 답을 받은 뒤에는 앞 명령의 사본이 나가지 않는다.
+    - 명령 발행에 기체별 잠금은 두지 않는다. 링크 관리자 actor가 이미 한 기체로 가는 송신을 한 줄로 세운다. 그 순서에서 뒤에 닿은 요청이 마지막 명령이고, 앞 명령의 사본은 그 뒤로 나가지 않는다. 잠금을 ACK 대기까지 잡으면 RTL이 앞 명령 뒤에서 3 s까지 막혀 A-26을 어긴다.
+    - 남는 한계: HTTP 게이트에서 401, 403, 413으로 거부된 요청은 처리기에 닿지 않아 사본을 멈추지 않는다. A-5와 같다. 펜스 클램프나 짐벌 회수처럼 송신 전에 기다리는 명령은 그동안 들어온 뒤 요청보다 첫 송신이 늦을 수 있다. 사본이 아니라 첫 송신의 순서다. #118이 다룬다.
+    - 시험은 `crates/ops-link/tests/resend.rs`의 `an_accepted_later_command_stops_the_copies_of_an_earlier_one`, `a_refused_later_command_still_stops_the_copies_of_an_earlier_one`, `a_request_refused_before_the_link_stops_the_copies_too`, `a_land_after_a_lost_mode_change_stops_its_copies`, `a_mode_change_after_a_lost_return_stops_its_copies`와 `crates/ops-vehicle/tests/command_http.rs`의 `a19_a_refused_request_still_stops_the_copies_of_earlier_commands`다.
   - 남는 위험: 다른 행위자가 상태를 바꾼 뒤 그것을 보이는 HEARTBEAT가 GCS에 닿기 전에 나간 사본은 그 변경을 되돌릴 수 있다. HEARTBEAT는 1 Hz라서 이 창은 보통 1 s에 지연을 더한 만큼이다. HEARTBEAT 하나를 잃으면 2 s까지 늘어난다. 같은 기체 번호를 쓰는 두 장치의 HEARTBEAT가 섞이면 상태가 바뀐 것으로 보여 다시 보내지 않는다.
   - 남는 한계: 기체가 명령대로 상태를 바꾸고 ACK만 잃은 경우다. 바뀐 상태를 보이는 HEARTBEAT가 다음 사본보다 먼저 닿으면 사본이 나가지 않는다. HEARTBEAT는 1 Hz라서 대개 그렇게 된다. 사본이 지키는 것은 주로 명령 프레임을 잃은 경우다. ACK를 잃은 경우는 아래 텔레메트리 확인이 지킨다.
   - 사본이 남은 동안 온 거부는 호출자에게 답하지 않는다. 기체는 사본 하나를 거부하고 다음 사본을 따를 수 있다. ArduCopter는 arm 점검이 실패하면 FAILED로 답하고(`GCS_Common.cpp:4780-4783`), PX4는 TEMPORARILY_REJECTED로 답한다(`Commander.cpp:1122-1123`). 둘 다 1 s 뒤면 풀릴 수 있다.
@@ -395,6 +402,8 @@
     - 거부를 받으면 더 보내지 않는다. 남은 사본이 기한까지 답이 없으면 `SendError::AckAmbiguous`다.
     - 보낸 사본 모두가 거부를 받으면 그 거부다.
   - ACK는 사본마다, 링크마다 하나씩 기다린다. 비상 명령을 링크 둘로 보내면 사본 하나에 ACK 둘을 기다린다. 모든 메시지가 답을 받거나 창이 끝날 때까지 그 명령은 키에 남는다. 그래서 늦게 온 사본의 ACK나 다른 링크의 ACK는 다음 명령을 깨끗한 수락으로 끝내지 않고 위 모호성 규칙을 따른다.
+  - 라우터가 ACK 하나를 링크 둘로 전하면 같은 프레임이 같은 순번으로 두 번 온다. 다른 링크에서 같은 순번으로 온 ACK는 한 번만 센다. 우연히 순번만 같은 다른 ACK도 한 번만 세지만, 그러면 명령이 키에 더 오래 남을 뿐이다. 시험은 `ack.rs`의 `one_ack_forwarded_onto_two_links_answers_one_copy`다.
+  - 비상 명령을 링크 둘로 보냈는데 믿는 링크의 사본은 거부되고 다른 링크의 사본은 답이 없으면 `AckAmbiguous`다. 거부로 보고하지 않는다. 답이 없는 사본을 기체가 따랐을 수 있고, 거부로 끝내면 텔레메트리 확인을 건너뛴다. 모호로 끝내야 텔레메트리가 결과를 본다.
   - 신원 규칙이 믿지 않게 된 링크로는 사본을 보내지 않는다. 다만 신원 충돌 mute를 넘어 보낸 비상 명령(A-15)은 처음 보낸 링크 모두로 계속 보낸다.
   - 사본은 명령, 링크, `confirmation`, 기체 번호와 함께 모두 로그에 남는다.
   - 이유: CI의 swarm SITL에서 mavp2p가 채널의 쓰기 대기열(64 프레임)이 차면 프레임을 말없이 버렸다. 기체는 GUIDED로 바뀌었거나 arm했는데 ACK가 GCS 소켓에 닿지 않아 `ack_timeout`이 났다. 무선 링크도 프레임을 잃는다. 한 번만 보내면 프레임 하나를 잃을 때마다 운용자 명령이 실패한다.
@@ -410,7 +419,14 @@
   - 확인 출처는 명령 결과와 감사 행에 남는다. 감사 행의 `params.outcome`은 `{"confirmed_by":"ack"}`나 `{"confirmed_by":"telemetry","ack":"ack_timeout"}`다. 실패면 `{"code":"ack_timeout"}`처럼 오류 코드와 params를 적는다(`simi_http::AuditOutcome`).
   - 다시 보내기(위 결정)는 그대로 둔다. 둘은 서로 다른 손실을 지킨다. 명령 프레임을 잃으면 기체는 바뀌지 않아 텔레메트리가 확인할 것이 없다. 이때 HEARTBEAT는 송신 전 상태를 보이므로 사본이 안전하게 나간다. ACK만 잃으면 HEARTBEAT가 바뀐 상태를 보여 사본은 멈추고 텔레메트리가 확인한다.
   - 남는 한계: 마지막 사본(2 s)이 바꾼 상태를 보이는 HEARTBEAT는 창이 끝난 뒤(3 s 뒤)에 닿을 수 있다. 그 사본의 ACK까지 잃으면 `ack_timeout`이다. 명령 프레임과 ACK를 함께 잃어야 생긴다.
-  - 남는 위험: 창 안에서 다른 행위자(조종사의 RC 스위치)가 기체를 바로 요청한 모드로 바꾸면 수락으로 보고한다. 같은 3 s 안에 같은 모드를 골라야 생긴다.
+  - 남는 위험: 텔레메트리 확인이 보이는 것은 기체가 창 안에서 요청한 상태에 이르렀다는 것뿐이다. 명령이 그렇게 만들었다는 증거는 아니다. 다음 경우에는 명령이 닿지 않았어도 수락으로 보고한다.
+    - failsafe가 요청한 모드로 바꾼 경우. rtl을 보냈는데 배터리 failsafe가 RTL로 바꾸면 rtl은 수락이다.
+    - 임무가 끝나 기체가 스스로 RTL이나 LAND로 바뀐 경우.
+    - 착륙 뒤 자동 disarm(ArduCopter `DISARM_DELAY`, PX4 `COM_DISARM_LAND`)이 창 안에 일어난 경우. disarm은 수락이다.
+    - 다른 GCS나 조종사의 RC 스위치가 같은 3 s 안에 같은 모드나 armed 상태를 고른 경우.
+    - 기체가 3 s 안에 재부팅해 기본 모드로 올라왔고 그 모드가 요청한 모드인 경우. 재부팅은 disarm도 만든다. 링크는 5 s 동안 조용해야 죽으므로(A-20) 창 안에서는 `link_epoch`가 그대로다.
+    - 느린 둘째 링크가 늦게 전한 옛 HEARTBEAT가 송신 직전 상태로 잡힌 경우. 기체는 이미 요청한 상태였는데 옛 보고 때문에 바뀐 것으로 보인다.
+  - 송신 직전 상태를 링크별 도착 순서로 고르는 방법은 넣지 않았다. 기체 상태는 모든 링크의 보고를 합친 하나라서 링크별 값을 따로 들어야 한다. 값싸지 않아 #119로 남긴다.
   - 이유: pad_order_swarm 간헐 실패에서 기체는 GUIDED로 바뀌었거나 arm했는데 mavp2p가 ACK를 버려 504가 났다. 다시 보내기만으로는 고칠 수 없었다. 기체가 바뀌면 그것을 보이는 HEARTBEAT가 다음 사본보다 먼저 닿아 사본이 나가지 않는다.
   - 시험은 `crates/ops-vehicle/tests/issue.rs`의 `a19_a_lost_ack_is_confirmed_by_the_mode_change_telemetry_shows`, `a19_a_failsafe_after_the_change_is_not_success`, `a19_a_report_inside_the_window_counts_however_late_the_link_answers`, `a19_a_new_link_epoch_during_the_wait_confirms_nothing`, `a19_arm_and_disarm_are_confirmed_by_the_armed_bit`, `a19_an_ambiguous_disarm_is_confirmed_by_the_armed_bit`와 `crates/ops-vehicle/tests/command_http.rs`의 `a19_the_audit_row_says_how_the_command_was_confirmed`다.
 

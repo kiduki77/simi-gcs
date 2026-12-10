@@ -23,11 +23,14 @@
 //! - Frames get lost on real links, so a command whose repeat means the same thing (the A-26
 //!   emergency commands, arm and disarm) goes out again every [`RESEND_AFTER`] while it waits for
 //!   its first ACK, as the MAVLink command protocol asks. The deadline does not move. A copy goes
-//!   only while the vehicle's latest HEARTBEAT, no older than [`HEARTBEAT_FRESH_FOR`], shows the
-//!   armed bit and custom mode it showed at the first send, so a copy never undoes a failsafe, an
-//!   RC mode switch or an RC disarm. Each copy on each link may draw its own ACK, so the command
-//!   stays on its key until every one is answered or its window ends, and a late copy's ACK cannot
-//!   confirm the next command.
+//!   only while the vehicle's latest HEARTBEAT from a link the identity rule trusts, no older than
+//!   [`HEARTBEAT_FRESH_FOR`], shows the armed bit and custom mode it showed at the first send, so a
+//!   copy never undoes a failsafe, an RC mode switch or an RC disarm. Any later request to the
+//!   same vehicle stops every earlier command's copies, on every key, whether it goes out or is
+//!   refused, so a copy never undoes the operator's latest command. Each copy on each link may
+//!   draw its own ACK, so the command stays on its key until every one is answered or its window
+//!   ends, and a late copy's ACK cannot confirm the next command. A router that forwards one ACK
+//!   onto two links delivers the same frame twice; it counts once.
 //! - While a copy is unanswered a refusal does not answer the caller: the vehicle may refuse one
 //!   copy and carry out the next. ACCEPTED or IN_PROGRESS from any copy is accepted. A refusal with
 //!   a copy still unanswered at the deadline is `AckAmbiguous`; a refusal of every copy is the
@@ -251,6 +254,8 @@ pub(crate) struct Ack<'a> {
     pub sysid: Sysid,
     pub source_component: u8,
     pub data: &'a COMMAND_ACK_DATA,
+    /// The frame's sequence number. The same frame forwarded onto two links carries the same one.
+    pub seq: u8,
     /// The component the vehicle's route names as its autopilot.
     pub autopilot_component: Option<u8>,
 }
@@ -284,6 +289,8 @@ struct Outstanding {
     /// Messages sent, one per copy per link, not yet answered by a final ACK.
     unanswered: usize,
     resend: Option<Resend>,
+    /// The ACK frames applied, by sequence number and link.
+    acks: Vec<(u8, LinkId)>,
 }
 
 impl Outstanding {
@@ -303,6 +310,21 @@ impl Outstanding {
 
     fn awaiting(&self) -> bool {
         matches!(self.stage, Stage::Awaiting { .. })
+    }
+
+    /// False for a frame already applied from another link: one ACK a router forwarded onto both.
+    /// Two ACKs that share a sequence number by chance count once, which only keeps the command
+    /// answerable longer.
+    fn first_sight(&mut self, seq: u8, link: LinkId) -> bool {
+        if self
+            .acks
+            .iter()
+            .any(|(seen, on)| *seen == seq && *on != link)
+        {
+            return false;
+        }
+        self.acks.push((seq, link));
+        true
     }
 
     fn refused(&self) -> bool {
@@ -406,6 +428,7 @@ impl CommandWaits {
                 copies,
                 state,
             });
+        self.stop_resends(key.sysid);
         let outstanding = self.keys.entry(key).or_default();
         outstanding.retain(|earlier| earlier.sent != sent);
         let until = now + ACK_TIMEOUT;
@@ -426,7 +449,20 @@ impl CommandWaits {
             },
             unanswered,
             resend,
+            acks: Vec::new(),
         });
+    }
+
+    /// Stops the copies of every command to `sysid`, on every key: a later request to the
+    /// vehicle overrides them, whether it goes out or is refused.
+    pub fn stop_resends(&mut self, sysid: Sysid) {
+        for (key, outstanding) in &mut self.keys {
+            if key.sysid == sysid {
+                for earlier in outstanding {
+                    earlier.resend = None;
+                }
+            }
+        }
     }
 
     /// Records the vehicle's latest autopilot HEARTBEAT. A command whose first send saw another
@@ -498,11 +534,12 @@ impl CommandWaits {
             })
             .map(|autopilot| CommandKey::new(ack.sysid, command, autopilot));
         for key in [Some(direct), alias].into_iter().flatten() {
-            self.answer(key, ack.link, ack.data.result, now);
+            self.answer(key, ack, now);
         }
     }
 
-    fn answer(&mut self, key: CommandKey, link: LinkId, result: MavResult, now: Instant) {
+    fn answer(&mut self, key: CommandKey, ack: &Ack<'_>, now: Instant) {
+        let (link, result) = (ack.link, ack.data.result);
         let Some(outstanding) = self.keys.get_mut(&key) else {
             return;
         };
@@ -512,7 +549,8 @@ impl CommandWaits {
         match candidates.as_slice() {
             [] => {}
             [index] => {
-                if answer_one(&mut outstanding[*index], link, result, now) {
+                let command = &mut outstanding[*index];
+                if command.first_sight(ack.seq, link) && answer_one(command, link, result, now) {
                     outstanding.remove(*index);
                 }
             }
@@ -657,7 +695,7 @@ mod tests {
         answer
     }
 
-    fn accept(waits: &mut CommandWaits, link: LinkId, now: Instant) {
+    fn accept(waits: &mut CommandWaits, link: LinkId, seq: u8, now: Instant) {
         let data = COMMAND_ACK_DATA {
             command: SET_MODE,
             result: MavResult::MAV_RESULT_ACCEPTED,
@@ -670,6 +708,7 @@ mod tests {
             sysid: sysid(),
             source_component: 1,
             data: &data,
+            seq,
             autopilot_component: Some(1),
         };
         waits.on_ack(&ack, now);
@@ -691,14 +730,31 @@ mod tests {
         let t0 = Instant::now();
         waits.on_heartbeat(sysid(), STEADY, t0);
         let mut guided = send(&mut waits, &mode("GUIDED"), &[A, B], false, t0);
-        accept(&mut waits, A, t0);
+        accept(&mut waits, A, 1, t0);
         assert_eq!(guided.try_recv().unwrap(), Ok(()));
         let mut loiter = send(&mut waits, &mode("LOITER"), &[B], false, t0);
-        accept(&mut waits, B, t0);
+        accept(&mut waits, B, 2, t0);
         assert_eq!(
             loiter.try_recv().unwrap(),
             Err(SendError::AckAmbiguous),
             "the ACK may answer the GUIDED message sent on B"
+        );
+    }
+
+    #[test]
+    fn one_ack_forwarded_onto_two_links_answers_one_copy() {
+        let mut waits = CommandWaits::default();
+        let t0 = Instant::now();
+        let mut guided = send(&mut waits, &mode("GUIDED"), &[A, B], false, t0);
+        accept(&mut waits, A, 9, t0);
+        accept(&mut waits, B, 9, t0);
+        assert_eq!(guided.try_recv().unwrap(), Ok(()));
+        let mut loiter = send(&mut waits, &mode("LOITER"), &[A], false, t0);
+        accept(&mut waits, A, 10, t0);
+        assert_eq!(
+            loiter.try_recv().unwrap(),
+            Err(SendError::AckAmbiguous),
+            "the ACK may answer the GUIDED copy sent on B"
         );
     }
 

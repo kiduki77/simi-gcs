@@ -287,10 +287,11 @@ pub type Answer = Option<Result<(), SendError>>;
 
 /// A link manager that records each command and answers with the next scripted result, `Ok`
 /// once the script runs out. A result scripted as `None` never answers, like a vehicle that
-/// stays silent.
+/// stays silent. It also records each vehicle whose resends it was told to stop.
 #[derive(Clone, Default)]
 pub struct FakeControl {
     sent: Arc<Mutex<Vec<Sent>>>,
+    stopped: Arc<Mutex<Vec<Sysid>>>,
     answers: Arc<Mutex<VecDeque<Answer>>>,
     delay: Arc<Mutex<Duration>>,
 }
@@ -311,6 +312,10 @@ impl FakeControl {
 
     pub fn messages(&self) -> Vec<MavMessage> {
         self.sent().iter().map(Sent::message).collect()
+    }
+
+    pub fn stopped(&self) -> Vec<Sysid> {
+        self.stopped.lock().unwrap().clone()
     }
 }
 
@@ -352,6 +357,11 @@ impl LinkControl for FakeControl {
                 None => std::future::pending().await,
             }
         })
+    }
+
+    fn stop_resends(&self, sysid: Sysid) -> BoxFuture<'_, ()> {
+        self.stopped.lock().unwrap().push(sysid);
+        Box::pin(std::future::ready(()))
     }
 
     fn read_param(

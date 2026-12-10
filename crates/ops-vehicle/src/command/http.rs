@@ -472,7 +472,8 @@ pub fn routes(commander: Commander) -> Routes {
 /// disarm whose ACK was lost or ambiguous, its telemetry. Any other end is an error, including
 /// `ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the vehicle
 /// may or may not have acted. The audit row records which it was. Any request to the vehicle,
-/// even one that does not parse, first ends its land_here wait (spec A-5).
+/// even one that does not parse, first ends its land_here wait (spec A-5) and stops the copies of
+/// earlier commands (A-19).
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/commands",
@@ -502,7 +503,7 @@ async fn issue_body(
     body: &[u8],
 ) -> Result<CommandOutcome, CommandError> {
     let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle)?;
-    commander.cancel_land_here(sysid);
+    commander.interrupt(sysid).await;
     let command = parse(body)?;
     Ok(commander
         .issue(sysid, command, CommandSource::Operator)

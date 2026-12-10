@@ -611,6 +611,14 @@ pub trait LinkControl: Send + Sync {
         command: MavCommand,
     ) -> BoxFuture<'_, Result<(), SendError>>;
 
+    /// Spec A-19. Stops every copy still due of an earlier command to `sysid`: an operator
+    /// request to the vehicle, even one refused before it reached the link, overrides what came
+    /// before it. Resolves once no such copy can go out. A link that never sends a command twice
+    /// has nothing to stop.
+    fn stop_resends(&self, _sysid: Sysid) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
     fn read_param(
         &self,
         sysid: Sysid,

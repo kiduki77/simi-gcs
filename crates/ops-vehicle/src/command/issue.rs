@@ -176,6 +176,14 @@ impl Commander {
         let _ = self.land_here.cancel(&self.fleet, sysid);
     }
 
+    /// Spec A-5, A-19. An operator request to the vehicle, even one refused or one that does not
+    /// parse, ends its land_here wait and stops the copies of every earlier command, so nothing
+    /// the GCS sends after it undoes it.
+    pub async fn interrupt(&self, sysid: Sysid) {
+        self.cancel_land_here(sysid);
+        self.link.stop_resends(sysid).await;
+    }
+
     /// The registry as it stands now; a command is judged by the fences of the moment it goes.
     fn current_fences(&self) -> Fences {
         self.fences.borrow().clone()

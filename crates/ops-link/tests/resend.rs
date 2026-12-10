@@ -5,13 +5,15 @@
 //! dropped the ACK of a `set_mode GUIDED` the vehicle had carried out.
 //!
 //! A copy goes only while the vehicle's HEARTBEAT still shows the armed state and mode it showed
-//! at the first send, so a copy never undoes a failsafe, an RC mode switch or an RC disarm.
+//! at the first send, so a copy never undoes a failsafe, an RC mode switch or an RC disarm. A copy
+//! never goes after a later request to the same vehicle either, accepted or refused, so the GCS
+//! never undoes the operator's latest command.
 
 mod support;
 
 use std::time::{Duration, Instant};
 
-use ops_api::{LinkControl, LinkRole, SendError, TargetComponent, VehicleResult};
+use ops_api::{BoardId, LinkAdmin, LinkControl, LinkRole, SendError, TargetComponent, VehicleResult};
 use ops_link::{ACK_TIMEOUT, LinkManager, RESEND_AFTER};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     HEARTBEAT_DATA, MavAutopilot, MavCmd, MavMessage, MavModeFlag, MavResult, MavType,
@@ -24,6 +26,8 @@ use tokio::task::JoinHandle;
 const ARM: MavCmd = MavCmd::MAV_CMD_COMPONENT_ARM_DISARM;
 const SET_MODE: MavCmd = MavCmd::MAV_CMD_DO_SET_MODE;
 const MISSION_START: MavCmd = MavCmd::MAV_CMD_MISSION_START;
+const RTL: MavCmd = MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH;
+const LAND: MavCmd = MavCmd::MAV_CMD_NAV_LAND;
 
 fn send(m: &LinkManager, v: u8, c: CommandLong) -> JoinHandle<Result<(), SendError>> {
     let m = m.clone();
@@ -102,8 +106,12 @@ fn copies(fake: &FakeLink, command: MavCmd) -> Vec<u8> {
         .collect()
 }
 
+fn set_mode(name: &str) -> CommandLong {
+    CommandLong::set_mode(mode_table(Firmware::ArduPilot).settable(name).unwrap())
+}
+
 fn guided() -> CommandLong {
-    CommandLong::set_mode(mode_table(Firmware::ArduPilot).settable("GUIDED").unwrap())
+    set_mode("GUIDED")
 }
 
 #[tokio::test(start_paused = true)]
@@ -279,4 +287,120 @@ async fn no_copy_goes_once_the_heartbeat_is_stale() {
         "the HEARTBEAT was 1.5 s old at the first copy and 2.5 s old at the second"
     );
     assert_eq!(arm.await.unwrap(), Err(SendError::NoAck));
+}
+
+/// The first command went out and its frame was lost. 300 ms later the operator sends `later`;
+/// the HEARTBEAT keeps showing armed LOITER until the first command's deadline.
+async fn later_command_over_a_lost_one(
+    first: CommandLong,
+    later: CommandLong,
+) -> (FakeLink, JoinHandle<Result<(), SendError>>) {
+    let (manager, fake) = one_link().await;
+    fake.deliver(heartbeat(true, LOITER));
+    settle_all().await;
+    let t0 = now();
+    let _first = send(&manager, 11, first);
+    run_until(t0 + Duration::from_millis(300)).await;
+    let later = send(&manager, 11, later);
+    settle_all().await;
+    beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(true, LOITER)).await;
+    (fake, later)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepted_later_command_stops_the_copies_of_an_earlier_one() {
+    let (manager, fake) = one_link().await;
+    fake.deliver(heartbeat(true, LOITER));
+    settle_all().await;
+    let t0 = now();
+    let _to_guided = send(&manager, 11, guided());
+    run_until(t0 + Duration::from_millis(300)).await;
+    let rtl = send(&manager, 11, CommandLong::rtl());
+    settle_all().await;
+    fake.deliver(accepted(11, RTL));
+    settle_all().await;
+    assert_eq!(rtl.await.unwrap(), Ok(()));
+    beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(true, LOITER)).await;
+    assert_eq!(
+        copies(&fake, SET_MODE),
+        [0],
+        "no GUIDED copy undoes the RTL the operator sent after it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_later_command_still_stops_the_copies_of_an_earlier_one() {
+    let (manager, fake) = one_link().await;
+    let t0 = now();
+    let _arm = send(&manager, 11, CommandLong::arm());
+    run_until(t0 + Duration::from_millis(300)).await;
+    let disarm = send(&manager, 11, CommandLong::disarm());
+    settle_all().await;
+    assert_eq!(disarm.await.unwrap(), Err(SendError::RequestInFlight));
+    beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(false, LOITER)).await;
+    assert_eq!(
+        copies(&fake, ARM),
+        [0],
+        "the operator aborted the arm, and no copy arms the vehicle after it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_refused_before_the_link_stops_the_copies_too() {
+    let (manager, fake) = one_link().await;
+    let t0 = now();
+    let _arm = send(&manager, 11, CommandLong::arm());
+    run_until(t0 + Duration::from_millis(300)).await;
+    manager.stop_resends(sysid(11)).await;
+    beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(false, LOITER)).await;
+    assert_eq!(
+        copies(&fake, ARM),
+        [0],
+        "a disarm refused as already_disarmed still ends the arm's copies"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_land_after_a_lost_mode_change_stops_its_copies() {
+    let (fake, _land) = later_command_over_a_lost_one(guided(), CommandLong::land()).await;
+    assert_eq!(copies(&fake, SET_MODE), [0], "no GUIDED copy lifts the land");
+    assert_eq!(copies(&fake, LAND), [0, 1, 2], "the land keeps its own copies");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mode_change_after_a_lost_return_stops_its_copies() {
+    let (fake, _loiter) = later_command_over_a_lost_one(CommandLong::rtl(), set_mode("LOITER")).await;
+    assert_eq!(copies(&fake, RTL), [0], "no RTL copy undoes the LOITER");
+    assert_eq!(copies(&fake, SET_MODE), [0, 1, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_heartbeat_from_a_trusted_link_keeps_the_copies_going() {
+    let net = FakeNet::default();
+    let manager = net.manager();
+    let (a, b) = (endpoint("10.0.0.1", 14550), endpoint("10.0.0.2", 14550));
+    for (at, role) in [(&a, LinkRole::Primary), (&b, LinkRole::Secondary)] {
+        manager.add_link(spec(at.clone(), role)).await.unwrap();
+    }
+    settle_all().await;
+    let (dropped, kept) = (net.link(&a), net.link(&b));
+    dropped.deliver(heartbeat(false, LOITER));
+    kept.deliver(heartbeat(false, LOITER));
+    settle_all().await;
+    dropped.deliver(autopilot_version(11, 2));
+    kept.deliver(autopilot_version(11, 1));
+    settle_all().await;
+    manager
+        .acknowledge_identity(sysid(11), BoardId::Uid(1))
+        .await
+        .unwrap();
+    beating_until(&dropped, now() + Duration::from_millis(1500), &heartbeat(false, LOITER)).await;
+    let t0 = now();
+    let _arm = send(&manager, 11, CommandLong::arm());
+    beating_until(&dropped, t0 + ACK_TIMEOUT, &heartbeat(false, LOITER)).await;
+    assert_eq!(
+        copies(&kept, ARM),
+        [0],
+        "the kept board went quiet; the dropped board's HEARTBEAT says nothing about it"
+    );
 }

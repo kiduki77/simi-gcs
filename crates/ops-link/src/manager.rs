@@ -240,6 +240,10 @@ enum Request {
         command: MavCommand,
         reply: Reply<Result<(), SendError>>,
     },
+    StopResends {
+        sysid: Sysid,
+        reply: Reply<()>,
+    },
     ReadParam {
         sysid: Sysid,
         name: ParamName,
@@ -522,6 +526,14 @@ impl LinkControl for LinkManager {
             })
             .await
             .unwrap_or(Err(STOPPED))
+        })
+    }
+
+    fn stop_resends(&self, sysid: Sysid) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = self
+                .ask(|reply| Request::StopResends { sysid, reply })
+                .await;
         })
     }
 
@@ -1026,9 +1038,14 @@ where
                         .insert(sent.key, sent.sent, sent.copies, sent.clean, now, reply);
                 }
                 Err(error) => {
+                    self.commands.stop_resends(sysid);
                     let _ = reply.send(Err(error));
                 }
             },
+            Request::StopResends { sysid, reply } => {
+                self.commands.stop_resends(sysid);
+                let _ = reply.send(());
+            }
             Request::ReadParam { sysid, name, reply } => match self.read_param(sysid, &name, now) {
                 Ok((flight, link, convention)) => self.params.insert_single(
                     flight,
@@ -1526,11 +1543,13 @@ where
                     return true;
                 }
                 let profile = Profile::from_heartbeat(heartbeat);
-                self.commands.on_heartbeat(
-                    sysid,
-                    HeartbeatState::of(heartbeat),
-                    frame.received.mono,
-                );
+                if self.identities.gate(sysid).allows(frame.link) {
+                    self.commands.on_heartbeat(
+                        sysid,
+                        HeartbeatState::of(heartbeat),
+                        frame.received.mono,
+                    );
+                }
                 if let Some(entry) = self.links.get_mut(&frame.link) {
                     entry.last_heard.insert(sysid, frame.received.mono);
                     entry.profiles.insert(sysid, profile);
@@ -1551,6 +1570,7 @@ where
                     sysid,
                     source_component: component,
                     data,
+                    seq: frame.header.sequence,
                     autopilot_component: route.map(|route| route.autopilot_component),
                 };
                 self.commands.on_ack(&ack, frame.received.mono);
