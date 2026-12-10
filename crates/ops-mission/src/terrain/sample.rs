@@ -233,6 +233,38 @@ impl CellWalk {
         }
     }
 
+    /// The cells of the stretch from `t0` to `t1`, fractions of the way from the first end to
+    /// the last. Each step is decided from the whole line, as [`CellWalk::cells`] decides it, so
+    /// the stretch passes the cells the whole walk passes there, through corners too.
+    pub fn part(self, (t0, t1): (f64, f64)) -> CellWalk {
+        let (ga, gb) = (self.ga, self.gb);
+        let (dx, dy) = (gb.0 - ga.0, gb.1 - ga.1);
+        let at = |t: f64| match t {
+            t if t <= 0.0 => ga,
+            t if t >= 1.0 => gb,
+            t => (ga.0 + t * dx, ga.1 + t * dy),
+        };
+        let (from, to) = (at(t0), at(t1));
+        let last = (last_cell(to.0, dx), last_cell(to.1, dy));
+        // Never past the last cell, so the walk reaches it.
+        let before = |cell: i64, last: i64, d: f64| {
+            if d >= 0.0 {
+                cell.min(last)
+            } else {
+                cell.max(last)
+            }
+        };
+        CellWalk {
+            ga,
+            gb,
+            first: (
+                before(first_cell(from.0, dx), last.0, dx),
+                before(first_cell(from.1, dy), last.1, dy),
+            ),
+            last,
+        }
+    }
+
     pub fn count(&self) -> usize {
         let span = |a: i64, b: i64| usize::try_from(a.abs_diff(b)).unwrap_or(usize::MAX);
         span(self.first.0, self.last.0)
@@ -246,22 +278,20 @@ impl CellWalk {
         let (dx, dy) = (self.gb.0 - self.ga.0, self.gb.1 - self.ga.1);
         let (mut cx, mut cy) = self.first;
         let step = |d: f64| if d > 0.0 { 1 } else { -1 };
-        let next = |cell: i64, g: f64, d: f64| match d {
+        // Where the line leaves `cell`, as a fraction of the way along it, from the cell alone.
+        let leaves = |cell: i64, g: f64, d: f64| match d {
             d if d > 0.0 => (cell as f64 + 1.0 - g) / d,
             d if d < 0.0 => (cell as f64 - g) / d,
             _ => f64::INFINITY,
         };
-        let (mut tx, mut ty) = (next(cx, self.ga.0, dx), next(cy, self.ga.1, dy));
-        let (delta_x, delta_y) = (1.0 / dx.abs(), 1.0 / dy.abs());
         let mut out = Vec::with_capacity(self.count());
         out.push((cx, cy));
         while (cx, cy) != self.last {
-            if cy == self.last.1 || (cx != self.last.0 && tx < ty) {
+            let x_first = leaves(cx, self.ga.0, dx) < leaves(cy, self.ga.1, dy);
+            if cy == self.last.1 || (cx != self.last.0 && x_first) {
                 cx += step(dx);
-                tx += delta_x;
             } else {
                 cy += step(dy);
-                ty += delta_y;
             }
             out.push((cx, cy));
         }

@@ -131,13 +131,22 @@ impl Pyramid {
         BLOCK_POSTS << level
     }
 
-    /// Block `(col, row)` of `level`, counted in blocks from the north-west one. `None` outside
-    /// the raster.
-    pub fn block(&self, level: usize, col: i64, row: i64) -> Option<Block> {
+    /// Block `(col, row)` of `level`, counted in blocks from the north-west one. Past the raster
+    /// it is the nearest block's highest, never covered: a cell just past the raster still has
+    /// corners on its outer posts.
+    pub fn block(&self, level: usize, col: i64, row: i64) -> Block {
         let level = &self.levels[level];
-        let col = u32::try_from(col).ok().filter(|&c| c < level.cols)?;
-        let row = u32::try_from(row).ok().filter(|&r| r < level.rows)?;
-        Some(level.blocks[row as usize * level.cols as usize + col as usize])
+        let near = |i: i64, count: u32| i.clamp(0, i64::from(count) - 1);
+        let (c, r) = (near(col, level.cols), near(row, level.rows));
+        let block = level.blocks[r as usize * level.cols as usize + c as usize];
+        if (c, r) == (col, row) {
+            block
+        } else {
+            Block {
+                max: block.max,
+                flags: 0,
+            }
+        }
     }
 
     /// Whether post `(row, col)` is inside the extent `ring` the pyramid was built for, or on

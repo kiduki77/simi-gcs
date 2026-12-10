@@ -344,6 +344,15 @@ fn a_void_in_a_block_leaves_the_leg_to_older_layers_and_glo30() {
         [PackageCeiling::WithGlo30(Some((50.0, source)))]
     );
 
+    // Walking the posts inside the holed block finds the void off the leg, within 27 visits.
+    let refined = WalkBudget { leg: 30, path: 30 };
+    assert_eq!(holed.ceilings(&cache, &leg, refined), [dsm((50.0, source))]);
+    let on_leg = Layers(vec![small(dir.path(), "on_leg", 50.0, Some((60, 41)))]);
+    assert_eq!(
+        on_leg.ceilings(&cache, &leg, refined),
+        [PackageCeiling::WithGlo30(Some((50.0, source)))]
+    );
+
     let older = Layers(vec![
         small(dir.path(), "newer", 50.0, Some(void)),
         small(dir.path(), "older", 60.0, None),
@@ -418,7 +427,10 @@ fn a_damaged_kept_pyramid_is_built_again_and_never_trusted() {
         assert_eq!(read.pyramid, built.pyramid);
         assert_eq!(
             Layers(vec![read]).ceilings(&cache, &leg, blocks),
-            [PackageCeiling::Whole((50.0, TerrainSource::WorldPackageDsm))]
+            [PackageCeiling::Whole((
+                50.0,
+                TerrainSource::WorldPackageDsm
+            ))]
         );
         assert_eq!(std::fs::read(&kept).unwrap(), honest);
     }
@@ -444,7 +456,10 @@ fn a_pyramid_kept_for_another_raster_of_the_same_shape_is_built_again() {
             &leg,
             WalkBudget { leg: 10, path: 10 }
         ),
-        [PackageCeiling::Whole((60.0, TerrainSource::WorldPackageDsm))]
+        [PackageCeiling::Whole((
+            60.0,
+            TerrainSource::WorldPackageDsm
+        ))]
     );
 }
 
@@ -503,7 +518,11 @@ fn survey_near_the_edge(inside: f64) -> Vec<(LonLat, LonLat)> {
     let points: Vec<LonLat> = (0..250u32)
         .flat_map(|line| {
             let row = 100.0 + f64::from(line) * 56.0;
-            let ends = if line % 2 == 0 { [west, east] } else { [east, west] };
+            let ends = if line % 2 == 0 {
+                [west, east]
+            } else {
+                [east, west]
+            };
             ends.map(|col| at((col, row), STEP_LAT))
         })
         .collect();
@@ -568,4 +587,210 @@ fn survey_near_the_extent_edge_table() {
             );
         }
     }
+}
+
+/// xorshift64, so a fuzz case that fails can be run again.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// 1 m north-south.
+const FUZZ_STEP: f64 = 1.0 / 111_320.0;
+
+/// `tiles` tiles of `tile` posts, each its own random heights, with a `voids` share of void,
+/// NaN and implausible posts.
+fn fuzz_raster(
+    dir: &Path,
+    name: &str,
+    rng: &mut Rng,
+    tile: u32,
+    tiles: (u32, u32),
+    voids: f64,
+) -> std::path::PathBuf {
+    let kinds: Vec<Vec<f32>> = (0..tiles.0 * tiles.1)
+        .map(|_| {
+            (0..tile * tile)
+                .map(|_| match rng.unit() {
+                    u if u < voids * 0.5 => -32768.0,
+                    u if u < voids * 0.7 => f32::NAN,
+                    u if u < voids * 0.85 => 9500.0,
+                    u if u < voids => -600.0,
+                    _ => (rng.unit() * 200.0) as f32,
+                })
+                .collect()
+        })
+        .collect();
+    let tiff = tiled_geotiff(tile, tiles, FUZZ_STEP, &kinds, |tx, ty| {
+        (ty * tiles.0 + tx) as usize
+    });
+    let path = dir.join(name);
+    std::fs::write(&path, tiff).unwrap();
+    path
+}
+
+/// Random extents in post units: concave stars, ones with vertices on and one post off block
+/// lines, on whole posts, and with edges a hair off a parallel.
+fn fuzz_extents(rng: &mut Rng, width: f64, height: f64) -> Vec<ValidPolygon> {
+    let s = f64::from(BLOCK_POSTS);
+    let mut out = Vec::new();
+    for attempt in 0..400 {
+        if out.len() == 12 {
+            break;
+        }
+        let (cx, cy) = (
+            width * (0.3 + 0.4 * rng.unit()),
+            height * (0.3 + 0.4 * rng.unit()),
+        );
+        let n = 5 + rng.below(40) as usize;
+        let mut ring: Vec<(f64, f64)> = Vec::new();
+        for i in 0..n {
+            let angle = std::f64::consts::TAU * (i as f64 + 0.3 * rng.unit()) / n as f64;
+            let r = (0.2 + 0.8 * rng.unit()) * width.min(height) * 0.6;
+            let (mut col, mut row) = (cx + r * angle.cos(), cy + r * angle.sin());
+            match attempt % 4 {
+                1 => {
+                    let off = [-1.0, 0.0, 1.0];
+                    col = (col / s).round() * s + off[rng.below(3) as usize];
+                    row = (row / s).round() * s + off[rng.below(3) as usize];
+                }
+                2 => (col, row) = (col.round(), row.round()),
+                3 if i % 2 == 1 => {
+                    if let Some(&(_, previous)) = ring.last() {
+                        row = previous + [1e-9, -1e-9, 1e-7, 0.0][rng.below(4) as usize];
+                    }
+                }
+                _ => {}
+            }
+            ring.push((col, row));
+        }
+        let ring = ring.into_iter().map(|p| at(p, FUZZ_STEP)).collect();
+        if let Ok(extent) = ValidPolygon::from_ring(ring) {
+            out.push(extent);
+        }
+    }
+    out
+}
+
+fn reached(cover: Cover) -> (Option<f64>, bool) {
+    match cover {
+        Cover::None => (None, false),
+        Cover::Part(height) => (Some(height), false),
+        Cover::Whole(height) => (Some(height), true),
+    }
+}
+
+#[test]
+fn block_walks_never_read_lower_or_cover_more_than_post_walks() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = ChunkCache::new(64 << 20);
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let (mut legs, mut whole_by_posts, mut whole_plain, mut whole_refined) = (0, 0, 0, 0);
+    let rasters = [
+        (16, (13, 11), 0.0003),
+        (16, (12, 12), 0.0),
+        (48, (4, 3), 0.001),
+    ];
+    for (case, (tile, tiles, voids)) in rasters.into_iter().enumerate() {
+        let name = format!("walk{case}");
+        let path = fuzz_raster(dir.path(), &name, &mut rng, tile, tiles, voids);
+        let (w, h) = (f64::from(tile * tiles.0), f64::from(tile * tiles.1));
+        let mut extents = fuzz_extents(&mut rng, w, h);
+        let around = [(-1.0, -1.0), (w, -1.0), (w, h), (-1.0, h)];
+        extents.push(ValidPolygon::from_ring(around.map(|p| at(p, FUZZ_STEP)).to_vec()).unwrap());
+        for extent in extents {
+            let raster = GeoRaster::open(&path).unwrap();
+            let layer = PackageLayer {
+                package: name.clone(),
+                surface: TerrainSurface::Dsm,
+                pyramid: Pyramid::build(&raster, &extent).unwrap(),
+                raster,
+                extent,
+            };
+            let s = f64::from(BLOCK_POSTS);
+            for k in 0..400 {
+                let mut pick = || -> (f64, f64) {
+                    match k % 5 {
+                        0 => (
+                            rng.unit() * (w + 20.0) - 10.0,
+                            rng.unit() * (h + 20.0) - 10.0,
+                        ),
+                        1 => (rng.below(8) as f64 * s, rng.below(8) as f64 * s),
+                        2 => (
+                            rng.below(8) as f64 * s + [-1.0, 1.0, 0.5][rng.below(3) as usize],
+                            rng.unit() * h,
+                        ),
+                        3 => (rng.below(w as u64) as f64, rng.below(h as u64) as f64),
+                        _ => (rng.unit() * w, rng.unit() * h),
+                    }
+                };
+                let a = pick();
+                let mut b = pick();
+                if k % 7 == 0 {
+                    let d = (rng.below(6) as f64 + 1.0) * s;
+                    b = (a.0 + d, a.1 + d);
+                }
+                if k % 11 == 0 {
+                    b.1 = a.1;
+                }
+                let Some(posts) = layer.plan(at(a, FUZZ_STEP), at(b, FUZZ_STEP), usize::MAX) else {
+                    continue;
+                };
+                assert_eq!(posts.choices[posts.chosen].scale, 0);
+                let (highest, whole) = reached(layer.cover(&cache, &posts));
+                legs += 1;
+                whole_by_posts += usize::from(whole);
+                for scale in 1..=layer.pyramid.levels() {
+                    for refine in [false, true] {
+                        let walk = Walk {
+                            ends: posts.ends,
+                            clipped: posts.clipped,
+                            choices: vec![Choice {
+                                scale,
+                                refine,
+                                visits: 0,
+                            }],
+                            chosen: 0,
+                        };
+                        let (by_blocks, whole_by_blocks) = reached(layer.cover(&cache, &walk));
+                        let leg = format!("case {case} {a:?}->{b:?} scale {scale} {refine}");
+                        if let Some(highest) = highest {
+                            assert!(by_blocks.is_some_and(|b| b >= highest), "{leg}");
+                        }
+                        assert!(!whole_by_blocks || whole, "{leg}");
+                        if scale == 1 {
+                            *if refine {
+                                &mut whole_refined
+                            } else {
+                                &mut whole_plain
+                            } += usize::from(whole_by_blocks);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{legs} legs, whole by posts {whole_by_posts}, by blocks {whole_plain}, refined {whole_refined}"
+    );
+    assert!(legs > 10_000, "{legs}");
+    assert!(
+        whole_plain < whole_by_posts,
+        "{whole_plain} {whole_by_posts}"
+    );
+    assert_eq!(whole_refined, whole_by_posts);
 }

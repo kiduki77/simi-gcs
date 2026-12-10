@@ -17,13 +17,18 @@
 //!   a layer's highest post. So an older DSM under a newer DTM still raises it.
 //!
 //! A layer's part of a leg is walked inside the box around the layer's extent, over the cells
-//! between its posts, or over the blocks of its [`Pyramid`] when that is too many cells. Each
-//! part is walked at the finest scale that visits at most [`WalkBudget::leg`] cells or blocks,
-//! and while a path's parts together visit more than [`WalkBudget::path`], the part that visits
-//! most moves to blocks twice as wide. A block's highest is never below a post in it, so a coarser
-//! walk only raises the ceiling, by at most what stands within one block of the leg. A block that
-//! is not wholly covered leaves the leg partly covered, so GLO-30 and the older layers answer
-//! there too.
+//! between its posts, or over the blocks of its [`Pyramid`] when that is too many cells. A block
+//! that is not wholly covered is walked again at the next finer scale inside it, down to posts,
+//! so a void or the extent's edge near the leg leaves only what the leg really crosses
+//! uncovered. A block past the raster holds the nearest block's highest and is never covered.
+//! Each part takes the first of its ways to walk that visits at most [`WalkBudget::leg`] cells or
+//! blocks, the finer looks included. Layers are read in rounds, one layer for every leg not
+//! settled, so a layer behind a DSM that covers the whole leg costs nothing. While a round's
+//! parts together visit more than the path budget has left, the part that visits most moves to
+//! its next cheaper way: coarser blocks, and last without looking inside them. A block's highest
+//! is never below a post in it, so a coarser walk only raises the ceiling, by at most what stands
+//! within one block of the leg. A block not looked inside leaves the leg partly covered, so
+//! GLO-30 and the older layers answer there too.
 //!
 //! Point heights (`/elevations`, home, heights above the ground, the drawn samples) come from the
 //! newest layer that covers the point, DSM before DTM in a package. They are not raised to the
@@ -104,77 +109,144 @@ impl Layers {
     }
 
     /// Each leg's ceiling, as far as the package layers know it.
+    ///
+    /// Layers are read in rounds: each round reads, for every leg not settled yet, the next layer
+    /// with a part of it. So a layer behind a DSM that covers the whole leg is never planned or
+    /// read and costs nothing. Each round's walks share what the path budget has left.
     pub fn ceilings(
         &self,
         cache: &ChunkCache,
         legs: &[(LonLat, LonLat)],
         budget: WalkBudget,
     ) -> Vec<PackageCeiling> {
-        let mut walks: Vec<Vec<Option<Walk>>> = legs
+        let mut unread = vec![0; legs.len()];
+        let mut readings: Vec<Reading> = legs
             .iter()
             .map(|&(a, b)| {
-                self.0
-                    .iter()
-                    .map(|layer| layer.plan(a, b, budget.leg))
-                    .collect()
+                if a == b {
+                    Reading::Settled(self.in_place(cache, a))
+                } else {
+                    Reading::Open(None)
+                }
             })
             .collect();
-        fit(walks.iter_mut().flatten().flatten(), budget.path);
-        legs.iter()
-            .zip(&walks)
-            .map(|(&(a, b), walks)| self.ceiling(cache, a, b, walks))
+        let mut left = budget.path;
+        loop {
+            let mut round: Vec<(usize, usize, Walk)> = Vec::new();
+            for (leg, reading) in readings.iter_mut().enumerate() {
+                let Reading::Open(highest) = *reading else {
+                    continue;
+                };
+                let (a, b) = legs[leg];
+                let next = self.0[unread[leg]..]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(k, layer)| Some((unread[leg] + k, layer.plan(a, b, budget.leg)?)));
+                match next {
+                    Some((layer, walk)) => {
+                        unread[leg] = layer + 1;
+                        round.push((leg, layer, walk));
+                    }
+                    None => *reading = Reading::Settled(PackageCeiling::WithGlo30(highest)),
+                }
+            }
+            if round.is_empty() {
+                break;
+            }
+            fit(round.iter_mut().map(|(_, _, walk)| walk), left);
+            for (leg, layer, walk) in round {
+                left = left.saturating_sub(walk.visits());
+                let layer = &self.0[layer];
+                readings[leg].add(layer, layer.cover(cache, &walk));
+            }
+        }
+        readings
+            .into_iter()
+            .map(|reading| match reading {
+                Reading::Settled(ceiling) => ceiling,
+                Reading::Open(highest) => PackageCeiling::WithGlo30(highest),
+            })
             .collect()
     }
 
-    fn ceiling(
-        &self,
-        cache: &ChunkCache,
-        a: LonLat,
-        b: LonLat,
-        walks: &[Option<Walk>],
-    ) -> PackageCeiling {
-        let mut highest = None;
-        for (layer, walk) in self.0.iter().zip(walks) {
-            let cover = if a == b {
-                layer.point(cache, a).map_or(Cover::None, Cover::Whole)
-            } else {
-                walk.as_ref()
-                    .map_or(Cover::None, |walk| layer.cover(cache, walk))
-            };
-            match cover {
-                Cover::None => {}
-                Cover::Whole(amsl_m) if layer.surface == TerrainSurface::Dsm => {
-                    return PackageCeiling::Whole(higher(highest, (amsl_m, layer.source())));
-                }
-                Cover::Part(amsl_m) | Cover::Whole(amsl_m) => {
-                    highest = Some(higher(highest, (amsl_m, layer.source())));
-                }
+    /// The ceiling of a leg that stays at `p`: every layer read at the point.
+    fn in_place(&self, cache: &ChunkCache, p: LonLat) -> PackageCeiling {
+        let mut reading = Reading::Open(None);
+        for layer in &self.0 {
+            let cover = layer.point(cache, p).map_or(Cover::None, Cover::Whole);
+            reading.add(layer, cover);
+            if let Reading::Settled(ceiling) = reading {
+                return ceiling;
             }
         }
-        PackageCeiling::WithGlo30(highest)
+        match reading {
+            Reading::Settled(ceiling) => ceiling,
+            Reading::Open(highest) => PackageCeiling::WithGlo30(highest),
+        }
     }
 }
 
-/// One layer's part of one leg and the scale it is walked at: 0 for the cells between posts,
-/// `k` for the blocks of pyramid level `k - 1`.
+/// A leg's ceiling while its layers are read in order.
+#[derive(Debug, Clone, Copy)]
+enum Reading {
+    /// The highest covered post of the layers read so far.
+    Open(Option<Height>),
+    Settled(PackageCeiling),
+}
+
+impl Reading {
+    fn add(&mut self, layer: &PackageLayer, cover: Cover) {
+        let Reading::Open(highest) = *self else {
+            return;
+        };
+        *self = match cover {
+            Cover::None => return,
+            Cover::Whole(amsl_m) if layer.surface == TerrainSurface::Dsm => Reading::Settled(
+                PackageCeiling::Whole(higher(highest, (amsl_m, layer.source()))),
+            ),
+            Cover::Part(amsl_m) | Cover::Whole(amsl_m) => {
+                Reading::Open(Some(higher(highest, (amsl_m, layer.source()))))
+            }
+        };
+    }
+}
+
+/// A part's ends in [`PackageLayer::local`] units.
+type Ends = ((f64, f64), (f64, f64));
+/// A stretch of a part, as fractions of the way from its first end to its last.
+type Span = (f64, f64);
+/// The whole part.
+const WHOLE: Span = (0.0, 1.0);
+
+/// One layer's part of one leg, and the ways to walk it, each visiting fewer cells or blocks
+/// than the one before.
 #[derive(Debug)]
 struct Walk {
-    /// The part's ends in [`PackageLayer::local`] units.
-    ends: ((f64, f64), (f64, f64)),
+    ends: Ends,
     /// The leg runs past the layer's box.
     clipped: bool,
-    /// Cells or blocks visited at each scale, finest first.
-    visits: Vec<usize>,
+    choices: Vec<Choice>,
+    chosen: usize,
+}
+
+/// A way to walk a part: over the cells between posts (scale 0) or the blocks of pyramid level
+/// `scale - 1`. With `refine`, a block that is not wholly covered is walked again at the next
+/// finer scale inside it, down to posts, so one void or extent edge does not leave the whole
+/// leg partly covered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Choice {
     scale: usize,
+    refine: bool,
+    visits: usize,
 }
 
 impl Walk {
     fn visits(&self) -> usize {
-        self.visits[self.scale]
+        self.choices[self.chosen].visits
     }
 }
 
-/// Moves the walk that visits most to the next coarser scale until all of them together visit
+/// Moves the walk that visits most to its next cheaper choice until all of them together visit
 /// at most `budget`, or none can move.
 fn fit<'a>(walks: impl Iterator<Item = &'a mut Walk>, budget: usize) {
     let mut walks: Vec<&mut Walk> = walks.collect();
@@ -189,11 +261,23 @@ fn fit<'a>(walks: impl Iterator<Item = &'a mut Walk>, budget: usize) {
             break;
         };
         let walk = &mut walks[index];
-        if walk.scale + 1 < walk.visits.len() {
-            walk.scale += 1;
+        if walk.chosen + 1 < walk.choices.len() {
+            walk.chosen += 1;
             total = total - visits + walk.visits();
             heap.push((walk.visits(), index));
         }
+    }
+}
+
+/// The highest covered post a walk reached, and whether every post it reached is covered.
+struct Reach {
+    highest: Option<f64>,
+    whole: bool,
+}
+
+impl Reach {
+    fn raise(&mut self, height: f64) {
+        self.highest = Some(self.highest.map_or(height, |h| h.max(height)));
     }
 }
 
@@ -255,7 +339,7 @@ impl PackageLayer {
         Some(bilinear(values, east, north))
     }
 
-    /// The walk of this layer's part of the leg from `a` to `b`, at the finest scale that visits
+    /// The walk of this layer's part of the leg from `a` to `b`, at its first choice that visits
     /// at most `budget`. `None` when the leg stays in place or misses the layer's box.
     fn plan(&self, a: LonLat, b: LonLat, budget: usize) -> Option<Walk> {
         if a == b {
@@ -263,24 +347,35 @@ impl PackageLayer {
         }
         let (ga, gb) = (self.local(a), self.local(b));
         let ends = clip(ga, gb, self.posts_box())?;
-        let visits: Vec<usize> = (0..=self.pyramid.levels())
-            .map(|scale| self.cells(scale, ends).count())
-            .collect();
-        let scale = visits
+        let levels = self.pyramid.levels();
+        let refined = (0..=levels).map(|scale| (scale, true));
+        let plain = (1..=levels).map(|scale| (scale, false));
+        let mut choices: Vec<Choice> = Vec::new();
+        for (scale, refine) in refined.chain(plain) {
+            let visits = self.visits(scale, ends, WHOLE, refine);
+            if choices.last().is_none_or(|last| visits < last.visits) {
+                choices.push(Choice {
+                    scale,
+                    refine,
+                    visits,
+                });
+            }
+        }
+        let chosen = choices
             .iter()
-            .position(|&visits| visits <= budget)
-            .unwrap_or(visits.len() - 1);
+            .position(|choice| choice.visits <= budget)
+            .unwrap_or(choices.len() - 1);
         Some(Walk {
             ends,
             clipped: ends != (ga, gb),
-            visits,
-            scale,
+            choices,
+            chosen,
         })
     }
 
     /// The cells of `scale` the part from `a` to `b` passes: between posts, in local units, or
     /// blocks by column and row from the north-west one.
-    fn cells(&self, scale: usize, (a, b): ((f64, f64), (f64, f64))) -> CellWalk {
+    fn cells(&self, scale: usize, (a, b): Ends) -> CellWalk {
         if scale == 0 {
             return CellWalk::new(a, b);
         }
@@ -288,33 +383,98 @@ impl PackageLayer {
         CellWalk::new((a.0 / size, -a.1 / size), (b.0 / size, -b.1 / size))
     }
 
+    /// The blocks of `scale`, from 1, the stretch `span` of the part `ends` passes, each with the
+    /// stretch to walk inside it when it is not wholly covered: the part within its posts and the
+    /// one post more around them that the block's highest holds.
+    fn blocks(
+        &self,
+        scale: usize,
+        ends: Ends,
+        span: Span,
+    ) -> impl Iterator<Item = (Block, Option<Span>)> {
+        let level = scale - 1;
+        let size = f64::from(Pyramid::block_posts(level));
+        self.cells(scale, ends)
+            .part(span)
+            .cells()
+            .into_iter()
+            .map(move |(col, row)| {
+                let block = self.pyramid.block(level, col, row);
+                let (col, row) = (col as f64, row as f64);
+                let low = (col * size - 1.0, -(row + 1.0) * size - 1.0);
+                let high = ((col + 1.0) * size + 1.0, -row * size + 1.0);
+                let inside = (!block.covered())
+                    .then(|| clip_span(ends.0, ends.1, (low, high)))
+                    .flatten()
+                    .map(|(t0, t1)| (t0.max(span.0), t1.min(span.1)))
+                    .filter(|(t0, t1)| t0 <= t1);
+                (block, inside)
+            })
+    }
+
+    /// Cells or blocks the walk of `span` at `scale` visits, those it looks inside included.
+    fn visits(&self, scale: usize, ends: Ends, span: Span, refine: bool) -> usize {
+        if scale == 0 || !refine {
+            return self.cells(scale, ends).part(span).count();
+        }
+        self.blocks(scale, ends, span)
+            .map(|(_, inside)| {
+                1 + inside.map_or(0, |inside| self.visits(scale - 1, ends, inside, true))
+            })
+            .sum()
+    }
+
     fn cover(&self, cache: &ChunkCache, walk: &Walk) -> Cover {
-        let mut highest: Option<f64> = None;
-        let mut whole = !walk.clipped;
-        let mut raise = |height: f64| highest = Some(highest.map_or(height, |h| h.max(height)));
-        let cells = self.cells(walk.scale, walk.ends).cells();
-        if walk.scale == 0 {
-            for (ix, iy) in cells {
+        let choice = walk.choices[walk.chosen];
+        let mut reach = Reach {
+            highest: None,
+            whole: !walk.clipped,
+        };
+        self.reach(
+            cache,
+            choice.scale,
+            walk.ends,
+            WHOLE,
+            choice.refine,
+            &mut reach,
+        );
+        match reach.highest {
+            None => Cover::None,
+            Some(height) if reach.whole => Cover::Whole(height),
+            Some(height) => Cover::Part(height),
+        }
+    }
+
+    fn reach(
+        &self,
+        cache: &ChunkCache,
+        scale: usize,
+        ends: Ends,
+        span: Span,
+        refine: bool,
+        reach: &mut Reach,
+    ) {
+        if scale == 0 {
+            for (ix, iy) in self.cells(0, ends).part(span).cells() {
                 for post in corners(ix, iy) {
                     match self.post(cache, post) {
-                        Some(height) => raise(height),
-                        None => whole = false,
+                        Some(height) => reach.raise(height),
+                        None => reach.whole = false,
                     }
                 }
             }
-        } else {
-            for (col, row) in cells {
-                let block = self.pyramid.block(walk.scale - 1, col, row);
-                if let Some(height) = block.and_then(Block::highest) {
-                    raise(height);
-                }
-                whole &= block.is_some_and(Block::covered);
-            }
+            return;
         }
-        match highest {
-            None => Cover::None,
-            Some(height) if whole => Cover::Whole(height),
-            Some(height) => Cover::Part(height),
+        for (block, inside) in self.blocks(scale, ends, span) {
+            match inside.filter(|_| refine) {
+                Some(inside) => self.reach(cache, scale - 1, ends, inside, true, reach),
+                None => {
+                    if let Some(height) = block.highest() {
+                        reach.raise(height);
+                    }
+                    reach.whole &= block.covered();
+                }
+            }
         }
     }
 
@@ -353,8 +513,26 @@ impl PackageLayer {
 pub(super) fn clip(
     a: (f64, f64),
     b: (f64, f64),
-    (low, high): ((f64, f64), (f64, f64)),
+    bounds: ((f64, f64), (f64, f64)),
 ) -> Option<((f64, f64), (f64, f64))> {
+    let (t0, t1) = clip_span(a, b, bounds)?;
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let ca = if t0 > 0.0 {
+        (a.0 + t0 * dx, a.1 + t0 * dy)
+    } else {
+        a
+    };
+    let cb = if t1 < 1.0 {
+        (a.0 + t1 * dx, a.1 + t1 * dy)
+    } else {
+        b
+    };
+    Some((ca, cb))
+}
+
+/// The stretch of the segment from `a` to `b` inside the box `(low, high)`, as fractions of the
+/// way from `a`, or `None` when no part of it is.
+fn clip_span(a: (f64, f64), b: (f64, f64), (low, high): ((f64, f64), (f64, f64))) -> Option<Span> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
     for (p, q) in [
@@ -373,17 +551,7 @@ pub(super) fn clip(
             t1 = t1.min(q / p);
         }
     }
-    let ca = if t0 > 0.0 {
-        (a.0 + t0 * dx, a.1 + t0 * dy)
-    } else {
-        a
-    };
-    let cb = if t1 < 1.0 {
-        (a.0 + t1 * dx, a.1 + t1 * dy)
-    } else {
-        b
-    };
-    (t0 <= t1).then_some((ca, cb))
+    (t0 <= t1).then_some((t0, t1))
 }
 
 /// Inside `ring` or on its boundary, with edges straight in longitude and latitude as the
