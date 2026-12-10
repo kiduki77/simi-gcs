@@ -5,10 +5,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write as _};
-use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ops_api::{BlockReason, Sysid};
@@ -18,36 +17,52 @@ use simi_store::{Durability, StoreError};
 
 use super::jobs::{directory_generations, load, prune, to_i64};
 use super::{
-    ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, Stop, blocked,
-    sweep_sortie,
+    ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, SlotGuard, Stop,
+    blocked, unnamed_generations,
 };
 use crate::RecordsError;
 use crate::index::{self, PutError, SortieFile};
 use crate::unix_ms;
 
+/// The sortie's slot while a job runs. The write that stores how the job ended frees it inside its
+/// transaction, once nothing is left to do under the slot: the store serializes writes, so a start
+/// that takes the slot then plans after that write, and no reader sees the job ended while its slot
+/// is still held.
+type Slot = Arc<Mutex<Option<SlotGuard>>>;
+
+fn free(slot: &Slot) {
+    drop(slot.lock().unwrap_or_else(PoisonError::into_inner).take());
+}
+
 /// Fetches and verifies every file, and commits the job's `verified` transition with the index row
 /// and the files. Whatever stops it short is written as the job's state, unless a person cancelled
-/// it. Returns the job as the store now holds it, for the caller to publish once the sortie's slot
-/// is free.
+/// it. Returns the job as the store now holds it, for the caller to publish; the sortie's slot is
+/// free by then.
 pub(super) async fn run(
     inner: &Arc<Inner>,
     mut job: Job,
     cancelled: &AtomicI64,
+    guard: SlotGuard,
 ) -> Option<RetrievalJob> {
+    let slot: Slot = Arc::new(Mutex::new(Some(guard)));
     let fetched = fetch_all(inner, &job, cancelled).await;
     let now = unix_ms(SystemTime::now());
     let staging = inner.staging(job.id);
     let (state, reason, received) = match fetched {
-        Ok(received) => match commit(inner, &job, now).await {
-            Ok(Committed::Indexed { kept }) => {
+        Ok(received) => match commit(inner, &job, now, Arc::clone(&slot)).await {
+            Ok(Committed::Indexed { replaced }) => {
                 (inner.parts.on_indexed)();
-                let sortie_dir = inner.parts.archive.sortie_dir(&job.key);
-                let staged = staging.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    remove_dir_if_present(&staged);
-                    sweep_sortie(&sortie_dir, &kept);
-                })
-                .await;
+                // Only a new generation leaves work after the commit, so a sortie retrieved at one
+                // generation frees its slot as soon as the store says verified.
+                if !replaced.is_empty() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        for dir in &replaced {
+                            remove_dir_if_present(dir);
+                        }
+                    })
+                    .await;
+                }
+                free(&slot);
                 (RetrievalState::Verified, None, received)
             }
             // Cancelled between the last chunk and the commit: the cancel stands.
@@ -64,6 +79,15 @@ pub(super) async fn run(
             ),
             Err(error) => {
                 tracing::error!(%error, job = job.id, "verified sortie not indexed");
+                // The transaction freed the slot before its commit failed: another start may own
+                // the job now, so this task writes nothing more and the row stays `running`.
+                if slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_none()
+                {
+                    return None;
+                }
                 (
                     RetrievalState::Failed,
                     Some(RetrievalReason::ArchiveWriteFailed),
@@ -75,6 +99,7 @@ pub(super) async fn run(
         Err((Stop::At(state, reason), received)) => (state, Some(reason), received),
     };
     if state != RetrievalState::Verified {
+        let held = Arc::clone(&slot);
         let stored = inner
             .parts
             .store
@@ -91,9 +116,11 @@ pub(super) async fn run(
                     ],
                 )?;
                 prune(tx, now)?;
+                free(&held);
                 Ok::<_, StoreError>(changed == 1)
             })
             .await;
+        free(&slot);
         match stored {
             Ok(true) if !state.is_open() => {
                 let staged = staging.clone();
@@ -137,9 +164,10 @@ async fn stopped_by_cancel(
 /// How a commit ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Committed {
-    /// Indexed. `kept` is every generation the index or an open job names in the sortie's
-    /// directory, as a volume that folds case shares it with other spellings of the key.
-    Indexed { kept: Vec<NonZeroU64> },
+    /// Indexed. `replaced` is every generation directory of the sortie that neither the index nor
+    /// an open job names now, for any spelling of the key a volume that folds case shares it
+    /// with. It is removed after the commit.
+    Indexed { replaced: Vec<PathBuf> },
     /// The job is no longer running, as when it was cancelled. Nothing was written or moved.
     NotRunning,
     /// The index holds this generation with other bytes at one of the job's paths, which the
@@ -153,13 +181,19 @@ pub(super) enum Committed {
 /// moved into the generation's directory as its last step. A failed move rolls the transaction
 /// back. No move replaces a file the index names with other bytes, so whether the commit lands or
 /// not, every file the index names holds its sha256.
-pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<Committed, StoreError> {
+pub(super) async fn commit(
+    inner: &Inner,
+    job: &Job,
+    now: i64,
+    slot: Slot,
+) -> Result<Committed, StoreError> {
     let entry = job.index_entry();
     let (id, total, key, generation) = (job.id, job.total_bytes, job.key.clone(), job.generation);
-    let (files, staging, generation_dir) = (
+    let (files, staging, generation_dir, sortie_dir) = (
         job.files.clone(),
         inner.staging(job.id),
         inner.parts.archive.generation_dir(&job.key, job.generation),
+        inner.parts.archive.sortie_dir(&job.key),
     );
     inner
         .parts
@@ -202,7 +236,13 @@ pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<Committ
             prune(tx, now)?;
             let kept = directory_generations(tx, &key)?;
             publish_files(&files, &staging, &generation_dir)?;
-            Ok(Committed::Indexed { kept })
+            // Every verified file has moved out, so a commit that still fails loses nothing here.
+            remove_dir_if_present(&staging);
+            let replaced = unnamed_generations(&sortie_dir, &kept);
+            if replaced.is_empty() {
+                free(&slot);
+            }
+            Ok(Committed::Indexed { replaced })
         })
         .await
 }

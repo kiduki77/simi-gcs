@@ -880,13 +880,16 @@ impl Retrievals {
             Some(text) => Some(RetrievalState::parse(text).ok_or(RecordsError::InvalidQuery)?),
             None => None,
         };
+        // A key held before or after the read: a job that ends between the two still had its task
+        // when its row was read.
+        let mut held: HashSet<SortieKey> = self.inner.held_keys();
         let jobs = self
             .inner
             .parts
             .store
             .read(move |conn| select(conn, query.sysid, state, query.before, limit))
             .await?;
-        let held: HashSet<SortieKey> = self.inner.lock_slots().map.keys().cloned().collect();
+        held.extend(self.inner.held_keys());
         let book = self.inner.book.borrow();
         let jobs: Vec<RetrievalJob> = jobs
             .iter()
@@ -1009,7 +1012,8 @@ impl Retrievals {
     }
 
     /// Starts the job's task, which owns the sortie's slot from here on. The task frees the slot
-    /// before it publishes how the job ended, so a client that reads the end can start again.
+    /// with the write that stores how the job ended, so a client that reads the end can start
+    /// again.
     fn spawn(&self, job: Job, mut guard: SlotGuard) -> RetrievalJob {
         let (id, view) = (job.id, job.view());
         guard.job = Some(id);
@@ -1020,8 +1024,7 @@ impl Retrievals {
         let task = tokio::spawn(async move {
             let cancelled = Arc::clone(&guard.cancelled);
             let fallback = job.view();
-            let ended = run(&inner, job, &cancelled).await;
-            drop(guard);
+            let ended = run(&inner, job, &cancelled, guard).await;
             let view = match ended {
                 Some(view) => view,
                 None => inner.unsaved_end(fallback).await,
@@ -1140,6 +1143,10 @@ impl Inner {
         view.state = RetrievalState::Interrupted;
         view.reason = Some(RetrievalReason::TaskFailed);
         view
+    }
+
+    fn held_keys(&self) -> HashSet<SortieKey> {
+        self.lock_slots().map.keys().cloned().collect()
     }
 
     /// How many sortie slots are held.
@@ -1266,11 +1273,18 @@ fn sweep_archive(root: &Path, kept: &HashSet<(SortieKey, NonZeroU64)>) {
 
 /// Removes every generation directory of one sortie but those in `keep`. Other names stay.
 fn sweep_sortie(sortie_dir: &Path, keep: &[NonZeroU64]) {
-    for (generation, dir) in named_dirs(sortie_dir, index::parse_generation_dir) {
-        if !keep.contains(&generation) {
-            remove_dir_if_present(&dir);
-        }
+    for dir in unnamed_generations(sortie_dir, keep) {
+        remove_dir_if_present(&dir);
     }
+}
+
+/// Every generation directory of one sortie but those in `keep`.
+fn unnamed_generations(sortie_dir: &Path, keep: &[NonZeroU64]) -> Vec<PathBuf> {
+    named_dirs(sortie_dir, index::parse_generation_dir)
+        .into_iter()
+        .filter(|(generation, _)| !keep.contains(generation))
+        .map(|(_, dir)| dir)
+        .collect()
 }
 
 /// The directories under `dir` whose names `parse` reads.
