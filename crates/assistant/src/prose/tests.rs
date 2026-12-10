@@ -145,7 +145,11 @@ fn a_registered_vehicle_name_is_withheld() {
         Err(PlainVehicleName)
     );
     for line in ["참매나무 근처입니다.", "큰참매가 보입니다."] {
-        assert!(shown(line, &hangul).is_ok(), "{line:?}");
+        assert_eq!(
+            shown(line, &hangul),
+            Err(PlainVehicleName),
+            "a Hangul name of two or more syllables matches as a substring: {line:?}"
+        );
     }
 
     let one_letter = fleet_named(&[(3, "매")]);

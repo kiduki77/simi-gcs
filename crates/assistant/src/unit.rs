@@ -76,7 +76,12 @@ mod tests {
         assert_eq!(of_field("mps"), Some(FactUnit::MetersPerSecond));
         assert_eq!(of_field("kmh"), Some(FactUnit::KmPerHour));
         assert_eq!(of_field("mah"), Some(FactUnit::MilliampHours));
-        assert_eq!(of_field("min"), Some(FactUnit::Minutes));
+        assert_eq!(
+            of_field("min"),
+            None,
+            "a bare min is a parameter's minimum as often as minutes"
+        );
+        assert_eq!(of_field("hold_min"), Some(FactUnit::Minutes));
         assert_eq!(of_field("km"), Some(FactUnit::Kilometers));
         for one_letter in ["v", "a", "h", "s", "m", "c"] {
             assert_eq!(

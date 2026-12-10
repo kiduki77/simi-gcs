@@ -730,3 +730,5 @@ fn names_a_vehicle<'a>(text: &str, names: impl Iterator<Item = &'a String>) -> b
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod verification_tests;

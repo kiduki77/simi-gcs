@@ -509,3 +509,5 @@ fn value_of(leaf: &Value, key: &str) -> Option<FactValue> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod verification_tests;

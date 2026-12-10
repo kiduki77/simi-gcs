@@ -647,3 +647,41 @@ async fn a_designed_vehicle_offers_its_design_stations() {
         .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// C24. A time that has the RFC 3339 shape but names no real instant is refused, so SQLite never
+/// turns the model's 24:00 or 30 February into a time the route then answers with.
+#[tokio::test]
+async fn a_mounts_time_that_is_no_real_instant_is_refused() {
+    let server = server().await;
+    for at in [
+        "2026-10-19T24:00:00%2B09:00",
+        "2026-02-30T00:00:00%2B09:00",
+        "2026-10-19T23:59:60Z",
+        "2026-13-01T00:00:00Z",
+        "2026-10-19T09:60:00Z",
+    ] {
+        let (status, error) = server
+            .call(
+                "GET",
+                &format!("/vehicles/3/mounts?at={at}"),
+                OPERATOR,
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_time")),
+            "{at}"
+        );
+    }
+    let (status, mounts) = server
+        .call(
+            "GET",
+            "/vehicles/3/mounts?at=2026-10-19T00:00:00%2B09:00",
+            OPERATOR,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{mounts}");
+    assert_eq!(mounts["at"], "2026-10-18T15:00:00.000Z");
+}
