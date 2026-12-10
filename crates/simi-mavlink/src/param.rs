@@ -78,7 +78,12 @@ impl ParamConvention {
             return Err(ParamEncodeError::NotFinite);
         }
         let ParamType::Int(int) = ty else {
-            return Ok(value as f32);
+            let wire = value as f32;
+            return if wire.is_finite() {
+                Ok(wire)
+            } else {
+                Err(ParamEncodeError::NotFinite)
+            };
         };
         if value.fract() != 0.0 {
             return Err(ParamEncodeError::NotInteger);
@@ -209,6 +214,19 @@ mod tests {
             cast.encode(f64::NAN, ParamType::Real32),
             Err(ParamEncodeError::NotFinite)
         );
+    }
+
+    #[test]
+    fn reals_that_overflow_float32_are_not_finite() {
+        for convention in [ParamConvention::Cast, ParamConvention::Bytewise] {
+            for value in [1e300, -1e39] {
+                assert_eq!(
+                    convention.encode(value, ParamType::Real32),
+                    Err(ParamEncodeError::NotFinite),
+                    "{convention:?} {value}"
+                );
+            }
+        }
     }
 
     #[test]

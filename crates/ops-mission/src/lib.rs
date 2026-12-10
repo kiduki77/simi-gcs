@@ -15,11 +15,14 @@
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
 //! - [`terrain_follow`]: altitudes above sea level or the ground made relative to home, with
 //!   points added where the ground rises.
+//! - [`basemap`]: background map tiles kept for offline use and place search, under
+//!   `/api/ops/v1/basemap`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
 //!   `/api/ops/v1/spatial`.
 //! - [`world_import`] and [`world_import_http`]: imported world packages, under
 //!   `/api/ops/v1/world-packages`. Terrain reads their layers first.
 
+pub mod basemap;
 pub mod expand;
 pub mod file;
 pub mod http;
