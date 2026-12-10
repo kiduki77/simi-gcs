@@ -97,6 +97,8 @@ pub struct Shape {
 
 pub struct Fleet {
     fleet: watch::Sender<FleetSnapshot>,
+    /// The last shape put for each vehicle. A live vehicle keeps reporting it.
+    shapes: Mutex<BTreeMap<u8, Shape>>,
 }
 
 impl VehicleStates for Fleet {
@@ -112,10 +114,24 @@ impl VehicleStates for Fleet {
 impl Fleet {
     pub fn new() -> Arc<Fleet> {
         let (fleet, _) = watch::channel(FleetSnapshot::default());
-        Arc::new(Fleet { fleet })
+        Arc::new(Fleet {
+            fleet,
+            shapes: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// Every vehicle's last shape again, stamped now: the fake vehicles keep sending telemetry,
+    /// so a test that runs longer than `STALE_AFTER` never sees its vehicle go stale. No test
+    /// sets up staleness through an old stamp; the shapes carry every blocked state.
+    pub fn refresh(&self) {
+        let shapes = self.shapes.lock().unwrap().clone();
+        for (id, shape) in shapes {
+            self.put(id, shape);
+        }
     }
 
     pub fn put(&self, id: u8, shape: Shape) {
+        self.shapes.lock().unwrap().insert(id, shape);
         self.fleet.send_modify(|fleet| {
             let mut vehicles = BTreeMap::clone(fleet);
             vehicles.insert(sysid(id), Arc::new(snapshot(sysid(id), shape)));
@@ -499,6 +515,7 @@ impl FakeVehicle {
     }
 
     fn guard_blocks(&self) -> Option<PortError> {
+        self.fleet.refresh();
         match self.guard.check(
             GuardSite::MissionSafetyPush,
             &GuardScope::Vehicles(SysidSet::one(self.id)),
@@ -945,6 +962,7 @@ impl Rig {
         plan: SafetyPlan,
         acks: &[AckWarning],
     ) -> Result<SafetyPushed, ApiError> {
+        self.fleet.refresh();
         push_safety(
             Arc::clone(&self.vehicle) as Arc<dyn SafetyVehicle>,
             self.guard.clone(),
