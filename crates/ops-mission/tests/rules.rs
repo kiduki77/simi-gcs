@@ -141,6 +141,60 @@ fn a_mission_ends_with_return_land_or_unlimited_loiter() {
 }
 
 #[test]
+fn a_jump_goes_to_a_step_that_flies_or_sets() {
+    let rtl = || step("end", json!({ "kind": "rtl" }));
+    let jump =
+        |id: &str, target: &str| step(id, json!({ "kind": "jump", "target": target, "repeat": 2 }));
+    let speed = step(
+        "speed",
+        json!({ "kind": "change_speed", "speed_type": "groundspeed", "speed_mps": 5 }),
+    );
+    let loops = plan(
+        vec![
+            takeoff("t"),
+            speed,
+            waypoint("w", 36.351, 127.381),
+            jump("to_takeoff", "t"),
+            jump("to_setting", "speed"),
+        ],
+        vec![],
+        vec![rtl()],
+    );
+    assert_eq!(
+        check(&loops),
+        [],
+        "a loop may start at a takeoff or a setting"
+    );
+
+    let unsupported = plan(
+        vec![
+            takeoff("t"),
+            waypoint("w", 36.351, 127.381),
+            jump("inner", "w"),
+            jump("to_jump", "inner"),
+            jump("to_return", "end"),
+        ],
+        vec![],
+        vec![rtl()],
+    );
+    assert_eq!(
+        codes(&check(&unsupported)),
+        [
+            (
+                PlanIssueCode::JumpTargetUnsupported,
+                Some(SlotRef::Head),
+                Some(3)
+            ),
+            (
+                PlanIssueCode::JumpTargetUnsupported,
+                Some(SlotRef::Head),
+                Some(4)
+            ),
+        ]
+    );
+}
+
+#[test]
 fn firmware_table_is_checked_per_item() {
     let turns = step(
         "turns",

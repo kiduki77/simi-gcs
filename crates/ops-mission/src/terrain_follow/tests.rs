@@ -674,3 +674,40 @@ async fn a_jump_is_judged_on_its_way_back() {
     assert_eq!(codes(&refused), [PlanIssueCode::TerrainClearance]);
     assert_eq!(refused[0].step_index, Some(3), "named at the jump");
 }
+
+/// 100 m ground with a round 400 m hill at 37.53N 127.53E, about 3 km across.
+fn hill(p: LonLat) -> f32 {
+    let d2 = ((p.lon - 127.53) / 0.015).powi(2) + ((p.lat - 37.53) / 0.015).powi(2);
+    (100.0 + 400.0 * (-d2).exp()) as f32
+}
+
+#[tokio::test]
+async fn a_jump_to_the_takeoff_is_judged_on_to_the_first_waypoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let terrain = terrain(dir.path(), hill);
+    let home = planned_home(&terrain, 0.0).await;
+    // East below the hill, north-west over it, then a jump to the takeoff. Airborne, ArduCopter
+    // climbs on the spot and flies on to the first waypoint, back over the hill. Back to the
+    // takeoff passes west of it.
+    let lap = plan(
+        "terrain",
+        vec![
+            waypoint("east", 37.5, 127.56, "terrain"),
+            waypoint("north", 37.56, 127.5, "terrain"),
+            step(
+                "again",
+                json!({ "kind": "jump", "target": "takeoff", "repeat": 2 }),
+            ),
+        ],
+    );
+    let refused = follow(
+        &items(&lap, Firmware::ArduPilot),
+        &home,
+        &terrain,
+        &FollowConfig::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(codes(&refused), [PlanIssueCode::TerrainClearance]);
+    assert_eq!(refused[0].step_index, Some(3), "named at the jump");
+}
