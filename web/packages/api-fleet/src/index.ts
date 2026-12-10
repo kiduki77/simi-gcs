@@ -835,6 +835,96 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/work-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["vehicle_work_profile"];
+        /**
+         * Assigns the vehicle a profile, or clears it with `profile_id: null`, and starts the job that
+         *     applies it. Sending the same assignment again applies it again. The job's progress shows in
+         *     `GET` of this path.
+         */
+        put: operations["assign_work_profile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/work-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_work_profiles"];
+        put?: never;
+        post: operations["create_work_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/work-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_work_profile"];
+        /**
+         * Saves an edit. A changed body becomes a new revision; assigned vehicles get it with their
+         *     next apply.
+         */
+        put: operations["update_work_profile"];
+        post?: never;
+        /** Deletes a profile no vehicle is assigned; otherwise 409 `work_profile_assigned`. */
+        delete: operations["delete_work_profile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/work-profiles/{id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["work_profile_revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/work-profiles/{id}/roi-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["roi_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -879,6 +969,33 @@ export interface components {
         ApproveRequest: {
             link?: components["schemas"]["LinkSettings"] | null;
             token: string;
+        };
+        /** @description What `PUT /vehicles/{sysid}/work-profile` asks for. */
+        AssignRequest: {
+            profile_id?: components["schemas"]["WorkProfileId"] | null;
+            /**
+             * Format: int32
+             * @description The latest revision of `profile_id`, as the caller saw it. Required with `profile_id`.
+             */
+            revision?: number | null;
+        };
+        AssignedProfile: {
+            id: components["schemas"]["WorkProfileId"];
+            name: string;
+            /**
+             * Format: int32
+             * @description The latest revision.
+             */
+            revision: number;
+        };
+        /** @description The profile a vehicle is assigned. */
+        Assignment: {
+            /** Format: int64 */
+            assigned_at: number;
+            assigned_by: string;
+            profile?: components["schemas"]["AssignedProfile"] | null;
+            /** Format: int32 */
+            sysid: number;
         };
         AuditEvent: {
             actor: string;
@@ -1030,7 +1147,7 @@ export interface components {
          *     as the vehicle has it, or a change that can cut the GCS off.
          * @enum {string}
          */
-        ConfigWarning: "video_camera_missing" | "video_camera_local" | "video_record_unsupported" | "rtk_caster_missing" | "link_change_may_disconnect";
+        ConfigWarning: "video_camera_missing" | "video_camera_local" | "video_record_unsupported" | "rtk_caster_missing" | "link_change_may_disconnect" | "ai_task_profile_unsupported" | "ai_task_regions_unsupported";
         /**
          * @description How a vehicle gets its key.
          * @enum {string}
@@ -1358,6 +1475,8 @@ export interface components {
             /** @enum {string} */
             reason: "container_unsupported";
         };
+        /** @enum {string} */
+        NoPreview: "not_assigned" | "nothing_to_show";
         NotApplied: {
             guard: components["schemas"]["GuardReason"];
             /** @enum {string} */
@@ -1784,6 +1903,25 @@ export interface components {
             /** @description Units in use, oldest first. */
             units: components["schemas"]["PayloadUnit"][];
         };
+        /** @description What to draw the regions over. */
+        PreviewSource: {
+            /** @enum {string} */
+            kind: "video";
+            /** Format: int32 */
+            sysid: number;
+            whep_url: string;
+        } | {
+            /** @enum {string} */
+            kind: "still";
+            media_type: string;
+            /** Format: int32 */
+            sysid: number;
+            url: string;
+        } | {
+            /** @enum {string} */
+            kind: "none";
+            reason: components["schemas"]["NoPreview"];
+        };
         /** @description Why the address did not answer as a drone agent this GCS can talk to. */
         ProbeError: {
             /** @enum {string} */
@@ -1818,6 +1956,28 @@ export interface components {
             error: components["schemas"]["ProbeError"];
             /** @enum {string} */
             status: "failed";
+        };
+        ProfileJob: {
+            /** Format: int64 */
+            created_at: number;
+            detail: string;
+            /** Format: int64 */
+            finished_at?: number | null;
+            job_id: string;
+            /**
+             * @description Why it failed: `profile_not_applied` when the vehicle did not report the revision within
+             *     60 s, or why the push was refused (`config_pending`, `agent_too_old`, `agent_unreachable`,
+             *     `device_not_paired`, `push_in_flight`, `config_rejected`, `assignment_changed`).
+             */
+            reason?: string | null;
+            rollout_id: string;
+            /**
+             * @description `queued`, `dispatching`, `running`, `succeeded`, `failed`, `canceled`, `abandoned`, or
+             *     `lost`.
+             */
+            state: string;
+            /** @description The step: `applying`, `applied`, or `not_applied`. */
+            word?: string | null;
         };
         /** @description One change the agent plans. */
         ProvisioningChange: {
@@ -1871,6 +2031,8 @@ export interface components {
             /** @description The token of the preview being confirmed. */
             token: string;
         };
+        /** @enum {string} */
+        RegionMode: "include" | "exclude";
         RegistryList: {
             /** @description The caller may change the registry. Screens lock their edit controls when false. */
             can_edit: boolean;
@@ -1925,6 +2087,32 @@ export interface components {
         };
         Removed: {
             removed: boolean;
+        };
+        RoiBox: {
+            /** Format: double */
+            h: number;
+            /** Format: double */
+            w: number;
+            /** Format: double */
+            x: number;
+            /** Format: double */
+            y: number;
+        };
+        RoiPreview: {
+            profile_id: components["schemas"]["WorkProfileId"];
+            regions: components["schemas"]["RoiRegion"][];
+            /**
+             * Format: int32
+             * @description The revision whose regions these are: the latest.
+             */
+            revision: number;
+            roi?: components["schemas"]["RoiBox"] | null;
+            source: components["schemas"]["PreviewSource"];
+        };
+        RoiRegion: {
+            mode: components["schemas"]["RegionMode"];
+            /** @description 3 to 32 `[x, y]` points. */
+            points: number[][];
         };
         RtkDeleted: {
             /** @description The sites that used the profile and now have none. */
@@ -2046,6 +2234,21 @@ export interface components {
             sysid: number;
             /** Format: int64 */
             updated_at: number;
+        };
+        /** @description What the vehicle's capability report says its detection workload runs. */
+        RunningProfile: {
+            /** @description Older agents leave it out. */
+            profile_id?: string | null;
+            /** Format: int32 */
+            revision: number;
+            /** @enum {string} */
+            state: "running";
+        } | {
+            /** @enum {string} */
+            state: "no_profile";
+        } | {
+            /** @enum {string} */
+            state: "unknown";
         };
         /**
          * @description What a response may say about a stored secret: that it exists, which change it is, and when
@@ -2444,6 +2647,14 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description A vehicle's profile: what it is assigned, what it runs, and the job applying it. */
+        VehicleWorkProfile: {
+            assignment?: components["schemas"]["Assignment"] | null;
+            job?: components["schemas"]["ProfileJob"] | null;
+            running?: components["schemas"]["RunningProfile"] | null;
+            /** Format: int32 */
+            sysid: number;
+        };
         Verdict: {
             /** @enum {string} */
             verdict: "included";
@@ -2532,6 +2743,94 @@ export interface components {
         WizardStepKind: "automatic" | "companion" | "fc" | "rtk" | "verify";
         /** @enum {string} */
         WizardWarning: "recovery_link_missing" | "lte_cgnat" | "lte_needs_overlay" | "autopilot_required_for_dds" | "companion_required" | "dds_discovery_over_wan" | "rtk_companion_missing" | "gcs_host_required" | "gcs_host_loopback" | "gcs_host_not_canonical" | "gcs_host_malformed" | "gcs_host_ipv6" | "gcs_host_not_unicast" | "gcs_host_link_local";
+        WorkProfile: {
+            /** @description The vehicles assigned this profile. */
+            assigned: number[];
+            body: components["schemas"]["WorkProfileBody"];
+            /** Format: int64 */
+            created_at: number;
+            description: string;
+            id: components["schemas"]["WorkProfileId"];
+            model_sha256?: string | null;
+            name: string;
+            /**
+             * Format: int32
+             * @description The latest revision, the one assigned vehicles get.
+             */
+            revision: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
+        /** @description What a detection profile tells the vehicle's AI runtime. */
+        WorkProfileBody: {
+            /** @description 1 to 1000 class names, each 1 to 128 characters. `null` detects every class the model knows. */
+            classes?: string[] | null;
+            /** Format: double */
+            max_hz: number;
+            /** Format: double */
+            nms_iou: number;
+            outputs: components["schemas"]["WorkProfileOutputs"];
+            /**
+             * @description Up to 8 polygons in frame coordinates. A detection counts when its centre is inside some
+             *     include (the whole frame when there is none) and outside every exclude.
+             */
+            regions?: components["schemas"]["RoiRegion"][];
+            roi?: components["schemas"]["RoiBox"] | null;
+            /** Format: double */
+            score_threshold: number;
+            /** Format: int32 */
+            top_k: number;
+        };
+        /** @description A new profile, or the fields of an edit. */
+        WorkProfileDraft: {
+            body: components["schemas"]["WorkProfileBody"];
+            description?: string;
+            /** @description The model whose labels `classes` must come from. `null` checks no labels. */
+            model_sha256?: string | null;
+            name: string;
+            /** @description Why this revision. Kept with it. */
+            note?: string;
+        };
+        /** @description A random UUID, so an id is never reused after a delete. */
+        WorkProfileId: string;
+        WorkProfileList: {
+            can_edit: boolean;
+            /** @description By name. */
+            profiles: components["schemas"]["WorkProfile"][];
+        };
+        WorkProfileOutputs: {
+            /** @description Draw boxes on the vehicle's video. */
+            overlay: boolean;
+            /** @description Record detections onboard. */
+            record: boolean;
+            /** @description Must be false: the vehicle has no tracker yet. */
+            tracking: boolean;
+        };
+        WorkProfileRevision: {
+            body: components["schemas"]["WorkProfileBody"];
+            /** Format: int64 */
+            created_at: number;
+            created_by: string;
+            note: string;
+            /** Format: int32 */
+            revision: number;
+        };
+        WorkProfileRevisions: {
+            /** @description Newest first. */
+            revisions: components["schemas"]["WorkProfileRevision"][];
+        };
+        WorkProfileUpdate: {
+            body: components["schemas"]["WorkProfileBody"];
+            description?: string;
+            /**
+             * Format: int32
+             * @description The revision the editor opened. Another latest one is 409 `revision_conflict`.
+             */
+            expected_revision: number;
+            model_sha256?: string | null;
+            name: string;
+            note?: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -5015,6 +5314,363 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VehicleSite"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_work_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleWorkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    assign_work_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssignRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleWorkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_work_profiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkProfileList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_work_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkProfileDraft"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_work_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_work_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkProfileUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkProfile"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_work_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    work_profile_revisions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkProfileRevisions"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    roi_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoiPreview"];
                 };
             };
             /** @description ErrorEnvelope */

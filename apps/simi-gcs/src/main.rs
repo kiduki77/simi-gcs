@@ -209,6 +209,15 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
     let _ = ops.signings.set(signings.clone());
+    let (work_profiles, deploy) = assembly::work_profile::open(
+        store.clone(),
+        configs.clone(),
+        models.clone(),
+        ops.guard.clone(),
+        transfer.clone(),
+    )
+    .await
+    .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
     let runs = fleet_config::Runs::open(
         store.clone(),
         configs.clone(),
@@ -289,6 +298,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             configs: &configs,
             runs: &runs,
             signings: &signings,
+            work_profiles: &work_profiles,
+            deploy: &deploy,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -583,6 +594,7 @@ async fn print_openapi() -> Result<(), Error> {
         .migrate(&[
             assistant::MIGRATIONS,
             fleet_config::MIGRATIONS,
+            fleet_deploy::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_mission::MIGRATIONS,
@@ -653,6 +665,15 @@ async fn print_openapi() -> Result<(), Error> {
             advertised: None,
         },
     );
+    let (work_profiles, deploy) = assembly::work_profile::open(
+        store.clone(),
+        configs.clone(),
+        models.clone(),
+        ops.guard.clone(),
+        transfer.clone(),
+    )
+    .await
+    .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
     let video = assembly::video::start(
         dir.path(),
         &GcsConfig::default(),
@@ -679,6 +700,8 @@ async fn print_openapi() -> Result<(), Error> {
             configs: &configs,
             runs: &runs,
             signings: &signings,
+            work_profiles: &work_profiles,
+            deploy: &deploy,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,

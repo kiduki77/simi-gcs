@@ -890,6 +890,38 @@ impl VehicleConfigs {
         self.inner.timing.follow_for + self.inner.timing.poll_every
     }
 
+    /// A signed `GET` to the vehicle's agent.
+    pub(crate) async fn agent_get(
+        &self,
+        sysid: Sysid,
+        path: String,
+    ) -> Result<AgentAnswer, Unreachable> {
+        self.inner.companions.get(sysid, path).await
+    }
+
+    /// The vehicle's work profile, when there is one to set or one on the vehicle to clear. Only
+    /// then is the agent asked whether it takes profiles.
+    async fn owned_ai(
+        &self,
+        sysid: Sysid,
+        actual: &DesiredConfig,
+    ) -> Result<Option<desired::OwnedAi>, ConfigPushError> {
+        let profile = crate::work_profile::desired_task_profile(&self.inner.store, sysid).await?;
+        let on_vehicle = actual
+            .ai
+            .as_ref()
+            .is_some_and(|ai| ai.task_profile.is_some());
+        if profile.is_none() && !on_vehicle {
+            return Ok(None);
+        }
+        let support = crate::work_profile::ai_support(self, sysid).await;
+        Ok(Some(desired::OwnedAi {
+            profile,
+            profiles_supported: support.profiles,
+            regions_supported: support.regions,
+        }))
+    }
+
     async fn report(&self, sysid: Sysid) -> Result<AgentReport, ConfigPushError> {
         let answer = self
             .inner
@@ -956,6 +988,7 @@ impl VehicleConfigs {
             site: self.inner.profiles.site_of(sysid).await?,
             signing: crate::signing::owned_signing(&self.inner.store, sysid).await?,
             link,
+            ai: self.owned_ai(sysid, &actual).await?,
         };
         let mut composed =
             match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {
@@ -1088,7 +1121,7 @@ pub fn config_push_guard(guard: &ArmedGuard, sysid: Sysid, changed: &[String]) -
 }
 
 /// Why a preview in `state` cannot be pushed or approved.
-fn refusal(state: &ConfigState) -> ConfigPushError {
+pub(crate) fn refusal(state: &ConfigState) -> ConfigPushError {
     match state {
         ConfigState::InSync => ConfigPushError::ConfigInSync,
         ConfigState::PushDisabled => ConfigPushError::PushDisabled,

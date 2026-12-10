@@ -14,9 +14,11 @@ use std::collections::BTreeMap;
 use ops_api::{GcsHost, GcsHostRefusal, Sysid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use simi_wire::ai::TASK_PROFILE_PATH;
 use simi_wire::config_digest::{
-    CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, GcsMode, LIVE_APPLY_PREFIXES,
-    MavlinkSection, MavlinkSigningSection, NetworkKind, NtripSection, RTK_SECRET_PREFIX,
+    AiSection, CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, GcsMode,
+    LIVE_APPLY_PREFIXES, MavlinkSection, MavlinkSigningSection, NetworkKind, NtripSection,
+    RTK_SECRET_PREFIX, TaskProfile,
 };
 use utoipa::ToSchema;
 
@@ -82,6 +84,19 @@ pub struct Owned {
     pub signing: Option<OwnedSigning>,
     /// Link fields one preview and its push change, as the connection wizard proposed them.
     pub link: Option<LinkSettings>,
+    /// The vehicle's work profile, when the GCS has one to set or one to clear.
+    pub ai: Option<OwnedAi>,
+}
+
+/// The task profile the GCS wants on a vehicle, and whether its agent takes one.
+#[derive(Debug, Clone)]
+pub struct OwnedAi {
+    /// `None` clears the vehicle's profile.
+    pub profile: Option<TaskProfile>,
+    /// The agent says it takes task profiles. `None` is unknown.
+    pub profiles_supported: Option<bool>,
+    /// The agent says it takes regions in them.
+    pub regions_supported: Option<bool>,
 }
 
 /// Link fields of the vehicle's own config to change in one push (spec FLT-25). The fields stay
@@ -126,6 +141,11 @@ pub enum ConfigWarning {
     /// vehicle drops out and appendix B refuses every push that could undo it, so the change is
     /// fixed on site. The push must confirm it with `confirm_link_change`.
     LinkChangeMayDisconnect,
+    /// The vehicle is assigned a work profile and its agent does not take one, or has not said
+    /// it does. The profile is left as the vehicle has it.
+    AiTaskProfileUnsupported,
+    /// The assigned profile has regions and the vehicle's agent does not take them.
+    AiTaskRegionsUnsupported,
 }
 
 /// Why no desired document exists for a vehicle.
@@ -181,6 +201,9 @@ pub fn compose(
             Rtk::Unchanged => {}
         }
     }
+    if let Some(ai) = &owned.ai {
+        warnings.extend(apply_ai(&mut document, ai));
+    }
     if let Some(signing) = &owned.signing {
         let section = document
             .mavlink
@@ -204,7 +227,7 @@ pub fn compose(
         let refused: Vec<String> = changes(actual, &document)
             .into_iter()
             .map(|change| change.path)
-            .filter(|path| !runtime.mutable_paths.contains(path))
+            .filter(|path| !runtime.mutable_paths.contains(path) && !is_task_profile(path))
             .collect();
         if !refused.is_empty() {
             return Err(NoDesired::ContainerUnsupported { paths: refused });
@@ -217,6 +240,41 @@ pub fn compose(
         warnings,
         secrets,
     })
+}
+
+/// Sets or clears `ai.task_profile`, only on an agent that says it takes one. A container takes
+/// it too: the capability opens it, not `mutable_paths`.
+fn apply_ai(document: &mut DesiredConfig, ai: &OwnedAi) -> Option<ConfigWarning> {
+    if ai.profiles_supported != Some(true) {
+        return ai
+            .profile
+            .is_some()
+            .then_some(ConfigWarning::AiTaskProfileUnsupported);
+    }
+    match &ai.profile {
+        Some(profile) => {
+            let has_regions = profile.body.regions.as_ref().is_some_and(|r| !r.is_empty());
+            if has_regions && ai.regions_supported != Some(true) {
+                return Some(ConfigWarning::AiTaskRegionsUnsupported);
+            }
+            document.ai = Some(AiSection {
+                task_profile: Some(profile.clone()),
+            });
+        }
+        None => {
+            if let Some(section) = &mut document.ai {
+                section.task_profile = None;
+            }
+        }
+    }
+    None
+}
+
+fn is_task_profile(path: &str) -> bool {
+    path == TASK_PROFILE_PATH
+        || path
+            .strip_prefix(TASK_PROFILE_PATH)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
 fn invalid(error: &simi_wire::config_digest::ConfigError) -> NoDesired {

@@ -129,6 +129,89 @@
         ],
         "type": "object"
       },
+      "AssignRequest": {
+        "additionalProperties": false,
+        "description": "What `PUT /vehicles/{sysid}/work-profile` asks for.",
+        "properties": {
+          "profile_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkProfileId",
+                "description": "`null` clears the vehicle's profile."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "description": "The latest revision of `profile_id`, as the caller saw it. Required with `profile_id`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AssignedProfile": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkProfileId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "description": "The latest revision.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "Assignment": {
+        "description": "The profile a vehicle is assigned.",
+        "properties": {
+          "assigned_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "assigned_by": {
+            "type": "string"
+          },
+          "profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AssignedProfile",
+                "description": "`None` once the profile was cleared."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "assigned_by",
+          "assigned_at"
+        ],
+        "type": "object"
+      },
       "AuditEvent": {
         "properties": {
           "actor": {
@@ -688,7 +771,9 @@
           "video_camera_local",
           "video_record_unsupported",
           "rtk_caster_missing",
-          "link_change_may_disconnect"
+          "link_change_may_disconnect",
+          "ai_task_profile_unsupported",
+          "ai_task_regions_unsupported"
         ],
         "type": "string"
       },
@@ -1715,6 +1800,13 @@
             "type": "object"
           }
         ]
+      },
+      "NoPreview": {
+        "enum": [
+          "not_assigned",
+          "nothing_to_show"
+        ],
+        "type": "string"
       },
       "NotApplied": {
         "oneOf": [
@@ -3166,6 +3258,85 @@
         ],
         "type": "object"
       },
+      "PreviewSource": {
+        "description": "What to draw the regions over.",
+        "oneOf": [
+          {
+            "description": "Live video. Play it as `GET /api/ops/v1/vehicles/{sysid}/video` answers, which carries\nthe read token.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "video"
+                ],
+                "type": "string"
+              },
+              "sysid": {
+                "format": "int32",
+                "maximum": 250,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "whep_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sysid",
+              "whep_url",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The vehicle's newest camera capture, served by this GCS at `url`.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "still"
+                ],
+                "type": "string"
+              },
+              "media_type": {
+                "type": "string"
+              },
+              "sysid": {
+                "format": "int32",
+                "maximum": 250,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sysid",
+              "url",
+              "media_type",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "none"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/NoPreview"
+              }
+            },
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ProbeError": {
         "description": "Why the address did not answer as a drone agent this GCS can talk to.",
         "oneOf": [
@@ -3314,6 +3485,56 @@
           }
         ]
       },
+      "ProfileJob": {
+        "properties": {
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it failed: `profile_not_applied` when the vehicle did not report the revision within\n60 s, or why the push was refused (`config_pending`, `agent_too_old`, `agent_unreachable`,\n`device_not_paired`, `push_in_flight`, `config_rejected`, `assignment_changed`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "state": {
+            "description": "`queued`, `dispatching`, `running`, `succeeded`, `failed`, `canceled`, `abandoned`, or\n`lost`.",
+            "type": "string"
+          },
+          "word": {
+            "description": "The step: `applying`, `applied`, or `not_applied`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "rollout_id",
+          "job_id",
+          "state",
+          "detail",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "ProvisioningChange": {
         "description": "One change the agent plans.",
         "properties": {
@@ -3459,6 +3680,13 @@
           "token"
         ],
         "type": "object"
+      },
+      "RegionMode": {
+        "enum": [
+          "include",
+          "exclude"
+        ],
+        "type": "string"
       },
       "RegistryList": {
         "properties": {
@@ -3641,6 +3869,97 @@
         },
         "required": [
           "removed"
+        ],
+        "type": "object"
+      },
+      "RoiBox": {
+        "additionalProperties": false,
+        "properties": {
+          "h": {
+            "format": "double",
+            "type": "number"
+          },
+          "w": {
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "type": "object"
+      },
+      "RoiPreview": {
+        "properties": {
+          "profile_id": {
+            "$ref": "#/components/schemas/WorkProfileId"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/RoiRegion"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "description": "The revision whose regions these are: the latest.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "roi": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RoiBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/PreviewSource"
+          }
+        },
+        "required": [
+          "profile_id",
+          "revision",
+          "regions",
+          "source"
+        ],
+        "type": "object"
+      },
+      "RoiRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RegionMode"
+          },
+          "points": {
+            "description": "3 to 32 `[x, y]` points.",
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "points"
         ],
         "type": "object"
       },
@@ -4083,6 +4402,68 @@
             "required": [
               "sysid",
               "updated_at"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RunningProfile": {
+        "description": "What the vehicle's capability report says its detection workload runs.",
+        "oneOf": [
+          {
+            "properties": {
+              "profile_id": {
+                "description": "Older agents leave it out.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "revision": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "revision",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The workload runs no profile, or does not run.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "no_profile"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The agent did not answer, or its report says nothing readable about the workload.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
             ],
             "type": "object"
           }
@@ -5343,6 +5724,54 @@
         ],
         "type": "object"
       },
+      "VehicleWorkProfile": {
+        "description": "A vehicle's profile: what it is assigned, what it runs, and the job applying it.",
+        "properties": {
+          "assignment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignment",
+                "description": "`None` when the vehicle was never assigned a profile."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileJob",
+                "description": "The last job that applied the assignment."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunningProfile",
+                "description": "What the vehicle reports it runs, asked for this answer. `None` in the answer to an\nassignment, which does not wait for the vehicle."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "maximum": 250,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid"
+        ],
+        "type": "object"
+      },
       "Verdict": {
         "oneOf": [
           {
@@ -5700,6 +6129,288 @@
           "gcs_host_link_local"
         ],
         "type": "string"
+      },
+      "WorkProfile": {
+        "properties": {
+          "assigned": {
+            "description": "The vehicles assigned this profile.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "body": {
+            "$ref": "#/components/schemas/WorkProfileBody"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/WorkProfileId"
+          },
+          "model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "description": "The latest revision, the one assigned vehicles get.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "revision",
+          "body",
+          "created_at",
+          "updated_at",
+          "assigned"
+        ],
+        "type": "object"
+      },
+      "WorkProfileBody": {
+        "additionalProperties": false,
+        "description": "What a detection profile tells the vehicle's AI runtime.",
+        "properties": {
+          "classes": {
+            "description": "1 to 1000 class names, each 1 to 128 characters. `null` detects every class the model knows.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "max_hz": {
+            "format": "double",
+            "maximum": 30,
+            "minimum": 0.2,
+            "type": "number"
+          },
+          "nms_iou": {
+            "format": "double",
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "outputs": {
+            "$ref": "#/components/schemas/WorkProfileOutputs"
+          },
+          "regions": {
+            "description": "Up to 8 polygons in frame coordinates. A detection counts when its centre is inside some\ninclude (the whole frame when there is none) and outside every exclude.",
+            "items": {
+              "$ref": "#/components/schemas/RoiRegion"
+            },
+            "type": "array"
+          },
+          "roi": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RoiBox",
+                "description": "One box in frame coordinates (0 to 1). Not together with `regions`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "score_threshold": {
+            "format": "double",
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "top_k": {
+            "format": "int32",
+            "maximum": 300,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "score_threshold",
+          "top_k",
+          "nms_iou",
+          "max_hz",
+          "outputs"
+        ],
+        "type": "object"
+      },
+      "WorkProfileDraft": {
+        "additionalProperties": false,
+        "description": "A new profile, or the fields of an edit.",
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/WorkProfileBody"
+          },
+          "description": {
+            "type": "string"
+          },
+          "model_sha256": {
+            "description": "The model whose labels `classes` must come from. `null` checks no labels.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "description": "Why this revision. Kept with it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "body"
+        ],
+        "type": "object"
+      },
+      "WorkProfileId": {
+        "description": "A random UUID, so an id is never reused after a delete.",
+        "type": "string"
+      },
+      "WorkProfileList": {
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "profiles": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/WorkProfile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profiles",
+          "can_edit"
+        ],
+        "type": "object"
+      },
+      "WorkProfileOutputs": {
+        "additionalProperties": false,
+        "properties": {
+          "overlay": {
+            "description": "Draw boxes on the vehicle's video.",
+            "type": "boolean"
+          },
+          "record": {
+            "description": "Record detections onboard.",
+            "type": "boolean"
+          },
+          "tracking": {
+            "description": "Must be false: the vehicle has no tracker yet.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "overlay",
+          "record",
+          "tracking"
+        ],
+        "type": "object"
+      },
+      "WorkProfileRevision": {
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/WorkProfileBody"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "body",
+          "note",
+          "created_by",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "WorkProfileRevisions": {
+        "properties": {
+          "revisions": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/WorkProfileRevision"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "revisions"
+        ],
+        "type": "object"
+      },
+      "WorkProfileUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/WorkProfileBody"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "description": "The revision the editor opened. Another latest one is 409 `revision_conflict`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "body",
+          "expected_revision"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -9023,6 +9734,468 @@
           }
         ],
         "summary": "Puts a vehicle at a site."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/work-profile": {
+      "get": {
+        "operationId": "vehicle_work_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleWorkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "assign_work_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleWorkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Assigns the vehicle a profile, or clears it with `profile_id: null`, and starts the job that\napplies it. Sending the same assignment again applies it again. The job's progress shows in\n`GET` of this path."
+      }
+    },
+    "/api/fleet/v1/work-profiles": {
+      "get": {
+        "operationId": "list_work_profiles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkProfileList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create_work_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkProfileDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/work-profiles/{id}": {
+      "delete": {
+        "operationId": "delete_work_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes a profile no vehicle is assigned; otherwise 409 `work_profile_assigned`."
+      },
+      "get": {
+        "operationId": "get_work_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "update_work_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkProfileUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkProfile"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves an edit. A changed body becomes a new revision; assigned vehicles get it with their\nnext apply."
+      }
+    },
+    "/api/fleet/v1/work-profiles/{id}/revisions": {
+      "get": {
+        "operationId": "work_profile_revisions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkProfileRevisions"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/work-profiles/{id}/roi-preview": {
+      "get": {
+        "operationId": "roi_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoiPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     }
   }

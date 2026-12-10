@@ -10,10 +10,10 @@ pub use axum::Router;
 pub use axum::body::Body;
 pub use axum::http::{HeaderMap, Request, StatusCode, header};
 pub use fleet_config::{
-    AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, Provisioners,
-    ProvisioningFailure, ProvisioningJobState, ProvisioningOrder, ProvisioningTiming, RunState,
-    Runs, SendFailure, SigningLinks, SigningRoute, SigningTiming, Timing, Unreachable,
-    VehicleConfigs, VehicleSignings,
+    AgentAnswer, Companion, Companions, LinkRefused, ModelLabels, ModelsUnavailable, OutgoingJob,
+    Profiles, Provisioners, ProvisioningFailure, ProvisioningJobState, ProvisioningOrder,
+    ProvisioningTiming, RunState, Runs, SendFailure, SigningLinks, SigningRoute, SigningTiming,
+    Timing, Unreachable, VehicleConfigs, VehicleSignings, WorkProfiles,
 };
 pub use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
@@ -76,6 +76,11 @@ pub struct Agent {
     /// Installed secrets by reference: their versions, and every reference it was ever sent.
     installed: BTreeMap<String, (u64, String)>,
     pub sent_secrets: Vec<String>,
+    /// The capability words it reports.
+    pub capabilities: Vec<&'static str>,
+    /// Its AI runtime runs the task profile its document holds. When false it keeps reporting no
+    /// profile, as a runtime that never picked the change up.
+    pub runs_profile: bool,
 }
 
 /// Paired companions by sysid, each applying pushes as the drone does. A MAVLink key a push
@@ -94,8 +99,19 @@ impl Agents {
                 refuse: false,
                 installed: BTreeMap::new(),
                 sent_secrets: Vec::new(),
+                capabilities: vec!["ai_task_profile", "ai_task_regions"],
+                runs_profile: true,
             },
         );
+    }
+
+    pub fn with<T>(&self, sysid: u8, edit: impl FnOnce(&mut Agent) -> T) -> T {
+        edit(self.0.lock().unwrap().get_mut(&sysid).unwrap())
+    }
+
+    /// Changes the vehicle's own document, as a local edit on the vehicle does.
+    pub fn edit_document(&self, sysid: u8, edit: impl FnOnce(&mut Value)) {
+        self.with(sysid, |agent| edit(&mut agent.document));
     }
 
     pub fn refuse(&self, sysid: u8) {
@@ -144,7 +160,23 @@ impl Companions for Agents {
     fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
         let agents = self.0.lock().unwrap();
         let agent = &agents[&sysid.get()];
-        let answered = if path == "/api/v1/config" {
+        let answered = if path == "/api/v1/capabilities" {
+            let profile = &agent.document["ai"]["task_profile"];
+            let runtime = if agent.runs_profile && profile.is_object() {
+                json!({ "state": "running", "profile_revision": profile["revision"],
+                        "profile_id": profile["profile_id"] })
+            } else {
+                json!({ "state": "running" })
+            };
+            Ok(answer(
+                200,
+                &json!({
+                    "capabilities": agent.capabilities,
+                    "ai": { "schema_version": 1,
+                            "workloads": { "camera.detection": { "runtime": runtime } } },
+                }),
+            ))
+        } else if path == "/api/v1/config" {
             Ok(answer(
                 200,
                 &json!({
@@ -540,10 +572,27 @@ impl Provisioners for FakeProvisioning {
     }
 }
 
+/// Registered models by sha256 and their labels.
+#[derive(Default)]
+pub struct FakeModels(pub Mutex<BTreeMap<String, Vec<String>>>);
+
+impl ModelLabels for FakeModels {
+    fn labels(
+        &self,
+        sha256: String,
+    ) -> BoxFuture<'_, Result<Option<Vec<String>>, ModelsUnavailable>> {
+        let labels = self.0.lock().unwrap().get(&sha256).cloned();
+        Box::pin(async move { Ok(labels) })
+    }
+}
+
 pub struct Gcs {
     pub router: Router,
     pub store: Store,
     pub runs: Runs,
+    pub configs: VehicleConfigs,
+    pub work_profiles: WorkProfiles,
+    pub models: Arc<FakeModels>,
     pub signings: VehicleSignings,
     pub links: Arc<Links>,
     pub agents: Arc<Agents>,
@@ -598,8 +647,11 @@ impl Gcs {
         )
         .await
         .unwrap();
+        let models = Arc::new(FakeModels::default());
+        let work_profiles = WorkProfiles::new(store.clone(), configs.clone(), models.clone());
         let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
             .nest(PREFIX, profiles.routes())
+            .nest(PREFIX, work_profiles.routes())
             .nest(PREFIX, configs.routes())
             .nest(PREFIX, runs.routes())
             .nest(PREFIX, signings.routes())
@@ -608,6 +660,9 @@ impl Gcs {
             router,
             store,
             runs,
+            configs,
+            work_profiles,
+            models,
             signings,
             links,
             agents,
@@ -624,6 +679,9 @@ impl Gcs {
             router,
             store,
             runs,
+            configs,
+            work_profiles,
+            models,
             signings,
             links,
             agents,
@@ -632,6 +690,7 @@ impl Gcs {
             dir,
         } = self;
         drop((router, store, runs, signings, links, provisioning));
+        drop((configs, work_profiles, models));
         Gcs::open(dir, agents, vehicles).await
     }
 
