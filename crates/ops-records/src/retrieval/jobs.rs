@@ -18,7 +18,8 @@ const KEEP_FINISHED_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 /// Resumes the sortie's open job when it is for the offered generation and files, or replaces it
 /// with a new one. The job fetches what was asked, what the open job fetches, and what the index
-/// already holds of this generation, so the index row it writes loses nothing.
+/// already holds of this generation, so the index row it writes loses nothing. The id of the open
+/// job it superseded goes with it.
 pub(super) fn plan_job(
     tx: &Transaction<'_>,
     key: &SortieKey,
@@ -27,7 +28,7 @@ pub(super) fn plan_job(
     offer: &OfferedSortie,
     chosen: &[SortieFile],
     now: i64,
-) -> Result<Job, RecordsError> {
+) -> Result<(Job, Option<i64>), RecordsError> {
     let offered: BTreeMap<&str, &SortieFile> = offer
         .files
         .iter()
@@ -64,6 +65,7 @@ pub(super) fn plan_job(
     };
     let total_bytes: u64 = files.iter().map(|file| file.bytes).sum();
     let files_json = serde_json::to_string(&files).map_err(|_| RecordsError::Storage)?;
+    let mut superseded = None;
     let id = match (resumable, &open) {
         (Some(job), _) => {
             tx.execute(
@@ -93,6 +95,7 @@ pub(super) fn plan_job(
                     params![old.id, now, reason.as_str()],
                 )
                 .map_err(StoreError::from)?;
+                superseded = Some(old.id);
             }
             tx.execute(
                 "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
@@ -118,7 +121,8 @@ pub(super) fn plan_job(
             tx.last_insert_rowid()
         }
     };
-    load(tx, id)?.ok_or(RecordsError::Storage)
+    let job = load(tx, id)?.ok_or(RecordsError::Storage)?;
+    Ok((job, superseded))
 }
 
 /// Drops finished jobs past the newest [`KEEP_FINISHED`] and older than [`KEEP_FINISHED_MS`].
@@ -154,6 +158,17 @@ pub(super) fn open_job(conn: &Connection, key: &SortieKey) -> Result<Option<Job>
     )
     .optional()?
     .transpose()
+}
+
+/// Every job a person can still resume.
+pub(super) fn open_jobs(conn: &Connection) -> Result<Vec<Job>, StoreError> {
+    let mut statement = conn.prepare(&format!("{SELECT_JOBS} WHERE state IN {OPEN_STATES}"))?;
+    let rows = statement.query_map([], job_row)?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        jobs.push(row??);
+    }
+    Ok(jobs)
 }
 
 pub(super) fn select(

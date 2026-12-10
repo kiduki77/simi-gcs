@@ -244,10 +244,11 @@ fn a_repeated_sortie_id_refuses_every_copy() {
 
 #[test]
 fn files_that_share_an_archive_name_refuse_the_sortie() {
-    let clashes: [(&[&str], &str); 5] = [
+    let clashes: [(&[&str], &str); 6] = [
         (&["a", "a"], "a"),
         (&["a.bin", "A.bin"], "A.bin"),
         (&["Photos/É.jpg", "photos/é.jpg"], "photos/é.jpg"),
+        (&["οδός.txt", "οδόσ.txt"], "οδόσ.txt"),
         (&["a", "a/b"], "a"),
         (&["x/y/z", "X/Y"], "X/Y"),
     ];

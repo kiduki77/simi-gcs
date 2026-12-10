@@ -189,9 +189,19 @@ impl SortieFilePath {
         &self.0
     }
 
-    /// Windows compares names without case.
+    /// The name as Windows compares it: each character upper-cased when that gives one character,
+    /// as NTFS's upcase table does, so `ς` and `σ` are one name.
     fn fold(&self) -> String {
-        self.0.to_lowercase()
+        self.0
+            .chars()
+            .map(|c| {
+                let mut upper = c.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(one), None) => one,
+                    _ => c,
+                }
+            })
+            .collect()
     }
 }
 

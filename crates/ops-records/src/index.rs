@@ -2,8 +2,9 @@
 //! at which generation, and the files of each with their sha256.
 //!
 //! A sortie is named by the vehicle, `device_id/sortie_id`, never by the GCS. The archive keeps its
-//! files under `<root>/<device_id>/<sortie_id>/` exactly as the vehicle listed them. The index is
-//! the record that must not be lost; everything derived from the files lives in the cache.
+//! files under `<root>/<device_id>/<sortie_id>/g<generation>/` exactly as the vehicle listed them,
+//! so a new generation is written beside the held one and never over a file the index names. The
+//! index is the record that must not be lost; everything derived from the files lives in the cache.
 //!
 //! Writers take a [`Transaction`] so the step that fetched or imported the files indexes them in
 //! the same transaction as its own record.
@@ -226,12 +227,31 @@ impl Archive {
         &self.root
     }
 
-    /// The directory of one sortie. Its files sit under it at their listed paths.
+    /// The directory of one sortie, holding one directory per generation.
     pub fn sortie_dir(&self, key: &SortieKey) -> PathBuf {
         self.root
             .join(key.device.as_str())
             .join(key.sortie.as_str())
     }
+
+    /// The directory of one generation of a sortie. Its files sit under it at their listed paths.
+    pub fn generation_dir(&self, key: &SortieKey, generation: NonZeroU64) -> PathBuf {
+        self.sortie_dir(key).join(generation_dir_name(generation))
+    }
+}
+
+/// `g` and the generation, the name of a generation's directory.
+pub fn generation_dir_name(generation: NonZeroU64) -> String {
+    format!("g{generation}")
+}
+
+/// The generation a directory named by [`generation_dir_name`] holds.
+pub fn parse_generation_dir(name: &str) -> Option<NonZeroU64> {
+    let digits = name.strip_prefix('g')?;
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Why [`put`] wrote nothing.
@@ -331,16 +351,29 @@ fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// A path as Windows compares it: each character upper-cased when that gives one character, as
+/// NTFS's upcase table does, so `ς` and `σ` are one name.
+pub fn fold_case(path: &str) -> String {
+    path.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
 /// Every path archivable, no two the same file on Windows, none under another, every digest hex.
-fn check_files(files: &[SortieFile]) -> Result<(), PutError> {
+pub fn check_files(files: &[SortieFile]) -> Result<(), PutError> {
     let mut names = HashSet::new();
     let mut directories = HashSet::new();
     for file in files {
         if !is_file_path(&file.path) || !is_sha256_hex(&file.sha256) {
             return Err(PutError::InvalidFile(file.path.clone()));
         }
-        // Windows compares names without case.
-        let name = file.path.to_lowercase();
+        let name = fold_case(&file.path);
         directories.extend(
             name.match_indices('/')
                 .map(|(end, _)| name[..end].to_owned()),
@@ -351,7 +384,7 @@ fn check_files(files: &[SortieFile]) -> Result<(), PutError> {
     }
     match files
         .iter()
-        .find(|file| directories.contains(&file.path.to_lowercase()))
+        .find(|file| directories.contains(&fold_case(&file.path)))
     {
         Some(file) => Err(PutError::InvalidFile(file.path.clone())),
         None => Ok(()),

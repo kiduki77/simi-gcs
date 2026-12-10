@@ -189,6 +189,37 @@ impl CompanionFilesPort for Companion {
 
 struct Fleet(watch::Sender<FleetSnapshot>);
 
+/// The fleet as a job's start reads the vehicle's origin, which a test can hold mid-start.
+struct Vehicles {
+    fleet: Arc<Fleet>,
+    hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl VehicleStates for Vehicles {
+    fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+        let held = self.hold.lock().unwrap().take();
+        if let Some((reached, release)) = held {
+            reached.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        self.fleet.snapshot(sysid)
+    }
+
+    fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+        self.fleet.subscribe()
+    }
+}
+
+impl Vehicles {
+    /// Holds the next start after it took the sortie's slot, until the returned sender releases it.
+    fn hold(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *self.hold.lock().unwrap() = Some((reached, released));
+        (held, release)
+    }
+}
+
 impl VehicleStates for Fleet {
     fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
         self.0.borrow().get(&sysid).cloned()
@@ -238,6 +269,7 @@ struct Gcs {
     store: Store,
     archive: Archive,
     fleet: Arc<Fleet>,
+    vehicles: Arc<Vehicles>,
     companion: Companion,
     retrievals: Retrievals,
     indexed: Arc<AtomicUsize>,
@@ -266,11 +298,15 @@ async fn gcs_on(dir: TempDir, store: Store, vehicle: Vehicle) -> Gcs {
     let companion = Companion::new(vehicle);
     let indexed = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&indexed);
+    let vehicles = Arc::new(Vehicles {
+        fleet: fleet.clone(),
+        hold: Mutex::new(None),
+    });
     let retrievals = Retrievals::open(RetrievalParts {
         store: store.clone(),
         archive: archive.clone(),
         guard: ArmedGuard::new(fleet.clone(), Arc::new(SystemClock)),
-        vehicles: fleet.clone(),
+        vehicles: vehicles.clone(),
         listings: Arc::new(companion.clone()),
         files: Arc::new(companion.clone()),
         on_indexed: Arc::new(move || {
@@ -288,6 +324,7 @@ async fn gcs_on(dir: TempDir, store: Store, vehicle: Vehicle) -> Gcs {
         store,
         archive,
         fleet,
+        vehicles,
         companion,
         retrievals,
         indexed,
@@ -380,22 +417,51 @@ impl Gcs {
     }
 
     async fn held(&self) -> Option<index::IndexedSortie> {
-        let key = index::SortieKey {
-            device: DeviceId::parse(DEVICE).unwrap(),
-            sortie: SortieId::parse(SORTIE).unwrap(),
-        };
+        let key = key();
         self.store
             .read(move |conn| index::get(conn, &key))
             .await
             .unwrap()
     }
 
-    fn archived(&self, path: &str) -> Option<Vec<u8>> {
-        let key = index::SortieKey {
-            device: DeviceId::parse(DEVICE).unwrap(),
-            sortie: SortieId::parse(SORTIE).unwrap(),
-        };
-        std::fs::read(self.archive.sortie_dir(&key).join(path)).ok()
+    /// The archive's copy of `path` at the indexed generation, or at the first when none is.
+    async fn archived(&self, path: &str) -> Option<Vec<u8>> {
+        let generation = self
+            .held()
+            .await
+            .map_or(NonZeroU64::MIN, |held| held.row.generation);
+        std::fs::read(self.generation_dir(generation.get()).join(path)).ok()
+    }
+
+    fn generation_dir(&self, generation: u64) -> std::path::PathBuf {
+        self.archive
+            .generation_dir(&key(), NonZeroU64::new(generation).unwrap())
+    }
+
+    /// Every file the index names, against the bytes its generation's directory holds.
+    async fn assert_index_matches_disk(&self) {
+        let held = self.held().await.expect("indexed");
+        let dir = self.generation_dir(held.row.generation.get());
+        for file in &held.files {
+            let bytes = std::fs::read(dir.join(&file.path))
+                .unwrap_or_else(|error| panic!("{} on disk: {error}", file.path));
+            assert_eq!(
+                sha_hex(&bytes),
+                file.sha256,
+                "the index names {} with bytes the archive holds",
+                file.path
+            );
+        }
+    }
+
+    fn partial_entries(&self) -> Vec<String> {
+        std::fs::read_dir(self.archive.root().join(".partial"))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn audit_params(&self) -> Vec<(String, Value)> {
@@ -421,6 +487,13 @@ impl Gcs {
     }
 }
 
+fn key() -> index::SortieKey {
+    index::SortieKey {
+        device: DeviceId::parse(DEVICE).unwrap(),
+        sortie: SortieId::parse(SORTIE).unwrap(),
+    }
+}
+
 const LOG: &[u8] = b"flight log bytes, many chunks long";
 const TRACK: &[u8] = b"{\"lat\":1}\n";
 const PHOTO: &[u8] = b"jpeg";
@@ -443,9 +516,9 @@ async fn a_sortie_is_fetched_in_chunks_verified_and_indexed() {
 
     let done = gcs.until_state(&job["id"], "verified").await;
     assert_eq!(done["received_bytes"], LOG.len() + TRACK.len());
-    assert_eq!(gcs.archived("logs/fc.bin").as_deref(), Some(LOG));
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
     assert_eq!(
-        gcs.archived("channels/position.jsonl").as_deref(),
+        gcs.archived("channels/position.jsonl").await.as_deref(),
         Some(TRACK)
     );
     assert_eq!(
@@ -475,15 +548,12 @@ async fn a_sortie_is_fetched_in_chunks_verified_and_indexed() {
         1,
         "the cache filler is woken"
     );
-    assert!(
-        !gcs.archive
-            .root()
-            .join(".partial")
-            .join(DEVICE)
-            .join(SORTIE)
-            .exists(),
+    assert_eq!(
+        gcs.partial_entries(),
+        Vec::<String>::new(),
         "nothing is left in the partial area"
     );
+    gcs.assert_index_matches_disk().await;
 
     let audit = gcs.audit_params().await;
     assert_eq!(audit.len(), 1, "{audit:?}");
@@ -513,12 +583,12 @@ async fn a_file_whose_sha256_does_not_match_is_never_shown_as_downloaded() {
     assert_eq!(failed["reason"], "hash_mismatch");
     assert!(gcs.held().await.is_none(), "nothing indexed");
     assert_eq!(
-        gcs.archived("logs/fc.bin"),
+        gcs.archived("logs/fc.bin").await,
         None,
         "the bad bytes never reach the archive"
     );
     assert_eq!(
-        gcs.archived("photo.jpg"),
+        gcs.archived("photo.jpg").await,
         None,
         "a verified file waits until the whole sortie verifies"
     );
@@ -537,7 +607,7 @@ async fn a_file_whose_sha256_does_not_match_is_never_shown_as_downloaded() {
         "a failed job is resumed, not doubled"
     );
     gcs.until_state(&job["id"], "verified").await;
-    assert_eq!(gcs.archived("logs/fc.bin").as_deref(), Some(LOG));
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
 }
 
 #[tokio::test]
@@ -560,7 +630,7 @@ async fn an_interrupted_download_resumes_where_its_partial_file_ends() {
         [0, CHUNK, 2 * CHUNK, 3 * CHUNK, 3 * CHUNK],
         "the resumed fetch starts at the first byte it lacks"
     );
-    assert_eq!(gcs.archived("logs/fc.bin").as_deref(), Some(LOG));
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
 }
 
 #[tokio::test]
@@ -625,7 +695,7 @@ async fn b_site_flight_log_retrieval() {
     assert_eq!(status, StatusCode::ACCEPTED, "{resumed}");
     assert_eq!(resumed["id"], job["id"]);
     gcs.until_state(&job["id"], "verified").await;
-    assert_eq!(gcs.archived("logs/fc.bin").as_deref(), Some(LOG));
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
 }
 
 #[tokio::test]
@@ -676,7 +746,7 @@ async fn job_and_index_atomic() {
 }
 
 #[tokio::test]
-async fn cancel_stops_at_a_chunk_boundary_and_a_new_start_resumes() {
+async fn cancel_stops_at_a_chunk_boundary_and_removes_the_partial_files() {
     let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
     let gate = gcs.companion.pace();
     let (_, job) = gcs.start(None).await;
@@ -706,6 +776,12 @@ async fn cancel_stops_at_a_chunk_boundary_and_a_new_start_resumes() {
     assert_eq!(audit[1].0, "records.retrieval_cancel");
     assert_eq!(audit[1].1["sysid"], 3);
 
+    assert_eq!(
+        gcs.partial_entries(),
+        Vec::<String>::new(),
+        "the cancelled job's partial files are gone"
+    );
+
     let (status, next) = gcs.start(None).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{next}");
     assert_ne!(
@@ -714,10 +790,195 @@ async fn cancel_stops_at_a_chunk_boundary_and_a_new_start_resumes() {
     );
     gcs.until_state(&next["id"], "verified").await;
     let offsets = gcs.companion.offsets("logs/fc.bin");
-    assert!(
-        offsets.iter().filter(|offset| **offset == 0).count() == 1,
-        "the new job kept the cancelled job's bytes: {offsets:?}"
+    assert_eq!(
+        offsets.iter().filter(|offset| **offset == 0).count(),
+        2,
+        "the new job fetched from the first byte: {offsets:?}"
     );
+}
+
+#[tokio::test]
+async fn cancelling_a_job_that_is_not_running_removes_its_partial_files() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    *gcs.companion.fail_at.lock().unwrap() = Some(2 * CHUNK);
+    let (_, job) = gcs.start(None).await;
+    gcs.until_state(&job["id"], "interrupted").await;
+    assert_eq!(gcs.partial_entries(), [job["id"].to_string()]);
+
+    let (status, _) = gcs
+        .call("POST", &format!("/retrievals/{}/cancel", job["id"]), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(gcs.partial_entries(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_never_stops_a_job_planned_after_it() {
+    let gcs = Arc::new(gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await);
+    let gate = gcs.companion.pace();
+    let (_, paused) = gcs.start(None).await;
+    gcs.fleet.put(Armed::Armed);
+    gate.add_permits(100);
+    gcs.until_state(&paused["id"], "paused_armed").await;
+    gcs.fleet.put(Armed::Disarmed);
+
+    let (held, release) = gcs.vehicles.hold();
+    let starting = tokio::spawn({
+        let gcs = Arc::clone(&gcs);
+        async move { gcs.start_once(None).await }
+    });
+    tokio::task::spawn_blocking(move || held.recv().unwrap())
+        .await
+        .unwrap();
+    let (status, cancelled) = gcs
+        .call(
+            "POST",
+            &format!("/retrievals/{}/cancel", paused["id"]),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    release.send(()).unwrap();
+
+    let (status, next) = starting.await.unwrap();
+    assert_eq!(status, StatusCode::ACCEPTED, "{next}");
+    assert_ne!(next["id"], paused["id"], "the cancelled job is not resumed");
+    let done = gcs.until_state(&next["id"], "verified").await;
+    assert_eq!(done["received_bytes"], LOG.len());
+    assert_eq!(gcs.job(&paused["id"]).await["state"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_vehicle_that_arms_mid_chunk_stops_the_chunk() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    let gate = gcs.companion.pace();
+    let (_, job) = gcs.start(None).await;
+    gate.add_permits(1);
+    gcs.until(&job["id"], "the first chunk lands", |job| {
+        job["received_bytes"] == CHUNK
+    })
+    .await;
+
+    gcs.fleet.put(Armed::Armed);
+    let paused = gcs.until_state(&job["id"], "paused_armed").await;
+    assert_eq!(paused["reason"], "armed");
+    assert_eq!(
+        paused["received_bytes"], CHUNK,
+        "the chunk in flight when the vehicle armed was dropped"
+    );
+}
+
+#[tokio::test]
+async fn a_listed_file_the_archive_cannot_hold_refuses_the_start() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG), ("../escape", PHOTO)])).await;
+    let (status, refused) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
+    assert_eq!(refused["code"], "companion_listing_failed");
+    let (_, page) = gcs.call("GET", "/retrievals", None).await;
+    assert_eq!(page["jobs"], json!([]), "no job was planned");
+    assert!(gcs.companion.fetched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_generation_never_overwrites_the_files_the_index_names() {
+    let gcs = gcs(Vehicle::with(&[
+        ("m.bin", b"generation one"),
+        ("q/r.bin", b"r"),
+    ]))
+    .await;
+    let (_, first) = gcs.start(None).await;
+    gcs.until_state(&first["id"], "verified").await;
+    gcs.assert_index_matches_disk().await;
+
+    let mut newer = Vehicle::with(&[("m.bin", b"generation two!"), ("q", b"now a file")]);
+    newer.generation = 2;
+    *gcs.companion.vehicle.lock().unwrap() = newer;
+    let (status, second) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{second}");
+    gcs.until_state(&second["id"], "verified").await;
+
+    let held = gcs.held().await.unwrap();
+    assert_eq!(held.row.generation.get(), 2);
+    assert_eq!(
+        held.files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["m.bin", "q"],
+        "a file the new generation dropped is no longer indexed"
+    );
+    gcs.assert_index_matches_disk().await;
+    assert!(
+        !gcs.generation_dir(1).exists(),
+        "the replaced generation's files are removed after the commit"
+    );
+}
+
+#[tokio::test]
+async fn a_crash_after_the_moves_before_the_commit_leaves_index_and_disk_agreeing() {
+    let first = Vehicle::with(&[("m.bin", b"generation one"), ("q/r.bin", b"r")]);
+    let gcs = gcs(first).await;
+    let (_, job) = gcs.start(None).await;
+    gcs.until_state(&job["id"], "verified").await;
+
+    let mut newer = Vehicle::with(&[("m.bin", b"generation two!"), ("q", b"now a file")]);
+    newer.generation = 2;
+    *gcs.companion.vehicle.lock().unwrap() = newer.clone();
+    let gate = gcs.companion.pace();
+    let (_, second) = gcs.start(None).await;
+    gcs.until(&second["id"], "the second job runs", |job| {
+        job["state"] == "running"
+    })
+    .await;
+    gcs.retrievals.stop().await;
+    drop(gate);
+    // What the commit's moves leave on disk when the process dies before COMMIT.
+    for (path, bytes) in &newer.served {
+        let target = gcs.generation_dir(2).join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).unwrap();
+    }
+    let Gcs { store, dir, .. } = gcs;
+
+    let restarted = gcs_on(dir, store, newer.clone()).await;
+    assert_eq!(restarted.held().await.unwrap().row.generation.get(), 1);
+    restarted.assert_index_matches_disk().await;
+    assert_eq!(
+        restarted.job(&second["id"]).await["state"],
+        "interrupted",
+        "the job whose commit was lost resumes"
+    );
+    let (status, resumed) = restarted.start(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{resumed}");
+    assert_eq!(resumed["id"], second["id"]);
+    restarted.until_state(&second["id"], "verified").await;
+    assert!(
+        restarted.companion.fetched.lock().unwrap().is_empty(),
+        "the moved files commit without being fetched again"
+    );
+    assert_eq!(restarted.held().await.unwrap().row.generation.get(), 2);
+    restarted.assert_index_matches_disk().await;
+    assert!(!restarted.generation_dir(1).exists());
+}
+
+#[tokio::test]
+async fn a_restart_removes_generation_files_no_index_or_open_job_names() {
+    let gcs = gcs(Vehicle::with(&[("m.bin", b"generation one")])).await;
+    let (_, job) = gcs.start(None).await;
+    gcs.until_state(&job["id"], "verified").await;
+
+    let orphan = gcs.generation_dir(2).join("m.bin");
+    std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    std::fs::write(&orphan, b"moved, never committed, job cancelled").unwrap();
+    let stray_partial = gcs.archive.root().join(".partial").join("77");
+    std::fs::create_dir_all(&stray_partial).unwrap();
+    std::fs::write(stray_partial.join("x.part"), b"x").unwrap();
+    let Gcs { store, dir, .. } = gcs;
+
+    let restarted = gcs_on(dir, store, Vehicle::with(&[("m.bin", b"generation one")])).await;
+    assert!(!restarted.generation_dir(2).exists());
+    assert_eq!(restarted.partial_entries(), Vec::<String>::new());
+    restarted.assert_index_matches_disk().await;
 }
 
 #[tokio::test]
@@ -740,14 +1001,14 @@ async fn chosen_files_hold_some_and_a_later_start_widens_to_all() {
 
     let (_, second) = gcs.start(Some(&["photo.jpg"])).await;
     assert_eq!(
-        second["files"],
-        json!(["channels/position.jsonl", "photo.jpg"]),
+        second["file_count"], 2,
         "files already held at this generation stay held"
     );
     gcs.until_state(&second["id"], "verified").await;
     let held = gcs.held().await.unwrap();
     assert_eq!(held.row.holding, Holding::All);
-    assert_eq!(gcs.archived("photo.jpg").as_deref(), Some(PHOTO));
+    assert_eq!(gcs.archived("photo.jpg").await.as_deref(), Some(PHOTO));
+    gcs.assert_index_matches_disk().await;
 }
 
 #[tokio::test]

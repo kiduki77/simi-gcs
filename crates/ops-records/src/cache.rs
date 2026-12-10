@@ -240,7 +240,7 @@ impl Filler {
                 let (step, input, dir) = (
                     Arc::clone(step),
                     sortie.clone(),
-                    self.archive.sortie_dir(&row.key),
+                    self.archive.generation_dir(&row.key, row.generation),
                 );
                 let derived = tokio::task::spawn_blocking(move || step.derive(&input, &dir))
                     .await

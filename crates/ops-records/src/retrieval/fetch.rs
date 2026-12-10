@@ -1,13 +1,16 @@
-//! Running one job: fetching each file in ranged chunks into the partial area, verifying it, and
-//! committing the job with the index row while the verified files move into the archive.
+//! Running one job: fetching each file in ranged chunks into the job's partial directory,
+//! verifying it, and committing the job with the index row while the verified files move into the
+//! generation's archive directory.
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::SystemTime;
 
+use ops_api::{BlockReason, Sysid};
 use sha2::{Digest, Sha256};
 use simi_store::rusqlite::params;
 use simi_store::{Durability, StoreError};
@@ -15,6 +18,7 @@ use simi_store::{Durability, StoreError};
 use super::jobs::{load, prune, to_i64};
 use super::{
     ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, Stop, blocked,
+    sweep_sortie,
 };
 use crate::RecordsError;
 use crate::index::{self, PutError, SortieFile};
@@ -27,20 +31,31 @@ use crate::unix_ms;
 pub(super) async fn run(
     inner: &Arc<Inner>,
     mut job: Job,
-    cancel: &AtomicBool,
+    cancelled: &AtomicI64,
 ) -> Option<RetrievalJob> {
-    let fetched = fetch_all(inner, &job, cancel).await;
+    let fetched = fetch_all(inner, &job, cancelled).await;
     let now = unix_ms(SystemTime::now());
+    let staging = inner.staging(job.id);
     let (state, reason, received) = match fetched {
         Ok(received) => match commit(inner, &job, now).await {
-            Ok(true) => {
+            Ok(Committed::Indexed) => {
                 (inner.parts.on_indexed)();
-                let staging = inner.staging(&job.key);
-                let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
+                let sortie_dir = inner.parts.archive.sortie_dir(&job.key);
+                let (generation, staged) = (job.generation, staging.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    remove_dir_if_present(&staged);
+                    sweep_sortie(&sortie_dir, &[generation]);
+                })
+                .await;
                 (RetrievalState::Verified, None, received)
             }
             // Cancelled between the last chunk and the commit: the cancel stands.
-            Ok(false) => return reread(inner, job.id).await,
+            Ok(Committed::NotRunning) => return stopped_by_cancel(inner, job.id, staging).await,
+            Ok(Committed::HeldOtherwise) => (
+                RetrievalState::Failed,
+                Some(RetrievalReason::SortieChanged),
+                received,
+            ),
             Err(error) => {
                 tracing::error!(%error, job = job.id, "verified sortie not indexed");
                 (
@@ -50,7 +65,7 @@ pub(super) async fn run(
                 )
             }
         },
-        Err((Stop::Cancelled, _)) => return reread(inner, job.id).await,
+        Err((Stop::Cancelled, _)) => return stopped_by_cancel(inner, job.id, staging).await,
         Err((Stop::At(state, reason), received)) => (state, Some(reason), received),
     };
     if state != RetrievalState::Verified {
@@ -75,7 +90,7 @@ pub(super) async fn run(
             .await;
         match stored {
             Ok(true) => {}
-            Ok(false) => return reread(inner, job.id).await,
+            Ok(false) => return stopped_by_cancel(inner, job.id, staging).await,
             Err(error) => {
                 tracing::error!(%error, job = job.id, "retrieval state not saved");
                 return None;
@@ -89,41 +104,76 @@ pub(super) async fn run(
     Some(job.view())
 }
 
-/// What the store says of a job someone else moved, as a cancel did.
-async fn reread(inner: &Inner, id: i64) -> Option<RetrievalJob> {
-    match inner.parts.store.read(move |conn| load(conn, id)).await {
-        Ok(job) => job.map(|job| job.view()),
+/// What the store says of a job someone else moved, as a cancel did. A cancelled job's partial
+/// files go.
+async fn stopped_by_cancel(
+    inner: &Inner,
+    id: i64,
+    staging: std::path::PathBuf,
+) -> Option<RetrievalJob> {
+    let job = match inner.parts.store.read(move |conn| load(conn, id)).await {
+        Ok(job) => job?,
         Err(error) => {
             tracing::error!(%error, job = id, "retrieval job not read back");
-            None
+            return None;
         }
+    };
+    if job.state == RetrievalState::Cancelled {
+        let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
     }
+    Some(job.view())
+}
+
+/// How a commit ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Committed {
+    Indexed,
+    /// The job is no longer running, as when it was cancelled. Nothing was written or moved.
+    NotRunning,
+    /// The index holds this generation with other bytes at one of the job's paths, which the
+    /// vehicle's contract rules out. Nothing was written or moved.
+    HeldOtherwise,
 }
 
 /// The job's `verified` transition and its index row, in one transaction, with the verified files
-/// moved into the archive as its last step. `false` when the job is no longer running, as when it
-/// was cancelled: then nothing is written or moved. A failed move rolls the transaction back. Only
-/// a crash between the moves and the commit leaves archive files ahead of the index, and the job
-/// then resumes as `interrupted` and commits without fetching them again.
-pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<bool, StoreError> {
+/// moved into the generation's directory as its last step. A failed move rolls the transaction
+/// back. No move replaces a file the index names with other bytes, so whether the commit lands or
+/// not, every file the index names holds its sha256.
+pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<Committed, StoreError> {
     let entry = job.index_entry();
-    let (id, total) = (job.id, job.total_bytes);
-    let (files, staging, sortie_dir) = (
+    let (id, total, key, generation) = (job.id, job.total_bytes, job.key.clone(), job.generation);
+    let (files, staging, generation_dir) = (
         job.files.clone(),
-        inner.staging(&job.key),
-        inner.parts.archive.sortie_dir(&job.key),
+        inner.staging(job.id),
+        inner.parts.archive.generation_dir(&job.key, job.generation),
     );
     inner
         .parts
         .store
         .write(Durability::Critical, move |tx| {
+            if let Some(held) = index::get(tx, &key)?
+                && held.row.generation == generation
+            {
+                let named: HashMap<&str, &str> = held
+                    .files
+                    .iter()
+                    .map(|file| (file.path.as_str(), file.sha256.as_str()))
+                    .collect();
+                if files.iter().any(|file| {
+                    named
+                        .get(file.path.as_str())
+                        .is_some_and(|sha256| *sha256 != file.sha256)
+                }) {
+                    return Ok(Committed::HeldOtherwise);
+                }
+            }
             let changed = tx.execute(
                 "UPDATE retrieval_jobs SET state = 'verified', reason = NULL,
                      received_bytes = ?2, updated_at_ms = ?3 WHERE id = ?1 AND state = 'running'",
                 params![id, to_i64(total), now],
             )?;
             if changed == 0 {
-                return Ok(false);
+                return Ok(Committed::NotRunning);
             }
             index::put(tx, &entry, now).map_err(|error| match error {
                 PutError::Store(error) => error,
@@ -133,8 +183,8 @@ pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<bool, S
                 )),
             })?;
             prune(tx, now)?;
-            publish_files(&files, &staging, &sortie_dir)?;
-            Ok(true)
+            publish_files(&files, &staging, &generation_dir)?;
+            Ok(Committed::Indexed)
         })
         .await
 }
@@ -143,13 +193,22 @@ pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<bool, S
 pub(super) async fn fetch_all(
     inner: &Inner,
     job: &Job,
-    cancel: &AtomicBool,
+    cancelled: &AtomicI64,
 ) -> Result<u64, (Stop, u64)> {
-    let staging = inner.staging(&job.key);
-    let sortie_dir = inner.parts.archive.sortie_dir(&job.key);
+    let staging = inner.staging(job.id);
+    let generation_dir = inner.parts.archive.generation_dir(&job.key, job.generation);
     let mut received = 0;
     for file in &job.files {
-        let held = fetch_file(inner, job, file, &staging, &sortie_dir, received, cancel).await;
+        let held = fetch_file(
+            inner,
+            job,
+            file,
+            &staging,
+            &generation_dir,
+            received,
+            cancelled,
+        )
+        .await;
         match held {
             Ok(()) => received += file.bytes,
             Err((stop, bytes)) => return Err((stop, received + bytes)),
@@ -159,18 +218,18 @@ pub(super) async fn fetch_all(
     Ok(received)
 }
 
-/// One file to its verified staged copy, unless the archive already holds it with its sha256.
-/// The bytes of this file held so far go with a stop.
+/// One file to its verified staged copy, unless the generation's directory already holds it with
+/// its sha256. The bytes of this file held so far go with a stop.
 pub(super) async fn fetch_file(
     inner: &Inner,
     job: &Job,
     file: &SortieFile,
     staging: &Path,
-    sortie_dir: &Path,
+    generation_dir: &Path,
     before: u64,
-    cancel: &AtomicBool,
+    cancelled: &AtomicI64,
 ) -> Result<(), (Stop, u64)> {
-    let target = sortie_dir.join(&file.path);
+    let target = generation_dir.join(&file.path);
     let staged = staging.join(staged_name(file));
     let part = staging.join(part_name(file));
     let expected = file.clone();
@@ -197,36 +256,38 @@ pub(super) async fn fetch_file(
     .map_err(|error| (Stop::from(error), 0))?;
     inner.progress(job.id, before + offset);
     while offset < file.bytes {
-        if cancel.load(Ordering::SeqCst) {
+        if cancelled.load(Ordering::SeqCst) == job.id {
             return Err((Stop::Cancelled, offset));
         }
-        if let Err(RecordsError::VehicleArmed { reason }) = blocked(&inner.parts.guard, job.sysid) {
-            return Err((
+        let paused = |reason| {
+            (
                 Stop::At(
                     RetrievalState::PausedArmed,
                     RetrievalReason::of_block(reason),
                 ),
                 offset,
-            ));
+            )
+        };
+        if let Err(RecordsError::VehicleArmed { reason }) = blocked(&inner.parts.guard, job.sysid) {
+            return Err(paused(reason));
         }
         let len = inner.parts.chunk_bytes.min(file.bytes - offset);
-        let chunk = inner
-            .parts
-            .files
-            .fetch(
-                job.sysid,
-                ChunkRequest {
-                    device: job.key.device.clone(),
-                    sortie: job.key.sortie.clone(),
-                    path: file.path.clone(),
-                    offset,
-                    len,
-                    sha256: file.sha256.clone(),
-                    size: file.bytes,
-                },
-            )
-            .await
-            .map_err(|error| (Stop::of_chunk(error), offset))?;
+        let request = ChunkRequest {
+            device: job.key.device.clone(),
+            sortie: job.key.sortie.clone(),
+            path: file.path.clone(),
+            offset,
+            len,
+            sha256: file.sha256.clone(),
+            size: file.bytes,
+        };
+        // A vehicle that arms mid-chunk stops the chunk, not only the next one.
+        let chunk = tokio::select! {
+            chunk = inner.parts.files.fetch(job.sysid, request) => {
+                chunk.map_err(|error| (Stop::of_chunk(error), offset))?
+            }
+            reason = until_blocked(inner, job.sysid) => return Err(paused(reason)),
+        };
         let got = chunk.len() as u64;
         if got == 0 || got > len {
             return Err((
@@ -263,19 +324,32 @@ pub(super) async fn fetch_file(
     Ok(())
 }
 
-/// Moves each verified staged copy to its archive path. A file the archive already held with its
-/// sha256 has no staged copy and stays.
+/// Resolves with the guard's reason once it blocks the vehicle, watching the fleet for the change.
+async fn until_blocked(inner: &Inner, sysid: Sysid) -> BlockReason {
+    let mut fleet = inner.parts.vehicles.subscribe();
+    loop {
+        if let Err(RecordsError::VehicleArmed { reason }) = blocked(&inner.parts.guard, sysid) {
+            return reason;
+        }
+        if fleet.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+/// Moves each verified staged copy to its path in the generation's directory. A file the directory
+/// already held with its sha256 has no staged copy and stays.
 pub(super) fn publish_files(
     files: &[SortieFile],
     staging: &Path,
-    sortie_dir: &Path,
+    generation_dir: &Path,
 ) -> io::Result<()> {
     for file in files {
         let staged = staging.join(staged_name(file));
         if !staged.is_file() {
             continue;
         }
-        let target = sortie_dir.join(&file.path);
+        let target = generation_dir.join(&file.path);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }

@@ -33,7 +33,7 @@ use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_mission::vworld::SpatialFetch;
-use ops_records::retrieval::{RetrievalBook, RetrievalJob};
+use ops_records::retrieval::{RetrievalBook, RetrievalJob, RetrievalReason, RetrievalState};
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
 use ops_vehicle::alerts::http::AlertView;
@@ -435,31 +435,45 @@ fn param_fetch_messages(
     Box::pin(batches.flatten())
 }
 
-/// Each retrieval job whose state or bytes differ from what this connection last sent for it.
+/// What a connection last sent of a retrieval job.
+type SentRetrieval = (RetrievalState, Option<RetrievalReason>, u64, i64);
+
+/// Each retrieval job whose state or bytes differ from what this connection last sent for it. Only
+/// the jobs that moved are copied out of the book.
 fn retrieval_messages(jobs: watch::Receiver<RetrievalBook>) -> impl Stream<Item = Message> + Unpin {
-    let sent: BTreeMap<i64, RetrievalJob> = BTreeMap::new();
+    let sent: BTreeMap<i64, SentRetrieval> = BTreeMap::new();
     let batches = stream::unfold((jobs, sent), |(mut jobs, mut sent)| async move {
         jobs.changed().await.ok()?;
-        let book = jobs.borrow_and_update().clone();
-        let mut batch = Vec::new();
-        for (id, job) in book {
-            let message = match sent.get(&id) {
-                Some(last) if last == &job => continue,
-                Some(last) if last.state == job.state && last.reason == job.reason => {
-                    RecordsMessage::RetrievalProgress(RetrievalProgress {
-                        id,
-                        sysid: job.sysid,
-                        received_bytes: job.received_bytes,
-                        total_bytes: job.total_bytes,
-                    })
-                }
-                _ => RecordsMessage::RetrievalState(job.clone()),
-            };
-            sent.insert(id, job);
-            let text = serde_json::to_string(&GcsStreamMessage::Records(message))
-                .expect("a retrieval message serializes");
-            batch.push(Message::Text(text.into()));
+        let mut messages = Vec::new();
+        {
+            let book = jobs.borrow_and_update();
+            sent.retain(|id, _| book.contains_key(id));
+            for (id, job) in book.iter() {
+                let now = (job.state, job.reason, job.received_bytes, job.updated_at_ms);
+                let message = match sent.get(id) {
+                    Some(last) if *last == now => continue,
+                    Some((state, reason, ..)) if *state == job.state && *reason == job.reason => {
+                        RecordsMessage::RetrievalProgress(RetrievalProgress {
+                            id: *id,
+                            sysid: job.sysid,
+                            received_bytes: job.received_bytes,
+                            total_bytes: job.total_bytes,
+                        })
+                    }
+                    _ => RecordsMessage::RetrievalState(job.clone()),
+                };
+                sent.insert(*id, now);
+                messages.push(message);
+            }
         }
+        let batch: Vec<Message> = messages
+            .into_iter()
+            .map(|message| {
+                let text = serde_json::to_string(&GcsStreamMessage::Records(message))
+                    .expect("a retrieval message serializes");
+                Message::Text(text.into())
+            })
+            .collect();
         Some((stream::iter(batch), (jobs, sent)))
     });
     Box::pin(batches.flatten())
@@ -1035,7 +1049,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_retrieval_goes_out_as_its_state_then_its_progress() {
-        use ops_records::retrieval::RetrievalState;
         let fleet = fleet_of([]);
         let frames = spawn_frames(
             &fleet,
@@ -1051,7 +1064,7 @@ mod tests {
             generation: 1,
             state,
             reason: None,
-            files: vec!["logs/fc.bin".to_owned()],
+            file_count: 1,
             total_bytes: 10,
             received_bytes,
             created_at_ms: 0,

@@ -4,19 +4,26 @@
 //! A job names one sortie at one generation and the files it fetches, as the vehicle listed them
 //! when the job started. Each file comes in ranged chunks into a partial file named after its path
 //! and sha256, so a job that stopped resumes from the first byte it lacks, and a file the vehicle
-//! changed never resumes from the old bytes. A file whose sha256 matches waits in the partial area
-//! until every file of the job matches. Only then does one transaction write the job's `verified`
-//! transition and the sortie's index row, moving the files into the archive as its last step. Until
-//! that commit the index, and so every listing, says the sortie is not held.
+//! changed never resumes from the old bytes. A file whose sha256 matches waits in the job's partial
+//! directory until every file of the job matches. Only then does one transaction write the job's
+//! `verified` transition and the sortie's index row, moving the files into the generation's archive
+//! directory as its last step. Until that commit the index, and so every listing, says the sortie is
+//! not held at that generation.
+//!
+//! A move never replaces a file the index names with other bytes: a new generation goes into its
+//! own directory, and the directory of the generation it replaced is removed after the commit. A
+//! crash between the moves and the commit leaves only files the index does not name, and
+//! [`Retrievals::open`] removes every generation directory and partial directory that neither the
+//! index nor an open job names.
 //!
 //! The guard is asked before the job starts, which refuses, and before each chunk, which pauses the
 //! job as `paused_armed`. Only a person resumes it, by starting the sortie again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::num::NonZeroU64;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -45,13 +52,13 @@ use crate::{RecordOrigin, RecordsError, page_limit, unix_ms};
 mod fetch;
 mod jobs;
 
-use fetch::{file_len, part_name, run, space, staged_name};
-use jobs::{load, plan_job, prune, select};
+use fetch::{file_len, part_name, remove_dir_if_present, run, space, staged_name};
+use jobs::{load, open_job, open_jobs, plan_job, prune, select};
 
 /// The bytes asked for in one ranged request, as the old GCS asked.
 pub const CHUNK_BYTES: u64 = 1024 * 1024;
-/// Where unverified and not yet published files wait, under the archive root. A dot keeps it apart
-/// from every device directory.
+/// Where unverified and not yet published files wait, under the archive root, one directory per
+/// job id. A dot keeps it apart from every device directory.
 pub const PARTIAL_DIR: &str = ".partial";
 /// Finished jobs the live book keeps for the stream.
 const BOOK_FINISHED: usize = 100;
@@ -239,8 +246,8 @@ pub struct RetrievalJob {
     pub generation: u64,
     pub state: RetrievalState,
     pub reason: Option<RetrievalReason>,
-    /// The files it fetches, in path order.
-    pub files: Vec<String>,
+    /// How many files it fetches.
+    pub file_count: usize,
     pub total_bytes: u64,
     /// Bytes on the GCS so far, verified or not. Equal to `total_bytes` does not mean verified;
     /// only `state: verified` does.
@@ -284,7 +291,9 @@ struct Inner {
 struct Running {
     /// `None` until the job is written.
     job: Option<i64>,
-    cancel: Arc<AtomicBool>,
+    /// The id of a job a person cancelled while it held the slot, `0` for none. A job stops only
+    /// on its own id, so a job planned after the cancel never inherits it.
+    cancelled: Arc<AtomicI64>,
     task: Option<JoinHandle<()>>,
 }
 
@@ -319,7 +328,7 @@ impl Job {
             generation: self.generation.get(),
             state: self.state,
             reason: self.reason,
-            files: self.files.iter().map(|file| file.path.clone()).collect(),
+            file_count: self.files.len(),
             total_bytes: self.total_bytes,
             received_bytes: self.received_bytes,
             created_at_ms: self.created_at_ms,
@@ -386,10 +395,12 @@ pub struct StartRetrieval {
 }
 
 impl Retrievals {
-    /// Jobs that were running when the GCS stopped become `interrupted` (`gcs_restarted`).
+    /// Jobs that were running when the GCS stopped become `interrupted` (`gcs_restarted`). Every
+    /// generation directory the index and the open jobs do not name is removed, and every partial
+    /// directory of a job that is not open.
     pub async fn open(parts: RetrievalParts) -> Result<Self, StoreError> {
         let now = unix_ms(SystemTime::now());
-        parts
+        let (held, open) = parts
             .store
             .write(Durability::Normal, move |tx| {
                 tx.execute(
@@ -397,9 +408,25 @@ impl Retrievals {
                          updated_at_ms = ?1 WHERE state = 'running'",
                     [now],
                 )?;
-                prune(tx, now)
+                prune(tx, now)?;
+                Ok::<_, StoreError>((index::rows(tx)?, open_jobs(tx)?))
             })
             .await?;
+        let mut kept: HashSet<(SortieKey, NonZeroU64)> = held
+            .into_iter()
+            .map(|row| (row.key, row.generation))
+            .collect();
+        let mut open_ids = HashSet::new();
+        for job in open {
+            open_ids.insert(job.id);
+            kept.insert((job.key, job.generation));
+        }
+        let root = parts.archive.root().to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            sweep_partials(&root.join(PARTIAL_DIR), &open_ids);
+            sweep_archive(&root, &kept);
+        })
+        .await;
         Ok(Self {
             inner: Arc::new(Inner {
                 parts,
@@ -452,12 +479,12 @@ impl Retrievals {
             .ok_or(RecordsError::SortieNotOnVehicle)?;
         let chosen = chosen_files(&offer, request.files.as_deref())?;
         let key = SortieKey { device, sortie };
-        let cancel = self.inner.reserve(&key)?;
+        let cancelled = self.inner.reserve(&key)?;
         let started = self
             .write_start(actor, sysid, key.clone(), offer, chosen)
             .await;
         match started {
-            Ok(job) => Ok(self.spawn(job, cancel)),
+            Ok(job) => Ok(self.spawn(job, cancelled)),
             Err(error) => {
                 self.inner.lock_running().remove(&key);
                 Err(error)
@@ -474,7 +501,7 @@ impl Retrievals {
         chosen: Vec<SortieFile>,
     ) -> Result<Job, RecordsError> {
         let parts = &self.inner.parts;
-        self.check_space(&key, &chosen).await?;
+        self.check_space(&key, offer.generation, &chosen).await?;
         let origin = match parts
             .vehicles
             .snapshot(sysid)
@@ -487,10 +514,10 @@ impl Retrievals {
         blocked(&parts.guard, sysid)?;
         let actor = actor.clone();
         let now = unix_ms(SystemTime::now());
-        let job = parts
+        let (job, superseded) = parts
             .store
             .write(Durability::Normal, move |tx| {
-                let job = plan_job(tx, &key, sysid, origin, &offer, &chosen, now)?;
+                let (job, superseded) = plan_job(tx, &key, sysid, origin, &offer, &chosen, now)?;
                 record_audit(
                     tx,
                     &actor,
@@ -506,32 +533,66 @@ impl Retrievals {
                     }),
                 )
                 .map_err(StoreError::from)?;
-                Ok::<_, RecordsError>(job)
+                Ok::<_, RecordsError>((job, superseded))
             })
             .await?;
+        // This start holds the sortie's slot, so no task writes the superseded job's files.
+        if let Some(old) = superseded {
+            let staging = self.inner.staging(old);
+            let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
+        }
         Ok(job)
     }
 
-    /// Refuses a start that would not fit in the archive's free space. Free space that cannot be
-    /// read does not refuse.
+    /// Refuses a start that would not fit in the archive's free space. A file counts as held when
+    /// the index names it at this generation with its sha256, or the open job of this generation
+    /// has it staged or partly fetched. Free space that cannot be read does not refuse.
     async fn check_space(
         &self,
         key: &SortieKey,
+        generation: NonZeroU64,
         chosen: &[SortieFile],
     ) -> Result<(), RecordsError> {
-        let staging = self.inner.staging(key);
-        let sortie_dir = self.inner.parts.archive.sortie_dir(key);
+        let found = key.clone();
+        let (held, open) = self
+            .inner
+            .parts
+            .store
+            .read(move |conn| {
+                Ok::<_, StoreError>((index::get(conn, &found)?, open_job(conn, &found)?))
+            })
+            .await?;
+        let indexed: HashSet<(String, String)> = held
+            .filter(|held| held.row.generation == generation)
+            .map(|held| {
+                held.files
+                    .into_iter()
+                    .map(|file| (file.path, file.sha256))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let staging = open
+            .filter(|job| job.generation == generation)
+            .map(|job| self.inner.staging(job.id));
+        let generation_dir = self.inner.parts.archive.generation_dir(key, generation);
         let root = self.inner.parts.archive.root().to_owned();
         let chosen = chosen.to_vec();
         let (needed, free) = tokio::task::spawn_blocking(move || {
             let needed: u64 = chosen
                 .iter()
                 .map(|file| {
-                    let held = file_len(&sortie_dir.join(&file.path))
-                        .filter(|len| *len == file.bytes)
-                        .or_else(|| file_len(&staging.join(staged_name(file))))
-                        .or_else(|| file_len(&staging.join(part_name(file))))
-                        .unwrap_or(0);
+                    let archived = indexed.contains(&(file.path.clone(), file.sha256.clone()))
+                        && file_len(&generation_dir.join(&file.path)) == Some(file.bytes);
+                    let staged = || {
+                        let staging = staging.as_ref()?;
+                        file_len(&staging.join(staged_name(file)))
+                            .or_else(|| file_len(&staging.join(part_name(file))))
+                    };
+                    let held = if archived {
+                        file.bytes
+                    } else {
+                        staged().unwrap_or(0)
+                    };
                     file.bytes.saturating_sub(held)
                 })
                 .sum();
@@ -558,8 +619,10 @@ impl Retrievals {
                     return Err(RecordsError::RetrievalFinished);
                 }
                 tx.execute(
-                    "UPDATE retrieval_jobs SET state = 'cancelled', reason = NULL,
-                         updated_at_ms = ?2 WHERE id = ?1",
+                    &format!(
+                        "UPDATE retrieval_jobs SET state = 'cancelled', reason = NULL,
+                             updated_at_ms = ?2 WHERE id = ?1 AND state IN {OPEN_STATES}"
+                    ),
                     params![id, now],
                 )
                 .map_err(StoreError::from)?;
@@ -583,9 +646,17 @@ impl Retrievals {
                 Ok::<_, RecordsError>(job)
             })
             .await?;
-        // The sortie's slot belongs to its one open job, written or about to be.
-        if let Some(running) = self.inner.lock_running().get(&job.key) {
-            running.cancel.store(true, Ordering::SeqCst);
+        // A task running this job stops at its next chunk and removes its partial files itself.
+        let task_owns = match self.inner.lock_running().get(&job.key) {
+            Some(running) => {
+                running.cancelled.store(id, Ordering::SeqCst);
+                running.job == Some(id)
+            }
+            None => false,
+        };
+        if !task_owns {
+            let staging = self.inner.staging(id);
+            let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
         }
         let mut view = job.view();
         if let Some(live) = self.inner.book.borrow().get(&id) {
@@ -607,7 +678,7 @@ impl Retrievals {
             .store
             .read(move |conn| select(conn, query.sysid, state, query.before, limit))
             .await?;
-        let book = self.inner.book.borrow().clone();
+        let book = self.inner.book.borrow();
         let jobs: Vec<RetrievalJob> = jobs
             .iter()
             .map(|job| {
@@ -620,6 +691,7 @@ impl Retrievals {
                 view
             })
             .collect();
+        drop(book);
         let next_before = (jobs.len() == limit as usize)
             .then(|| jobs.last().map(|job| job.id))
             .flatten();
@@ -640,11 +712,11 @@ impl Retrievals {
     }
 
     /// Starts the job's task in the sortie's slot, unless a cancel already took the job.
-    fn spawn(&self, job: Job, cancel: Arc<AtomicBool>) -> RetrievalJob {
+    fn spawn(&self, job: Job, cancelled: Arc<AtomicI64>) -> RetrievalJob {
         let (key, id, view) = (job.key.clone(), job.id, job.view());
         self.inner.publish(view.clone());
         let inner = Arc::clone(&self.inner);
-        let (flag, task_key) = (Arc::clone(&cancel), key.clone());
+        let (flag, task_key) = (Arc::clone(&cancelled), key.clone());
         // Held across the spawn, so the task cannot free its slot before the slot names it.
         let mut running = self.inner.lock_running();
         let task = tokio::spawn(async move {
@@ -666,7 +738,7 @@ impl Retrievals {
             key,
             Running {
                 job: Some(id),
-                cancel,
+                cancelled,
                 task: Some(task),
             },
         );
@@ -676,34 +748,33 @@ impl Retrievals {
 
 impl Inner {
     /// Takes the sortie's slot, or refuses while another start or task holds it.
-    fn reserve(&self, key: &SortieKey) -> Result<Arc<AtomicBool>, RecordsError> {
+    fn reserve(&self, key: &SortieKey) -> Result<Arc<AtomicI64>, RecordsError> {
         let mut running = self.lock_running();
         if running.contains_key(key) {
             return Err(RecordsError::RetrievalInProgress);
         }
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicI64::new(0));
         running.insert(
             key.clone(),
             Running {
                 job: None,
-                cancel: Arc::clone(&cancel),
+                cancelled: Arc::clone(&cancelled),
                 task: None,
             },
         );
-        Ok(cancel)
+        Ok(cancelled)
     }
 
     fn lock_running(&self) -> std::sync::MutexGuard<'_, HashMap<SortieKey, Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn staging(&self, key: &SortieKey) -> PathBuf {
+    fn staging(&self, job: i64) -> PathBuf {
         self.parts
             .archive
             .root()
             .join(PARTIAL_DIR)
-            .join(key.device.as_str())
-            .join(key.sortie.as_str())
+            .join(job.to_string())
     }
 
     fn publish(&self, view: RetrievalJob) {
@@ -767,7 +838,83 @@ fn chosen_files(
     };
     chosen.sort_by(|a, b| a.path.cmp(&b.path));
     chosen.dedup_by(|a, b| a.path == b.path);
+    if let Err(error) = index::check_files(&chosen) {
+        tracing::error!(%error, "listed sortie files are not archivable");
+        return Err(RecordsError::CompanionListingFailed);
+    }
     Ok(chosen)
+}
+
+/// Removes every directory under `partial` that is not an open job's.
+fn sweep_partials(partial: &Path, open: &HashSet<i64>) {
+    let Ok(entries) = std::fs::read_dir(partial) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let keep = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i64>().ok())
+            .is_some_and(|id| open.contains(&id));
+        if !keep {
+            remove_entry(&entry.path());
+        }
+    }
+}
+
+/// Removes every generation directory under the archive that `kept` does not name.
+fn sweep_archive(root: &Path, kept: &HashSet<(SortieKey, NonZeroU64)>) {
+    for (device, device_dir) in named_dirs(root, DeviceId::parse) {
+        for (sortie, sortie_dir) in named_dirs(&device_dir, SortieId::parse) {
+            let key = SortieKey {
+                device: device.clone(),
+                sortie,
+            };
+            let keep: Vec<NonZeroU64> = kept
+                .iter()
+                .filter(|(held, _)| *held == key)
+                .map(|(_, generation)| *generation)
+                .collect();
+            sweep_sortie(&sortie_dir, &keep);
+        }
+    }
+}
+
+/// Removes every generation directory of one sortie but those in `keep`. Other names stay.
+fn sweep_sortie(sortie_dir: &Path, keep: &[NonZeroU64]) {
+    for (generation, dir) in named_dirs(sortie_dir, index::parse_generation_dir) {
+        if !keep.contains(&generation) {
+            remove_dir_if_present(&dir);
+        }
+    }
+}
+
+/// The directories under `dir` whose names `parse` reads.
+fn named_dirs<T>(dir: &Path, parse: impl Fn(&str) -> Option<T>) -> Vec<(T, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let name = parse(entry.file_name().to_str()?)?;
+            Some((name, entry.path()))
+        })
+        .collect()
+}
+
+fn remove_entry(path: &Path) {
+    let removed = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    if let Err(error) = removed
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, path = %path.display(), "partial files not removed");
+    }
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -832,8 +979,8 @@ pub(crate) async fn list_retrievals(
     Ok(Json(retrievals.list(query).await?))
 }
 
-/// Cancels a job. A running one stops at its next chunk. Its partial files stay, so a new start
-/// resumes from them.
+/// Cancels a job. A running one stops at its next chunk. Its partial files are removed, so a new
+/// start fetches from the first byte.
 #[utoipa::path(post, path = "/retrievals/{id}/cancel",
     params(("id" = i64, Path)),
     responses(

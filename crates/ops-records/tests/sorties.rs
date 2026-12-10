@@ -465,7 +465,9 @@ async fn archived() -> Archived {
     let store = store(dir.path()).await;
     let archive = Archive::new(dir.path().join("sorties"));
     for (sortie, lines) in [(A, "{\"lat\":1}\n{\"lat\":2}\n"), (B, "{\"lat\":3}\n")] {
-        let channels = archive.sortie_dir(&key(sortie)).join("channels");
+        let channels = archive
+            .generation_dir(&key(sortie), NonZeroU64::new(1).unwrap())
+            .join("channels");
         std::fs::create_dir_all(&channels).unwrap();
         std::fs::write(channels.join("position.jsonl"), lines).unwrap();
     }
@@ -590,7 +592,11 @@ async fn a_new_generation_is_derived_again_and_a_missing_file_is_retried() {
     let filler = archived.filler(1).await;
     filler.fill().await.unwrap();
 
-    let dir = archived.archive.sortie_dir(&key(A)).join("channels");
+    let dir = archived
+        .archive
+        .generation_dir(&key(A), NonZeroU64::new(2).unwrap())
+        .join("channels");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("position.jsonl"), "{\"lat\":9}\n").unwrap();
     index(
         &archived.store,
@@ -605,7 +611,7 @@ async fn a_new_generation_is_derived_again_and_a_missing_file_is_retried() {
     std::fs::remove_file(
         archived
             .archive
-            .sortie_dir(&key(B))
+            .generation_dir(&key(B), NonZeroU64::new(1).unwrap())
             .join("channels/position.jsonl"),
     )
     .unwrap();
@@ -721,7 +727,10 @@ async fn the_running_filler_fills_when_woken() {
     .await
     .expect("the first pass runs at start");
 
-    let channels = archived.archive.sortie_dir(&key(C)).join("channels");
+    let channels = archived
+        .archive
+        .generation_dir(&key(C), NonZeroU64::new(1).unwrap())
+        .join("channels");
     std::fs::create_dir_all(&channels).unwrap();
     std::fs::write(channels.join("position.jsonl"), "{\"lat\":5}\n").unwrap();
     index(
@@ -799,6 +808,7 @@ async fn put_refuses_a_file_list_the_archive_cannot_hold() {
         vec![file("PROGRA~1/x", 'a')],
         vec![file("trailing. ", 'a')],
         vec![file("Photo.jpg", 'a'), file("photo.JPG", 'b')],
+        vec![file("οδός.txt", 'a'), file("οδόσ.txt", 'b')],
         vec![file("track", 'a'), file("track/position.jsonl", 'b')],
         vec![SortieFile {
             sha256: "AB".repeat(32),
