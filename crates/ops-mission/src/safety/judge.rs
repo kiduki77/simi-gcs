@@ -1,0 +1,438 @@
+//! What prepare decides from the values it read: the refusals and warnings of design 2.2 to 2.4,
+//! the return model and targets, and which names the read-back and the start check compare.
+
+use std::collections::BTreeMap;
+
+use ops_api::ParamName;
+use simi_mavlink::{Firmware, ParamValue};
+
+use super::link_loss::link_loss_names;
+use super::params::{
+    AP_FENCE_ALT_BIT, AP_GCS_RECORDED, GcsSysid, Layout, PX4_DLL_RECORDED, int_of, param_name,
+};
+use super::{
+    LinkLossChoice, LinkLossValues, ParamWrite, RawParam, RcState, ReadSet, ReturnModel,
+    ReturnTarget, ReturnTargets, SafetyError, SafetyWarning, TargetKind, Wanted,
+};
+use crate::plan::{MissionItem, PlanPoint, RallyPoint, SafetyProfile};
+
+/// The sysid Simi's heartbeat carries.
+pub(crate) const OURS: i64 = 255;
+
+/// `RTL_ALT_TYPE` the straight return model judges: relative to home (planning decision 22).
+const RTL_ALT_TYPES: &[i64] = &[0];
+/// PX4 `RTL_TYPE` that return in a straight line (R-X7). 2 and 4 follow the mission path.
+const RTL_TYPES: &[i64] = &[0, 1, 3, 5];
+/// PX4 `COM_RC_IN_MODE` under which a lost RC is noticed (R-X11).
+const RC_IN_MODES: &[i64] = &[0, 2, 3, 5, 6, 7, 8];
+/// PX4 `BAT1_SOURCE` that report a battery state.
+const BAT_SOURCES: &[i64] = &[0, 1, 2];
+/// ArduPilot `BATT_MONITOR` without a current reading, so without a mAh failsafe (C10).
+const VOLTAGE_ONLY_MONITORS: &[i64] = &[0, 3];
+/// ArduPilot `RC_OPTIONS` bit0 ignores the receiver; bit2 ignores its failsafe flag.
+const RC_IGNORE_RECEIVER: i64 = 0b001;
+const RC_IGNORE_FAILSAFE_FLAG: i64 = 0b100;
+
+/// The refusals of the read values, and the warnings that do not refuse. `rc_refuses` is false
+/// for the preview, which shows an RC failsafe that cannot fire as `RcState::Unavailable`.
+pub(crate) fn judge(
+    layout: &Layout,
+    read: &ReadSet,
+    profile: &SafetyProfile,
+    choice: LinkLossChoice,
+    effective: LinkLossValues,
+    rc_refuses: bool,
+) -> Result<Vec<SafetyWarning>, SafetyError> {
+    let mut warnings = Vec::new();
+    if let (RcState::Unavailable { param, value }, true) = (rc_state(layout.firmware, read), rc_refuses)
+    {
+        return Err(SafetyError::RcFailsafeUnavailable {
+            param: param_name(&param),
+            value,
+        });
+    }
+    let value = |name: &str| int_of(read, name);
+    match layout.firmware {
+        Firmware::ArduPilot => {
+            if let Some(kind) = value("RTL_ALT_TYPE").filter(|kind| !RTL_ALT_TYPES.contains(kind)) {
+                return Err(SafetyError::RtlAltTypeUnsupported { value: kind });
+            }
+            if value("RC_OPTIONS").is_some_and(|bits| bits & RC_IGNORE_FAILSAFE_FLAG != 0) {
+                warnings.push(SafetyWarning::RcReceiverFailsafeFlagIgnored);
+            }
+            let heard = gcs_heard(layout, read);
+            match choice {
+                LinkLossChoice::Rtl { .. }
+                | LinkLossChoice::Land { .. }
+                | LinkLossChoice::Continue { .. } => {
+                    if let Err(vehicle_gcs_sysid) = heard {
+                        return Err(SafetyError::GcsSysidMismatch { vehicle_gcs_sysid });
+                    }
+                }
+                LinkLossChoice::KeepVehicle {} => {
+                    if heard.is_err() && effective.action != 0 {
+                        warnings.push(SafetyWarning::GcsFailsafeInert);
+                    }
+                }
+                LinkLossChoice::Off {} => {}
+            }
+            if let Some(battery) = profile.battery {
+                if let Some(monitor) =
+                    value("BATT_MONITOR").filter(|monitor| VOLTAGE_ONLY_MONITORS.contains(monitor))
+                {
+                    return Err(SafetyError::BatteryMonitorUnsuitable { monitor });
+                }
+                let capacity = value("BATT_CAPACITY").unwrap_or(0) as f64;
+                let low = (f64::from(battery.min_percent) / 100.0 * capacity).round();
+                let critical = real_of(read, "BATT_CRT_MAH").unwrap_or(0.0);
+                if critical != 0.0 && low <= critical {
+                    return Err(SafetyError::BatteryReserveOrder {
+                        low,
+                        critical,
+                        emergency: None,
+                    });
+                }
+            }
+        }
+        Firmware::Px4 => {
+            if let Some(kind) = value("RTL_TYPE").filter(|kind| !RTL_TYPES.contains(kind)) {
+                return Err(SafetyError::RtlTypeUnsupported { value: kind });
+            }
+            if let Some(battery) = profile.battery {
+                if let Some(source) = value("BAT1_SOURCE").filter(|source| !BAT_SOURCES.contains(source))
+                {
+                    return Err(SafetyError::BatteryMonitorUnsuitable { monitor: source });
+                }
+                // Compared as the float32 the vehicle holds: 15 % against a 0.15 threshold is not
+                // below it.
+                let critical = f32::from(battery.min_percent) / 100.0;
+                let low = real32_of(read, "BAT_LOW_THR").unwrap_or(0.0);
+                let emergency = real32_of(read, "BAT_EMERGEN_THR").unwrap_or(0.0);
+                if !(emergency < critical && critical < low) {
+                    return Err(SafetyError::BatteryReserveOrder {
+                        low: f64::from(low),
+                        critical: f64::from(battery.min_percent) / 100.0,
+                        emergency: Some(f64::from(emergency)),
+                    });
+                }
+            }
+        }
+    }
+    if effective.action == 0 {
+        warnings.insert(0, SafetyWarning::NoGcsFailsafe);
+    }
+    Ok(warnings)
+}
+
+/// Whether ArduPilot's GCS failsafe counts our heartbeat: `Err` carries the sysid it hears.
+fn gcs_heard(layout: &Layout, read: &ReadSet) -> Result<(), i64> {
+    match &layout.gcs_sysid {
+        None => Ok(()),
+        Some(GcsSysid::One(name)) => {
+            let sysid = int_of(read, name.as_str()).unwrap_or(0);
+            if sysid == OURS { Ok(()) } else { Err(sysid) }
+        }
+        Some(GcsSysid::Range { low, high }) => {
+            let low = int_of(read, low.as_str()).unwrap_or(0);
+            let high = int_of(read, high.as_str()).unwrap_or(0);
+            // A high end below the low end means the low sysid alone.
+            let high = high.max(low);
+            if (low..=high).contains(&OURS) { Ok(()) } else { Err(low) }
+        }
+    }
+}
+
+/// Whether the RC failsafe fires on a lost transmitter and acts as the push sets it.
+pub(crate) fn rc_state(firmware: Firmware, read: &ReadSet) -> RcState {
+    let value = |name: &str| int_of(read, name);
+    let raw = |names: &[&str]| {
+        names
+            .iter()
+            .filter_map(|name| Some(RawParam::of(name, read.value(name)?)))
+            .collect()
+    };
+    match firmware {
+        Firmware::ArduPilot => {
+            if let Some(bits) = value("RC_OPTIONS").filter(|bits| bits & RC_IGNORE_RECEIVER != 0) {
+                return RcState::Unavailable {
+                    param: "RC_OPTIONS".to_owned(),
+                    value: bits,
+                };
+            }
+            let options = value("FS_OPTIONS").unwrap_or(0);
+            if value("FS_THR_ENABLE") == Some(1) && options & 0b101 == 0b100 {
+                RcState::Enforced
+            } else {
+                RcState::NotEnforced {
+                    params: raw(&["FS_THR_ENABLE", "FS_OPTIONS"]),
+                }
+            }
+        }
+        Firmware::Px4 => {
+            if let Some(mode) = value("COM_RC_IN_MODE").filter(|mode| !RC_IN_MODES.contains(mode)) {
+                return RcState::Unavailable {
+                    param: "COM_RC_IN_MODE".to_owned(),
+                    value: mode,
+                };
+            }
+            let exceptions = value("COM_RCL_EXCEPT").unwrap_or(0);
+            if value("NAV_RCL_ACT") == Some(2) && exceptions & 0b1_1111 == 0b0_0110 {
+                RcState::Enforced
+            } else {
+                RcState::NotEnforced {
+                    params: raw(&["NAV_RCL_ACT", "COM_RCL_EXCEPT"]),
+                }
+            }
+        }
+    }
+}
+
+/// The link-loss action and exception bits the vehicle flies with once `rows` land on `read`, or
+/// the values read when the choice writes none.
+pub(crate) fn effective_link_loss(
+    firmware: Firmware,
+    rows: &[ParamWrite],
+    read: &ReadSet,
+) -> LinkLossValues {
+    let [action, _, exceptions] = link_loss_names(firmware);
+    let landed = |name: &str| {
+        let current = int_of(read, name).unwrap_or(0);
+        match rows.iter().find(|row| row.name.as_str() == name) {
+            Some(ParamWrite {
+                wanted: Wanted::Value(value),
+                ..
+            }) => *value as i64,
+            Some(ParamWrite {
+                wanted: Wanted::Bits { mask, set },
+                ..
+            }) => (current & !i64::from(*mask)) | i64::from(*set),
+            None => current,
+        }
+    };
+    LinkLossValues {
+        action: landed(action),
+        exceptions: landed(exceptions),
+    }
+}
+
+/// ArduPilot's final return altitude in metres.
+pub(crate) fn rtl_alt_final_m(layout: &Layout, read: &ReadSet) -> Option<f64> {
+    let (name, unit) = layout.rtl_alt_final.as_ref()?;
+    Some(unit.to_metres(number(read.value(name.as_str())?)))
+}
+
+/// The mission-end warning (U12) for the item the vehicle flies last.
+pub(crate) fn mission_end_warning(
+    layout: &Layout,
+    read: &ReadSet,
+    effective: LinkLossValues,
+    mission: &[MissionItem],
+) -> Option<SafetyWarning> {
+    let end = mission.last()?;
+    super::mission_end_ignores_link_loss(
+        layout.firmware,
+        &effective,
+        end,
+        rtl_alt_final_m(layout, read),
+    )
+    .then(|| SafetyWarning::MissionEndIgnoresLinkLoss {
+        end_step: kind_of(end),
+    })
+}
+
+fn kind_of(item: &MissionItem) -> String {
+    serde_json::to_value(item)
+        .ok()
+        .and_then(|value| value.get("kind")?.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The vehicle's return altitude in metres as read.
+pub(crate) fn vehicle_rtl_alt_m(layout: &Layout, read: &ReadSet) -> Option<f64> {
+    let (name, unit) = &layout.rtl_alt;
+    Some(unit.to_metres(number(read.value(name.as_str())?)))
+}
+
+pub(crate) fn return_model(layout: &Layout, read: &ReadSet, profile: &SafetyProfile) -> ReturnModel {
+    let rtl_alt_m = profile
+        .rtl_alt_m
+        .or_else(|| vehicle_rtl_alt_m(layout, read))
+        .unwrap_or(0.0);
+    match layout.firmware {
+        Firmware::ArduPilot => {
+            let altitude_fence = int_of(read, "FENCE_TYPE")
+                .is_some_and(|bits| bits & i64::from(AP_FENCE_ALT_BIT) != 0);
+            ReturnModel::ArduPilot {
+                rtl_alt_m,
+                cone_slope: real_of(read, "RTL_CONE_SLOPE"),
+                fence_alt_max_m: real_of(read, "FENCE_ALT_MAX").filter(|_| altitude_fence),
+            }
+        }
+        Firmware::Px4 => ReturnModel::Px4 {
+            return_alt_m: rtl_alt_m,
+            descend_alt_m: real_of(read, "RTL_DESCEND_ALT").unwrap_or(0.0),
+            cone_deg: int_of(read, "RTL_CONE_ANG").unwrap_or(0).clamp(0, 255) as u8,
+            rtl_type: int_of(read, "RTL_TYPE").unwrap_or(0) as i32,
+        },
+    }
+}
+
+/// Every place the firmware may return to: home, every rally point, and for PX4 `RTL_TYPE` 1 and
+/// 3 every landing of the mission. `home` is the vehicle's when it reported one; until then the
+/// target is still listed, with no position (NaN, `null` in JSON).
+pub(crate) fn return_targets(
+    model: &ReturnModel,
+    rally: &[RallyPoint],
+    mission: Option<&[MissionItem]>,
+    home: Option<PlanPoint>,
+) -> ReturnTargets {
+    let (return_alt_m, landings) = match *model {
+        ReturnModel::ArduPilot { rtl_alt_m, .. } => (rtl_alt_m, false),
+        ReturnModel::Px4 {
+            return_alt_m,
+            rtl_type,
+            ..
+        } => (return_alt_m, matches!(rtl_type, 1 | 3)),
+    };
+    let unknown = PlanPoint {
+        lat_deg: f64::NAN,
+        lon_deg: f64::NAN,
+    };
+    let mut candidates = vec![ReturnTarget {
+        kind: TargetKind::Home,
+        at: home.unwrap_or(unknown),
+        return_alt_m,
+    }];
+    for (index, point) in rally.iter().enumerate() {
+        let return_alt_m = match model {
+            // The vehicle climbs to the higher of the rally altitude and RTL_ALT (R-A7).
+            ReturnModel::ArduPilot { .. } => return_alt_m.max(point.alt_m),
+            ReturnModel::Px4 { .. } => return_alt_m,
+        };
+        candidates.push(ReturnTarget {
+            kind: TargetKind::Rally { index },
+            at: point.at,
+            return_alt_m,
+        });
+    }
+    if landings {
+        let mut last: Option<PlanPoint> = None;
+        for (step, item) in mission.unwrap_or_default().iter().enumerate() {
+            if let (MissionItem::Land, Some(at)) = (item, last) {
+                candidates.push(ReturnTarget {
+                    kind: TargetKind::MissionLanding { step },
+                    at,
+                    return_alt_m,
+                });
+            }
+            if let Some(Some(at)) = crate::validate::position_of(item) {
+                last = Some(at);
+            }
+        }
+    }
+    ReturnTargets { candidates }
+}
+
+/// How the read-back and the start check compare a name the push does not write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recorded {
+    Whole,
+    Bits(u32),
+}
+
+/// The names compared whole against what prepare read, and the names recorded with the part
+/// compared.
+pub(crate) fn comparisons(
+    layout: &Layout,
+    read: &ReadSet,
+    profile: &SafetyProfile,
+    choice: LinkLossChoice,
+) -> (Vec<ParamName>, BTreeMap<ParamName, Recorded>) {
+    let mut premises: Vec<&str> = Vec::new();
+    let mut recorded = BTreeMap::new();
+    let judged_gcs = !matches!(choice, LinkLossChoice::Off {});
+    let keep = matches!(choice, LinkLossChoice::KeepVehicle {});
+    if profile.rtl_alt_m.is_none() {
+        premises.push(layout.rtl_alt.0.as_str());
+    }
+    match layout.firmware {
+        Firmware::ArduPilot => {
+            premises.extend(["RTL_ALT_TYPE", "RTL_CONE_SLOPE", "RC_OPTIONS", "FENCE_ALT_MAX"]);
+            if let Some((name, _)) = &layout.rtl_alt_final {
+                premises.push(name.as_str());
+            }
+            match (&layout.gcs_sysid, judged_gcs) {
+                (Some(GcsSysid::One(name)), true) => premises.push(name.as_str()),
+                (Some(GcsSysid::Range { low, high }), true) => {
+                    premises.extend([low.as_str(), high.as_str()]);
+                }
+                _ => {}
+            }
+            if profile.battery.is_some() {
+                premises.extend(["BATT_MONITOR", "BATT_CAPACITY", "BATT_CRT_MAH"]);
+            }
+            recorded.insert(param_name("FENCE_TYPE"), Recorded::Bits(AP_FENCE_ALT_BIT));
+            if keep {
+                recorded.insert(param_name("FS_GCS_ENABLE"), Recorded::Whole);
+                recorded.insert(param_name("FS_GCS_TIMEOUT"), Recorded::Whole);
+                recorded.insert(param_name("FS_OPTIONS"), Recorded::Bits(AP_GCS_RECORDED));
+            }
+        }
+        Firmware::Px4 => {
+            premises.extend(["RTL_DESCEND_ALT", "RTL_CONE_ANG", "RTL_TYPE", "COM_RC_IN_MODE"]);
+            if profile.battery.is_some() {
+                premises.extend(["BAT_LOW_THR", "BAT_EMERGEN_THR", "BAT1_SOURCE"]);
+            }
+            if keep {
+                recorded.insert(param_name("NAV_DLL_ACT"), Recorded::Whole);
+                recorded.insert(param_name("COM_DL_LOSS_T"), Recorded::Whole);
+                recorded.insert(param_name("COM_DLL_EXCEPT"), Recorded::Bits(PX4_DLL_RECORDED));
+            }
+        }
+    }
+    let premises = premises
+        .into_iter()
+        .filter(|name| read.value(name).is_some())
+        .map(param_name)
+        .collect();
+    recorded.retain(|name, _| read.value(name.as_str()).is_some());
+    (premises, recorded)
+}
+
+/// The names the preview shows as the vehicle's battery reserve.
+pub(crate) fn battery_names(firmware: Firmware) -> &'static [&'static str] {
+    match firmware {
+        Firmware::ArduPilot => &[
+            "BATT_MONITOR",
+            "BATT_CAPACITY",
+            "BATT_CRT_MAH",
+            "BATT_LOW_MAH",
+            "BATT_FS_LOW_ACT",
+        ],
+        Firmware::Px4 => &[
+            "COM_LOW_BAT_ACT",
+            "BAT_CRIT_THR",
+            "BAT_LOW_THR",
+            "BAT_EMERGEN_THR",
+            "BAT1_SOURCE",
+        ],
+    }
+}
+
+pub(crate) fn number(value: ParamValue) -> f64 {
+    match value {
+        ParamValue::Int(value) => value as f64,
+        ParamValue::Real(value) => f64::from(value),
+    }
+}
+
+fn real_of(read: &ReadSet, name: &str) -> Option<f64> {
+    read.value(name).map(number)
+}
+
+fn real32_of(read: &ReadSet, name: &str) -> Option<f32> {
+    match read.value(name)? {
+        ParamValue::Real(value) => Some(value),
+        ParamValue::Int(value) => Some(value as f32),
+    }
+}

@@ -73,6 +73,11 @@ impl LinkEpoch {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    /// The number, for records. It means nothing in another server run.
+    pub fn get(self) -> u64 {
+        self.0
+    }
 }
 
 /// Spec A-15. Two devices answering as one sysid make every observation of it untrustworthy.

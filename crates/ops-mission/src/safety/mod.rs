@@ -14,6 +14,7 @@
 //! - [`http`]: the preview and safety-only push routes.
 
 pub mod http;
+mod judge;
 pub mod link_loss;
 pub mod params;
 pub mod push;
@@ -23,6 +24,8 @@ pub mod turns;
 pub mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::json;
 
 use ops_api::link::BoxFuture;
 use ops_api::{
@@ -118,6 +121,11 @@ pub trait SafetyVehicle: SafetyReader {
     /// Whether the vehicle holds a mission now. A safety-only push warns when it does, since that
     /// mission was not judged against the values pushed.
     fn mission_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>>;
+
+    /// The vehicle's home, once it reported one. Only names the home return target.
+    fn home(&self, _sysid: Sysid) -> Option<PlanPoint> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -150,6 +158,8 @@ pub enum PortError {
         name: ParamName,
         reason: ParamEncodeError,
     },
+    /// The read right before the row never answered. Nothing was sent.
+    Unread(ParamName),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -157,6 +167,8 @@ pub enum RallyFault {
     Transfer(MissionError),
     /// The download arrived and could not be decoded (spec A-24).
     Decode(CodecError),
+    /// The points went up and what was read back is not what was sent.
+    NotVerified,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,11 +187,26 @@ pub enum FenceFault {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReadSet(pub BTreeMap<ParamName, ParamValue>);
 
+impl ReadSet {
+    pub fn value(&self, name: &str) -> Option<ParamValue> {
+        self.0.get(&ParamName::new(name)?).copied()
+    }
+}
+
 /// One parameter as read, for responses and records.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct RawParam {
     pub name: String,
     pub value: ExactValue,
+}
+
+impl RawParam {
+    pub(crate) fn of(name: &str, value: ParamValue) -> RawParam {
+        RawParam {
+            name: name.to_owned(),
+            value: ExactValue::of(value),
+        }
+    }
 }
 
 /// The firmware a record or response names: `"ardupilot"` or `"px4"`.
@@ -191,11 +218,94 @@ pub enum FirmwareName {
     Px4,
 }
 
+impl FirmwareName {
+    pub fn of(firmware: Firmware) -> FirmwareName {
+        match firmware {
+            Firmware::ArduPilot => FirmwareName::ArduPilot,
+            Firmware::Px4 => FirmwareName::Px4,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FirmwareName::ArduPilot => "ardupilot",
+            FirmwareName::Px4 => "px4",
+        }
+    }
+}
+
+/// `"4.6.3"`.
+pub(crate) fn version_text(version: FirmwareVersion) -> String {
+    format!("{}.{}.{}", version.major, version.minor, version.patch)
+}
+
 /// What [`prepare_safety`] judged: everything a push writes, compares and records. Dropping it
 /// gives up the vehicle's turn.
 pub struct SafetyPlan {
     pub effective: EffectiveSafety,
     pub warnings: Vec<SafetyWarning>,
+    pub(crate) staged: Staged,
+    pub(crate) choice: OperatorChoice,
+    pub(crate) turn: Turn,
+}
+
+/// What prepare read and planned, for the push to write and compare.
+pub(crate) struct Staged {
+    pub sysid: Sysid,
+    pub firmware: Firmware,
+    pub version: FirmwareVersion,
+    pub epoch: LinkEpoch,
+    pub types: BTreeMap<ParamName, ParamType>,
+    /// Every table row, in write order, including those the vehicle already holds.
+    pub rows: Vec<ParamWrite>,
+    /// The values the judgment used.
+    pub judged: ReadSet,
+    pub premises: Vec<ParamName>,
+    pub recorded: BTreeMap<ParamName, judge::Recorded>,
+    pub vehicle_link_loss: CurrentLinkLoss,
+    pub rally_previous: Vec<RallyPoint>,
+    pub fence: Option<FenceStage>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FenceStage {
+    pub names: Vec<FenceName>,
+    pub action: FenceAction,
+    /// The vehicle already held them when prepare asked.
+    pub held: bool,
+}
+
+impl Staged {
+    /// The value `row` leaves on the vehicle when it lands on `current`.
+    pub(crate) fn landed(
+        &self,
+        row: &ParamWrite,
+        current: ParamValue,
+    ) -> Result<ParamValue, SafetyError> {
+        landed(self.firmware, &self.types, row, current)
+    }
+
+    /// The bits of `name` compared: what its row owns and what is recorded.
+    pub(crate) fn compared(&self, row: Option<&ParamWrite>, name: &ParamName) -> Compared {
+        let recorded = self.recorded.get(name).copied();
+        match (row.map(|row| row.wanted), recorded) {
+            (Some(Wanted::Value(_)), _) | (None, Some(judge::Recorded::Whole) | None) => {
+                Compared::Whole
+            }
+            (Some(Wanted::Bits { mask, .. }), Some(judge::Recorded::Bits(bits))) => Compared::Bits {
+                owned: mask,
+                recorded: bits,
+            },
+            (Some(Wanted::Bits { mask, .. }), _) => Compared::Bits {
+                owned: mask,
+                recorded: 0,
+            },
+            (None, Some(judge::Recorded::Bits(bits))) => Compared::Bits {
+                owned: 0,
+                recorded: bits,
+            },
+        }
+    }
 }
 
 /// The safety values the vehicle will fly with once the push lands.
@@ -258,7 +368,10 @@ pub enum SafetyWarning {
 
 impl SafetyWarning {
     pub fn ack(&self) -> Option<AckWarning> {
-        todo!()
+        match self {
+            Self::MissionEndIgnoresLinkLoss { .. } => Some(AckWarning::MissionEndIgnoresLinkLoss),
+            _ => None,
+        }
     }
 }
 
@@ -399,19 +512,143 @@ pub enum SafetyError {
     WriteBusy,
     MissionBusy,
     Link(LinkUnavailable),
+    /// The verification record could not be read or replaced.
+    Storage,
 }
 
 impl DomainError for SafetyError {
     fn code(&self) -> &'static str {
-        todo!()
+        match self {
+            Self::LinkLossRequired => "link_loss_required",
+            Self::LinkLossInvalid { .. } => "link_loss_invalid",
+            Self::LinkLossConfirmRequired { .. } => "link_loss_confirm_required",
+            Self::LinkLossConfirmUnexpected { .. } => "link_loss_confirm_unexpected",
+            Self::WarningAckRequired { .. } => "warning_ack_required",
+            Self::WarningAckUnexpected { .. } => "warning_ack_unexpected",
+            Self::FirmwareVersionUnknown { .. } => "firmware_version_unknown",
+            Self::FirmwareUnsupported { .. } => "safety_firmware_unsupported",
+            Self::ParamMissing { .. } => "safety_param_missing",
+            Self::ParamAmbiguous { .. } => "safety_param_ambiguous",
+            Self::BatteryCapacityUnknown => "battery_capacity_unknown",
+            Self::BatteryMonitorUnsuitable { .. } => "battery_monitor_unsuitable",
+            Self::BatteryReserveOrder { .. } => "battery_reserve_order",
+            Self::GcsSysidMismatch { .. } => "gcs_sysid_mismatch",
+            Self::RtlAltTypeUnsupported { .. } => "rtl_alt_type_unsupported",
+            Self::RcFailsafeUnavailable { .. } => "rc_failsafe_unavailable",
+            Self::RtlTypeUnsupported { .. } => "rtl_type_unsupported",
+            Self::FenceActionWithoutFences => "fence_action_without_fences",
+            Self::ParamsNotLoaded => "params_not_loaded",
+            Self::ParamListBusy => "param_list_busy",
+            Self::ProfileUnresolved => "profile_unresolved",
+            Self::VehicleUnsupported { .. } => "vehicle_unsupported",
+            Self::Busy { .. } => "safety_busy",
+            Self::ReadFailed(_) => "safety_read_failed",
+            Self::RallyUnreadable(_) => "safety_rally_unreadable",
+            Self::ValueInvalid { .. } => "param_value_invalid",
+            Self::MaintenanceBlocked { .. } => "maintenance_blocked",
+            Self::NotVerified { .. } => "safety_not_verified",
+            Self::Unconfirmed { .. } => "safety_unconfirmed",
+            Self::RallyFailed(RallyFault::Transfer(MissionError::Busy))
+            | Self::FenceFailed(FenceFault::Transfer(MissionError::Busy))
+            | Self::MissionBusy => "mission_busy",
+            Self::RallyFailed(_) => "safety_rally_failed",
+            Self::FenceFailed(_) => "safety_fence_failed",
+            Self::EpochChanged => "link_epoch_changed",
+            Self::WriteBusy => "param_write_busy",
+            Self::Link(reason) => link_code(*reason),
+            Self::Storage => "storage_unavailable",
+        }
     }
 
     fn status(&self) -> axum::http::StatusCode {
-        todo!()
+        use axum::http::StatusCode;
+        match self {
+            Self::LinkLossRequired
+            | Self::LinkLossInvalid { .. }
+            | Self::LinkLossConfirmUnexpected { .. }
+            | Self::WarningAckRequired { .. }
+            | Self::WarningAckUnexpected { .. }
+            | Self::ValueInvalid { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::FirmwareVersionUnknown { .. }
+            | Self::ReadFailed(_)
+            | Self::RallyUnreadable(_)
+            | Self::Unconfirmed { .. }
+            | Self::Storage
+            | Self::Link(LinkUnavailable::NoRoute | LinkUnavailable::Congested) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            _ => StatusCode::CONFLICT,
+        }
     }
 
     fn params(&self) -> Params {
-        todo!()
+        let value = match self {
+            Self::LinkLossInvalid { field, min, max } => {
+                json!({ "field": field, "min": min, "max": max })
+            }
+            Self::LinkLossConfirmRequired { choice, warnings } => {
+                json!({ "choice": choice, "warnings": warnings })
+            }
+            Self::LinkLossConfirmUnexpected { choice } => json!({ "choice": choice }),
+            Self::WarningAckRequired { warnings } | Self::WarningAckUnexpected { warnings } => {
+                json!({ "warnings": warnings })
+            }
+            Self::FirmwareVersionUnknown { firmware } => {
+                json!({ "firmware": FirmwareName::of(*firmware) })
+            }
+            Self::FirmwareUnsupported { firmware, version } => {
+                json!({ "firmware": FirmwareName::of(*firmware), "version": version_text(*version) })
+            }
+            Self::ParamMissing { field, names } => json!({ "field": field, "names": texts(names) }),
+            Self::ParamAmbiguous { names } => json!({ "names": texts(names) }),
+            Self::BatteryMonitorUnsuitable { monitor } => json!({ "monitor": monitor }),
+            Self::BatteryReserveOrder {
+                low,
+                critical,
+                emergency,
+            } => match emergency {
+                Some(emergency) => {
+                    json!({ "low": low, "critical": critical, "emergency": emergency })
+                }
+                None => json!({ "low": low, "critical": critical }),
+            },
+            Self::GcsSysidMismatch { vehicle_gcs_sysid } => {
+                json!({ "vehicle_gcs_sysid": vehicle_gcs_sysid, "ours": judge::OURS })
+            }
+            Self::RtlAltTypeUnsupported { value } | Self::RtlTypeUnsupported { value } => {
+                json!({ "value": value })
+            }
+            Self::RcFailsafeUnavailable { param, value } => {
+                json!({ "param": param.as_str(), "value": value })
+            }
+            Self::VehicleUnsupported { mav_type } => json!({ "mav_type": mav_type }),
+            Self::Busy { holder } => json!({ "holder": holder }),
+            Self::ReadFailed(failure) => {
+                json!({ "name": failure.name.as_str(), "cause": read_cause(failure.cause) })
+            }
+            Self::RallyUnreadable(fault) | Self::RallyFailed(fault) => {
+                json!({ "cause": rally_cause(fault) })
+            }
+            Self::FenceFailed(fault) => json!({ "cause": fence_cause(fault) }),
+            Self::ValueInvalid { name, reason } => {
+                json!({ "name": name.as_str(), "reason": encode_reason(*reason) })
+            }
+            Self::MaintenanceBlocked { blockers } => json!({
+                "blockers": blockers
+                    .iter()
+                    .map(|blocker| json!({ "sysid": blocker.sysid.get(), "reason": blocker.reason.as_str() }))
+                    .collect::<Vec<_>>(),
+            }),
+            Self::NotVerified { item, wanted, read } => {
+                json!({ "item": item, "wanted": wanted, "read": read })
+            }
+            Self::Unconfirmed { item } => json!({ "item": item }),
+            _ => json!({}),
+        };
+        match value {
+            serde_json::Value::Object(map) => map,
+            _ => Params::new(),
+        }
     }
 
     fn situations() -> &'static [&'static str] {
@@ -419,34 +656,393 @@ impl DomainError for SafetyError {
     }
 }
 
+fn texts(names: &[ParamName]) -> Vec<&str> {
+    names.iter().map(ParamName::as_str).collect()
+}
+
+pub(crate) fn link_code(reason: LinkUnavailable) -> &'static str {
+    match reason {
+        LinkUnavailable::NoRoute => "link_down",
+        LinkUnavailable::IdentityConflict => "vehicle_identity_conflict",
+        LinkUnavailable::IdentityRestricted => "vehicle_identity_restricted",
+        LinkUnavailable::SigningPending => "link_signing_pending",
+        LinkUnavailable::Congested => "link_congested",
+    }
+}
+
+fn read_cause(cause: ReadCause) -> &'static str {
+    match cause {
+        ReadCause::NoResponse => "no_response",
+        ReadCause::Link(reason) => link_code(reason),
+        ReadCause::Deadline => "deadline",
+    }
+}
+
+fn mission_cause(error: &MissionError) -> &'static str {
+    match error {
+        MissionError::LinkUnavailable { reason, .. } => link_code(*reason),
+        MissionError::Busy => "mission_busy",
+        MissionError::Codec(_) => "codec",
+        MissionError::NoResponse { .. } => "no_response",
+        MissionError::Rejected { .. } => "rejected",
+        MissionError::IncompleteAck { .. } => "incomplete_ack",
+    }
+}
+
+fn rally_cause(fault: &RallyFault) -> &'static str {
+    match fault {
+        RallyFault::Transfer(error) => mission_cause(error),
+        RallyFault::Decode(_) => "decode",
+        RallyFault::NotVerified => "not_verified",
+    }
+}
+
+fn fence_cause(fault: &FenceFault) -> &'static str {
+    match fault {
+        FenceFault::Transfer(error) => mission_cause(error),
+        FenceFault::WouldBreach => "would_breach",
+        FenceFault::NotVerified => "not_verified",
+        FenceFault::RegistryUnread => "registry_unread",
+        FenceFault::Blocked(_) => "blocked",
+    }
+}
+
+fn encode_reason(reason: ParamEncodeError) -> &'static str {
+    match reason {
+        ParamEncodeError::NotFinite => "not_finite",
+        ParamEncodeError::NotInteger => "not_integer",
+        ParamEncodeError::OutOfRange => "out_of_range",
+        ParamEncodeError::NotRepresentable => "not_representable",
+    }
+}
+
+impl From<IndexRefusal> for SafetyError {
+    fn from(refusal: IndexRefusal) -> SafetyError {
+        match refusal {
+            IndexRefusal::NotLoaded => SafetyError::ParamsNotLoaded,
+            IndexRefusal::ListBusy => SafetyError::ParamListBusy,
+            IndexRefusal::ProfileUnresolved => SafetyError::ProfileUnresolved,
+            IndexRefusal::VehicleUnsupported { mav_type } => {
+                SafetyError::VehicleUnsupported { mav_type }
+            }
+        }
+    }
+}
+
+impl From<PortError> for SafetyError {
+    fn from(error: PortError) -> SafetyError {
+        match error {
+            PortError::Blocked(blockers) => SafetyError::MaintenanceBlocked { blockers },
+            PortError::EpochChanged => SafetyError::EpochChanged,
+            PortError::NotLoaded => SafetyError::ParamsNotLoaded,
+            PortError::ListBusy => SafetyError::ParamListBusy,
+            PortError::WriteBusy => SafetyError::WriteBusy,
+            PortError::Link(reason) => SafetyError::Link(reason),
+            PortError::Invalid { name, reason } => SafetyError::ValueInvalid { name, reason },
+            PortError::Unread(name) => SafetyError::ReadFailed(ReadFailure {
+                name,
+                cause: ReadCause::NoResponse,
+            }),
+        }
+    }
+}
+
+/// The value `row` leaves on the vehicle when it lands on `current`, as the vehicle stores it.
+fn landed(
+    firmware: Firmware,
+    types: &BTreeMap<ParamName, ParamType>,
+    row: &ParamWrite,
+    current: ParamValue,
+) -> Result<ParamValue, SafetyError> {
+    let invalid = |reason| SafetyError::ValueInvalid {
+        name: row.name.clone(),
+        reason,
+    };
+    let value = match (row.wanted, current) {
+        (Wanted::Value(value), _) => value,
+        (Wanted::Bits { mask, set }, ParamValue::Int(bits)) => {
+            ((bits & !i64::from(mask)) | i64::from(set)) as f64
+        }
+        (Wanted::Bits { .. }, ParamValue::Real(_)) => {
+            return Err(invalid(ParamEncodeError::NotInteger));
+        }
+    };
+    let ty = types
+        .get(&row.name)
+        .copied()
+        .ok_or(invalid(ParamEncodeError::OutOfRange))?;
+    params::encodable(firmware, value, ty).map_err(invalid)
+}
+
+/// Everything prepare and the preview read and judged.
+struct Survey {
+    identity: VehicleIdentity,
+    version: FirmwareVersion,
+    types: BTreeMap<ParamName, ParamType>,
+    layout: params::Layout,
+    read: ReadSet,
+    rows: Vec<ParamWrite>,
+    link_loss: LinkLossValues,
+    warnings: Vec<SafetyWarning>,
+    rally_previous: Vec<RallyPoint>,
+    fence: Option<FenceStage>,
+    effective: EffectiveSafety,
+}
+
+/// The reads and the judgment prepare and the preview share. `rc_refuses` is false for the
+/// preview, which shows an RC failsafe that cannot fire instead of refusing.
+#[expect(clippy::too_many_arguments, reason = "prepare's inputs and the preview's switch")]
+async fn survey(
+    vehicle: &dyn SafetyVehicle,
+    sysid: Sysid,
+    profile: &SafetyProfile,
+    choice: LinkLossChoice,
+    mission: Option<&[MissionItem]>,
+    fences: &[FenceName],
+    rc_refuses: bool,
+) -> Result<Survey, SafetyError> {
+    let identity = vehicle
+        .identity(sysid)
+        .ok_or(SafetyError::Link(LinkUnavailable::NoRoute))?;
+    let version = identity
+        .version
+        .ok_or(SafetyError::FirmwareVersionUnknown {
+            firmware: identity.firmware,
+        })?;
+    if identity.firmware == Firmware::Px4 && !simi_mavlink::px4_release_verified(version) {
+        return Err(SafetyError::FirmwareUnsupported {
+            firmware: identity.firmware,
+            version,
+        });
+    }
+    if profile.fence_action.is_some() && fences.is_empty() {
+        return Err(SafetyError::FenceActionWithoutFences);
+    }
+    let index = vehicle.param_index(sysid)?;
+    let layout = params::Layout::of(&index, profile)?;
+    let read = read_names(vehicle, sysid, &layout.reads, None)
+        .await
+        .map_err(SafetyError::ReadFailed)?;
+    let rows = params::rows(&index, &read, profile, choice)?;
+    let link_loss = judge::effective_link_loss(identity.firmware, &rows, &read);
+    let mut warnings = judge::judge(&layout, &read, profile, choice, link_loss, rc_refuses)?;
+    let rally_previous = vehicle
+        .download_rally(sysid)
+        .await
+        .map_err(SafetyError::RallyUnreadable)?;
+    let fence = match profile.fence_action {
+        Some(action) => {
+            let held = vehicle
+                .fence_holds(sysid, fences.to_vec(), action)
+                .await
+                .map_err(SafetyError::FenceFailed)?;
+            Some(FenceStage {
+                names: fences.to_vec(),
+                action,
+                held,
+            })
+        }
+        None => None,
+    };
+    match mission {
+        Some(items) => {
+            if let Some(warning) = judge::mission_end_warning(&layout, &read, link_loss, items) {
+                warnings.insert(0, warning);
+            }
+        }
+        None => {
+            if vehicle.mission_on_vehicle(sysid).await.unwrap_or(true) {
+                warnings.push(SafetyWarning::MissionOnVehicle);
+            }
+        }
+    }
+    let rally = if profile.rally.is_empty() {
+        rally_previous.clone()
+    } else {
+        profile.rally.clone()
+    };
+    let returns = judge::return_model(&layout, &read, profile);
+    let targets = judge::return_targets(&returns, &rally, mission, vehicle.home(sysid));
+    Ok(Survey {
+        identity,
+        version,
+        types: index.types,
+        layout,
+        read,
+        rows,
+        link_loss,
+        warnings,
+        rally_previous,
+        fence,
+        effective: EffectiveSafety {
+            returns,
+            rally,
+            targets,
+        },
+    })
+}
+
 /// Reads the vehicle and judges `profile` and the operator's `choice` against it. Writes nothing.
 /// `mission` is what the vehicle will fly, head, lane and tail, when the push goes with a mission
 /// upload; `fences` the fences the onboard fence carries. Holds the vehicle's turn, which the plan
 /// keeps until it is pushed or dropped.
 pub async fn prepare_safety(
-    _vehicle: &dyn SafetyVehicle,
-    _turns: &VehicleTurns,
-    _sysid: Sysid,
-    _profile: &SafetyProfile,
-    _choice: OperatorChoice,
-    _mission: Option<&[MissionItem]>,
-    _fences: &[FenceName],
+    vehicle: &dyn SafetyVehicle,
+    turns: &VehicleTurns,
+    sysid: Sysid,
+    profile: &SafetyProfile,
+    choice: OperatorChoice,
+    mission: Option<&[MissionItem]>,
+    fences: &[FenceName],
 ) -> Result<SafetyPlan, SafetyError> {
-    todo!()
+    let turn = turns
+        .take(sysid, Holder::Push, TURN_WAIT)
+        .await
+        .map_err(|busy| SafetyError::Busy {
+            holder: busy.holder,
+        })?;
+    let survey = survey(
+        vehicle,
+        sysid,
+        profile,
+        choice.choice(),
+        mission,
+        fences,
+        true,
+    )
+    .await?;
+    let (premises, recorded) =
+        judge::comparisons(&survey.layout, &survey.read, profile, choice.choice());
+    Ok(SafetyPlan {
+        effective: survey.effective,
+        warnings: survey.warnings,
+        staged: Staged {
+            sysid,
+            firmware: survey.identity.firmware,
+            version: survey.version,
+            epoch: survey.identity.epoch,
+            types: survey.types,
+            rows: survey.rows,
+            vehicle_link_loss: decode_link_loss(survey.identity.firmware, &survey.read),
+            judged: survey.read,
+            premises,
+            recorded,
+            rally_previous: survey.rally_previous,
+            fence: survey.fence,
+        },
+        choice,
+        turn,
+    })
 }
 
 /// The same reads and judgment as [`prepare_safety`], as a response. `choice` is the request's;
 /// without one the suggestion is planned.
 #[expect(clippy::too_many_arguments, reason = "the preview takes what prepare takes")]
 pub async fn preview_safety(
-    _vehicle: &dyn SafetyVehicle,
-    _turns: &VehicleTurns,
-    _sysid: Sysid,
-    _profile: &SafetyProfile,
-    _choice: Option<LinkLossChoice>,
-    _suggested: Suggested,
-    _mission: Option<&[MissionItem]>,
-    _fences: &[FenceName],
+    vehicle: &dyn SafetyVehicle,
+    turns: &VehicleTurns,
+    sysid: Sysid,
+    profile: &SafetyProfile,
+    choice: Option<LinkLossChoice>,
+    suggested: Suggested,
+    mission: Option<&[MissionItem]>,
+    fences: &[FenceName],
 ) -> Result<SafetyPreview, SafetyError> {
-    todo!()
+    let lanes: Vec<&[MissionItem]> = mission.into_iter().collect();
+    preview_lanes(vehicle, turns, sysid, profile, choice, suggested, &lanes, fences).await
+}
+
+/// The preview of a plan whose lanes end differently: one read, the mission-end warning judged
+/// for each lane's flight order. The first lane's landings name the return targets.
+#[expect(clippy::too_many_arguments, reason = "the preview takes what prepare takes")]
+pub(crate) async fn preview_lanes(
+    vehicle: &dyn SafetyVehicle,
+    turns: &VehicleTurns,
+    sysid: Sysid,
+    profile: &SafetyProfile,
+    choice: Option<LinkLossChoice>,
+    suggested: Suggested,
+    lanes: &[&[MissionItem]],
+    fences: &[FenceName],
+) -> Result<SafetyPreview, SafetyError> {
+    let _turn = turns
+        .take(sysid, Holder::Preview, TURN_WAIT)
+        .await
+        .map_err(|busy| SafetyError::Busy {
+            holder: busy.holder,
+        })?;
+    let choice = choice.unwrap_or_else(|| LinkLossChoice::from_prefill(suggested.choice));
+    let mut survey = survey(
+        vehicle,
+        sysid,
+        profile,
+        choice,
+        lanes.first().copied(),
+        fences,
+        false,
+    )
+    .await?;
+    for lane in lanes.iter().skip(1) {
+        if let Some(warning) =
+            judge::mission_end_warning(&survey.layout, &survey.read, survey.link_loss, lane)
+            && !survey.warnings.contains(&warning)
+        {
+            survey.warnings.insert(0, warning);
+        }
+    }
+    let firmware = survey.identity.firmware;
+    let read = &survey.read;
+    let raw = |name: &str| Some(RawParam::of(name, read.value(name)?));
+    let mut writes = Vec::new();
+    for row in &survey.rows {
+        let Some(current) = read.value(row.name.as_str()) else {
+            continue;
+        };
+        let wanted = landed(firmware, &survey.types, row, current)?;
+        if !push::same(wanted, current) {
+            writes.push(PlannedWrite {
+                name: row.name.as_str().to_owned(),
+                fields: row.fields.clone(),
+                current: ExactValue::of(current),
+                wanted: ExactValue::of(wanted),
+            });
+        }
+    }
+    let gcs_sysid = match &survey.layout.gcs_sysid {
+        Some(params::GcsSysid::One(name) | params::GcsSysid::Range { low: name, .. }) => {
+            raw(name.as_str())
+        }
+        None => None,
+    };
+    let fence_action = match firmware {
+        Firmware::ArduPilot => raw("FENCE_ACTION"),
+        Firmware::Px4 => raw("GF_ACTION"),
+    };
+    Ok(SafetyPreview {
+        firmware: FirmwareName::of(firmware),
+        current: CurrentSafety {
+            link_loss: decode_link_loss(firmware, read),
+            rc: judge::rc_state(firmware, read),
+            rtl_alt_m: judge::vehicle_rtl_alt_m(&survey.layout, read),
+            battery: judge::battery_names(firmware)
+                .iter()
+                .filter_map(|name| raw(name))
+                .collect(),
+            rally: survey.rally_previous.clone(),
+            fence_action,
+            gcs_sysid,
+        },
+        suggested,
+        choice,
+        writes,
+        warnings: survey
+            .warnings
+            .into_iter()
+            .map(|warning| PreviewWarning {
+                ack_required: warning.ack().is_some(),
+                warning,
+            })
+            .collect(),
+        targets: survey.effective.targets,
+    })
 }

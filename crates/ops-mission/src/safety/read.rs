@@ -4,8 +4,10 @@
 
 use std::time::Duration;
 
-use ops_api::{LinkUnavailable, ParamName, Sysid};
-use tokio::time::Instant;
+use futures_util::future::join_all;
+use ops_api::{LinkUnavailable, ParamError, ParamName, Sysid};
+use simi_mavlink::ParamValue;
+use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{ReadSet, SafetyReader};
 
@@ -28,11 +30,65 @@ pub enum ReadCause {
     Deadline,
 }
 
+/// How long one try keeps asking while another request for the name is in flight: ops-link's
+/// own read timeout, within which that other request ends.
+const IN_FLIGHT_TRY: Duration = Duration::from_secs(3);
+
+/// Reads every name at once, each up to [`PARAM_TRIES`] times. `until` bounds the whole call. The
+/// first failure in `names` order is returned.
 pub async fn read_names(
-    _reader: &dyn SafetyReader,
-    _sysid: Sysid,
-    _names: &[ParamName],
-    _until: Option<Instant>,
+    reader: &dyn SafetyReader,
+    sysid: Sysid,
+    names: &[ParamName],
+    until: Option<Instant>,
 ) -> Result<ReadSet, ReadFailure> {
-    todo!()
+    let reads = names
+        .iter()
+        .map(|name| async move { read_one(reader, sysid, name, until).await });
+    let mut values = ReadSet::default();
+    for (name, read) in names.iter().zip(join_all(reads).await) {
+        values.0.insert(name.clone(), read?);
+    }
+    Ok(values)
+}
+
+async fn read_one(
+    reader: &dyn SafetyReader,
+    sysid: Sysid,
+    name: &ParamName,
+    until: Option<Instant>,
+) -> Result<ParamValue, ReadFailure> {
+    let fail = |cause| ReadFailure {
+        name: name.clone(),
+        cause,
+    };
+    let mut cause = ReadCause::NoResponse;
+    for _ in 0..PARAM_TRIES {
+        let started = Instant::now();
+        loop {
+            let asked = reader.read_param(sysid, name.clone());
+            let answer = match until {
+                Some(until) => match timeout_at(until, asked).await {
+                    Ok(answer) => answer,
+                    Err(_) => return Err(fail(ReadCause::Deadline)),
+                },
+                None => asked.await,
+            };
+            match answer {
+                Ok(reading) => return Ok(reading.value),
+                Err(ParamError::RequestInFlight) if started.elapsed() < IN_FLIGHT_TRY => {
+                    sleep(IN_FLIGHT_PAUSE).await;
+                }
+                Err(ParamError::LinkUnavailable(reason)) => {
+                    cause = ReadCause::Link(reason);
+                    break;
+                }
+                Err(_) => {
+                    cause = ReadCause::NoResponse;
+                    break;
+                }
+            }
+        }
+    }
+    Err(fail(cause))
 }

@@ -18,8 +18,8 @@ use utoipa::ToSchema;
 
 use crate::expand::expand_order;
 use crate::plan::{
-    AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanAltitude, PlanLane,
-    PlanPoint, PlanStep, SlotRef, StepRef,
+    AltitudeFrame, MAX_RALLY_POINTS, MissionIntent, MissionItem, MissionPlan, PhotoTrigger,
+    PlanAltitude, PlanLane, PlanPoint, PlanStep, SafetyProfile, SlotRef, StepRef,
 };
 use crate::support;
 
@@ -326,6 +326,7 @@ fn plan_issues(plan: &MissionPlan, checks: &Checks<'_>, issues: &mut Issues) {
             );
         }
     }
+    push_safety_issues(&plan.safety, issues);
     match checks.fences {
         None => {}
         Some(PlanFences::NotLoaded) => {
@@ -357,6 +358,88 @@ fn applicable_fences<'a>(plan: &MissionPlan, fences: Option<&'a PlanFences>) -> 
         _ => Vec::new(),
     }
 }
+
+/// The safety profile's own bounds (G4-22 D5 to D10), for a profile pushed without a plan.
+pub(crate) fn safety_issues(safety: &SafetyProfile) -> Vec<PlanIssue> {
+    let mut issues = Issues::default();
+    push_safety_issues(safety, &mut issues);
+    issues.into_vec()
+}
+
+/// The safety profile's own bounds (G4-22 D5 to D10). The firmware judges the rest at upload.
+fn push_safety_issues(safety: &SafetyProfile, issues: &mut Issues) {
+    let mut out_of_range = |field: String, min: f64, max: f64, value: f64| {
+        issues.push(
+            PlanIssueCode::ValueOutOfRange,
+            None,
+            None,
+            json!({ "field": field, "min": min, "max": max, "value": value }),
+        );
+    };
+    if let Some(m) = safety.rtl_alt_m
+        && !(SAFETY_RTL_ALT.min..=SAFETY_RTL_ALT.max).contains(&m)
+    {
+        out_of_range(SAFETY_RTL_ALT.field.to_owned(), SAFETY_RTL_ALT.min, SAFETY_RTL_ALT.max, m);
+    }
+    if let Some(prefill) = safety.link_loss {
+        let seconds = f64::from(prefill.gcs_timeout_s);
+        if !(SAFETY_GCS_TIMEOUT.min..=SAFETY_GCS_TIMEOUT.max).contains(&seconds) {
+            out_of_range(
+                SAFETY_GCS_TIMEOUT.field.to_owned(),
+                SAFETY_GCS_TIMEOUT.min,
+                SAFETY_GCS_TIMEOUT.max,
+                seconds,
+            );
+        }
+    }
+    if let Some(battery) = safety.battery {
+        let percent = f64::from(battery.min_percent);
+        if !(SAFETY_MIN_PERCENT.min..=SAFETY_MIN_PERCENT.max).contains(&percent) {
+            out_of_range(
+                SAFETY_MIN_PERCENT.field.to_owned(),
+                SAFETY_MIN_PERCENT.min,
+                SAFETY_MIN_PERCENT.max,
+                percent,
+            );
+        }
+    }
+    for (index, point) in safety.rally.iter().enumerate() {
+        if !(point.alt_m > 0.0 && point.alt_m <= RALLY_ALT_MAX_M) {
+            out_of_range(
+                format!("safety.rally[{index}].alt_m"),
+                0.0,
+                RALLY_ALT_MAX_M,
+                point.alt_m,
+            );
+        }
+    }
+    for (index, point) in safety.rally.iter().enumerate() {
+        if !valid_point(point.at) {
+            issues.push(
+                PlanIssueCode::InvalidPosition,
+                None,
+                None,
+                json!({ "field": format!("safety.rally[{index}].at") }),
+            );
+        }
+    }
+    if safety.rally.len() > MAX_RALLY_POINTS {
+        issues.push(
+            PlanIssueCode::TooManyRallyPoints,
+            None,
+            None,
+            json!({ "count": safety.rally.len(), "max": MAX_RALLY_POINTS }),
+        );
+    }
+}
+
+/// ArduPilot 4.5's `RTL_ALT`, 200..300000 cm, is the narrowest of the supported firmware.
+const SAFETY_RTL_ALT: Range = range("safety.rtl_alt_m", 2.0, 3000.0);
+/// Where ArduPilot's 2..120 s and PX4's 5..300 s overlap.
+const SAFETY_GCS_TIMEOUT: Range = range("safety.link_loss.gcs_timeout_s", 5.0, 120.0);
+const SAFETY_MIN_PERCENT: Range = range("safety.battery.min_percent", 5.0, 50.0);
+/// Above home; zero and below is refused.
+const RALLY_ALT_MAX_M: f64 = 3000.0;
 
 /// Inclusive bounds of one numeric field, as the old command catalog had them.
 struct Range {
@@ -469,7 +552,7 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
     }
 }
 
-fn position_of(item: &MissionItem) -> Option<Option<PlanPoint>> {
+pub(crate) fn position_of(item: &MissionItem) -> Option<Option<PlanPoint>> {
     match item {
         MissionItem::Waypoint { at, .. }
         | MissionItem::LoiterTime { at, .. }
