@@ -7,10 +7,8 @@
 //! gimbal back: the pointing shows `Overridden` and a stop goes to the tracking component first,
 //! without waiting for its answer.
 
-use std::future::{Future, poll_fn};
 use std::num::NonZeroU8;
 use std::sync::Arc;
-use std::task::Poll;
 
 use ops_api::{GimbalPointing, LinkControl, TargetComponent, VehicleSnapshot};
 use simi_mavlink::CommandLong;
@@ -50,16 +48,12 @@ pub(crate) async fn take_back(
         return;
     };
     let sysid = vehicle.sysid;
-    let link = Arc::clone(link);
-    let mut stop = Box::pin(async move {
-        let sent = link
-            .send_command(
-                sysid,
-                TargetComponent::Id(tracking),
-                CommandLong::stop_tracking().into(),
-            )
-            .await;
-        if let Err(error) = sent {
+    let stop = CommandLong::stop_tracking().into();
+    let answer = link
+        .queue_command(sysid, TargetComponent::Id(tracking), stop)
+        .await;
+    tokio::spawn(async move {
+        if let Err(error) = answer.await {
             tracing::warn!(
                 sysid = sysid.get(),
                 ?error,
@@ -67,11 +61,6 @@ pub(crate) async fn take_back(
             );
         }
     });
-    // One poll hands the stop to the link manager's queue before the operator's command.
-    let finished = poll_fn(|cx| Poll::Ready(stop.as_mut().poll(cx).is_ready())).await;
-    if !finished {
-        tokio::spawn(stop);
-    }
 }
 
 /// Spec A-13. The tracking component the companion reported, if it belongs to this sysid.

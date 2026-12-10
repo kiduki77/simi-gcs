@@ -208,41 +208,23 @@ async fn a19_the_audit_row_says_how_the_command_was_confirmed() {
 #[tokio::test]
 async fn a19_a_refused_request_still_stops_the_copies_of_earlier_commands() {
     let dir = TempDir::new().unwrap();
-    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
-    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
     let rig = Rig::new();
     let link = FakeControl::default();
-    let commander = commander(&rig, &link, None);
-    let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
-        .nest("/api/ops/v1", ops_vehicle::command::http::routes(commander))
-        .into_parts();
-    let post = |body: &'static str| {
-        Request::post("/api/ops/v1/vehicles/1/commands")
-            .header("host", "localhost")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap()
-    };
-
+    let router = command_route(&dir, commander(&rig, &link, None)).await;
     rig.identity(1, IdentityState::Ok);
     rig.send(L1, 1, heartbeat(LOITER, false));
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let response = router
-        .clone()
-        .oneshot(post(r#"{"verb":"disarm"}"#))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT, "already_disarmed");
-    assert_eq!(link.stopped(), [sysid(1)]);
-    assert!(link.sent().is_empty());
-
-    let response = router
-        .oneshot(post(r#"{"verb":"fly_away"}"#))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(link.stopped(), [sysid(1), sysid(1)]);
+    for abort in [r#"{"verb":"disarm"}"#, r#"{"verb":"fly_away"}"#] {
+        link.answer(None);
+        let _arm = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(link.resending(sysid(1)).is_some());
+        let response = router.clone().oneshot(post(abort)).await.unwrap();
+        assert!(response.status().is_client_error(), "{abort}");
+        assert_eq!(link.resending(sysid(1)), None, "{abort}");
+    }
+    assert_eq!(link.sent().len(), 2, "only the arms went out");
 }
 
 /// The command route over `commander`, with its audit store in `dir`.
@@ -332,9 +314,10 @@ async fn a19_a_payload_request_keeps_the_copies_of_a_flight_command() {
     let rtl = link.sent()[0].command.wire();
     for body in [
         r#"{"verb":"capture"}"#,
-        r#"{"verb":"gimbal","pitch":-30,"yaw":10}"#,
+        r#"{"verb":"gimbal","pitch_deg":-30,"yaw_deg":10}"#,
     ] {
-        let _ = router.clone().oneshot(post(body)).await.unwrap();
+        let response = router.clone().oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{body}");
         assert_eq!(link.resending(sysid(1)), Some(rtl), "{body}");
     }
 }

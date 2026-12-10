@@ -8,11 +8,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use fleet_setup::params::Params;
+use ops_api::link::CommandAnswer;
 use ops_api::{
     Availabilities, Availability, FleetSnapshot, IdentityState, LinkAdminError, LinkControl,
     LinkEpoch, LinkId, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame, ParamError,
-    ParamName, ParamReading, Priority, RouteSummary, SendError, Stamp, Sysid, TargetComponent,
-    VehicleOrigin, VehicleSnapshot, VehicleStates,
+    ParamName, ParamReading, Priority, RouteSummary, Stamp, Sysid, TargetComponent, VehicleOrigin,
+    VehicleSnapshot, VehicleStates,
 };
 use serde_json::Value;
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
@@ -78,12 +79,16 @@ impl LinkControl for FakeLink {
         Vec::new()
     }
 
-    fn send_command(
+    fn queue_command(
         &self,
         _: Sysid,
         _: TargetComponent,
         _: MavCommand,
-    ) -> BoxFuture<'_, Result<(), SendError>> {
+    ) -> BoxFuture<'_, CommandAnswer> {
+        unreachable!("params never send commands")
+    }
+
+    fn stop_resends(&self, _: Sysid, _: Option<MavCommand>) -> BoxFuture<'_, ()> {
         unreachable!("params never send commands")
     }
 

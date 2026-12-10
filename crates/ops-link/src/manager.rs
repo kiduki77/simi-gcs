@@ -22,7 +22,7 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ops_api::link::BoxFuture;
+use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
     BoardId, Host, IdentityState, LinkAdmin, LinkAdminError, LinkControl, LinkEndpoint, LinkId,
     LinkOrigin, LinkPhase, LinkRole, LinkSigningStatus, LinkSpec, LinkState, LinkStatus,
@@ -242,6 +242,7 @@ enum Request {
     },
     StopResends {
         sysid: Sysid,
+        keep: Option<MavCommand>,
         reply: Reply<()>,
     },
     ReadParam {
@@ -511,28 +512,35 @@ impl LinkControl for LinkManager {
         self.statuses.borrow().clone()
     }
 
-    fn send_command(
+    #[expect(
+        clippy::async_yields_async,
+        reason = "resolves once queued; the answer is awaited apart"
+    )]
+    fn queue_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
-    ) -> BoxFuture<'_, Result<(), SendError>> {
+    ) -> BoxFuture<'_, CommandAnswer> {
         Box::pin(async move {
-            self.ask(|reply| Request::Command {
+            let (reply, answer) = oneshot::channel();
+            let request = Request::Command {
                 sysid,
                 component,
                 command,
                 reply,
-            })
-            .await
-            .unwrap_or(Err(STOPPED))
+            };
+            if self.requests.send(request).await.is_err() {
+                return Box::pin(std::future::ready(Err(STOPPED))) as CommandAnswer;
+            }
+            Box::pin(async move { answer.await.unwrap_or(Err(STOPPED)) })
         })
     }
 
-    fn stop_resends(&self, sysid: Sysid) -> BoxFuture<'_, ()> {
+    fn stop_resends(&self, sysid: Sysid, keep: Option<MavCommand>) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let _ = self
-                .ask(|reply| Request::StopResends { sysid, reply })
+                .ask(|reply| Request::StopResends { sysid, keep, reply })
                 .await;
         })
     }
@@ -1032,18 +1040,32 @@ where
                 component,
                 command,
                 reply,
-            } => match self.command(sysid, component, command, now) {
-                Ok(sent) => {
-                    self.commands
-                        .insert(sent.key, sent.sent, sent.copies, sent.clean, now, reply);
+            } => {
+                let result = self.command(sysid, component, command, now);
+                // Spec A-19: only a command to the autopilot can contradict a flight command.
+                if component == TargetComponent::Autopilot {
+                    let keep = result.is_err().then(|| Sent::of(&command));
+                    self.commands.stop_resends(sysid, keep);
                 }
-                Err(error) => {
-                    self.commands.stop_resends(sysid);
-                    let _ = reply.send(Err(error));
+                match result {
+                    Ok(sent) => {
+                        self.commands.insert(
+                            sent.key,
+                            sent.sent,
+                            sent.copies,
+                            sent.clean,
+                            now,
+                            reply,
+                        );
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
                 }
-            },
-            Request::StopResends { sysid, reply } => {
-                self.commands.stop_resends(sysid);
+            }
+            Request::StopResends { sysid, keep, reply } => {
+                self.commands
+                    .stop_resends(sysid, keep.as_ref().map(Sent::of));
                 let _ = reply.send(());
             }
             Request::ReadParam { sysid, name, reply } => match self.read_param(sysid, &name, now) {
@@ -1543,13 +1565,13 @@ where
                     return true;
                 }
                 let profile = Profile::from_heartbeat(heartbeat);
-                if self.identities.gate(sysid).allows(frame.link) {
-                    self.commands.on_heartbeat(
-                        sysid,
-                        HeartbeatState::of(heartbeat),
-                        frame.received.mono,
-                    );
-                }
+                self.commands.on_heartbeat(
+                    sysid,
+                    frame.link,
+                    HeartbeatState::of(heartbeat),
+                    frame.received.mono,
+                    self.identities.gate(sysid).allows(frame.link),
+                );
                 if let Some(entry) = self.links.get_mut(&frame.link) {
                     entry.last_heard.insert(sysid, frame.received.mono);
                     entry.profiles.insert(sysid, profile);

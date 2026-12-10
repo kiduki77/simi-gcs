@@ -6,5 +6,6 @@ mod confirm;
 mod gimbal;
 pub mod http;
 pub mod issue;
+mod latest;
 pub mod types;
 pub mod validate;

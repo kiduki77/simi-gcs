@@ -25,11 +25,15 @@
 //!   its first ACK, as the MAVLink command protocol asks. The deadline does not move. A copy goes
 //!   only while the vehicle's latest HEARTBEAT from a link the identity rule trusts, no older than
 //!   [`HEARTBEAT_FRESH_FOR`], shows the armed bit and custom mode it showed at the first send, so a
-//!   copy never undoes a failsafe, an RC mode switch or an RC disarm. Any later request to the
-//!   same vehicle stops every earlier command's copies, on every key, whether it goes out or is
-//!   refused, so a copy never undoes the operator's latest command. Each copy on each link may
-//!   draw its own ACK, so the command stays on its key until every one is answered or its window
-//!   ends, and a late copy's ACK cannot confirm the next command. A router that forwards one ACK
+//!   copy never undoes a failsafe, an RC mode switch or an RC disarm. A command sent past an
+//!   identity conflict mute has no trusted link: each link it went out on may carry its own board,
+//!   so every one of them must show its first-send state. The link manager stops every earlier
+//!   command's copies, on every key, when a later command to the vehicle's autopilot goes out or
+//!   is refused, so a copy never undoes the operator's latest command
+//!   ([`CommandWaits::stop_resends`]). A repeat of the same command does not: it asks for what the
+//!   copies carry. Each copy on each link may draw its own ACK, so the command stays on its key
+//!   until every one is answered or its window ends, and a late copy's ACK cannot confirm the next
+//!   command. A router that forwards one ACK
 //!   onto two links delivers the same frame twice; it counts once.
 //! - While a copy is unanswered a refusal does not answer the caller: the vehicle may refuse one
 //!   copy and carry out the next. ACCEPTED or IN_PROGRESS from any copy is accepted. A refusal with
@@ -168,12 +172,85 @@ impl HeartbeatState {
     }
 }
 
+/// The latest autopilot HEARTBEAT a link carried for a vehicle.
+#[derive(Debug, Clone, Copy)]
+struct Heard {
+    state: HeartbeatState,
+    at: Instant,
+    /// Whether the identity rule trusted the link for the vehicle then.
+    trusted: bool,
+}
+
+/// Every vehicle's latest autopilot HEARTBEAT on each link.
+#[derive(Default)]
+struct Heartbeats(HashMap<(Sysid, LinkId), Heard>);
+
+impl Heartbeats {
+    fn fresh(heard: &Heard, now: Instant) -> bool {
+        now.saturating_duration_since(heard.at) < HEARTBEAT_FRESH_FOR
+    }
+
+    /// The vehicle's state in its latest fresh HEARTBEAT from a link the identity rule trusted.
+    fn trusted(&self, sysid: Sysid, now: Instant) -> Option<HeartbeatState> {
+        self.0
+            .iter()
+            .filter(|((vehicle, _), heard)| *vehicle == sysid && heard.trusted)
+            .map(|(_, heard)| heard)
+            .max_by_key(|heard| heard.at)
+            .filter(|heard| Self::fresh(heard, now))
+            .map(|heard| heard.state)
+    }
+
+    /// The state in the vehicle's fresh HEARTBEAT on `link`, trusted or not.
+    fn on(&self, sysid: Sysid, link: LinkId, now: Instant) -> Option<HeartbeatState> {
+        self.0
+            .get(&(sysid, link))
+            .filter(|heard| Self::fresh(heard, now))
+            .map(|heard| heard.state)
+    }
+
+    /// What `copies` go out under now: the trusted state, or past an identity conflict mute, the
+    /// state on each link. `None` while a state is unknown or stale.
+    fn before(&self, sysid: Sysid, copies: &Copies, now: Instant) -> Option<Before> {
+        if !copies.past_mute {
+            return self.trusted(sysid, now).map(Before::Trusted);
+        }
+        copies
+            .messages
+            .iter()
+            .map(|(link, _)| Some((*link, self.on(sysid, *link, now)?)))
+            .collect::<Option<Vec<_>>>()
+            .map(Before::EachLink)
+    }
+}
+
+/// What the vehicle's HEARTBEATs showed at a command's first send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Before {
+    /// The latest HEARTBEAT from a link the identity rule trusts.
+    Trusted(HeartbeatState),
+    /// Sent past an identity conflict mute, when no link is trusted (A-15): the HEARTBEAT on each
+    /// link the command went out on, each maybe from its own board.
+    EachLink(Vec<(LinkId, HeartbeatState)>),
+}
+
+impl Before {
+    /// Whether a HEARTBEAT just heard on `link` shows a change.
+    fn changed_by(&self, link: LinkId, heard: &Heard) -> bool {
+        match self {
+            Self::Trusted(state) => heard.trusted && *state != heard.state,
+            Self::EachLink(states) => states
+                .iter()
+                .any(|(on, state)| *on == link && *state != heard.state),
+        }
+    }
+}
+
 /// When a resendable command goes out again, what goes, and the vehicle state it goes under.
 struct Resend {
     at: Instant,
     copies: Copies,
-    /// What the vehicle's HEARTBEAT showed at the first send.
-    state: HeartbeatState,
+    before: Before,
 }
 
 /// The keys in flight, shared with guards that callers hold (a mission transaction).
@@ -374,20 +451,7 @@ fn answer_one(command: &mut Outstanding, link: LinkId, result: MavResult, now: I
 #[derive(Default)]
 pub(crate) struct CommandWaits {
     keys: HashMap<CommandKey, Vec<Outstanding>>,
-    /// Each vehicle's latest autopilot HEARTBEAT state and when it came.
-    heartbeats: HashMap<Sysid, (HeartbeatState, Instant)>,
-}
-
-/// The vehicle's HEARTBEAT state, if a HEARTBEAT came within [`HEARTBEAT_FRESH_FOR`].
-fn fresh_state(
-    heartbeats: &HashMap<Sysid, (HeartbeatState, Instant)>,
-    sysid: Sysid,
-    now: Instant,
-) -> Option<HeartbeatState> {
-    heartbeats
-        .get(&sysid)
-        .filter(|(_, at)| now.saturating_duration_since(*at) < HEARTBEAT_FRESH_FOR)
-        .map(|(state, _)| *state)
+    heartbeats: Heartbeats,
 }
 
 impl CommandWaits {
@@ -421,14 +485,15 @@ impl CommandWaits {
     ) {
         let links = copies.messages.iter().map(|(link, _)| *link).collect();
         let unanswered = copies.messages.len();
-        let resend = fresh_state(&self.heartbeats, key.sysid, now)
-            .filter(|_| sent.resendable())
-            .map(|state| Resend {
+        let resend = sent
+            .resendable()
+            .then(|| self.heartbeats.before(key.sysid, &copies, now))
+            .flatten()
+            .map(|before| Resend {
                 at: now + RESEND_AFTER,
                 copies,
-                state,
+                before,
             });
-        self.stop_resends(key.sysid);
         let outstanding = self.keys.entry(key).or_default();
         outstanding.retain(|earlier| earlier.sent != sent);
         let until = now + ACK_TIMEOUT;
@@ -453,22 +518,34 @@ impl CommandWaits {
         });
     }
 
-    /// Stops the copies of every command to `sysid`, on every key: a later request to the
-    /// vehicle overrides them, whether it goes out or is refused.
-    pub fn stop_resends(&mut self, sysid: Sysid) {
+    /// Stops the copies of every command to `sysid` on every key, except those of a command the
+    /// same as `keep`: a later request to the vehicle overrides them, whether it goes out or is
+    /// refused, unless it asks for the same thing.
+    pub fn stop_resends(&mut self, sysid: Sysid, keep: Option<Sent>) {
         for (key, outstanding) in &mut self.keys {
             if key.sysid == sysid {
                 for earlier in outstanding {
-                    earlier.resend = None;
+                    if keep != Some(earlier.sent) {
+                        earlier.resend = None;
+                    }
                 }
             }
         }
     }
 
-    /// Records the vehicle's latest autopilot HEARTBEAT. A command whose first send saw another
-    /// state is never sent again.
-    pub fn on_heartbeat(&mut self, sysid: Sysid, state: HeartbeatState, at: Instant) {
-        self.heartbeats.insert(sysid, (state, at));
+    /// Records the vehicle's latest autopilot HEARTBEAT on `link`, `trusted` when the identity
+    /// rule trusts the link for it. A command whose first send saw another state is never sent
+    /// again.
+    pub fn on_heartbeat(
+        &mut self,
+        sysid: Sysid,
+        link: LinkId,
+        state: HeartbeatState,
+        at: Instant,
+        trusted: bool,
+    ) {
+        let heard = Heard { state, at, trusted };
+        self.heartbeats.0.insert((sysid, link), heard);
         for (key, outstanding) in &mut self.keys {
             if key.sysid != sysid {
                 continue;
@@ -477,7 +554,7 @@ impl CommandWaits {
                 if earlier
                     .resend
                     .as_ref()
-                    .is_some_and(|resend| resend.state != state)
+                    .is_some_and(|resend| resend.before.changed_by(link, &heard))
                 {
                     earlier.resend = None;
                 }
@@ -487,14 +564,13 @@ impl CommandWaits {
 
     /// Hands every copy due now to `send`, which says whether it queued the message: the next
     /// copy of each resendable command still waiting for its first ACK, while the vehicle's fresh
-    /// HEARTBEAT shows the state of the first send.
+    /// HEARTBEATs show the state of the first send.
     pub fn resend(
         &mut self,
         now: Instant,
         mut send: impl FnMut(Sysid, LinkId, MavMessage, bool) -> bool,
     ) {
         for (key, outstanding) in &mut self.keys {
-            let state = fresh_state(&self.heartbeats, key.sysid, now);
             for earlier in outstanding.iter_mut().filter(|earlier| earlier.awaiting()) {
                 let Some(resend) = earlier.resend.as_mut() else {
                     continue;
@@ -502,7 +578,12 @@ impl CommandWaits {
                 if resend.at > now {
                     continue;
                 }
-                if resend.at >= earlier.until || state != Some(resend.state) {
+                let unchanged = self
+                    .heartbeats
+                    .before(key.sysid, &resend.copies, now)
+                    .as_ref()
+                    == Some(&resend.before);
+                if resend.at >= earlier.until || !unchanged {
                     earlier.resend = None;
                     continue;
                 }
@@ -728,7 +809,7 @@ mod tests {
     fn a_late_ack_from_the_other_link_never_confirms_the_next_command() {
         let mut waits = CommandWaits::default();
         let t0 = Instant::now();
-        waits.on_heartbeat(sysid(), STEADY, t0);
+        waits.on_heartbeat(sysid(), A, STEADY, t0, true);
         let mut guided = send(&mut waits, &mode("GUIDED"), &[A, B], false, t0);
         accept(&mut waits, A, 1, t0);
         assert_eq!(guided.try_recv().unwrap(), Ok(()));
@@ -762,9 +843,9 @@ mod tests {
     fn a_late_timer_never_sends_two_copies_back_to_back() {
         let mut waits = CommandWaits::default();
         let t0 = Instant::now();
-        waits.on_heartbeat(sysid(), STEADY, t0);
+        waits.on_heartbeat(sysid(), A, STEADY, t0, true);
         let _guided = send(&mut waits, &mode("GUIDED"), &[A], false, t0);
-        waits.on_heartbeat(sysid(), STEADY, t0 + Duration::from_millis(1500));
+        waits.on_heartbeat(sysid(), A, STEADY, t0 + Duration::from_millis(1500), true);
         assert_eq!(resent(&mut waits, t0 + Duration::from_millis(1900)), [A]);
         assert!(resent(&mut waits, t0 + Duration::from_secs(2)).is_empty());
     }
@@ -774,7 +855,8 @@ mod tests {
         for (past_mute, expected) in [(false, vec![A]), (true, vec![A, B])] {
             let mut waits = CommandWaits::default();
             let t0 = Instant::now();
-            waits.on_heartbeat(sysid(), STEADY, t0);
+            waits.on_heartbeat(sysid(), A, STEADY, t0, true);
+            waits.on_heartbeat(sysid(), B, STEADY, t0, true);
             let _guided = send(&mut waits, &mode("GUIDED"), &[A, B], past_mute, t0);
             waits.distrust(sysid(), |link| link == B);
             assert_eq!(resent(&mut waits, t0 + RESEND_AFTER), expected);

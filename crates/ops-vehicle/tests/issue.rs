@@ -328,7 +328,7 @@ async fn a23_ardupilot_arm_waits_log_yield_2s_then_revalidates() {
         .await
         .unwrap();
     advance(LOG_YIELD_WAIT).await;
-    assert_eq!(arming.await.unwrap(), Err(IssueError::ArmCancelled));
+    assert_eq!(arming.await.unwrap(), Err(IssueError::Overtaken));
     let sent = link.messages();
     assert_eq!(
         long_command(sent.last().unwrap()).0,
@@ -1158,7 +1158,7 @@ async fn a19_a_request_overtaken_while_it_waits_never_goes_out() {
         .issue(sysid(1), Command::Rtl, CommandSource::Operator)
         .await
         .unwrap();
-    assert!(goto.await.unwrap().is_err());
+    assert_eq!(goto.await.unwrap(), Err(IssueError::Overtaken));
     let sent = link.messages();
     assert_eq!(sent.len(), 1, "only the return went out: {sent:?}");
     assert_eq!(

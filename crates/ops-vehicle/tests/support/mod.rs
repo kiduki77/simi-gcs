@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use ops_api::link::BoxFuture;
+use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
     IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState, LinkStatus,
     MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RouteSummary, SendError, Stamp,
@@ -190,6 +190,15 @@ pub async fn settle() {
     }
 }
 
+/// Lets spawned tasks run until `link` has `count` commands, waiting out blocking threads (a
+/// fence clamp) without moving the clock.
+pub async fn until_sent(link: &FakeControl, count: usize) {
+    while link.sent().len() < count {
+        std::thread::sleep(Duration::from_millis(1));
+        settle().await;
+    }
+}
+
 pub async fn advance(by: Duration) {
     tokio::time::advance(by).await;
     settle().await;
@@ -287,15 +296,15 @@ pub type Answer = Option<Result<(), SendError>>;
 
 /// A link manager that records each command and answers with the next scripted result, `Ok`
 /// once the script runs out. A result scripted as `None` never answers, like a vehicle that
-/// stays silent. It also records each vehicle whose resends it was told to stop.
+/// stays silent.
 ///
-/// It keeps the copies the real link manager would still send (spec A-19): a command whose repeat
-/// means the same thing has copies once it goes out, a later command ends them, and a command
-/// refused before it went out ends every copy but those of the same command.
+/// It keeps the copies the real link manager would still send (spec A-19): a command to the
+/// autopilot whose repeat means the same thing has copies once it goes out, a later command to
+/// the autopilot ends them, and one refused before it went out ends every copy but those of the
+/// same command.
 #[derive(Clone, Default)]
 pub struct FakeControl {
     sent: Arc<Mutex<Vec<Sent>>>,
-    stopped: Arc<Mutex<Vec<Sysid>>>,
     resending: Arc<Mutex<HashMap<Sysid, Wire>>>,
     answers: Arc<Mutex<VecDeque<Answer>>>,
     delay: Arc<Mutex<Duration>>,
@@ -327,10 +336,6 @@ impl FakeControl {
         self.sent().iter().map(Sent::message).collect()
     }
 
-    pub fn stopped(&self) -> Vec<Sysid> {
-        self.stopped.lock().unwrap().clone()
-    }
-
     /// The command whose copies the link manager would still send to `sysid`.
     pub fn resending(&self, sysid: Sysid) -> Option<Wire> {
         self.resending.lock().unwrap().get(&sysid).copied()
@@ -357,12 +362,12 @@ impl LinkControl for FakeControl {
         Vec::new()
     }
 
-    fn send_command(
+    fn queue_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
-    ) -> BoxFuture<'_, Result<(), SendError>> {
+    ) -> BoxFuture<'_, CommandAnswer> {
         self.sent.lock().unwrap().push(Sent {
             sysid,
             component,
@@ -376,6 +381,7 @@ impl LinkControl for FakeControl {
             .unwrap_or(Some(Ok(())));
         let wire = command.wire();
         match answer {
+            _ if component != TargetComponent::Autopilot => {}
             Some(Err(SendError::RequestInFlight | SendError::LinkUnavailable(_))) => {
                 self.keep_resending(sysid, Some(wire));
             }
@@ -385,18 +391,18 @@ impl LinkControl for FakeControl {
             _ => self.keep_resending(sysid, None),
         }
         let delay = *self.delay.lock().unwrap();
-        Box::pin(async move {
+        let answer: CommandAnswer = Box::pin(async move {
             tokio::time::sleep(delay).await;
             match answer {
                 Some(result) => result,
                 None => std::future::pending().await,
             }
-        })
+        });
+        Box::pin(std::future::ready(answer))
     }
 
-    fn stop_resends(&self, sysid: Sysid) -> BoxFuture<'_, ()> {
-        self.stopped.lock().unwrap().push(sysid);
-        self.keep_resending(sysid, None);
+    fn stop_resends(&self, sysid: Sysid, keep: Option<MavCommand>) -> BoxFuture<'_, ()> {
+        self.keep_resending(sysid, keep.map(|command| command.wire()));
         Box::pin(std::future::ready(()))
     }
 

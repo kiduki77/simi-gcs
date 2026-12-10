@@ -353,12 +353,31 @@ async fn a_request_refused_before_the_link_stops_the_copies_too() {
     let t0 = now();
     let _arm = send(&manager, 11, CommandLong::arm());
     run_until(t0 + Duration::from_millis(300)).await;
-    manager.stop_resends(sysid(11)).await;
+    manager
+        .stop_resends(sysid(11), Some(CommandLong::disarm().into()))
+        .await;
     beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(false, LOITER)).await;
     assert_eq!(
         copies(&fake, ARM),
         [0],
         "a disarm refused as already_disarmed still ends the arm's copies"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_refused_before_the_link_keeps_the_copies() {
+    let (manager, fake) = one_link().await;
+    let t0 = now();
+    let _arm = send(&manager, 11, CommandLong::arm());
+    run_until(t0 + Duration::from_millis(300)).await;
+    manager
+        .stop_resends(sysid(11), Some(CommandLong::arm().into()))
+        .await;
+    beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(false, LOITER)).await;
+    assert_eq!(
+        copies(&fake, ARM),
+        [0, 1, 2],
+        "a second arm asks for what the copies carry"
     );
 }
 
@@ -516,4 +535,28 @@ async fn during_an_identity_conflict_one_board_in_rtl_stops_every_copy() {
         "board 2 shows RTL, so no copy goes to either board"
     );
     assert_eq!(copies(&b, RTL), [0, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_command_keeps_the_copies_of_a_flight_command() {
+    let (manager, fake) = one_link().await;
+    fake.deliver(heartbeat(true, LOITER));
+    settle_all().await;
+    let t0 = now();
+    let _rtl = send(&manager, 11, CommandLong::rtl());
+    run_until(t0 + Duration::from_millis(300)).await;
+    let camera = TargetComponent::Id(std::num::NonZeroU8::new(100).unwrap());
+    let capture = manager.clone();
+    tokio::spawn(async move {
+        capture
+            .send_command(sysid(11), camera, CommandLong::image_capture().into())
+            .await
+    });
+    settle_all().await;
+    beating_until(&fake, t0 + ACK_TIMEOUT, &heartbeat(true, LOITER)).await;
+    assert_eq!(
+        copies(&fake, RTL),
+        [0, 1, 2],
+        "a photo cannot contradict the return"
+    );
 }

@@ -19,11 +19,12 @@ use simi_mavlink::{
 use tokio::sync::watch;
 
 use crate::actor::{Input, now};
-use crate::command::arm_yield::{self, Latest, LogYield};
+use crate::command::arm_yield::{self, LogYield};
 pub use crate::command::confirm::CONFIRM_WINDOW;
 use crate::command::confirm::Witness;
 use crate::command::gimbal;
-use crate::command::types::{Clamp, Command, YawTarget};
+use crate::command::latest::{Latest, Ticket};
+use crate::command::types::{Clamp, Command, Reach, YawTarget};
 use crate::command::validate::{self, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
@@ -90,8 +91,9 @@ pub enum IssueError {
     UnknownVehicle,
     /// Validation refused it before anything was sent (spec appendix A).
     Rejected(RejectReason),
-    /// Another command reached the vehicle while the arm waited for the log download (A-23).
-    ArmCancelled,
+    /// A newer request to the vehicle came while this one waited to go out, for the log download
+    /// pause (A-23) or a fence clamp. Nothing was sent (A-19).
+    Overtaken,
     /// A pad order's own command for a vehicle the order no longer flies. Nothing was sent.
     SequencerReleased,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
@@ -176,12 +178,23 @@ impl Commander {
         let _ = self.land_here.cancel(&self.fleet, sysid);
     }
 
-    /// Spec A-5, A-19. An operator request to the vehicle, even one refused or one that does not
-    /// parse, ends its land_here wait and stops the copies of every earlier command, so nothing
-    /// the GCS sends after it undoes it.
+    /// Spec A-5, A-19, A-23. A request to the vehicle that does not parse ends its land_here
+    /// wait, stops the copies of every earlier command and cancels a request still waiting to go
+    /// out: nothing tells what it asked for.
     pub async fn interrupt(&self, sysid: Sysid) {
         self.cancel_land_here(sysid);
-        self.link.stop_resends(sysid).await;
+        self.overtake(sysid, None).await;
+    }
+
+    /// Spec A-19. A flight request becomes the vehicle's newest: a request still waiting to go
+    /// out will not, and the copies of earlier commands stop, except those of `same`, the command
+    /// this request sends. A repeat of the same command asks for what the copies carry.
+    async fn overtake(&self, sysid: Sysid, same: Option<MavCommand>) -> Ticket {
+        let ticket = self.latest.take(sysid);
+        self.latest
+            .in_turn(None, || self.link.stop_resends(sysid, same))
+            .await;
+        ticket
     }
 
     /// The registry as it stands now; a command is judged by the fences of the moment it goes.
@@ -196,8 +209,18 @@ impl Commander {
         source: CommandSource,
     ) -> Result<CommandOutcome, IssueError> {
         let inputs = self.land_here.cancel(&self.fleet, sysid);
-        let ticket = self.latest.take(sysid);
-        let mut vehicle = self.snapshot(sysid)?;
+        let snapshot = self.fleet.snapshot(sysid);
+        let ticket = match command.reach() {
+            Reach::Flight => {
+                let same = snapshot
+                    .as_deref()
+                    .and_then(|vehicle| encode(vehicle, &command, None).ok())
+                    .map(|outgoing| outgoing.command);
+                Some(self.overtake(sysid, same).await)
+            }
+            Reach::Payload => None,
+        };
+        let mut vehicle = snapshot.ok_or(IssueError::UnknownVehicle)?;
         let mut validated = self.validate(&vehicle, &command).await?;
         self.pad_orders
             .gate(&self.fleet, sysid, command.verb(), source)
@@ -212,13 +235,10 @@ impl Commander {
             .filter(|_| arm_yield::applies(&vehicle, &command))
         {
             log_download_paused = arm_yield::pause(hook, sysid).await;
-            if !self.latest.is_newest(ticket) {
-                return Err(IssueError::ArmCancelled);
-            }
             vehicle = self.snapshot(sysid)?;
             validated = self.validate(&vehicle, &command).await?;
         }
-        let outgoing = encode(&vehicle, &validated)?;
+        let outgoing = encode(&vehicle, &command, validated.adjusted())?;
         if matches!(command, Command::Gimbal { .. }) {
             gimbal::take_back(&self.link, &self.fleet, &vehicle).await;
         }
@@ -226,18 +246,23 @@ impl Commander {
         let mut witness = self.fleet.snapshot(sysid).and_then(|before| {
             Witness::before_send(self.fleet.subscribe(), &before, &command, sent_at)
         });
-        let send = self
-            .link
-            .send_command(sysid, outgoing.component, outgoing.command);
+        let send = async {
+            let queue = || {
+                self.link
+                    .queue_command(sysid, outgoing.component, outgoing.command)
+            };
+            Some(self.latest.in_turn(ticket, queue).await?.await)
+        };
         let sent = match witness.as_mut() {
             Some(witness) => witness.during(send).await,
             None => send.await,
-        };
+        }
+        .ok_or(IssueError::Overtaken)?;
         let confirmed_by = match sent {
             Ok(()) => {
                 self.accepted(sysid, &command).await;
                 if let Command::LandHere { .. } = command {
-                    let target = fenced_point(&validated);
+                    let target = fenced_point(&command, validated.adjusted());
                     let from = vehicle.position.value().copied();
                     self.land_here.start(self, sysid, inputs, from, target);
                 }
@@ -306,11 +331,10 @@ impl Commander {
 }
 
 /// Where a fenced move goes: the clamped point, or the requested one.
-fn fenced_point(validated: &Validated) -> ops_api::Position {
-    match validated.adjusted() {
+fn fenced_point(command: &Command, adjusted: Option<&Clamp>) -> ops_api::Position {
+    match adjusted {
         Some(clamp) => clamp.applied,
-        None => validated
-            .command()
+        None => command
             .fenced_target()
             .expect("only goto and land_here ask"),
     }
@@ -335,9 +359,13 @@ fn point(lat: f64, lon: f64) -> Result<GlobalPoint, RejectReason> {
     GlobalPoint::from_degrees(lat, lon).ok_or(RejectReason::Unknown(ops_api::FieldGroup::Position))
 }
 
-/// The wire form of a validated command. Validation already checked everything this needs, so a
-/// refusal here is the same reason validation would give.
-fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, IssueError> {
+/// The wire form of a command, with the clamp validation applied to a fenced move. Validation
+/// checks everything this needs, so a refusal here is the same reason validation would give.
+fn encode(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    adjusted: Option<&Clamp>,
+) -> Result<Outgoing, IssueError> {
     let autopilot = |command: MavCommand| Outgoing {
         component: TargetComponent::Autopilot,
         command,
@@ -350,7 +378,7 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
             command,
         })
     };
-    let outgoing = match validated.command() {
+    let outgoing = match command {
         Command::Arm => autopilot(CommandLong::arm().into()),
         Command::Disarm => autopilot(CommandLong::disarm().into()),
         Command::Takeoff { alt_m } => {
@@ -384,7 +412,7 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
         }
         Command::SetCurrent { item } => autopilot(CommandLong::set_mission_current(item.0).into()),
         Command::Goto { alt_m, .. } => {
-            let target = fenced_point(validated);
+            let target = fenced_point(command, adjusted);
             let at = point(target.lat_deg, target.lon_deg)?;
             autopilot(CommandInt::reposition(at, altitude(vehicle, alt_m.get())?).into())
         }
@@ -395,7 +423,7 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
                 .value()
                 .ok_or(RejectReason::Unknown(ops_api::FieldGroup::Position))?
                 .above_home_m;
-            let target = fenced_point(validated);
+            let target = fenced_point(command, adjusted);
             let at = point(target.lat_deg, target.lon_deg)?;
             autopilot(CommandInt::reposition(at, altitude(vehicle, alt_m)?).into())
         }

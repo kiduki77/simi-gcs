@@ -202,6 +202,7 @@ async fn a05_land_here_input_during_the_ack_cancels() {
         link.delay(Duration::from_secs(2));
         let issuing = commander.clone();
         let move_sent = tokio::spawn(async move { operator(&issuing, 1, land_here()).await });
+        until_sent(&link, 1).await;
         advance(Duration::from_millis(500)).await;
         link.delay(Duration::ZERO);
         match input {

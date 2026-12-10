@@ -366,7 +366,7 @@
 - 이유: IN_PROGRESS를 거부로 보면 보정 같은 긴 명령이 실패로 보고된다. 최종 ACK를 기다리면 HTTP 요청이 붙잡히고, 같은 command_id의 취소 명령이 단일 비행에 막힌다. `36996d5231`(2026-08-28).
 - 출처: `pymavlink_command_transport.py:77-80`. `pymavlink_shared.py:17`, `:19`.
 - 옛 시험: `test_comms_adapter.py`의 `test_진행_보고는_거부가_아니라_수락이다`, `test_진행_중인_명령을_같은_id로_취소할_수_있다`.
-- Rust: `LinkControl::send_command` 계약(`crates/ops-api/src/link.rs`). 거부 결과는 `VehicleResult`로 나눈다(OPS-06). 시험은 `crates/ops-link/tests/appendix_a.rs`. HTTP는 깨끗한 수락이면 `confirmed_by: ack`로 200이다. ACK가 없거나(`NoAck`) 모호하면(`AckAmbiguous`) 모드 전환, arm, disarm은 텔레메트리로 확인한다. 아래 결정(2026-12-10, 텔레메트리 확인)을 따른다(`crates/ops-vehicle/src/command/confirm.rs`의 `Witness`). 확인하지 못하면 `NoAck`는 504 `ack_timeout`, `AckAmbiguous`는 504 `ack_ambiguous`다.
+- Rust: `LinkControl::queue_command`와 `send_command` 계약(`crates/ops-api/src/link.rs`). 거부 결과는 `VehicleResult`로 나눈다(OPS-06). 시험은 `crates/ops-link/tests/appendix_a.rs`. HTTP는 깨끗한 수락이면 `confirmed_by: ack`로 200이다. ACK가 없거나(`NoAck`) 모호하면(`AckAmbiguous`) 모드 전환, arm, disarm은 텔레메트리로 확인한다. 아래 결정(2026-12-10, 텔레메트리 확인)을 따른다(`crates/ops-vehicle/src/command/confirm.rs`의 `Witness`). 확인하지 못하면 `NoAck`는 504 `ack_timeout`, `AckAmbiguous`는 504 `ack_ambiguous`다.
 - 시험: `a19_in_progress_counts_as_accepted`
 - PR: G2-15
 - 참고: 시험은 IN_PROGRESS 뒤 같은 command_id 요청이 단일 비행에 막히지 않는 것까지 본다.
@@ -387,15 +387,22 @@
   - 대상은 A-26 비상 명령(set_mode, rtl, land, change_speed)과 arm, disarm이다. 두 번째 사본이 닿아도 기체는 이미 그 상태라서 같은 답을 한다. mission_start, takeoff, 사진, 모터 시험처럼 사본마다 다시 움직이는 명령은 한 번만 보낸다.
   - 사본은 0, 1, 2 s에 나간다. 다음 사본은 앞 사본을 보낸 때부터 1.0 s 뒤에 나간다. 그래서 늦게 깬 타이머가 사본 둘을 잇달아 보내지 않는다. COMMAND_LONG은 `confirmation`을 1씩 올린다. 기한 3.0 s와 격리는 그대로다.
   - 사본을 보내는 조건은 신원 규칙이 믿는 링크에서 받은 기체의 최신 HEARTBEAT가 첫 송신 때와 같은 armed 비트와 custom_mode를 보이는 것이다. 믿지 않는 링크의 HEARTBEAT는 다른 보드의 것일 수 있어 세지 않는다. 그 HEARTBEAT는 2.0 s 안에 받은 것이어야 한다. 둘 중 하나라도 바뀌면 그 명령은 그때부터 다시 보내지 않는다. 다시 원래 값으로 돌아와도 보내지 않는다. 첫 송신 때나 사본을 보낼 때 신선한 HEARTBEAT가 없으면 보내지 않는다. 믿는 링크에 대한 시험은 `only_a_heartbeat_from_a_trusted_link_keeps_the_copies_going`이다.
+  - (2026-12-10, 넷째 검토 반영) 신원 충돌 중에는 믿는 링크가 없다. 그래서 위 조건대로면 HEARTBEAT를 하나도 세지 않아 충돌 2 s 뒤 비상 명령의 사본이 끊겼다. 충돌 mute를 넘어 보낸 비상 명령(A-15)은 그 명령이 나간 링크마다 HEARTBEAT를 센다. 링크마다 다른 보드일 수 있다.
+    - 첫 송신 때 그 링크 모두에 2.0 s 안에 받은 HEARTBEAT가 있어야 한다. 링크마다 그때의 armed 비트와 custom_mode를 적는다.
+    - 사본은 그 링크 모두가 신선한 HEARTBEAT로 적어 둔 상태를 그대로 보일 때만 나간다. 한 링크라도 상태가 바뀌거나 HEARTBEAT가 끊기면 어느 링크로도 사본을 보내지 않는다.
+    - 시험은 `resend.rs`의 `during_an_identity_conflict_each_board_keeps_the_copies_going`, `during_an_identity_conflict_one_board_in_rtl_stops_every_copy`다.
   - 이 조건이 막는 것은 다른 행위자가 바꾼 상태를 사본이 되돌리는 일이다. 배터리 failsafe가 RTL로 바꾼 뒤 GUIDED 사본이 닿는 경우, 조종사가 RC 모드 스위치를 돌린 경우, 조종사가 RC로 disarm한 뒤 ARM 사본이 지상 요원 옆에서 다시 arm하는 경우다.
-  - (2026-12-10, 셋째 검토 반영) 같은 기체로 가는 뒤 요청은 앞 명령의 사본을 모두 멈춘다. 키가 달라도 멈춘다. 뒤 요청이 나가든 거부되든 같다. 그래서 사본은 운용자의 마지막 명령을 되돌리지 않는다.
+  - (2026-12-10, 셋째와 넷째 검토 반영) 같은 기체의 자동조종장치로 가는 뒤 요청은 앞 명령의 사본을 모두 멈춘다. 키가 달라도 멈춘다. 뒤 요청이 나가든 거부되든 같다. 그래서 사본은 운용자의 마지막 명령을 되돌리지 않는다.
     - GUIDED 프레임을 잃은 뒤 300 ms에 RTL을 보내 수락받으면, RTL을 보이는 HEARTBEAT가 아직 없어도 1 s의 GUIDED 사본은 나가지 않는다.
     - ARM 프레임을 잃은 뒤 300 ms에 보낸 DISARM이 `request_in_flight`나 `already_disarmed`로 거부돼도 ARM 사본은 나가지 않는다.
-    - 운용자 요청은 HTTP 처리기에서 해석과 검증보다 먼저 사본을 멈춘다(`Commander::interrupt`, `LinkControl::stop_resends`). A-5의 land_here 취소와 같은 자리다. 그래서 GCS 안에서 거부된 요청과 해석되지 않는 요청도 사본을 멈춘다. 멈춘 뒤에 답하므로 운용자가 답을 받은 뒤에는 앞 명령의 사본이 나가지 않는다.
-    - 명령 발행에 기체별 잠금은 두지 않는다. 링크 관리자 actor가 이미 한 기체로 가는 송신을 한 줄로 세운다. 그 순서에서 뒤에 닿은 요청이 마지막 명령이고, 앞 명령의 사본은 그 뒤로 나가지 않는다. 잠금을 ACK 대기까지 잡으면 RTL이 앞 명령 뒤에서 3 s까지 막혀 A-26을 어긴다.
-    - 남는 한계: HTTP 게이트에서 401, 403, 413으로 거부된 요청은 처리기에 닿지 않아 사본을 멈추지 않는다. A-5와 같다. 펜스 클램프나 짐벌 회수처럼 송신 전에 기다리는 명령은 그동안 들어온 뒤 요청보다 첫 송신이 늦을 수 있다. 사본이 아니라 첫 송신의 순서다. #118이 다룬다.
-    - 시험은 `crates/ops-link/tests/resend.rs`의 `an_accepted_later_command_stops_the_copies_of_an_earlier_one`, `a_refused_later_command_still_stops_the_copies_of_an_earlier_one`, `a_request_refused_before_the_link_stops_the_copies_too`, `a_land_after_a_lost_mode_change_stops_its_copies`, `a_mode_change_after_a_lost_return_stops_its_copies`와 `crates/ops-vehicle/tests/command_http.rs`의 `a19_a_refused_request_still_stops_the_copies_of_earlier_commands`다.
-  - 남는 위험: 다른 행위자가 상태를 바꾼 뒤 그것을 보이는 HEARTBEAT가 GCS에 닿기 전에 나간 사본은 그 변경을 되돌릴 수 있다. HEARTBEAT는 1 Hz라서 이 창은 보통 1 s에 지연을 더한 만큼이다. HEARTBEAT 하나를 잃으면 2 s까지 늘어난다. 같은 기체 번호를 쓰는 두 장치의 HEARTBEAT가 섞이면 상태가 바뀐 것으로 보여 다시 보내지 않는다.
+    - 같은 명령(command와 param 일곱 개가 같다)을 다시 보낸 요청은 사본을 멈추지 않는다. 같은 것을 바라므로 사본이 이미 그것을 나른다. 운용자가 RTL을 두 번 누르면 둘째 요청은 `request_in_flight`로 거부되고 첫 RTL의 사본은 0, 1, 2 s에 그대로 나간다. 넷째 검토 전에는 이 거부가 사본을 멈춰, 프레임을 잃은 RTL이 기체에 닿지 않았다.
+    - 사진과 짐벌 요청(capture, gimbal, point_gimbal_at, point_gimbal_clear, stop_tracking)은 사본을 멈추지 않는다. 비행 명령과 어긋날 수 없다. ops-vehicle은 `Command::reach`의 전수 match로, 링크 관리자는 `TargetComponent::Autopilot`으로 가리는 요청인지 나눈다. 탑재체 명령은 모두 이름 붙은 구성요소로 간다.
+    - HTTP 처리기는 먼저 본문을 해석한다. 해석되지 않으면 무엇을 바라는지 모르므로 사본을 모두 멈춘다(`Commander::interrupt`). 해석되면 `Commander::issue`가 검증보다 먼저 사본을 멈춘다. 다만 이 요청이 보낼 명령과 같은 명령의 사본은 남긴다(`LinkControl::stop_resends`의 `keep`). 그래서 GCS 안에서 거부된 요청(`already_disarmed` 따위)도 다른 명령이면 사본을 멈춘다. 멈춘 뒤에 답하므로 운용자가 답을 받은 뒤에는 앞 명령의 사본이 나가지 않는다. A-5의 land_here 취소는 그대로 모든 요청이 한다.
+    - 송신 순서. 비행 요청과 해석되지 않는 요청은 도착할 때 기체별 번호(`Latest` 표)를 받는다. 펜스 클램프나 로그 양보(A-23)처럼 송신 전에 기다린 요청은 링크 관리자 대기열에 넣는 순간 아직 가장 새 번호인지 본다. 아니면 보내지 않고 409 `overtaken`으로 끝난다. 번호 확인과 대기열 넣기는 한 차례(`Latest::in_turn`) 안에서 하고 차례는 한 번에 하나다. 그래서 요청은 번호 순서로 대기열에 들어가고, 클램프 중이던 goto가 뒤에 온 RTL 다음에 나가 기체를 GUIDED로 되돌리는 일이 없다. 사본 멈춤도 같은 차례에서 한다. #118을 닫는다.
+    - 차례는 대기열에 넣을 때까지만 잡는다. ACK 대기까지 잡으면 RTL이 앞 명령 뒤에서 3 s까지 막혀 A-26을 어긴다. 그래서 `LinkControl::queue_command`는 대기열에 넣으면 끝나고 답은 따로 기다린다. 링크 관리자 actor는 대기열 순서대로 보낸다.
+    - 남는 한계: HTTP 게이트에서 401, 403, 413으로 거부된 요청은 처리기에 닿지 않아 사본을 멈추지 않는다. A-5와 같다.
+    - 시험은 `crates/ops-link/tests/resend.rs`의 `an_accepted_later_command_stops_the_copies_of_an_earlier_one`, `a_refused_later_command_still_stops_the_copies_of_an_earlier_one`, `a_request_refused_before_the_link_stops_the_copies_too`, `a_repeat_refused_before_the_link_keeps_the_copies`, `a_repeat_of_the_waiting_command_keeps_its_copies`, `a_camera_command_keeps_the_copies_of_a_flight_command`, `a_land_after_a_lost_mode_change_stops_its_copies`, `a_mode_change_after_a_lost_return_stops_its_copies`와 `crates/ops-vehicle/tests/command_http.rs`의 `a19_a_refused_request_still_stops_the_copies_of_earlier_commands`, `a19_a_repeat_of_the_waiting_command_keeps_its_copies`, `a19_a_payload_request_keeps_the_copies_of_a_flight_command`, `crates/ops-vehicle/tests/issue.rs`의 `a19_a_request_overtaken_while_it_waits_never_goes_out`이다.
+  - 남는 위험: 다른 행위자가 상태를 바꾼 뒤 그것을 보이는 HEARTBEAT가 GCS에 닿기 전에 나간 사본은 그 변경을 되돌릴 수 있다. HEARTBEAT는 1 Hz라서 이 창은 보통 1 s에 지연을 더한 만큼이다. HEARTBEAT 하나를 잃으면 2 s까지 늘어난다. 신원 충돌 중에는 링크마다 따로 보므로 두 보드의 HEARTBEAT가 섞여 보이지 않는다. 다만 한 링크에 두 보드가 함께 있으면 그 링크의 최신 HEARTBEAT만 센다.
   - 남는 한계: 기체가 명령대로 상태를 바꾸고 ACK만 잃은 경우다. 바뀐 상태를 보이는 HEARTBEAT가 다음 사본보다 먼저 닿으면 사본이 나가지 않는다. HEARTBEAT는 1 Hz라서 대개 그렇게 된다. 사본이 지키는 것은 주로 명령 프레임을 잃은 경우다. ACK를 잃은 경우는 아래 텔레메트리 확인이 지킨다.
   - 사본이 남은 동안 온 거부는 호출자에게 답하지 않는다. 기체는 사본 하나를 거부하고 다음 사본을 따를 수 있다. ArduCopter는 arm 점검이 실패하면 FAILED로 답하고(`GCS_Common.cpp:4780-4783`), PX4는 TEMPORARILY_REJECTED로 답한다(`Commander.cpp:1122-1123`). 둘 다 1 s 뒤면 풀릴 수 있다.
     - 어느 사본이든 ACCEPTED나 IN_PROGRESS를 받으면 수락이다.
@@ -477,11 +484,11 @@
 
 ### A-23 ArduPilot arm은 로그 양보를 2 s까지 기다린다
 
-- 규칙: verb가 arm이고, 상태가 있고, 펌웨어가 ArduPilot이고, 양보 훅이 있으면 동반 컴퓨터의 로그 받기 양보를 최대 2.0 s 기다린다. 시간을 넘기거나 실패해도 arm은 나간다. 기다리는 사이 그 기체로 다른 명령(내부 명령 포함)이 오면 `precondition_failed`("다른 명령이 들어와 시동을 취소")로 거부한다. 그렇지 않으면 상태를 다시 읽어 `_validate`를 다시 돈다. PX4에는 묻지 않는다. PX4는 로그를 받는 중에도 시동이 걸린다.
+- 규칙: verb가 arm이고, 상태가 있고, 펌웨어가 ArduPilot이고, 양보 훅이 있으면 동반 컴퓨터의 로그 받기 양보를 최대 2.0 s 기다린다. 시간을 넘기거나 실패해도 arm은 나간다. 기다리는 사이 그 기체로 다른 명령(내부 명령 포함)이 오면 `precondition_failed`("다른 명령이 들어와 시동을 취소")로 거부한다. Rust에서는 비행 명령과 해석되지 않는 요청이 취소한다. 사진과 짐벌 요청은 arm과 어긋나지 않아 취소하지 않는다(A-19 2026-12-10 결정). 그렇지 않으면 상태를 다시 읽어 `_validate`를 다시 돈다. PX4에는 묻지 않는다. PX4는 로그를 받는 중에도 시동이 걸린다.
 - 이유: 동반 컴퓨터가 로그를 받는 동안 ArduPilot이 "PreArm: Downloading logs"로 시동을 거부해, 배터리 교체 뒤 비행이 최대 30분 막혔다(ISS-192, dx-sky_drone #24). `66d824f079`(2026-11-04, PR #320).
 - 출처: `dispatch.py:55`(`FLIGHT_LOG_YIELD_WAIT_S = 2.0`), `:849-850`, `:912-922`, `:958-966`.
 - 옛 시험: `tests/commands/test_arm_flight_log_yield.py` 9개(`test_the_wait_before_arm_is_bounded_at_two_seconds`, `test_a_companion_that_fails_does_not_stop_the_arm`, `test_a_command_arriving_during_the_yield_wait_drops_the_pending_arm`, `test_the_arm_is_validated_again_against_the_state_after_the_wait`, `test_a_px4_vehicle_is_never_asked_because_px4_arms_while_logs_download` 등).
-- Rust: `crates/ops-vehicle/src/command/arm_yield.rs`(`LOG_YIELD_WAIT`, `LogYield`, 기체별 최신 명령 번호 `Latest`)와 `issue.rs`의 `Commander::issue`. 취소는 409 `arm_cancelled`다(옛 `precondition_failed` 상황). 앱은 아직 훅을 넘기지 않는다. 동반 컴퓨터에 묻는 길은 함대 에이전트(G5)가 만든다.
+- Rust: `crates/ops-vehicle/src/command/arm_yield.rs`(`LOG_YIELD_WAIT`, `LogYield`), `latest.rs`(기체별 최신 요청 번호 `Latest`)와 `issue.rs`의 `Commander::issue`. 취소는 409 `overtaken`이다(옛 `precondition_failed` 상황). 넷째 검토 전에는 `arm_cancelled`였다. 같은 검사가 이제 기다린 모든 요청에 쓰여 이름을 바꿨다(A-19). 시험은 `command_http.rs`의 `a23_a_request_that_does_not_parse_cancels_a_waiting_arm`도 있다. 앱은 아직 훅을 넘기지 않는다. 동반 컴퓨터에 묻는 길은 함대 에이전트(G5)가 만든다.
 - 시험: `a23_ardupilot_arm_waits_log_yield_2s_then_revalidates`
 - PR: G2-15
 

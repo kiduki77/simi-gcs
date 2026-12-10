@@ -216,6 +216,36 @@ impl Command {
         }
     }
 
+    /// What the command moves. Only a command to the flight controller can contradict an earlier
+    /// flight command, so only such a command overrides one (spec A-19, A-23).
+    pub(crate) fn reach(&self) -> Reach {
+        match self {
+            Self::Arm
+            | Self::Disarm
+            | Self::Takeoff { .. }
+            | Self::Land
+            | Self::Rtl
+            | Self::SetMode { .. }
+            | Self::ChangeSpeed { .. }
+            | Self::Pause
+            | Self::Continue
+            | Self::MissionStart { .. }
+            | Self::SetCurrent { .. }
+            | Self::Goto { .. }
+            | Self::LandHere { .. }
+            | Self::ChangeAltitude { .. }
+            | Self::SetYaw { .. }
+            | Self::HoldYaw
+            | Self::MotorTest { .. }
+            | Self::MotorStop { .. } => Reach::Flight,
+            Self::Capture
+            | Self::Gimbal { .. }
+            | Self::PointGimbalAt { .. }
+            | Self::PointGimbalClear
+            | Self::StopTracking => Reach::Payload,
+        }
+    }
+
     /// Where a move ends, for the fence check. Only goto and land_here are fenced (spec A-6).
     pub fn fenced_target(&self) -> Option<Position> {
         match self {
@@ -226,6 +256,13 @@ impl Command {
             _ => None,
         }
     }
+}
+
+/// What a command moves: the vehicle's flight, or only its camera and gimbal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Flight,
+    Payload,
 }
 
 /// A fence pulled a move's target in. The command sent carries `applied`.
