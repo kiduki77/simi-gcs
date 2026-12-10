@@ -104,6 +104,7 @@ pub enum PackageCeiling {
 }
 
 /// How much of a leg one layer covers, with its highest covered post.
+#[derive(Debug, Clone, Copy)]
 enum Cover {
     None,
     Part(f64),
@@ -138,7 +139,7 @@ impl Layers {
         legs: &[(LonLat, LonLat)],
         budget: WalkBudget,
     ) -> Vec<PackageCeiling> {
-        let mut unread = vec![0; legs.len()];
+        let mut next_layer = vec![0; legs.len()];
         let mut readings: Vec<Reading> = legs
             .iter()
             .map(|&(a, b)| {
@@ -157,13 +158,14 @@ impl Layers {
                     continue;
                 };
                 let (a, b) = legs[leg];
-                let next = self.0[unread[leg]..]
+                let first = next_layer[leg];
+                let next = self.0[first..]
                     .iter()
                     .enumerate()
-                    .find_map(|(k, layer)| Some((unread[leg] + k, layer.plan(a, b, budget.leg)?)));
+                    .find_map(|(k, layer)| Some((first + k, layer.plan(a, b, budget.leg)?)));
                 match next {
                     Some((layer, walk)) => {
-                        unread[leg] = layer + 1;
+                        next_layer[leg] = layer + 1;
                         round.push((leg, layer, walk));
                     }
                     None => *reading = Reading::Settled(PackageCeiling::WithGlo30(highest)),
@@ -179,29 +181,22 @@ impl Layers {
                 readings[leg].add(layer, layer.cover(cache, &walk));
             }
         }
-        readings
-            .into_iter()
-            .map(|reading| match reading {
-                Reading::Settled(ceiling) => ceiling,
-                Reading::Open(highest) => PackageCeiling::WithGlo30(highest),
-            })
-            .collect()
+        readings.into_iter().map(Reading::ceiling).collect()
     }
 
     /// The ceiling of a leg that stays at `p`: every layer read at the point.
     fn in_place(&self, cache: &ChunkCache, p: LonLat) -> PackageCeiling {
         let mut reading = Reading::Open(None);
         for layer in &self.0 {
-            let cover = layer.point(cache, p).map_or(Cover::None, Cover::Whole);
-            reading.add(layer, cover);
-            if let Reading::Settled(ceiling) = reading {
-                return ceiling;
+            if matches!(reading, Reading::Settled(_)) {
+                break;
             }
+            reading.add(
+                layer,
+                layer.point(cache, p).map_or(Cover::None, Cover::Whole),
+            );
         }
-        match reading {
-            Reading::Settled(ceiling) => ceiling,
-            Reading::Open(highest) => PackageCeiling::WithGlo30(highest),
-        }
+        reading.ceiling()
     }
 }
 
@@ -227,6 +222,13 @@ impl Reading {
                 Reading::Open(Some(higher(highest, (amsl_m, layer.source()))))
             }
         };
+    }
+
+    fn ceiling(self) -> PackageCeiling {
+        match self {
+            Reading::Settled(ceiling) => ceiling,
+            Reading::Open(highest) => PackageCeiling::WithGlo30(highest),
+        }
     }
 }
 

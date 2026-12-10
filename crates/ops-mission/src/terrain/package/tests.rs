@@ -418,7 +418,7 @@ fn a_damaged_kept_pyramid_is_built_again_and_never_trusted() {
     // Magic, then the key's 64 hex digits, then 5 bytes a block, then the checksum.
     let mut lowered = honest.clone();
     let body = 8 + 64..honest.len() - 32;
-    for block in lowered[body].chunks_exact_mut(5) {
+    for block in lowered[body].as_chunks_mut::<5>().0 {
         block[..4].copy_from_slice(&1.0f32.to_le_bytes());
     }
     for damaged in [lowered, vec![0; honest.len()]] {
