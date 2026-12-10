@@ -1,6 +1,13 @@
 //! Vehicle actors: every vehicle's telemetry merged from all its sources into one snapshot that
 //! says how fresh each value is (spec OPS-03).
 
+// Each crate test that shares the integration tests' support module includes it by path.
+#![cfg_attr(test, allow(clippy::duplicate_mod))]
+
+// Lets the crate's own tests share the integration tests' support module, which names the crate.
+#[cfg(test)]
+extern crate self as ops_vehicle;
+
 mod actor;
 pub mod alerts;
 pub mod command;
@@ -18,7 +25,8 @@ pub use alerts::{Alert, AlertId, AlertKind, AlertPort, Alerts, Condition, Severi
 pub use command::arm_yield::{LOG_YIELD_WAIT, LogYield};
 pub use command::availability::availability;
 pub use command::issue::{
-    CONFIRM_WINDOW, CommandOutcome, CommandSource, Commander, Confirmation, IssueError,
+    AckGap, CONFIRM_WINDOW, CommandOutcome, CommandSource, Commander, Confirmation, Internal,
+    IssueError,
 };
 pub use command::types::{
     AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,

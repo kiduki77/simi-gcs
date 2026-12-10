@@ -9,10 +9,11 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use simi_http::{
-    Actor, ApiError, AssistantClass, Audit, Auth, DomainError, EventKind, Params, Role, RouteSpec,
-    Routes, Scope,
+    Actor, ApiError, AssistantClass, Audit, AuditCloser, AuditOutcome, Auth, DomainError,
+    EventKind, Params, Role, RouteSpec, Routes, Scope,
 };
 use simi_store::Store;
+use tower::ServiceExt;
 
 use common::{audit_rows, envelope, request, send, test_api};
 
@@ -87,6 +88,16 @@ async fn command(State(probe): State<Probe>, actor: Actor, body: String) -> Stri
     format!("{actor:?} {body}")
 }
 
+/// A command the handler can tell more about once it ran.
+#[utoipa::path(post, path = "/vehicles/{sysid}/confirmed", params(("sysid" = u8, Path)))]
+async fn confirmed() -> (axum::Extension<AuditOutcome>, StatusCode) {
+    let outcome = serde_json::json!({"confirmed_by": "telemetry"});
+    let serde_json::Value::Object(outcome) = outcome else {
+        unreachable!("an object literal")
+    };
+    (axum::Extension(AuditOutcome(outcome)), StatusCode::OK)
+}
+
 #[utoipa::path(post, path = "/sim/attach")]
 async fn attach() -> StatusCode {
     StatusCode::NO_CONTENT
@@ -147,6 +158,14 @@ fn routes(probe: Probe) -> Routes {
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::Audited(EventKind::flight_command("test.vehicle.command")),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(confirmed),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::Audited(EventKind::flight_command("test.vehicle.confirmed")),
                 assistant: AssistantClass::Forbidden,
             },
         )
@@ -467,6 +486,36 @@ async fn flight_command_is_audited_with_its_actor() {
     }
 }
 
+/// What the handler learned by running goes into the row; the response does not carry it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_outcome_goes_into_the_row() {
+    let (api, _) = api().await;
+    let command = request("POST", "/api/test/v1/vehicles/3/confirmed")
+        .header("x-test-actor", "operator")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&api.router, command).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let rows = audit_rows(&api.store).await;
+        if rows.first().is_some_and(|row| row.4 == "accepted") {
+            assert_eq!(
+                rows[0].3,
+                r#"{"sysid":"3","outcome":{"confirmed_by":"telemetry"}}"#
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "command audit never closed: {rows:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// The row says what was asked, and the handler still gets the whole body.
 #[tokio::test(flavor = "multi_thread")]
 async fn flight_command_row_carries_its_body() {
@@ -636,4 +685,164 @@ async fn origin_falls_back_to_the_uri_authority_without_host() {
         StatusCode::FORBIDDEN,
         "X-Forwarded-Host is ignored"
     );
+}
+
+/// Handlers that finish a command on a task of their own and own its audit row.
+#[derive(Clone, Default)]
+struct Detached {
+    finish: Arc<tokio::sync::Notify>,
+    ran: Arc<AtomicUsize>,
+}
+
+fn outcome(value: serde_json::Value) -> AuditOutcome {
+    let serde_json::Value::Object(outcome) = value else {
+        unreachable!("an object literal")
+    };
+    AuditOutcome(outcome)
+}
+
+/// Closes its row from its task once told to finish, whether or not the client still waits.
+#[utoipa::path(post, path = "/vehicles/{sysid}/detached", params(("sysid" = u8, Path)))]
+async fn detached(State(state): State<Detached>, closer: AuditCloser) -> StatusCode {
+    state.ran.fetch_add(1, Ordering::SeqCst);
+    let task = tokio::spawn(async move {
+        state.finish.notified().await;
+        closer.close(
+            StatusCode::OK,
+            Some(outcome(serde_json::json!({"confirmed_by": "ack"}))),
+        );
+    });
+    let _ = task.await;
+    StatusCode::OK
+}
+
+/// Loses its closer, as a task that died without a panic would.
+#[utoipa::path(post, path = "/vehicles/{sysid}/dropped", params(("sysid" = u8, Path)))]
+async fn dropped(State(state): State<Detached>, closer: AuditCloser) -> StatusCode {
+    state.ran.fetch_add(1, Ordering::SeqCst);
+    drop(closer);
+    StatusCode::OK
+}
+
+/// Its command task panics holding the closer, and the handler passes the panic on.
+#[utoipa::path(post, path = "/vehicles/{sysid}/crashed", params(("sysid" = u8, Path)))]
+async fn crashed(State(state): State<Detached>, closer: AuditCloser) -> StatusCode {
+    state.ran.fetch_add(1, Ordering::SeqCst);
+    let task = tokio::spawn(async move {
+        let _closer = closer;
+        panic!("command task bug");
+    });
+    match task.await {
+        Ok(()) => StatusCode::OK,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// A flight command the gate closes itself.
+#[utoipa::path(post, path = "/vehicles/{sysid}/plain", params(("sysid" = u8, Path)))]
+async fn plain() -> StatusCode {
+    StatusCode::OK
+}
+
+fn detached_routes(state: Detached) -> Routes {
+    let flight = |name| RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::Audited(EventKind::flight_command(name)),
+        assistant: AssistantClass::Forbidden,
+    };
+    Routes::new()
+        .route(
+            simi_http::handler!(detached),
+            flight("test.vehicle.detached"),
+        )
+        .route(simi_http::handler!(dropped), flight("test.vehicle.dropped"))
+        .route(simi_http::handler!(crashed), flight("test.vehicle.crashed"))
+        .route(simi_http::handler!(plain), flight("test.vehicle.plain"))
+        .with_state(state)
+}
+
+fn flight_post(path: &str) -> axum::http::Request<Body> {
+    request("POST", &format!("/api/test/v1/vehicles/3/{path}"))
+        .header("x-test-actor", "operator")
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// Every audit row once row `index` has left `result_unknown`, within five seconds.
+async fn rows_once_closed(store: &Store, index: usize) -> Vec<common::AuditRow> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let rows = audit_rows(store).await;
+        if rows.get(index).is_some_and(|row| row.4 != "result_unknown") {
+            return rows;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "row {index} never closed: {rows:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// A handler that takes the closer owns its row: the command's end is recorded even after the
+/// client went away, with what the command learned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closer_records_the_outcome_after_the_client_left() {
+    let state = Detached::default();
+    let api = test_api(|_| detached_routes(state.clone())).await;
+    let call = tokio::spawn(api.router.clone().oneshot(flight_post("detached")));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.ran.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the handler never ran"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    call.abort();
+    let _ = call.await;
+    state.finish.notify_one();
+    let rows = rows_once_closed(&api.store, 0).await;
+    assert_eq!(rows[0].4, "accepted");
+    assert_eq!(
+        rows[0].3,
+        r#"{"sysid":"3","outcome":{"confirmed_by":"ack"}}"#
+    );
+}
+
+/// A closer dropped without closing, as when the process loses the task, leaves the row
+/// `result_unknown`, though the handler answered: nobody knows how the command ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_closer_leaves_the_row_result_unknown() {
+    let state = Detached::default();
+    let api = test_api(|_| detached_routes(state.clone())).await;
+    let (status, _) = send(&api.router, flight_post("dropped")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state.ran.load(Ordering::SeqCst), 1);
+    let (status, _) = send(&api.router, flight_post("plain")).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = rows_once_closed(&api.store, 1).await;
+    assert_eq!(rows[1].4, "accepted", "the gate closes a plain command");
+    assert_eq!(
+        rows[0].4, "result_unknown",
+        "the gate never closes a row it handed over"
+    );
+}
+
+/// A command task that panics holding the closer leaves the row `result_unknown`, and the
+/// handler that passes the panic on answers 500.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panicking_command_task_leaves_the_row_result_unknown() {
+    let state = Detached::default();
+    let api = test_api(|_| detached_routes(state.clone())).await;
+    let (status, body) = send(&api.router, flight_post("crashed")).await;
+    assert_eq!(
+        (status, envelope(&body).code.as_str()),
+        (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+    );
+    assert_eq!(state.ran.load(Ordering::SeqCst), 1, "the handler ran");
+    let (status, _) = send(&api.router, flight_post("plain")).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = rows_once_closed(&api.store, 1).await;
+    assert_eq!(rows[0].4, "result_unknown");
 }

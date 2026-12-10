@@ -1,26 +1,26 @@
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use ops_api::link::BoxFuture;
+use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
-    IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState, LinkStatus,
-    MavlinkFrame, ParamError, ParamName, ParamReading, Priority, RouteSummary, SafetyVerify,
-    SendError, Stamp, Sysid, TargetComponent, UnverifiedCause, VehicleSnapshot, VehicleStates,
-    VerifyReuse,
+    EarlierCopies, IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState,
+    LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Priority, QueuedBy,
+    RouteSummary, SafetyVerify, SendError, Stamp, Sysid, TargetComponent, UnverifiedCause,
+    VehicleSnapshot, VehicleStates, VerifyReuse,
 };
 use ops_vehicle::fence::FenceSet;
 use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavMessage,
+    GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavCmd, MavMessage,
     MavModeFlag, MavType,
 };
-use simi_mavlink::{MavCommand, ParamType, Target};
-use tokio::sync::{Notify, broadcast, watch};
+use simi_mavlink::{MavCommand, ParamType, Target, Wire};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 pub const L1: LinkId = LinkId::new(1);
 pub const L2: LinkId = LinkId::new(2);
@@ -114,23 +114,26 @@ impl Rig {
         self.frames.send(frame).unwrap();
     }
 
-    /// `id` heartbeats armed on `link` once a second from now on, as a real vehicle does.
+    /// `id` heartbeats on `link` once a second from now on, as a real vehicle does, armed until
+    /// told otherwise.
     pub fn pulse(&self, link: LinkId, id: u8, custom_mode: u32) -> Pulse {
         let mode = Arc::new(AtomicU32::new(custom_mode));
+        let armed = Arc::new(AtomicBool::new(true));
         let frames = self.frames.clone();
         let task = tokio::spawn({
             let mode = Arc::clone(&mode);
+            let armed = Arc::clone(&armed);
             async move {
                 let mut ticks = tokio::time::interval(Duration::from_secs(1));
                 loop {
                     ticks.tick().await;
-                    let beat = heartbeat(mode.load(Ordering::SeqCst), true);
+                    let beat = heartbeat(mode.load(Ordering::SeqCst), armed.load(Ordering::SeqCst));
                     // The fleet may already be gone at the end of a test.
                     let _ = frames.send(frame(link, id, 1, beat));
                 }
             }
         });
-        Pulse { mode, task }
+        Pulse { mode, armed, task }
     }
 
     pub fn snapshot(&self, id: u8) -> Option<Arc<VehicleSnapshot>> {
@@ -159,6 +162,7 @@ pub fn frame(link: LinkId, id: u8, component: u8, message: MavMessage) -> Mavlin
 /// A running 1 Hz heartbeat. Dropping it silences the vehicle.
 pub struct Pulse {
     mode: Arc<AtomicU32>,
+    armed: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -166,6 +170,11 @@ impl Pulse {
     /// The next heartbeat reports `custom_mode`.
     pub fn set(&self, custom_mode: u32) {
         self.mode.store(custom_mode, Ordering::SeqCst);
+    }
+
+    /// The next heartbeat reports `armed`.
+    pub fn set_armed(&self, armed: bool) {
+        self.armed.store(armed, Ordering::SeqCst);
     }
 }
 
@@ -179,6 +188,15 @@ impl Drop for Pulse {
 pub async fn settle() {
     for _ in 0..64 {
         tokio::task::yield_now().await;
+    }
+}
+
+/// Lets spawned tasks run until `link` has `count` commands, waiting out blocking threads (a
+/// fence clamp) without moving the clock.
+pub async fn until_sent(link: &FakeControl, count: usize) {
+    while link.sent().len() < count {
+        std::thread::sleep(Duration::from_millis(1));
+        settle().await;
     }
 }
 
@@ -258,6 +276,8 @@ pub struct Sent {
     pub sysid: Sysid,
     pub component: TargetComponent,
     pub command: MavCommand,
+    pub by: QueuedBy,
+    pub earlier: EarlierCopies,
 }
 
 impl Sent {
@@ -274,17 +294,102 @@ impl Sent {
     }
 }
 
+/// What the issuer asked the link manager, in the order each call completed.
+#[derive(Debug, Clone)]
+pub enum Call {
+    Stop { sysid: Sysid, keep: Option<Wire> },
+    Queue(Sent),
+}
+
 /// A scripted result; `None` never answers.
 pub type Answer = Option<Result<(), SendError>>;
+
+/// One call to the fake link manager kept from completing until [`Hold::release`]. Dropping it
+/// releases the call too, so a failed test never hangs on it.
+pub struct Hold {
+    reached: Arc<AtomicBool>,
+    release: Option<oneshot::Sender<()>>,
+}
+
+impl Hold {
+    /// The held call was made and waits.
+    pub fn reached(&self) -> bool {
+        self.reached.load(Ordering::SeqCst)
+    }
+
+    pub fn release(mut self) {
+        self.open();
+    }
+
+    fn open(&mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.open();
+    }
+}
+
+/// The waiting end of a [`Hold`].
+struct Gate {
+    reached: Arc<AtomicBool>,
+    release: oneshot::Receiver<()>,
+}
+
+impl Gate {
+    async fn pass(self) {
+        self.reached.store(true, Ordering::SeqCst);
+        let _ = self.release.await;
+    }
+}
+
+#[derive(Default)]
+struct Holds {
+    stops: HashMap<Sysid, VecDeque<Gate>>,
+    queues: HashMap<Sysid, VecDeque<Gate>>,
+    panics: HashMap<Sysid, usize>,
+}
 
 /// A link manager that records each command and answers with the next scripted result, `Ok`
 /// once the script runs out. A result scripted as `None` never answers, like a vehicle that
 /// stays silent.
+///
+/// It keeps the copies the real link manager would still send (spec A-19): a command to the
+/// autopilot whose repeat means the same thing has copies once it goes out. A command queued
+/// with [`EarlierCopies::Stop`] ends every other command's copies, refused or not; one queued
+/// with [`EarlierCopies::Keep`] leaves them. `stop_resends` ends every copy but those of `keep`.
 #[derive(Clone, Default)]
 pub struct FakeControl {
-    sent: Arc<Mutex<Vec<Sent>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    resending: Arc<Mutex<HashMap<Sysid, Vec<Wire>>>>,
     answers: Arc<Mutex<VecDeque<Answer>>>,
     delay: Arc<Mutex<Duration>>,
+    holds: Arc<Mutex<Holds>>,
+}
+
+const RESENDABLE: [MavCmd; 5] = [
+    MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+    MavCmd::MAV_CMD_NAV_LAND,
+    MavCmd::MAV_CMD_DO_SET_MODE,
+    MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+    MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+];
+
+fn hold(gates: &mut HashMap<Sysid, VecDeque<Gate>>, sysid: Sysid) -> Hold {
+    let reached = Arc::new(AtomicBool::new(false));
+    let (release, waiting) = oneshot::channel();
+    gates.entry(sysid).or_default().push_back(Gate {
+        reached: Arc::clone(&reached),
+        release: waiting,
+    });
+    Hold {
+        reached,
+        release: Some(release),
+    }
 }
 
 impl FakeControl {
@@ -297,12 +402,93 @@ impl FakeControl {
         *self.delay.lock().unwrap() = delay;
     }
 
+    /// Every command queued, refused ones included, in the order each was queued.
     pub fn sent(&self) -> Vec<Sent> {
-        self.sent.lock().unwrap().clone()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|call| match call {
+                Call::Queue(sent) => Some(sent.clone()),
+                Call::Stop { .. } => None,
+            })
+            .collect()
     }
 
     pub fn messages(&self) -> Vec<MavMessage> {
         self.sent().iter().map(Sent::message).collect()
+    }
+
+    /// Every call that completed, in order.
+    pub fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The command whose copies the link manager would still send to `sysid`, the newest when
+    /// several have copies.
+    pub fn resending(&self, sysid: Sysid) -> Option<Wire> {
+        self.copies(sysid).last().copied()
+    }
+
+    /// Every command whose copies the link manager would still send to `sysid`, oldest first.
+    pub fn copies(&self, sysid: Sysid) -> Vec<Wire> {
+        self.resending
+            .lock()
+            .unwrap()
+            .get(&sysid)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The next `queue_command` to `sysid` waits before the command is in the queue.
+    pub fn hold_queue(&self, sysid: Sysid) -> Hold {
+        hold(&mut self.holds.lock().unwrap().queues, sysid)
+    }
+
+    /// The next `stop_resends` for `sysid` waits before any copy stops.
+    pub fn hold_stop(&self, sysid: Sysid) -> Hold {
+        hold(&mut self.holds.lock().unwrap().stops, sysid)
+    }
+
+    /// The next `stop_resends` for `sysid` panics, as a bug in the link manager would.
+    pub fn panic_on_stop(&self, sysid: Sysid) {
+        *self.holds.lock().unwrap().panics.entry(sysid).or_default() += 1;
+    }
+
+    fn keep_only(&self, sysid: Sysid, keep: Option<Wire>) {
+        let mut resending = self.resending.lock().unwrap();
+        if let Some(wires) = resending.get_mut(&sysid) {
+            wires.retain(|wire| Some(*wire) == keep);
+        }
+    }
+
+    fn queued(&self, sent: Sent) -> Answer {
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Some(Ok(())));
+        let wire = sent.command.wire();
+        let refused = matches!(
+            answer,
+            Some(Err(
+                SendError::RequestInFlight { .. } | SendError::LinkUnavailable(_)
+            ))
+        );
+        if sent.earlier == EarlierCopies::Stop {
+            self.keep_only(sent.sysid, Some(wire));
+        }
+        let resends = sent.component == TargetComponent::Autopilot
+            && RESENDABLE.contains(&sent.command.command());
+        if resends && !refused {
+            let mut resending = self.resending.lock().unwrap();
+            let wires = resending.entry(sent.sysid).or_default();
+            wires.retain(|earlier| *earlier != wire);
+            wires.push(wire);
+        }
+        self.calls.lock().unwrap().push(Call::Queue(sent));
+        answer
     }
 }
 
@@ -319,30 +505,67 @@ impl LinkControl for FakeControl {
         Vec::new()
     }
 
-    fn send_command(
+    #[expect(
+        clippy::async_yields_async,
+        reason = "resolves once queued; the answer is awaited apart"
+    )]
+    fn queue_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
-    ) -> BoxFuture<'_, Result<(), SendError>> {
-        self.sent.lock().unwrap().push(Sent {
-            sysid,
-            component,
-            command,
-        });
-        let answer = self
-            .answers
+        by: QueuedBy,
+        earlier: EarlierCopies,
+    ) -> BoxFuture<'_, CommandAnswer> {
+        let gate = self
+            .holds
             .lock()
             .unwrap()
-            .pop_front()
-            .unwrap_or(Some(Ok(())));
-        let delay = *self.delay.lock().unwrap();
+            .queues
+            .get_mut(&sysid)
+            .and_then(VecDeque::pop_front);
         Box::pin(async move {
-            tokio::time::sleep(delay).await;
-            match answer {
-                Some(result) => result,
-                None => std::future::pending().await,
+            if let Some(gate) = gate {
+                gate.pass().await;
             }
+            let answer = self.queued(Sent {
+                sysid,
+                component,
+                command,
+                by,
+                earlier,
+            });
+            let delay = *self.delay.lock().unwrap();
+            let answer: CommandAnswer = Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                match answer {
+                    Some(result) => result,
+                    None => std::future::pending().await,
+                }
+            });
+            answer
+        })
+    }
+
+    fn stop_resends(&self, sysid: Sysid, keep: Option<MavCommand>) -> BoxFuture<'_, ()> {
+        let (gate, panics) = {
+            let mut holds = self.holds.lock().unwrap();
+            let gate = holds.stops.get_mut(&sysid).and_then(VecDeque::pop_front);
+            let panics = holds.panics.get_mut(&sysid).is_some_and(|left| {
+                let due = *left > 0;
+                *left = left.saturating_sub(1);
+                due
+            });
+            (gate, panics)
+        };
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.pass().await;
+            }
+            assert!(!panics, "the link manager panicked in stop_resends");
+            let keep = keep.map(|command| command.wire());
+            self.keep_only(sysid, keep);
+            self.calls.lock().unwrap().push(Call::Stop { sysid, keep });
         })
     }
 

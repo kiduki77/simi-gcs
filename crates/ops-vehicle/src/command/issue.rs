@@ -1,58 +1,95 @@
 //! Issuing a command (spec OPS-06): validate it against the vehicle's snapshot at send time,
 //! encode it, send it through the link manager and report only what the vehicle really said.
 //!
-//! A clean ACK (IN_PROGRESS counts, A-19) is the only "accepted". Every other link result reaches
-//! the caller as it is: no ACK, an ACK that may be another command's or another device's
-//! (`AckAmbiguous`), a later emergency command that replaced this one (`Superseded`), and every
-//! link-stage refusal. For an A-26 emergency command whose ACK was ambiguous, telemetry decides:
-//! the vehicle changing into the requested mode within 3 s of the send, under the identity it had
-//! at the send, confirms it, and nothing else does.
+//! Every request runs to its end on a task of its own, so a caller that goes away never cancels
+//! a request that took its place in the vehicle's order. Requests to one vehicle meet in its lane
+//! ([`crate::command::lane`]). Only an operator request is new intent: on arrival it takes the
+//! vehicle's newest place, stops the copies of earlier commands, ends a land_here wait and
+//! cancels an earlier request still waiting to go out. A command the server sends on its own (a
+//! pad order's step, a land_here landing) changes none of that; it goes out only if the operator
+//! input it observes did not move, checked when it is handed to the link (spec A-5, A-19, A-22,
+//! A-26).
+//!
+//! A clean ACK (IN_PROGRESS counts, A-19) is "accepted". Every other link result reaches the
+//! caller as it is: the vehicle's refusal, a later emergency command that replaced this one
+//! (`Superseded`), and every link-stage refusal. When no ACK came, or it may be another command's or another device's
+//! (`AckAmbiguous`), the vehicle's telemetry decides for a mode change, arm and disarm
+//! ([`crate::command::confirm`]).
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ops_api::{
-    Armed, Firmware, GimbalPointing, IdentityState, LinkControl, PadOrderId, RejectReason,
-    SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates, VerifyReuse,
+    Armed, EarlierCopies, Firmware, GimbalPointing, LinkControl, PadOrderId, QueuedBy,
+    RejectReason, SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    Verb, VerifyReuse,
 };
 use simi_mavlink::{
-    CommandAltitude, CommandInt, CommandLong, FlightMode, GlobalPoint, MavCommand, Mode,
-    ModeCategory, MotorTest, Yaw,
+    CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
+    MotorTest, Yaw,
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::actor::{Input, now};
-use crate::command::arm_yield::{self, Latest, LogYield};
+use crate::command::arm_yield::{self, LogYield};
+pub use crate::command::confirm::CONFIRM_WINDOW;
+use crate::command::confirm::Witness;
 use crate::command::gimbal;
-use crate::command::types::{Clamp, Command, YawTarget};
+use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Turn};
+use crate::command::types::{Clamp, Command, Reach, YawTarget};
 use crate::command::validate::{self, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
 use crate::sequencer::land_here::LandHere;
-use crate::sequencer::pad_order::{Gate, Layer, PadOrders};
+use crate::sequencer::pad_order::{Layer, PadOrders};
 
 /// Who issued a command. Only the server sets it: the HTTP body has no such field (spec A-22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandSource {
     Operator,
-    /// The landing a land_here wait sends on arrival (spec A-5).
-    LandHere,
-    /// A pad order's pause or resume (spec A-22). It skips the order's own gate.
-    PadOrder,
+    /// Built only inside this crate: a client can never claim it (A-22).
+    Internal(Internal),
 }
 
-/// How long after the send an ambiguous emergency command may be confirmed by telemetry.
-pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
+/// A command the server sends on its own: a pad order's pause or resume, or a land_here landing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Internal(pub(crate) InternalKind);
 
 /// What made the server call a command done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Confirmation {
     /// The vehicle's own ACK, tied to this command.
     Ack,
-    /// The ACK was ambiguous, and telemetry after the send showed the vehicle change into the
-    /// requested mode.
-    ModeObserved,
+    /// No clean ACK came, and telemetry after the send showed the vehicle change into the
+    /// requested mode or armed state.
+    Telemetry { ack: AckGap },
+}
+
+/// Why the link had no clean ACK for a command that went out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AckGap {
+    /// No ACK came before the deadline: the command or its ACK was lost.
+    NoAck,
+    /// The ACK may have been another command's or another device's.
+    Ambiguous,
+}
+
+impl AckGap {
+    fn of(error: SendError) -> Option<Self> {
+        match error {
+            SendError::NoAck => Some(Self::NoAck),
+            SendError::AckAmbiguous => Some(Self::Ambiguous),
+            _ => None,
+        }
+    }
+
+    pub fn error(self) -> SendError {
+        match self {
+            Self::NoAck => SendError::NoAck,
+            Self::Ambiguous => SendError::AckAmbiguous,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,15 +106,26 @@ pub enum IssueError {
     UnknownVehicle,
     /// Validation refused it before anything was sent (spec appendix A).
     Rejected(RejectReason),
-    /// Another command reached the vehicle while the arm waited for the log download (A-23).
-    ArmCancelled,
+    /// A newer request to the vehicle came while this one waited to go out, for the log download
+    /// pause (A-23), a fence clamp or the safety check (C-8). Nothing was sent (A-19).
+    Overtaken,
     /// A pad order's own command for a vehicle the order no longer flies. Nothing was sent.
     SequencerReleased,
-    /// A newer command to the vehicle came while the safety check of this one ran. Nothing was
-    /// sent.
-    Superseded,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
     Send(SendError),
+    /// The same request to the vehicle is still deciding (A-17). Nothing was sent for this one,
+    /// and nothing was cancelled.
+    Repeat,
+    /// Too many requests wait for the vehicle's turn, or the fleet could not take the gimbal
+    /// take-back in time. Nothing was sent. A gimbal request already ended a land_here wait.
+    Busy,
+    /// No clean ACK came, and telemetry after the send shows a mode that is neither the requested
+    /// one nor the one before the send, such as a failsafe RTL. The vehicle may or may not have
+    /// taken the command first.
+    OtherMode {
+        ack: AckGap,
+        mode: Mode,
+    },
 }
 
 impl From<RejectReason> for IssueError {
@@ -94,7 +142,7 @@ pub struct Commander {
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
     safety: Arc<dyn SafetyVerify>,
-    latest: Arc<Latest>,
+    lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
 }
@@ -103,6 +151,46 @@ pub struct Commander {
 struct Outgoing {
     component: TargetComponent,
     command: MavCommand,
+}
+
+/// A command that went out with no clean ACK.
+enum Unconfirmed {
+    /// Telemetry decided.
+    Witnessed(Result<Confirmation, IssueError>),
+    /// Telemetry cannot tell, or the link refused it.
+    Plain(SendError),
+}
+
+/// Runs `request` to its end on a task of its own and waits for its result. A caller that goes
+/// away never cancels it; its result is then logged. A panic in the request reaches the caller.
+async fn detached<T>(
+    sysid: Sysid,
+    verb: Option<Verb>,
+    request: impl Future<Output = T> + Send + 'static,
+) -> T
+where
+    T: std::fmt::Debug + Send + 'static,
+{
+    let (answer, answered) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let result = request.await;
+        if let Err(result) = answer.send(result) {
+            tracing::warn!(
+                sysid = sysid.get(),
+                ?verb,
+                ?result,
+                "the caller went away; the request ended"
+            );
+        }
+    });
+    match answered.await {
+        Ok(result) => result,
+        Err(_) => match task.await {
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            // Cancelled with the runtime, which drops this caller too.
+            _ => std::future::pending().await,
+        },
+    }
 }
 
 impl Commander {
@@ -121,7 +209,7 @@ impl Commander {
             fences,
             log_yield,
             safety,
-            latest: Arc::default(),
+            lanes: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),
         }
@@ -149,10 +237,27 @@ impl Commander {
         self.pad_orders.delete(&self.fleet, id)
     }
 
-    /// Spec A-5. Any command to the vehicle ends its land_here wait, even one refused or one that
-    /// does not parse.
-    pub fn cancel_land_here(&self, sysid: Sysid) {
-        let _ = self.land_here.cancel(&self.fleet, sysid);
+    /// Spec A-5, A-19, A-23. A request to the vehicle that does not parse ends its land_here
+    /// wait, stops the copies of every earlier command and cancels a request still waiting to go
+    /// out: nothing tells what it asked for.
+    pub async fn interrupt(&self, sysid: Sysid) {
+        let commander = self.clone();
+        detached(sysid, None, async move {
+            let lane = commander.lanes.get(sysid);
+            let Ok(mut turn) = lane.enter(true).await else {
+                return;
+            };
+            let _ = turn
+                .arrive(
+                    sysid,
+                    Arrival::Unparsed,
+                    Holds::One,
+                    commander.link.as_ref(),
+                )
+                .await;
+            commander.land_here.cancel(&commander.fleet, sysid);
+        })
+        .await;
     }
 
     /// The registry as it stands now; a command is judged by the fences of the moment it goes.
@@ -166,75 +271,208 @@ impl Commander {
         command: Command,
         source: CommandSource,
     ) -> Result<CommandOutcome, IssueError> {
-        let inputs = self.land_here.cancel(&self.fleet, sysid);
-        let ticket = self.latest.take(sysid);
-        let mut vehicle = self.snapshot(sysid)?;
-        let mut validated = self.validate(&vehicle, &command).await?;
-        self.gate(sysid, &command, source)?;
-        let mut log_download_paused = false;
-        if let Some(hook) = self
-            .log_yield
+        let commander = self.clone();
+        detached(sysid, Some(command.verb()), async move {
+            let lane = commander.lanes.get(sysid);
+            match source {
+                CommandSource::Operator => commander.operator(&lane, sysid, command).await,
+                CommandSource::Internal(Internal(kind)) => {
+                    commander.internal(&lane, sysid, command, kind).await
+                }
+            }
+        })
+        .await
+    }
+
+    /// An operator request: arrival, validation, the pad order's gate and admission. A request
+    /// with nothing to wait for does all of it in one turn; a fenced move or an arm waiting for
+    /// the log download gives the turn back for its wait and takes it again to go out.
+    async fn operator(
+        &self,
+        lane: &Arc<Lane>,
+        sysid: Sysid,
+        command: Command,
+    ) -> Result<CommandOutcome, IssueError> {
+        let snapshot = self.fleet.snapshot(sysid);
+        let hook = self.log_yield.as_deref().filter(|_| {
+            snapshot
+                .as_deref()
+                .is_some_and(|vehicle| arm_yield::applies(vehicle, &command))
+        });
+        let verifies = snapshot
             .as_deref()
-            .filter(|_| arm_yield::applies(&vehicle, &command))
-        {
-            log_download_paused = arm_yield::pause(hook, sysid).await;
-            if !self.latest.is_newest(ticket) {
-                return Err(IssueError::ArmCancelled);
+            .is_some_and(|vehicle| needs_verify(vehicle, &command, now().mono));
+        // The safety check may take seconds, so the request gives the turn back while it runs.
+        let holds = if verifies {
+            Holds::Two
+        } else {
+            Holds::of(&command, hook.is_some())
+        };
+        let mut turn = lane.enter(!command.emergency()).await?;
+        let arrival = match command.reach() {
+            Reach::Flight => Arrival::Flight {
+                command: &command,
+                keep: snapshot
+                    .as_deref()
+                    .and_then(|vehicle| encode(vehicle, &command, None).ok())
+                    .map(|outgoing| outgoing.command),
+            },
+            Reach::Payload => Arrival::Payload,
+        };
+        let ticket = turn
+            .arrive(sysid, arrival, holds, self.link.as_ref())
+            .await?;
+        let inputs = self.land_here.cancel(&self.fleet, sysid);
+        let mut vehicle = snapshot.ok_or(IssueError::UnknownVehicle)?;
+        let mut validated;
+        let mut log_download_paused = false;
+        match holds {
+            Holds::One => validated = self.validate(&vehicle, &command).await?,
+            Holds::Two => {
+                drop(turn);
+                validated = self.validate(&vehicle, &command).await?;
+                if let Some(hook) = hook {
+                    log_download_paused = arm_yield::pause(hook, sysid).await;
+                    vehicle = self.snapshot(sysid)?;
+                    validated = self.validate(&vehicle, &command).await?;
+                }
+                if verifies {
+                    self.safety
+                        .verify(sysid, VerifyReuse::Fresh)
+                        .await
+                        .map_err(RejectReason::SafetyUnverified)?;
+                    vehicle = self.snapshot(sysid)?;
+                    validated = self.validate(&vehicle, &command).await?;
+                }
+                turn = lane.enter(false).await?;
             }
-            vehicle = self.snapshot(sysid)?;
-            validated = self.validate(&vehicle, &command).await?;
         }
-        let at = now().mono;
-        if needs_verify(&vehicle, &command, at) {
-            let reuse = verify_reuse(&vehicle, &command, source, at);
-            self.safety
-                .verify(sysid, reuse)
-                .await
-                .map_err(RejectReason::SafetyUnverified)?;
-            if !self.latest.is_newest(ticket) {
-                return Err(IssueError::Superseded);
+        let outgoing = encode(&vehicle, &command, validated.adjusted())?;
+        if let Some(ticket) = &ticket {
+            let moved = matches!(command, Command::LandHere { .. })
+                && self.land_here.generation(sysid) != inputs;
+            if turn.overtaken(ticket) || moved {
+                return Err(IssueError::Overtaken);
             }
-            vehicle = self.snapshot(sysid)?;
-            validated = self.validate(&vehicle, &command).await?;
-            // The check may take seconds; the pad order may have let the vehicle go meanwhile.
-            self.gate(sysid, &command, source)?;
         }
-        let outgoing = encode(&vehicle, &validated)?;
-        if matches!(command, Command::Gimbal { .. }) {
-            gimbal::take_back(&self.link, &self.fleet, &vehicle).await;
-        }
-        let sent_at = now().mono;
-        let candidate = self
-            .fleet
-            .snapshot(sysid)
-            .and_then(|before| Candidate::before_send(&before, &command, sent_at));
+        self.pad_orders.gate(&self.fleet, sysid, command.verb())?;
+        let earlier = match &ticket {
+            Some(ticket) => {
+                turn.admit(ticket)?;
+                EarlierCopies::Stop
+            }
+            None => {
+                if matches!(command, Command::Gimbal { .. }) {
+                    gimbal::take_back(&self.link, &self.fleet, &vehicle).await?;
+                }
+                EarlierCopies::Keep
+            }
+        };
         let sent = self
-            .link
-            .send_command(sysid, outgoing.component, outgoing.command)
+            .send(turn, sysid, &command, outgoing, QueuedBy::Operator, earlier)
             .await;
         let confirmed_by = match sent {
             Ok(()) => {
                 self.accepted(sysid, &command).await;
                 if let Command::LandHere { .. } = command {
-                    let target = fenced_point(&validated);
+                    let target = fenced_point(&command, validated.adjusted());
                     let from = vehicle.position.value().copied();
                     self.land_here.start(self, sysid, inputs, from, target);
                 }
                 Confirmation::Ack
             }
-            Err(SendError::AckAmbiguous) => match candidate {
-                Some(candidate) if self.mode_seen(sysid, &candidate).await => {
-                    Confirmation::ModeObserved
-                }
-                _ => return Err(IssueError::Send(SendError::AckAmbiguous)),
-            },
-            Err(error) => return Err(IssueError::Send(error)),
+            Err(Unconfirmed::Witnessed(verdict)) => verdict?,
+            Err(Unconfirmed::Plain(error)) => return Err(IssueError::Send(error)),
         };
         Ok(CommandOutcome {
             confirmed_by,
             adjusted: validated.adjusted().cloned(),
             log_download_paused,
         })
+    }
+
+    /// A command the server sends on its own. It takes no place in the operator's order and stops
+    /// no copy; it goes out only if the operator input it observes did not move since it was
+    /// decided (spec A-5, A-22).
+    async fn internal(
+        &self,
+        lane: &Arc<Lane>,
+        sysid: Sysid,
+        command: Command,
+        kind: InternalKind,
+    ) -> Result<CommandOutcome, IssueError> {
+        let vehicle = self.snapshot(sysid)?;
+        let at = now().mono;
+        if needs_verify(&vehicle, &command, at) {
+            self.safety
+                .verify(sysid, verify_reuse(&vehicle, &command, kind, at))
+                .await
+                .map_err(RejectReason::SafetyUnverified)?;
+        }
+        let turn = lane.enter(false).await?;
+        let vehicle = self.snapshot(sysid)?;
+        let validated = self.validate(&vehicle, &command).await?;
+        let outgoing = encode(&vehicle, &command, validated.adjusted())?;
+        let by = match kind {
+            InternalKind::PadOrder { order } => {
+                if !self.pad_orders.admits(&self.fleet, order, &vehicle) {
+                    return Err(IssueError::SequencerReleased);
+                }
+                QueuedBy::PadOrder
+            }
+            InternalKind::LandHere { wait } => {
+                if self.land_here.generation(sysid) != wait {
+                    return Err(IssueError::Overtaken);
+                }
+                QueuedBy::LandHere
+            }
+        };
+        let confirmed_by = match self
+            .send(turn, sysid, &command, outgoing, by, EarlierCopies::Keep)
+            .await
+        {
+            Ok(()) => Confirmation::Ack,
+            Err(Unconfirmed::Witnessed(verdict)) => verdict?,
+            Err(Unconfirmed::Plain(error)) => return Err(IssueError::Send(error)),
+        };
+        Ok(CommandOutcome {
+            confirmed_by,
+            adjusted: validated.adjusted().cloned(),
+            log_download_paused: false,
+        })
+    }
+
+    /// Queues `outgoing` in the vehicle's turn and waits for its answer outside it. The telemetry
+    /// witness starts as the command is queued, from the vehicle's state then.
+    async fn send(
+        &self,
+        turn: Turn,
+        sysid: Sysid,
+        command: &Command,
+        outgoing: Outgoing,
+        by: QueuedBy,
+        earlier: EarlierCopies,
+    ) -> Result<(), Unconfirmed> {
+        let sent_at = now().mono;
+        let mut witness = self.fleet.snapshot(sysid).and_then(|before| {
+            Witness::before_send(self.fleet.subscribe(), &before, command, sent_at)
+        });
+        let answer = self
+            .link
+            .queue_command(sysid, outgoing.component, outgoing.command, by, earlier)
+            .await;
+        drop(turn);
+        let sent = match witness.as_mut() {
+            Some(witness) => witness.during(answer).await,
+            None => answer.await,
+        };
+        let Err(error) = sent else {
+            return Ok(());
+        };
+        match (AckGap::of(error), witness) {
+            (Some(gap), Some(witness)) => Err(Unconfirmed::Witnessed(witness.verdict(gap).await)),
+            _ => Err(Unconfirmed::Plain(error)),
+        }
     }
 
     /// A fenced command's clamp may take tens of milliseconds, so it runs off the async threads.
@@ -254,20 +492,6 @@ impl Commander {
         tokio::task::spawn_blocking(move || validate(&vehicle, &command, &fences, at))
             .await
             .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
-    }
-
-    fn gate(
-        &self,
-        sysid: Sysid,
-        command: &Command,
-        source: CommandSource,
-    ) -> Result<(), IssueError> {
-        self.pad_orders
-            .gate(&self.fleet, sysid, command.verb(), source)
-            .map_err(|gate| match gate {
-                Gate::Held(reason) => IssueError::Rejected(reason),
-                Gate::Released => IssueError::SequencerReleased,
-            })
     }
 
     fn snapshot(&self, sysid: Sysid) -> Result<Arc<VehicleSnapshot>, IssueError> {
@@ -299,22 +523,35 @@ impl Commander {
         };
         self.fleet.input(sysid, input).await;
     }
+}
 
-    /// Whether the vehicle showed `candidate`'s mode change before its deadline. A closed fleet
-    /// ends the wait with what it last showed.
-    async fn mode_seen(&self, sysid: Sysid, candidate: &Candidate) -> bool {
-        let mut fleet = self.fleet.subscribe();
-        let mut verdict = None;
-        let decided = fleet.wait_for(|fleet| {
-            verdict = fleet
-                .get(&sysid)
-                .and_then(|vehicle| candidate.verdict(vehicle));
-            verdict.is_some()
-        });
-        let deadline = tokio::time::Instant::from_std(candidate.deadline());
-        let _ = tokio::time::timeout_at(deadline, decided).await;
-        verdict == Some(Verdict::Confirmed)
+/// Where a fenced move goes: the clamped point, or the requested one.
+fn fenced_point(command: &Command, adjusted: Option<&Clamp>) -> ops_api::Position {
+    match adjusted {
+        Some(clamp) => clamp.applied,
+        None => command
+            .fenced_target()
+            .expect("only goto and land_here ask"),
     }
+}
+
+fn firmware(vehicle: &VehicleSnapshot) -> Result<Firmware, RejectReason> {
+    validate::firmware(vehicle.profile)
+}
+
+fn mode_table(vehicle: &VehicleSnapshot) -> Result<&'static simi_mavlink::ModeTable, RejectReason> {
+    firmware(vehicle).map(simi_mavlink::mode_table)
+}
+
+fn altitude(vehicle: &VehicleSnapshot, alt_m: f64) -> Result<CommandAltitude, RejectReason> {
+    let home = vehicle.home.map(|home| home.amsl_m);
+    CommandAltitude::above_home(firmware(vehicle)?, alt_m, home)
+        .map_err(|_| RejectReason::HomeUnknown)
+}
+
+fn point(lat: f64, lon: f64) -> Result<GlobalPoint, RejectReason> {
+    // Lat and Lon are in range by construction, so this never refuses.
+    GlobalPoint::from_degrees(lat, lon).ok_or(RejectReason::Unknown(ops_api::FieldGroup::Position))
 }
 
 /// Spec C-8, G4-22 V9, V11, V27-V29. Whether the command enters the mission, so the vehicle's
@@ -358,127 +595,25 @@ fn needs_verify(vehicle: &VehicleSnapshot, command: &Command, now: Instant) -> b
 fn verify_reuse(
     vehicle: &VehicleSnapshot,
     command: &Command,
-    source: CommandSource,
+    kind: InternalKind,
     now: Instant,
 ) -> VerifyReuse {
     let armed = fresh_value(&vehicle.armed, now).is_some_and(|(armed, _)| *armed == Armed::Armed);
-    if source == CommandSource::PadOrder && matches!(command, Command::Continue) && armed {
+    let pad_order = matches!(kind, InternalKind::PadOrder { .. });
+    if pad_order && matches!(command, Command::Continue) && armed {
         VerifyReuse::RecentPass
     } else {
         VerifyReuse::Fresh
     }
 }
 
-/// What an ambiguous A-26 command needs telemetry to show: the expected mode, reported after the
-/// send and inside the window, under the identity of the send. Exists only when the mode just
-/// before the send was trusted, fresh, and not already the expected one, so that report is a
-/// change the vehicle made after the send.
-struct Candidate {
-    expected: Expected,
-    identity: IdentityState,
-    sent_at: Instant,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict {
-    Confirmed,
-    /// The identity changed during the wait, so whose mode it is cannot be told.
-    IdentityChanged,
-}
-
-impl Candidate {
-    fn before_send(before: &VehicleSnapshot, command: &Command, sent_at: Instant) -> Option<Self> {
-        let expected = expected_mode(before, command)?;
-        if !before.identity.observations_trusted() {
-            return None;
-        }
-        let mode = fresh_value(&before.mode, sent_at)?;
-        (!expected.matches(*mode)).then(|| Self {
-            expected,
-            identity: before.identity.clone(),
-            sent_at,
-        })
-    }
-
-    fn deadline(&self) -> Instant {
-        self.sent_at + CONFIRM_WINDOW
-    }
-
-    fn verdict(&self, vehicle: &VehicleSnapshot) -> Option<Verdict> {
-        if vehicle.identity != self.identity {
-            return Some(Verdict::IdentityChanged);
-        }
-        let (Some(mode), Some(at)) = (vehicle.mode.value(), vehicle.mode.at()) else {
-            return None;
-        };
-        let in_window = at.mono >= self.sent_at && at.mono <= self.deadline();
-        (in_window && self.expected.matches(*mode)).then_some(Verdict::Confirmed)
-    }
-}
-
-/// The mode an A-26 emergency command puts the vehicle in. A speed change shows in no mode.
-#[derive(Debug, Clone, Copy)]
-enum Expected {
-    Category(ModeCategory),
-    Mode(&'static FlightMode),
-}
-
-impl Expected {
-    fn matches(self, mode: Mode) -> bool {
-        match self {
-            Self::Category(category) => mode.category() == Some(category),
-            Self::Mode(target) => mode.name() == Some(target.name()),
-        }
-    }
-}
-
-fn expected_mode(vehicle: &VehicleSnapshot, command: &Command) -> Option<Expected> {
-    let table = || vehicle.profile.mode_table();
-    let mode =
-        |settable: Option<simi_mavlink::SettableMode>| settable.map(|m| Expected::Mode(m.mode()));
-    match command {
-        Command::Rtl => Some(Expected::Category(ModeCategory::Return)),
-        Command::Land => Some(Expected::Category(ModeCategory::Landing)),
-        Command::SetMode { mode: name } => mode(table()?.settable(name.as_str())),
-        Command::Pause => mode(table()?.hold()),
-        Command::Continue => mode(table()?.resume()),
-        _ => None,
-    }
-}
-
-/// Where a fenced move goes: the clamped point, or the requested one.
-fn fenced_point(validated: &Validated) -> ops_api::Position {
-    match validated.adjusted() {
-        Some(clamp) => clamp.applied,
-        None => validated
-            .command()
-            .fenced_target()
-            .expect("only goto and land_here ask"),
-    }
-}
-
-fn firmware(vehicle: &VehicleSnapshot) -> Result<Firmware, RejectReason> {
-    validate::firmware(vehicle.profile)
-}
-
-fn mode_table(vehicle: &VehicleSnapshot) -> Result<&'static simi_mavlink::ModeTable, RejectReason> {
-    firmware(vehicle).map(simi_mavlink::mode_table)
-}
-
-fn altitude(vehicle: &VehicleSnapshot, alt_m: f64) -> Result<CommandAltitude, RejectReason> {
-    let home = vehicle.home.map(|home| home.amsl_m);
-    CommandAltitude::above_home(firmware(vehicle)?, alt_m, home)
-        .map_err(|_| RejectReason::HomeUnknown)
-}
-
-fn point(lat: f64, lon: f64) -> Result<GlobalPoint, RejectReason> {
-    // Lat and Lon are in range by construction, so this never refuses.
-    GlobalPoint::from_degrees(lat, lon).ok_or(RejectReason::Unknown(ops_api::FieldGroup::Position))
-}
-
-/// The wire form of a validated command. Validation already checked everything this needs, so a
-/// refusal here is the same reason validation would give.
-fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, IssueError> {
+/// The wire form of a command, with the clamp validation applied to a fenced move. Validation
+/// checks everything this needs, so a refusal here is the same reason validation would give.
+fn encode(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    adjusted: Option<&Clamp>,
+) -> Result<Outgoing, IssueError> {
     let autopilot = |command: MavCommand| Outgoing {
         component: TargetComponent::Autopilot,
         command,
@@ -491,7 +626,7 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
             command,
         })
     };
-    let outgoing = match validated.command() {
+    let outgoing = match command {
         Command::Arm => autopilot(CommandLong::arm().into()),
         Command::Disarm => autopilot(CommandLong::disarm().into()),
         Command::Takeoff { alt_m } => {
@@ -525,7 +660,7 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
         }
         Command::SetCurrent { item } => autopilot(CommandLong::set_mission_current(item.0).into()),
         Command::Goto { alt_m, .. } => {
-            let target = fenced_point(validated);
+            let target = fenced_point(command, adjusted);
             let at = point(target.lat_deg, target.lon_deg)?;
             autopilot(CommandInt::reposition(at, altitude(vehicle, alt_m.get())?).into())
         }
@@ -536,7 +671,7 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
                 .value()
                 .ok_or(RejectReason::Unknown(ops_api::FieldGroup::Position))?
                 .above_home_m;
-            let target = fenced_point(validated);
+            let target = fenced_point(command, adjusted);
             let at = point(target.lat_deg, target.lon_deg)?;
             autopilot(CommandInt::reposition(at, altitude(vehicle, alt_m)?).into())
         }
@@ -612,3 +747,7 @@ fn encode(vehicle: &VehicleSnapshot, validated: &Validated) -> Result<Outgoing, 
     };
     Ok(outgoing)
 }
+
+#[cfg(test)]
+#[path = "issue_tests.rs"]
+mod tests;

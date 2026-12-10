@@ -24,13 +24,14 @@ pub use guard::{
     SysidSet,
 };
 pub use link::{
-    Baud, BeaconRejection, BoardId, GcsHost, GcsHostRefusal, Host, LinkAdmin, LinkAdminError,
-    LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole, LinkSigningStatus,
-    LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame, ParamError, ParamName,
-    ParamReading, Priority, RadioStatus, RouteSummary, SendError, SerialDevice, SigningCounts,
-    SigningFloors, SigningKey, SigningObservation, SigningObservations, SigningSave, SigningStream,
-    SigningTable, SigningTimestampStore, SigningTimestamps, SigningTimestampsUnreadable,
-    TargetComponent, VehicleKeys, VehicleResult, VehicleSigning, VersionedKey,
+    Baud, BeaconRejection, BoardId, EarlierCopies, GcsHost, GcsHostRefusal, Host, LinkAdmin,
+    LinkAdminError, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase, LinkRole,
+    LinkSigningStatus, LinkSpec, LinkState, LinkStatus, LinkUnavailable, MavlinkFrame, ParamError,
+    ParamName, ParamReading, Priority, QueuedBy, RadioStatus, RouteSummary, SendError,
+    SerialDevice, SigningCounts, SigningFloors, SigningKey, SigningObservation,
+    SigningObservations, SigningSave, SigningStream, SigningTable, SigningTimestampStore,
+    SigningTimestamps, SigningTimestampsUnreadable, TargetComponent, VehicleKeys, VehicleResult,
+    VehicleSigning, VersionedKey,
 };
 pub use mission::{Downloaded, MissionError, MissionTransfer, Onboard};
 pub use pending::{

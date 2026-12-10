@@ -1,5 +1,5 @@
 //! `POST /api/ops/v1/vehicles/{sysid}/commands` through the HTTP gate: a request that does not
-//! parse is still an input to the vehicle (spec A-5).
+//! parse is still an input to the vehicle (spec A-5, A-19).
 
 mod support;
 
@@ -198,4 +198,605 @@ async fn superseded_start_is_command_superseded() {
     let (status, body) = start.await.unwrap();
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "command_superseded");
+}
+
+const LOITER: u32 = 5;
+
+/// The `outcome` the audit row of each command request carries, in order.
+async fn audited_outcomes(store: &Store, count: usize) -> Vec<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = store
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT params_json FROM audit_events WHERE result != 'result_unknown'
+                     ORDER BY id",
+                )?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, simi_store::StoreError>(rows)
+            })
+            .await
+            .unwrap();
+        if rows.len() == count {
+            return rows
+                .iter()
+                .map(|row| {
+                    serde_json::from_str::<serde_json::Value>(row).unwrap()["outcome"].clone()
+                })
+                .collect();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "audit rows never closed: {rows:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// An incident review tells a command the vehicle's ACK confirmed from one its telemetry did,
+/// and sees why one failed.
+#[tokio::test]
+async fn a19_the_audit_row_says_how_the_command_was_confirmed() {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
+        .nest("/api/ops/v1", ops_vehicle::command::http::routes(commander))
+        .into_parts();
+    let set_mode = |mode: &str| {
+        Request::post("/api/ops/v1/vehicles/1/commands")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"verb":"set_mode","mode":"{mode}"}}"#
+            )))
+            .unwrap()
+    };
+
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(LOITER, true));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let response = router.clone().oneshot(set_mode("GUIDED")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    link.delay(Duration::from_millis(300));
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let lost = tokio::spawn(router.clone().oneshot(set_mode("LOITER")));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.send(L1, 1, heartbeat(LOITER, true));
+    let response = lost.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let response = router.oneshot(set_mode("GUIDED")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+
+    assert_eq!(
+        audited_outcomes(&store, 3).await,
+        [
+            serde_json::json!({"confirmed_by": "ack"}),
+            serde_json::json!({"confirmed_by": "telemetry", "ack": "ack_timeout"}),
+            serde_json::json!({"code": "ack_timeout"}),
+        ]
+    );
+}
+
+/// Spec A-19. The operator aborts an arm whose frame was lost with a disarm, which validation
+/// refuses because the vehicle still shows disarmed. The arm's copies stop anyway, before the
+/// operator hears the refusal, and so they do for a request that does not parse.
+#[tokio::test]
+async fn a19_a_refused_request_still_stops_the_copies_of_earlier_commands() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, None)).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(LOITER, false));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    for abort in [r#"{"verb":"disarm"}"#, r#"{"verb":"fly_away"}"#] {
+        link.answer(None);
+        let _arm = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(link.resending(sysid(1)).is_some());
+        let response = router.clone().oneshot(post(abort)).await.unwrap();
+        assert!(response.status().is_client_error(), "{abort}");
+        assert_eq!(link.resending(sysid(1)), None, "{abort}");
+    }
+    assert_eq!(link.sent().len(), 2, "only the arms went out");
+}
+
+/// The command route over `commander`, with its audit store in `dir`.
+async fn command_route(dir: &TempDir, commander: ops_vehicle::Commander) -> axum::Router {
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
+        .nest("/api/ops/v1", ops_vehicle::command::http::routes(commander))
+        .into_parts();
+    router
+}
+
+fn post(body: &str) -> Request<Body> {
+    Request::post("/api/ops/v1/vehicles/1/commands")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+/// Spec A-19. The operator presses the same button twice. The first command's frame was lost
+/// and it waits for its ACK, so the link refuses the repeat as `request_in_flight`. The first
+/// command's copies go on: the repeat asked for the same thing.
+#[tokio::test]
+async fn a19_a_repeat_of_the_waiting_command_keeps_its_copies() {
+    for (body, armed, verb) in [
+        (
+            r#"{"verb":"rtl"}"#,
+            true,
+            MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+        ),
+        (r#"{"verb":"land"}"#, true, MavCmd::MAV_CMD_NAV_LAND),
+        (
+            r#"{"verb":"set_mode","mode":"LOITER"}"#,
+            true,
+            MavCmd::MAV_CMD_DO_SET_MODE,
+        ),
+        (
+            r#"{"verb":"arm"}"#,
+            false,
+            MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let router = command_route(&dir, commander(&rig, &link, None)).await;
+        rig.identity(1, IdentityState::Ok);
+        rig.send(L1, 1, heartbeat(GUIDED, armed));
+        rig.send(L1, 1, home(HOME_LAT_E7));
+        rig.send(L1, 1, report(HOME_LAT_E7));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        link.answer(None);
+        let _first = tokio::spawn(router.clone().oneshot(post(body)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        link.answer(Some(Err(ops_api::SendError::RequestInFlight {
+            by: Some(ops_api::QueuedBy::Operator),
+        })));
+        let response = router.oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{body}");
+        let first = link.sent()[0].command;
+        assert_eq!(first.command(), verb, "{body}");
+        assert_eq!(
+            link.resending(sysid(1)),
+            Some(first.wire()),
+            "{body}: the first command's copies go on"
+        );
+    }
+}
+
+/// Spec A-19. A camera or gimbal request cannot contradict a flight command, so a return whose
+/// frame was lost keeps its copies.
+#[tokio::test]
+async fn a19_a_payload_request_keeps_the_copies_of_a_flight_command() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, None)).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(HOME_LAT_E7));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    link.answer(None);
+    let _rtl = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"rtl"}"#)));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let rtl = link.sent()[0].command.wire();
+    for body in [
+        r#"{"verb":"capture"}"#,
+        r#"{"verb":"gimbal","pitch_deg":-30,"yaw_deg":10}"#,
+    ] {
+        let response = router.clone().oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{body}");
+        assert_eq!(link.resending(sysid(1)), Some(rtl), "{body}");
+    }
+}
+
+struct SlowCompanion;
+
+impl ops_vehicle::LogYield for SlowCompanion {
+    fn pause_log_download(&self, _: ops_api::Sysid) -> ops_api::link::BoxFuture<'_, bool> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            true
+        })
+    }
+}
+
+/// Spec A-23. A request that does not parse is still a request to the vehicle, so it cancels an
+/// arm that waits for the log download.
+#[tokio::test]
+async fn a23_a_request_that_does_not_parse_cancels_a_waiting_arm() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, Some(Arc::new(SlowCompanion)))).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let arm = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let response = router
+        .oneshot(post(r#"{"verb":"fly_away"}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = arm.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(link.sent().is_empty(), "no arm went out");
+}
+
+/// The command route over `commander` and its audit store in `dir`.
+async fn command_api(dir: &TempDir, commander: ops_vehicle::Commander) -> (axum::Router, Store) {
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
+        .nest("/api/ops/v1", ops_vehicle::command::http::routes(commander))
+        .into_parts();
+    (router, store)
+}
+
+/// Vehicle 1 flies in GUIDED with home and position known.
+async fn airborne(rig: &Rig) {
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(HOME_LAT_E7));
+    settle().await;
+}
+
+/// The status and the JSON body of an answer that came within five seconds.
+async fn answered(
+    request: tokio::task::JoinHandle<Result<axum::response::Response, std::convert::Infallible>>,
+) -> (StatusCode, serde_json::Value) {
+    let response = tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .expect("answered within 5 s")
+        .unwrap()
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+/// The result and params of each closed audit row, in id order, once `count` rows closed within
+/// five seconds.
+async fn closed_rows(store: &Store, count: usize) -> Vec<(String, serde_json::Value)> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = store
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT result, params_json FROM audit_events WHERE result != 'result_unknown'
+                     ORDER BY id",
+                )?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, simi_store::StoreError>(rows)
+            })
+            .await
+            .unwrap();
+        if rows.len() >= count {
+            return rows
+                .into_iter()
+                .map(|(result, params)| (result, serde_json::from_str(&params).unwrap()))
+                .collect();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "audit rows never closed: {rows:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Lets spawned tasks, blocking threads included, run until `link` has `count` commands. False if
+/// that never happens within two seconds.
+async fn sent_soon(link: &FakeControl, count: usize) -> bool {
+    for _ in 0..2_000 {
+        if link.sent().len() >= count {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        settle().await;
+    }
+    false
+}
+
+/// Spec A-26, A-17. The operator double-clicks return and the UI aborts the first fetch. The first
+/// return already took its place, so it still goes out with its copies; the second is the same
+/// request in flight. The same holds for a goto still waiting for its clamp.
+#[tokio::test]
+async fn a26_an_aborted_first_click_still_sends_the_rtl() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, None)).await;
+    airborne(&rig).await;
+    link.answer(None);
+    link.answer(Some(Err(ops_api::SendError::RequestInFlight {
+        by: Some(ops_api::QueuedBy::Operator),
+    })));
+    let arrival = link.hold_stop(sysid(1));
+    let first = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"rtl"}"#)));
+    settle().await;
+    assert!(arrival.reached(), "the first return holds the turn");
+    let second = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"rtl"}"#)));
+    settle().await;
+    first.abort();
+    settle().await;
+    arrival.release();
+    let (status, body) = answered(second).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "request_in_flight");
+    assert_eq!(body["params"]["source"], "operator");
+    let sent = link.sent();
+    assert_eq!(sent.len(), 2, "the first return and the refused repeat");
+    assert_eq!(
+        sent[0].command.command(),
+        MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH
+    );
+    assert_eq!(
+        link.copies(sysid(1)),
+        [sent[0].command.wire()],
+        "the first return keeps its copies"
+    );
+
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, None)).await;
+    airborne(&rig).await;
+    let goto = r#"{"verb":"goto","lat":37.5003,"lon":127.0,"alt_m":30}"#;
+    let arrival = link.hold_stop(sysid(1));
+    let first = tokio::spawn(router.clone().oneshot(post(goto)));
+    settle().await;
+    assert!(arrival.reached(), "the first goto holds the turn");
+    let second = tokio::spawn(router.clone().oneshot(post(goto)));
+    for _ in 0..8 {
+        settle().await;
+    }
+    arrival.release();
+    let (status, body) = answered(second).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "request_in_flight");
+    assert_eq!(body["params"]["source"], "operator");
+    first.abort();
+    assert!(sent_soon(&link, 1).await, "the first goto still went out");
+    assert_eq!(
+        link.sent()
+            .iter()
+            .map(|sent| sent.command.command())
+            .collect::<Vec<_>>(),
+        [MavCmd::MAV_CMD_DO_REPOSITION]
+    );
+}
+
+/// Spec A-17. A `request_in_flight` answer names who queued the command already in flight: the
+/// operator, a pad order or a land_here. The audit row keeps it.
+#[tokio::test]
+async fn a17_request_in_flight_names_who_queued_the_command() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let (router, store) = command_api(&dir, commander(&rig, &link, None)).await;
+    airborne(&rig).await;
+    let sources = [
+        (ops_api::QueuedBy::PadOrder, "pad_order"),
+        (ops_api::QueuedBy::LandHere, "land_here"),
+        (ops_api::QueuedBy::Operator, "operator"),
+    ];
+    for (by, source) in sources {
+        link.answer(Some(Err(ops_api::SendError::RequestInFlight {
+            by: Some(by),
+        })));
+        let request = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"rtl"}"#)));
+        let (status, body) = answered(request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}");
+        assert_eq!(body["params"]["source"], source);
+    }
+    let rows = closed_rows(&store, 3).await;
+    for ((result, params), (_, source)) in rows.iter().zip(sources) {
+        assert_eq!(result, "rejected");
+        assert_eq!(
+            params["outcome"],
+            serde_json::json!({"code": "request_in_flight", "params": {"source": source}})
+        );
+    }
+
+    // The same arm again while the first still waits for the log download.
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let (router, store) =
+        command_api(&dir, commander(&rig, &link, Some(Arc::new(SlowCompanion)))).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    settle().await;
+    let first = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+    settle().await;
+    let repeat = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+    let (status, body) = answered(repeat).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "request_in_flight");
+    assert_eq!(body["params"]["source"], "operator");
+    assert_eq!(answered(first).await.0, StatusCode::OK);
+    let rows = closed_rows(&store, 2).await;
+    assert_eq!(rows[1].0, "rejected");
+    assert_eq!(
+        rows[1].1["outcome"],
+        serde_json::json!({"code": "request_in_flight", "params": {"source": "operator"}})
+    );
+}
+
+/// Spec A-26. A vehicle with 16 requests already waiting for its turn answers the next one
+/// `vehicle_busy` with no params, and the audit row says so.
+#[tokio::test]
+async fn a26_a_full_lane_answers_vehicle_busy() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let (router, store) = command_api(&dir, commander(&rig, &link, None)).await;
+    airborne(&rig).await;
+    let turn = link.hold_queue(sysid(1));
+    let photo = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"capture"}"#)));
+    settle().await;
+    assert!(turn.reached(), "the photo holds the turn");
+    let waiting: Vec<_> = (0..16)
+        .map(|_| tokio::spawn(router.clone().oneshot(post(r#"{"verb":"hold_yaw"}"#))))
+        .collect();
+    for _ in 0..8 {
+        settle().await;
+    }
+    let busy = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"hold_yaw"}"#)));
+    let (status, body) = answered(busy).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["code"], "vehicle_busy");
+    assert_eq!(body["params"], serde_json::json!({}));
+    turn.release();
+    assert_eq!(answered(photo).await.0, StatusCode::OK);
+    for request in waiting {
+        assert_eq!(answered(request).await.0, StatusCode::OK);
+    }
+    let rows = closed_rows(&store, 18).await;
+    let refused: Vec<_> = rows
+        .iter()
+        .filter(|(result, _)| result == "rejected")
+        .map(|(_, params)| params["outcome"].clone())
+        .collect();
+    assert_eq!(refused, [serde_json::json!({"code": "vehicle_busy"})]);
+}
+
+/// The audit row of a command whose client went away still records how the command ended:
+/// accepted with its confirmation, or rejected with its code.
+#[tokio::test]
+async fn a19_a_request_whose_client_left_records_its_outcome() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let (router, store) =
+        command_api(&dir, commander(&rig, &link, Some(Arc::new(SlowCompanion)))).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    settle().await;
+
+    let left = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+    settle().await;
+    left.abort();
+    let rows = closed_rows(&store, 1).await;
+    assert_eq!(rows[0].0, "accepted");
+    assert_eq!(
+        rows[0].1["outcome"],
+        serde_json::json!({"confirmed_by": "ack"})
+    );
+    assert_eq!(link.sent().len(), 1, "the arm went out");
+
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    settle().await;
+    let left = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"arm"}"#)));
+    settle().await;
+    left.abort();
+    let unparsed = router
+        .clone()
+        .oneshot(post(r#"{"verb":"fly_away"}"#))
+        .await
+        .unwrap();
+    assert_eq!(unparsed.status(), StatusCode::BAD_REQUEST);
+    let rows = closed_rows(&store, 3).await;
+    assert_eq!(rows[1].0, "rejected", "the overtaken arm");
+    assert_eq!(
+        rows[1].1["outcome"],
+        serde_json::json!({"code": "overtaken"})
+    );
+    assert_eq!(link.sent().len(), 1, "the second arm never went out");
+}
+
+/// Spec A-19, A-13. The take-back of the map pointing never stops the copies of a return whose
+/// frame was lost: its stop and the gimbal angles keep every copy.
+#[tokio::test]
+async fn a19_a_take_back_keeps_the_copies_of_a_flight_command() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let router = command_route(&dir, commander(&rig, &link, None)).await;
+    airborne(&rig).await;
+    let address = |component| ops_api::ComponentAddress {
+        sysid: sysid(1),
+        component: std::num::NonZeroU8::new(component).unwrap(),
+    };
+    rig.fleet
+        .target_intel(
+            sysid(1),
+            Some(ops_api::TargetIntel {
+                available: true,
+                pointing: true,
+                tracking_component: Some(address(25)),
+                gimbal_manager: Some(address(154)),
+            }),
+        )
+        .await;
+    settle().await;
+    let point = router
+        .clone()
+        .oneshot(post(
+            r#"{"verb":"point_gimbal_at","lat":37.51,"lon":127.01}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(point.status(), StatusCode::OK);
+    settle().await;
+
+    link.answer(None);
+    let _rtl = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"rtl"}"#)));
+    assert!(sent_soon(&link, 2).await);
+    let rtl = link.sent()[1].command.wire();
+    let response = router
+        .oneshot(post(r#"{"verb":"gimbal","pitch_deg":-30,"yaw_deg":10}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = link.sent();
+    let verbs: Vec<_> = sent.iter().map(|sent| sent.command.command()).collect();
+    assert_eq!(
+        verbs[2..],
+        [
+            MavCmd::MAV_CMD_CAMERA_STOP_TRACKING,
+            MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW
+        ]
+    );
+    assert!(
+        sent[2..]
+            .iter()
+            .all(|sent| sent.earlier == ops_api::EarlierCopies::Keep),
+        "{sent:?}"
+    );
+    assert_eq!(link.copies(sysid(1)), [rtl], "the return keeps its copies");
 }

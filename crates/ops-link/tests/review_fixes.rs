@@ -8,8 +8,8 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ops_api::{
-    IdentityState, LinkControl, LinkOrigin, LinkRole, LinkUnavailable, ParamName, SendError,
-    TargetComponent,
+    IdentityState, LinkControl, LinkOrigin, LinkRole, LinkUnavailable, ParamName, QueuedBy,
+    SendError, TargetComponent,
 };
 use ops_link::{
     ACK_QUARANTINE, ACK_TIMEOUT, AGREEING_BEACONS, Beacon, DISCOVERED_EXPIRY, DiscoveryInput,
@@ -140,7 +140,9 @@ async fn late_ack_after_timeout_is_quarantined() {
         .await;
     assert_eq!(
         held,
-        Err(SendError::RequestInFlight),
+        Err(SendError::RequestInFlight {
+            by: Some(QueuedBy::Operator)
+        }),
         "the key is quarantined"
     );
     fakes[0].deliver(accepted_ack(11));

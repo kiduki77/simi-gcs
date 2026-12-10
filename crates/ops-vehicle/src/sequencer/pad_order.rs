@@ -2,11 +2,13 @@
 //! descends in. Higher layers leave first: a vehicle that reached its layer is paused until every
 //! higher one is clear above it. Lower layers land first: a vehicle at its mission end is paused
 //! until every lower one is at its mission end or on the ground. The order pauses and resumes
-//! with its own commands (`CommandSource::PadOrder`) and never starts a vehicle.
+//! with its own commands (`InternalKind::PadOrder`) and never starts a vehicle.
 //!
-//! Operator commands meet the order just before they are sent ([`PadOrders::gate`]). A
+//! Operator commands meet the order when they are handed to the link ([`PadOrders::gate`]). A
 //! mission_start to a vehicle the order holds is refused, and any other command that is not
-//! neutral takes the vehicle out of the order, so the operator flies it.
+//! neutral takes the vehicle out of the order, so the operator flies it. The order's own steps
+//! are judged again there ([`PadOrders::admits`]), in the same turn, so a step never follows an
+//! operator command that took the vehicle.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,14 +16,15 @@ use std::time::{Duration, Instant};
 
 use ops_api::{
     Armed, FleetSnapshot, PadBlocker, PadHold, PadOrderId, PadOrderWait, PadPhase, RejectReason,
-    Sysid, UnverifiedKind, VehicleStates, Verb, WaitReason,
+    Sysid, UnverifiedKind, VehicleSnapshot, VehicleStates, Verb, WaitReason,
 };
 use simi_mavlink::ModeCategory;
 use tokio::task::AbortHandle;
 
 use super::{Seen, horizontal_distance_m};
 use crate::actor::{Input, now};
-use crate::command::issue::{CommandSource, Commander, IssueError};
+use crate::command::issue::{CommandSource, Commander, Internal, IssueError};
+use crate::command::lane::InternalKind;
 use crate::command::types::Command;
 use crate::fleet::Fleet;
 
@@ -299,13 +302,18 @@ impl PadOrders {
     }
 
     /// Registers vehicles that share a pad. A vehicle already in another order leaves it, and a
-    /// hold that order placed carries over, so leaving the hold later still sends a resume.
+    /// hold that order placed carries over, so leaving the hold later still sends a resume. Each
+    /// vehicle's land_here wait ends (spec A-5): a vehicle is never both sequenced and waiting to
+    /// land.
     pub fn register(
         &self,
         commander: &Commander,
         layers: &[Layer],
         vertical_minimum_m: f64,
     ) -> PadOrderId {
+        for layer in layers {
+            commander.land_here().cancel(commander.fleet(), layer.sysid);
+        }
         let mut orders = self.lock();
         orders.next += 1;
         let id = PadOrderId(orders.next);
@@ -355,34 +363,22 @@ impl PadOrders {
         true
     }
 
-    /// Spec A-22 for a command that passed validation and is about to be sent. The order's own
-    /// commands go only to a vehicle it still flies; an operator's mission_start to a held vehicle
-    /// is refused; any other operator command that is not neutral releases the vehicle.
-    pub fn gate(
-        &self,
-        fleet: &Fleet,
-        sysid: Sysid,
-        verb: Verb,
-        source: CommandSource,
-    ) -> Result<(), Gate> {
-        let mut orders = self.lock();
-        if source == CommandSource::PadOrder {
-            return match orders.member(sysid) {
-                Some(_) => Ok(()),
-                None => Err(Gate::Released),
-            };
-        }
+    /// Spec A-22 for an operator command that passed validation and is about to be sent. A
+    /// mission_start to a held vehicle is refused; any other command that is not neutral releases
+    /// the vehicle.
+    pub fn gate(&self, fleet: &Fleet, sysid: Sysid, verb: Verb) -> Result<(), RejectReason> {
         if neutral(verb) {
             return Ok(());
         }
+        let mut orders = self.lock();
         let Some((id, member)) = orders.member(sysid) else {
             return Ok(());
         };
         if verb == Verb::MissionStart {
             if member.hold.is_some() {
-                return Err(Gate::Held(RejectReason::PadOrderHeld {
+                return Err(RejectReason::PadOrderHeld {
                     waiting_for: member.waiting_for.map(|blocker| blocker.sysid),
-                }));
+                });
             }
             if !member.departed {
                 return Ok(());
@@ -391,6 +387,27 @@ impl PadOrders {
         member.release(verb_name(verb));
         orders.show(fleet, id);
         Ok(())
+    }
+
+    /// Spec A-22 for one of `order`'s own steps about to be sent: true while `order` still flies
+    /// the vehicle and `vehicle`, its snapshot now, does not show it taken over. A takeover
+    /// releases it.
+    pub fn admits(&self, fleet: &Fleet, order: PadOrderId, vehicle: &VehicleSnapshot) -> bool {
+        let mut orders = self.lock();
+        let Some(member) = orders.orders.get_mut(&order).and_then(|found| {
+            found
+                .members
+                .iter_mut()
+                .find(|m| m.sysid == vehicle.sysid && m.controlled)
+        }) else {
+            return false;
+        };
+        if taken_over(member, &Seen::of(vehicle, now().mono)) {
+            member.release("a failsafe or the pilot took the vehicle");
+            orders.show(fleet, order);
+            return false;
+        }
+        true
     }
 
     /// Judges every member of `id` against `vehicles` and returns the members due a step.
@@ -518,14 +535,6 @@ impl PadOrders {
     }
 }
 
-/// Why the order stops a command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Gate {
-    Held(RejectReason),
-    /// The order's own command, for a vehicle it no longer flies.
-    Released,
-}
-
 fn verb_name(verb: Verb) -> &'static str {
     match verb {
         Verb::MissionStart => "an operator mission_start after departure",
@@ -639,10 +648,10 @@ fn next_action(
     Some(first_blocker(&below).map_or(Decision::Land, Decision::Wait))
 }
 
-/// Judges the order on every fleet change. Each step is judged again on the latest fleet just
-/// before it is sent, and runs in a task of its own, so one vehicle's slow ACK never holds up
-/// another's pause. An operator command between that judgment and the send meets the gate, which
-/// sends the order's command only to a vehicle the order still flies.
+/// Judges the order on every fleet change. Each step is judged again on the latest fleet when it
+/// is claimed and once more when it is handed to the link, and runs in a task of its own, so one
+/// vehicle's slow ACK never holds up another's pause. An operator command that took the vehicle
+/// before the hand-over drops the step.
 async fn run(commander: Commander, id: PadOrderId) {
     let mut fleet = commander.fleet().subscribe();
     loop {
@@ -673,7 +682,11 @@ async fn send_step(commander: Commander, id: PadOrderId, sysid: Sysid) {
         Step::Resume(_) => Command::Continue,
     };
     let sent = commander
-        .issue(sysid, command, CommandSource::PadOrder)
+        .issue(
+            sysid,
+            command,
+            CommandSource::Internal(Internal(InternalKind::PadOrder { order: id })),
+        )
         .await;
     if let Err(error) = &sent {
         tracing::warn!(

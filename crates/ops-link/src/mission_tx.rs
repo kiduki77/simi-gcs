@@ -125,7 +125,7 @@ impl LinkManager {
             .begin_mission(sysid)
             .await
             .map_err(|error| match error {
-                SendError::RequestInFlight => MissionError::Busy,
+                SendError::RequestInFlight { .. } => MissionError::Busy,
                 error => MissionError::LinkUnavailable {
                     reason: unavailable(error),
                     onboard: Onboard::Untouched,
