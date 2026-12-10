@@ -100,7 +100,7 @@ def test_a_landed_sortie_is_retrieved_and_hashes_as_listed(name, sitl, observer,
         archive = tmp_path / "var" / "sorties"
         device = next(p for p in archive.iterdir() if not p.name.startswith("."))
         for path, data in FILES.items():
-            got = (device / SORTIE / path).read_bytes()
+            got = (device / SORTIE / f"g{job['generation']}" / path).read_bytes()
             assert hashlib.sha256(got).hexdigest() == hashlib.sha256(data).hexdigest(), path
 
         status, usage = gcs.call("GET", "/api/ops/v1/archive/usage")
