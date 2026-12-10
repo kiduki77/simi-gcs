@@ -589,58 +589,112 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gcs_host_refuses_what_the_vehicle_reads_as_itself() {
-        for host in [
-            "127.0.0.1",
-            "127.8.9.10",
-            "127.0.0.1.",
-            " localhost ",
-            "LocalHost.",
-            "drone.localhost",
-            "localhost.localdomain",
-            "ip6-localhost",
-            "IP6-Loopback",
-            "::1",
-            "[::1]",
-            "::ffff:127.0.0.1",
-            "0.0.0.0",
-            "::",
-        ] {
-            assert_eq!(
-                GcsHost::parse(host),
-                Err(GcsHostRefusal::TheVehicle),
-                "{host}"
-            );
+    fn gcs_host_refuses_what_the_vehicle_cannot_dial() {
+        let too_long = "a".repeat(254);
+        let refused: [(GcsHostRefusal, &[&str]); 5] = [
+            (
+                GcsHostRefusal::TheVehicle,
+                &[
+                    "127.0.0.1",
+                    "127.8.9.10",
+                    "127.0.1.1",
+                    "127.0.0.1.",
+                    " localhost ",
+                    "LocalHost.",
+                    "drone.localhost",
+                    "localhost.localdomain",
+                    "localhost6",
+                    "localhost6.localdomain6",
+                    "ip6-localhost",
+                    "IP6-Loopback",
+                    "::1",
+                    "[::1]",
+                    "::ffff:127.0.0.1",
+                    "0.0.0.0",
+                    "::",
+                ],
+            ),
+            (
+                GcsHostRefusal::NotCanonical,
+                &[
+                    "2130706433",
+                    "0x7f000001",
+                    "0X7F.1",
+                    "127.1",
+                    "017700000001",
+                    "127.0.0.01",
+                    "0",
+                    "0.",
+                    "0x",
+                    "1.2.3.4.5",
+                ],
+            ),
+            (
+                GcsHostRefusal::Malformed,
+                &[
+                    "",
+                    " ",
+                    ".",
+                    "..",
+                    "gcs\0",
+                    "gcs 1",
+                    "\u{ff11}\u{ff10}.8.0.1",
+                    "g\u{ff43}s",
+                    "fe80::1%eth0",
+                    "[fe80::1%eth0]",
+                    "[gcs-1.vpn]",
+                    "gcs-1:14550",
+                    "[10.8.0.1",
+                    &too_long,
+                ],
+            ),
+            (
+                GcsHostRefusal::Ipv6,
+                &["fe80::1", "[fe80::1]", "2001:db8::1", "[2001:db8::1]."],
+            ),
+            (
+                GcsHostRefusal::NotUnicast,
+                &[
+                    "255.255.255.255",
+                    "224.0.0.1",
+                    "239.255.255.250",
+                    "0.1.2.3",
+                    "::ffff:224.0.0.1",
+                ],
+            ),
+        ];
+        for (refusal, hosts) in refused {
+            for host in hosts {
+                assert_eq!(GcsHost::parse(host), Err(refusal), "{host:?}");
+            }
         }
-        for host in [
-            "2130706433",
-            "0x7f000001",
-            "0X7F.1",
-            "127.1",
-            "017700000001",
-            "127.0.0.01",
-            "0",
-            "0.",
-            "0x",
-            "1.2.3.4.5",
+    }
+
+    #[test]
+    fn gcs_host_keeps_the_form_the_vehicle_dials() {
+        for (host, canonical) in [
+            ("10.8.0.1", "10.8.0.1"),
+            ("10.8.0.1.", "10.8.0.1"),
+            (" 10.8.0.1 ", "10.8.0.1"),
+            ("[10.8.0.1]", "10.8.0.1"),
+            ("::ffff:10.8.0.1", "10.8.0.1"),
+            ("[::ffff:10.8.0.1]", "10.8.0.1"),
+            ("169.254.10.1", "169.254.10.1"),
+            ("GCS-1.vpn.", "gcs-1.vpn"),
+            ("cafe", "cafe"),
+            ("1e100.net", "1e100.net"),
+            ("localhost.example", "localhost.example"),
+            ("my_gcs", "my_gcs"),
         ] {
-            assert_eq!(
-                GcsHost::parse(host),
-                Err(GcsHostRefusal::NotCanonical),
-                "{host}"
-            );
+            let parsed = GcsHost::parse(host).map(|host| host.to_string());
+            assert_eq!(parsed.as_deref(), Ok(canonical), "{host:?}");
         }
-        for (host, parsed) in [
-            ("10.8.0.1", GcsHost::Ip("10.8.0.1".parse().unwrap())),
-            ("::ffff:10.8.0.1", GcsHost::Ip("10.8.0.1".parse().unwrap())),
-            ("[fe80::1]", GcsHost::Ip("fe80::1".parse().unwrap())),
-            ("gcs-1.vpn.", GcsHost::Name),
-            ("cafe", GcsHost::Name),
-            ("1e100.net", GcsHost::Name),
-            ("localhost.example", GcsHost::Name),
-        ] {
-            assert_eq!(GcsHost::parse(host), Ok(parsed), "{host}");
-        }
+        assert_eq!(
+            GcsHost::parse("::ffff:10.8.0.1"),
+            Ok(GcsHost::Ip(Ipv4Addr::new(10, 8, 0, 1)))
+        );
+        let longest = "a".repeat(253);
+        assert_eq!(GcsHost::parse(&longest).map(|host| host.to_string()), Ok(longest));
     }
 
     #[test]

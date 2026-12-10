@@ -1448,6 +1448,19 @@ async fn loopback_gcs_host_refused() {
         "017700000001",
         "127.0.0.01",
         "0",
+        "localhost6",
+        // The vehicle dials IPv4 only, to one host, from a config line it renders.
+        "fe80::1",
+        "[2001:db8::1]",
+        "255.255.255.255",
+        "224.0.0.1",
+        "0.1.2.3",
+        "",
+        ".",
+        "gcs 1",
+        "gcs\0",
+        "\u{ff11}\u{ff10}.8.0.1",
+        "fe80::1%eth0",
     ] {
         let (status, preview) = gcs
             .call(
@@ -1461,5 +1474,31 @@ async fn loopback_gcs_host_refused() {
         assert_eq!(preview["state"], "no_desired", "{host}: {preview}");
         assert_eq!(preview["field"], "gcs.host", "{host}: {preview}");
         assert!(preview["token"].is_null());
+    }
+}
+
+/// The vehicle gets the address in the form the GCS checked, not as it was typed.
+#[tokio::test]
+async fn the_gcs_host_reaches_the_vehicle_in_canonical_form() {
+    let gcs = gcs().await;
+    for (host, canonical) in [
+        ("10.8.0.1.", "10.8.0.1"),
+        ("[::ffff:10.8.0.1]", "10.8.0.1"),
+        (" GCS-1.vpn. ", "gcs-1.vpn"),
+    ] {
+        let (status, preview) = gcs
+            .call(
+                ADMIN,
+                "POST",
+                "/vehicles/1/config/preview",
+                Some(json!({ "link": { "gcs_mode": "manual", "gcs_host": host } })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(
+            preview["changes"][0],
+            json!({ "path": "gcs.host", "actual": "127.0.0.1", "desired": canonical }),
+            "{host:?}: {preview}"
+        );
     }
 }

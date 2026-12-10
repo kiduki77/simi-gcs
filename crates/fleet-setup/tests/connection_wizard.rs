@@ -130,6 +130,8 @@ fn loopback_gcs_host_refused() {
         "IP6-Loopback",
         "drone.localhost",
         "localhost.localdomain",
+        "localhost6",
+        "127.0.1.1",
     ] {
         let plan = ask(&answers, Some(host));
         assert_eq!(
@@ -166,21 +168,52 @@ fn loopback_gcs_host_refused() {
         );
     }
 
-    for host in ["169.254.10.1", "fe80::1"] {
+    // The vehicle dials with an IPv4-only client, and a broadcast or multicast address is no
+    // one host. A host outside the vehicle config's host characters would never be pushed.
+    for (host, warning) in [
+        ("fe80::1", "gcs_host_ipv6"),
+        ("[2001:db8::1]", "gcs_host_ipv6"),
+        ("255.255.255.255", "gcs_host_not_unicast"),
+        ("224.0.0.1", "gcs_host_not_unicast"),
+        ("0.1.2.3", "gcs_host_not_unicast"),
+        (".", "gcs_host_malformed"),
+        ("gcs 1", "gcs_host_malformed"),
+        ("gcs\0", "gcs_host_malformed"),
+        ("\u{ff11}\u{ff10}.8.0.1", "gcs_host_malformed"),
+        ("fe80::1%eth0", "gcs_host_malformed"),
+    ] {
         let plan = ask(&answers, Some(host));
         assert_eq!(
-            plan["link"]["gcs_host"], host,
-            "a link-local host may be right"
+            plan["link"],
+            json!({"network_kind": "vpn", "gcs_mode": null, "gcs_host": null}),
+            "{host:?} is not proposed"
         );
         assert!(
-            keys(&plan, "warnings").contains(&"gcs_host_link_local".to_owned()),
-            "{host}: {plan}"
+            keys(&plan, "warnings").contains(&warning.to_owned()),
+            "{host:?}: {plan}"
         );
     }
 
-    for host in ["10.8.0.1", "gcs-1.vpn", "cafe", "1e100.net"] {
+    let plan = ask(&answers, Some("169.254.10.1"));
+    assert_eq!(
+        plan["link"]["gcs_host"], "169.254.10.1",
+        "a link-local host may be right"
+    );
+    assert!(
+        keys(&plan, "warnings").contains(&"gcs_host_link_local".to_owned()),
+        "{plan}"
+    );
+
+    for (host, proposed) in [
+        ("10.8.0.1", "10.8.0.1"),
+        ("10.8.0.1.", "10.8.0.1"),
+        ("::ffff:10.8.0.1", "10.8.0.1"),
+        ("GCS-1.vpn.", "gcs-1.vpn"),
+        ("cafe", "cafe"),
+        ("1e100.net", "1e100.net"),
+    ] {
         let plan = ask(&answers, Some(host));
-        assert_eq!(plan["link"]["gcs_host"], host);
+        assert_eq!(plan["link"]["gcs_host"], proposed, "{host:?}");
         let warnings = keys(&plan, "warnings");
         assert!(
             warnings
