@@ -2,6 +2,7 @@
 //! read back and compared. Nothing is rolled back; pushing again writes only what still differs.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use ops_api::{ArmedGuard, GuardDecision, GuardScope, GuardSite, Onboard, ParamName, Sysid, SysidSet};
 use serde::{Deserialize, Serialize};
@@ -207,8 +208,26 @@ const PUSH: EventKind = EventKind::setting("ops.mission.safety_push");
 
 /// Writes `plan`. Each actual write passes the guard right before it; the final read-back must
 /// match what was written and what the judgment read. Success replaces the vehicle's verified
-/// record.
+/// record. Runs to its end even when the caller goes away, so a push never stops between a write
+/// and its audit row.
 pub async fn push_safety(
+    vehicle: Arc<dyn SafetyVehicle>,
+    guard: ArmedGuard,
+    store: Store,
+    cache: PassCache,
+    plan: SafetyPlan,
+    acks: Vec<AckWarning>,
+    actor: Actor,
+) -> Result<SafetyPushed, SafetyFailure> {
+    let push = async move {
+        run_push(vehicle.as_ref(), &guard, &store, &cache, plan, &acks, actor).await
+    };
+    tokio::spawn(push)
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+}
+
+async fn run_push(
     vehicle: &dyn SafetyVehicle,
     guard: &ArmedGuard,
     store: &Store,

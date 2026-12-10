@@ -157,17 +157,18 @@ async fn push_vehicle_safety(
         )
         .await?;
         let pushed = push_safety(
-            api.vehicle.as_ref(),
-            &api.guard,
-            &api.store,
-            &api.cache,
+            Arc::clone(&api.vehicle),
+            api.guard.clone(),
+            api.store.clone(),
+            api.cache.clone(),
             plan,
-            &[],
+            Vec::new(),
             actor,
         )
         .await?;
         Ok::<_, ApiError>(pushed.applied().clone())
     };
+    // Prepare holds the vehicle's turn; the push it leads to must not be cut by a caller leaving.
     match tokio::spawn(work).await {
         Ok(applied) => Ok(Json(applied?)),
         Err(error) => std::panic::resume_unwind(error.into_panic()),
