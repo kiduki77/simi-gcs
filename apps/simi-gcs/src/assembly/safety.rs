@@ -4,16 +4,27 @@
 
 use std::sync::Arc;
 
+use fleet_setup::params::{
+    InvalidValue, NoCurrentList, ParamWrites, Params, SafetyRow, SafetyWanted, SafetyWrite,
+    WriteError,
+};
 use ops_api::link::BoxFuture;
-use ops_api::{FenceName, LinkControl, LinkEpoch, MissionError, ParamError, ParamName, ParamReading, Sysid};
+use ops_api::{
+    Blocker, FenceName, LinkAdminError, LinkControl, LinkEpoch, LinkId, LinkSpec, LinkStatus,
+    LinkUnavailable, MissionError, ParamError, ParamName, ParamReading, SafetyVerify, SendError,
+    Sysid, TargetComponent, UnverifiedCause, VehicleStates, VerifyReuse,
+};
+use ops_link::LinkManager;
 use ops_mission::Library;
-use ops_mission::plan::{FenceAction, RallyPoint};
+use ops_mission::plan::{FenceAction, PlanPoint, RallyPoint};
 use ops_mission::safety::http::SafetyApi;
 use ops_mission::safety::{
-    FenceFault, IndexRefusal, ParamIndex, ParamWrite, PassCache, PortError, RallyFault,
-    RowOutcome, SafetyReader, SafetyVehicle, VehicleIdentity, VehicleTurns,
+    FenceFault, IndexRefusal, ParamIndex, ParamWrite, PassCache, PortError, RallyFault, Reuse,
+    RowOutcome, SafetyReader, SafetyVehicle, VehicleIdentity, VehicleTurns, Wanted, verify_safety,
 };
+use ops_vehicle::fence::{BreachAction, OnboardError, OnboardFences};
 use simi_http::{Actor, Routes};
+use simi_mavlink::{MavCommand, ParamEncodeError, ParamType, Profile, RallyItem};
 use simi_store::Store;
 
 use super::ops::Ops;
@@ -28,84 +39,409 @@ pub(crate) struct SafetyLinks {
     pub safety: Arc<dyn LinkControl>,
 }
 
-pub(crate) fn safety_links(_link: Arc<dyn LinkControl>, _turns: VehicleTurns) -> SafetyLinks {
-    todo!()
+pub(crate) fn safety_links(link: Arc<dyn LinkControl>, turns: VehicleTurns) -> SafetyLinks {
+    SafetyLinks {
+        readiness: Arc::new(QueuedReads {
+            link: Arc::clone(&link),
+            turns,
+        }),
+        safety: link,
+    }
 }
 
-/// `ops-mission`'s safety ports over the vehicle.
-pub(crate) struct VehicleSafety;
+/// A link whose parameter reads wait while a safety job holds the vehicle's turn.
+struct QueuedReads {
+    link: Arc<dyn LinkControl>,
+    turns: VehicleTurns,
+}
 
-impl SafetyReader for VehicleSafety {
-    fn identity(&self, _sysid: Sysid) -> Option<VehicleIdentity> {
-        todo!()
+impl LinkControl for QueuedReads {
+    fn add_link(&self, spec: LinkSpec) -> BoxFuture<'_, Result<LinkId, LinkAdminError>> {
+        self.link.add_link(spec)
+    }
+
+    fn remove_link(&self, link: LinkId) -> BoxFuture<'_, Result<(), LinkAdminError>> {
+        self.link.remove_link(link)
+    }
+
+    fn link_statuses(&self) -> Vec<LinkStatus> {
+        self.link.link_statuses()
+    }
+
+    fn send_command(
+        &self,
+        sysid: Sysid,
+        component: TargetComponent,
+        command: MavCommand,
+    ) -> BoxFuture<'_, Result<(), SendError>> {
+        self.link.send_command(sysid, component, command)
     }
 
     fn read_param(
         &self,
-        _sysid: Sysid,
-        _name: ParamName,
+        sysid: Sysid,
+        name: ParamName,
     ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
-        todo!()
+        Box::pin(async move {
+            let _turn = self.turns.take_for_read(sysid).await;
+            self.link.read_param(sysid, name).await
+        })
+    }
+
+    fn write_param(
+        &self,
+        sysid: Sysid,
+        name: ParamName,
+        value: f64,
+        ty: ParamType,
+    ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
+        self.link.write_param(sysid, name, value, ty)
+    }
+
+    fn fetch_params(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<ParamReading>, ParamError>> {
+        self.link.fetch_params(sysid)
+    }
+}
+
+/// `ops-mission`'s safety ports over the vehicle.
+pub(crate) struct VehicleSafety {
+    /// The plain link: safety reads run while their caller holds the turn.
+    pub link: Arc<dyn LinkControl>,
+    pub states: Arc<dyn VehicleStates>,
+    pub params: Params,
+    pub writes: ParamWrites,
+    pub manager: LinkManager,
+    pub onboard: OnboardFences,
+}
+
+impl SafetyReader for VehicleSafety {
+    fn identity(&self, sysid: Sysid) -> Option<VehicleIdentity> {
+        let snapshot = self.states.snapshot(sysid)?;
+        let Profile::Resolved { firmware } = snapshot.profile else {
+            return None;
+        };
+        let version = self
+            .params
+            .firmware_version(sysid)
+            .filter(|(epoch, _)| *epoch == snapshot.link_epoch)
+            .map(|(_, version)| version);
+        Some(VehicleIdentity {
+            firmware,
+            version,
+            epoch: snapshot.link_epoch,
+        })
+    }
+
+    fn read_param(
+        &self,
+        sysid: Sysid,
+        name: ParamName,
+    ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
+        self.link.read_param(sysid, name)
     }
 }
 
 impl SafetyVehicle for VehicleSafety {
-    fn param_index(&self, _sysid: Sysid) -> Result<ParamIndex, IndexRefusal> {
-        todo!()
+    fn param_index(&self, sysid: Sysid) -> Result<ParamIndex, IndexRefusal> {
+        let snapshot = self
+            .states
+            .snapshot(sysid)
+            .ok_or(IndexRefusal::NotLoaded)?;
+        match snapshot.profile {
+            Profile::Unresolved => return Err(IndexRefusal::ProfileUnresolved),
+            Profile::Unsupported { mav_type } => {
+                return Err(IndexRefusal::VehicleUnsupported { mav_type });
+            }
+            Profile::Resolved { .. } => {}
+        }
+        let (epoch, list) = self.params.list_now(sysid).map_err(|refusal| match refusal {
+            NoCurrentList::Fetching => IndexRefusal::ListBusy,
+            NoCurrentList::UnknownVehicle | NoCurrentList::NotLoaded => IndexRefusal::NotLoaded,
+        })?;
+        let version = self
+            .params
+            .firmware_version(sysid)
+            .filter(|(at, _)| *at == epoch)
+            .map(|(_, version)| version)
+            .or(list.version);
+        Ok(ParamIndex {
+            identity: VehicleIdentity {
+                firmware: list.firmware,
+                version,
+                epoch,
+            },
+            types: list
+                .params
+                .iter()
+                .map(|(name, param)| (name.clone(), param.ty))
+                .collect(),
+        })
     }
 
     fn write_params(
         &self,
-        _sysid: Sysid,
-        _epoch: LinkEpoch,
-        _writes: Vec<ParamWrite>,
+        sysid: Sysid,
+        epoch: LinkEpoch,
+        writes: Vec<ParamWrite>,
     ) -> BoxFuture<'_, Result<Vec<RowOutcome>, PortError>> {
-        todo!()
+        Box::pin(async move {
+            let writes = writes
+                .into_iter()
+                .map(|write| SafetyWrite {
+                    name: write.name,
+                    wanted: match write.wanted {
+                        Wanted::Value(value) => SafetyWanted::Value(value),
+                        Wanted::Bits { mask, set } => SafetyWanted::Bits { mask, set },
+                    },
+                })
+                .collect();
+            let rows = self
+                .writes
+                .write_mission_safety(sysid, epoch, writes)
+                .await
+                .map_err(|error| port_error(sysid, error))?;
+            Ok(rows
+                .into_iter()
+                .map(|row| match row {
+                    SafetyRow::Unchanged(value) => RowOutcome::Unchanged(value),
+                    SafetyRow::Written {
+                        previous,
+                        read,
+                        sends,
+                    } => RowOutcome::Written {
+                        previous,
+                        read,
+                        sends,
+                    },
+                    SafetyRow::Rejected { previous, read } => {
+                        RowOutcome::Rejected { previous, read }
+                    }
+                    SafetyRow::Unknown { previous } => RowOutcome::Unknown { previous },
+                    SafetyRow::Refused(error) => RowOutcome::Refused(port_error(sysid, error)),
+                    SafetyRow::NotAttempted => RowOutcome::NotAttempted,
+                })
+                .collect())
+        })
     }
 
-    fn download_rally(&self, _sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>> {
-        todo!()
+    fn download_rally(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>> {
+        Box::pin(async move {
+            let downloaded = self
+                .manager
+                .download_rally(sysid)
+                .await
+                .map_err(RallyFault::Transfer)?;
+            let items = downloaded.decoded.map_err(RallyFault::Decode)?;
+            Ok(items
+                .into_iter()
+                .map(|item| RallyPoint {
+                    at: PlanPoint {
+                        lat_deg: item.lat_deg,
+                        lon_deg: item.lon_deg,
+                    },
+                    alt_m: item.alt_m,
+                })
+                .collect())
+        })
     }
 
     fn upload_rally(
         &self,
-        _sysid: Sysid,
-        _points: Vec<RallyPoint>,
+        sysid: Sysid,
+        points: Vec<RallyPoint>,
     ) -> BoxFuture<'_, Result<(), RallyFault>> {
-        todo!()
+        Box::pin(async move {
+            let items: Vec<RallyItem> = points
+                .iter()
+                .map(|point| RallyItem {
+                    lat_deg: point.at.lat_deg,
+                    lon_deg: point.at.lon_deg,
+                    alt_m: point.alt_m,
+                })
+                .collect();
+            self.manager
+                .upload_rally(sysid, &items)
+                .await
+                .map_err(RallyFault::Transfer)
+        })
     }
 
     fn fence_holds(
         &self,
-        _sysid: Sysid,
-        _names: Vec<FenceName>,
-        _action: FenceAction,
+        sysid: Sysid,
+        names: Vec<FenceName>,
+        action: FenceAction,
     ) -> BoxFuture<'_, Result<bool, FenceFault>> {
-        todo!()
+        Box::pin(async move {
+            self.onboard
+                .holds(sysid, names, breach_action(action))
+                .await
+                .map_err(|error| fence_fault(sysid, error))
+        })
     }
 
     fn upload_fence(
         &self,
-        _sysid: Sysid,
-        _names: Vec<FenceName>,
-        _action: FenceAction,
-        _actor: Actor,
+        sysid: Sysid,
+        names: Vec<FenceName>,
+        action: FenceAction,
+        actor: Actor,
     ) -> BoxFuture<'_, Result<(), FenceFault>> {
-        todo!()
+        Box::pin(async move {
+            self.onboard
+                .upload(sysid, names, breach_action(action), None, actor)
+                .await
+                .map(|_| ())
+                .map_err(|error| fence_fault(sysid, error))
+        })
     }
 
-    fn mission_on_vehicle(&self, _sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
-        todo!()
+    fn mission_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
+        Box::pin(async move {
+            let downloaded = self.manager.download_mission(sysid).await?;
+            Ok(!downloaded.wire.is_empty())
+        })
+    }
+
+    fn home(&self, sysid: Sysid) -> Option<PlanPoint> {
+        let home = self.states.snapshot(sysid)?.home?;
+        Some(PlanPoint {
+            lat_deg: home.position.lat_deg,
+            lon_deg: home.position.lon_deg,
+        })
     }
 }
 
-pub fn routes(ops: &Ops, store: Store, library: Library) -> Routes {
+fn port_error(sysid: Sysid, error: WriteError) -> PortError {
+    match error {
+        WriteError::Blocked(reason) => PortError::Blocked(vec![Blocker { sysid, reason }]),
+        WriteError::EpochChanged | WriteError::ListChanged => PortError::EpochChanged,
+        WriteError::NotLoaded | WriteError::UnknownParam(_) => PortError::NotLoaded,
+        WriteError::ListBusy => PortError::ListBusy,
+        WriteError::Busy => PortError::WriteBusy,
+        WriteError::Link(reason) => PortError::Link(reason),
+        WriteError::UnknownVehicle => PortError::Link(LinkUnavailable::NoRoute),
+        WriteError::InvalidValue { name, reason } => PortError::Invalid {
+            name,
+            reason: match reason {
+                InvalidValue::NotFinite => ParamEncodeError::NotFinite,
+                InvalidValue::NotInteger => ParamEncodeError::NotInteger,
+                InvalidValue::OutOfTypeRange => ParamEncodeError::OutOfRange,
+                InvalidValue::NotRepresentable => ParamEncodeError::NotRepresentable,
+            },
+        },
+        WriteError::OutOfRange { name, .. } => PortError::Invalid {
+            name,
+            reason: ParamEncodeError::OutOfRange,
+        },
+        WriteError::Unconfirmed(name) | WriteError::Rejected { name, .. } => PortError::Unread(name),
+        // Batch-only refusals: a safety write never meets them.
+        WriteError::NoChanges
+        | WriteError::TooManyChanges
+        | WriteError::DuplicateParam(_)
+        | WriteError::MetadataUnverified(_)
+        | WriteError::PlanDigestMismatch
+        | WriteError::BatchNotFound => PortError::EpochChanged,
+    }
+}
+
+fn breach_action(action: FenceAction) -> BreachAction {
+    match action {
+        FenceAction::Report => BreachAction::Report,
+        FenceAction::Rtl => BreachAction::Rtl,
+        FenceAction::Land => BreachAction::Land,
+        FenceAction::Brake => BreachAction::Brake,
+    }
+}
+
+fn fence_fault(sysid: Sysid, error: OnboardError) -> FenceFault {
+    match error {
+        OnboardError::AfterWrite(error) => fence_fault(sysid, *error),
+        OnboardError::Transfer(error) => FenceFault::Transfer(error),
+        OnboardError::Busy => FenceFault::Transfer(MissionError::Busy),
+        OnboardError::RegistryUnread => FenceFault::RegistryUnread,
+        OnboardError::WouldBreach { .. } => FenceFault::WouldBreach,
+        OnboardError::ConfirmRequired { reason, .. } => {
+            FenceFault::Blocked(vec![Blocker { sysid, reason }])
+        }
+        OnboardError::UnknownVehicle => FenceFault::Transfer(MissionError::LinkUnavailable {
+            reason: LinkUnavailable::NoRoute,
+            onboard: ops_api::Onboard::Untouched,
+        }),
+        OnboardError::NotVerified { .. }
+        | OnboardError::Param { .. }
+        | OnboardError::ProfileUnresolved
+        | OnboardError::VehicleUnsupported { .. }
+        | OnboardError::NoFences
+        | OnboardError::UnknownFence(_)
+        | OnboardError::UnknownFenceName(_)
+        | OnboardError::NotForVehicle(_)
+        | OnboardError::StorageUnavailable => FenceFault::NotVerified,
+    }
+}
+
+/// The mission entry check over the vehicle, bound into the commander once assembled.
+pub(crate) struct Verifier {
+    pub vehicle: Arc<VehicleSafety>,
+    pub turns: VehicleTurns,
+    pub store: Store,
+    pub cache: PassCache,
+}
+
+impl SafetyVerify for Verifier {
+    fn verify(
+        &self,
+        sysid: Sysid,
+        reuse: VerifyReuse,
+    ) -> BoxFuture<'_, Result<(), UnverifiedCause>> {
+        let reuse = match reuse {
+            VerifyReuse::Fresh => Reuse::Fresh,
+            VerifyReuse::RecentPass => Reuse::RecentPass,
+        };
+        Box::pin(verify_safety(
+            self.vehicle.as_ref(),
+            &self.turns,
+            &self.store,
+            &self.cache,
+            sysid,
+            reuse,
+        ))
+    }
+}
+
+/// The safety routes, with the start check bound into the commander over the same vehicle,
+/// turns and pass cache.
+pub fn routes(
+    ops: &Ops,
+    store: Store,
+    library: Library,
+    params: Params,
+    writes: ParamWrites,
+) -> Routes {
+    let vehicle = Arc::new(VehicleSafety {
+        link: Arc::new(ops.manager.clone()),
+        states: Arc::clone(&ops.vehicles),
+        params,
+        writes,
+        manager: ops.manager.clone(),
+        onboard: ops.onboard.clone(),
+    });
+    let cache = PassCache::new();
+    let verifier = Verifier {
+        vehicle: Arc::clone(&vehicle),
+        turns: ops.turns.clone(),
+        store: store.clone(),
+        cache: cache.clone(),
+    };
+    if ops.verify.set(Arc::new(verifier)).is_err() {
+        tracing::error!("the mission start check was bound twice");
+    }
     ops_mission::safety::http::routes(SafetyApi {
-        vehicle: Arc::new(VehicleSafety),
+        vehicle,
         turns: ops.turns.clone(),
         guard: ops.guard.clone(),
         store,
-        cache: PassCache::new(),
+        cache,
         library,
     })
 }

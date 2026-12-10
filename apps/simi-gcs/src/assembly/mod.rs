@@ -144,7 +144,6 @@ pub fn assemble(
         }),
     );
     let library = ops_mission::Library::new(store.clone());
-    let safety = safety::routes(ops, store.clone(), library.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
     let audit = platform::audit::routes(store.clone());
@@ -158,6 +157,13 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
+    let safety = safety::routes(
+        ops,
+        store.clone(),
+        library.clone(),
+        params.clone(),
+        param_writes.clone(),
+    );
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(ASSISTANT_API, assistant.routes())
         .nest(AUTH_API, accounts.routes())

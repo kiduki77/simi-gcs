@@ -21,6 +21,7 @@ use simi_http::BoxFuture;
 use simi_store::Store;
 use tokio::sync::watch;
 
+use super::safety::safety_links;
 use crate::config::PortRange;
 
 #[derive(Clone)]
@@ -52,6 +53,8 @@ pub struct Ops {
     pub signings: Arc<OnceLock<fleet_config::VehicleSignings>>,
     /// Each vehicle's one turn for safety previews, pushes, start checks and readiness reads.
     pub turns: VehicleTurns,
+    /// The mission start check the commander asks, bound once the safety routes are assembled.
+    pub verify: Arc<OnceLock<Arc<dyn SafetyVerify>>>,
 }
 
 /// What signing the links start under, read before any link opens so none runs unenforced.
@@ -90,13 +93,15 @@ impl Ops {
             fences.subscribe(),
         );
         tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
+        let turns = VehicleTurns::new();
+        let verify = Arc::new(OnceLock::new());
         // The companion log download hook arrives with the fleet agent.
         let commander = Commander::new(
             fleet.clone(),
             Arc::new(manager.clone()),
             fences.subscribe(),
             None,
-            Arc::new(LateVerify),
+            Arc::new(LateVerify(Arc::clone(&verify))),
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
@@ -122,7 +127,7 @@ impl Ops {
         );
         let readiness = ReadinessJudge::spawn(Sources {
             states: Arc::clone(&vehicles),
-            link: Arc::new(manager.clone()),
+            link: safety_links(Arc::new(manager.clone()), turns.clone()).readiness,
             onboard: onboard.clone(),
             fences: fences.subscribe(),
             ports: Vec::new(),
@@ -144,21 +149,26 @@ impl Ops {
             readiness,
             udp_ports,
             signings,
-            turns: VehicleTurns::new(),
+            turns,
+            verify,
         })
     }
 }
 
-/// The mission entry check, bound once `ops-mission`'s safety verification is assembled.
-struct LateVerify;
+/// The mission entry check, bound once `ops-mission`'s safety verification is assembled. Before
+/// that, which is only the moment the server starts, every check is a passing refusal.
+struct LateVerify(Arc<OnceLock<Arc<dyn SafetyVerify>>>);
 
 impl SafetyVerify for LateVerify {
     fn verify(
         &self,
-        _sysid: Sysid,
-        _reuse: VerifyReuse,
+        sysid: Sysid,
+        reuse: VerifyReuse,
     ) -> BoxFuture<'_, Result<(), UnverifiedCause>> {
-        todo!()
+        match self.0.get() {
+            Some(verify) => verify.verify(sysid, reuse),
+            None => Box::pin(async { Err(UnverifiedCause::Unreadable { name: None }) }),
+        }
     }
 }
 
