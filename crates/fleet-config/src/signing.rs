@@ -363,12 +363,29 @@ impl VehicleSignings {
         missing.chain(ack).collect()
     }
 
-    /// Refused with `unknown_vehicle` for a sysid no vehicle is registered as.
+    /// Refused with `unknown_vehicle` for a sysid signing knows no vehicle by: not registered,
+    /// heard on no link, named by no site profile, and with no signing record. A vehicle without
+    /// a companion is signed over its link unregistered, so registration alone is too narrow.
     pub async fn view(&self, actor: &Actor, sysid: Sysid) -> Result<SigningView, RunError> {
-        if !self.inner.configs.registered(sysid) {
+        let record = load_record::<RunError>(&self.inner.store, sysid).await?;
+        let known = record.is_some()
+            || self.inner.configs.registered(sysid)
+            || self
+                .inner
+                .links
+                .observations()
+                .borrow()
+                .contains_key(&sysid)
+            || self
+                .inner
+                .profiles
+                .site_profiles()
+                .await?
+                .iter()
+                .any(|site| site.vehicles.contains(&sysid.get()));
+        if !known {
             return Err(RunError::UnknownVehicle);
         }
-        let record = load_record::<RunError>(&self.inner.store, sysid).await?;
         let seen = self.observation(sysid);
         let key_missing = match &record {
             Some(record) if record.enforce => {

@@ -683,7 +683,7 @@ export interface paths {
          * The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of
          *     its frames. Never a key. Staging, enforcing, relaxing and rotating are runs
          *     (`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind). 404 `unknown_vehicle`
-         *     when no vehicle is registered as the sysid.
+         *     when the sysid is not registered, heard on no link, at no site, and has no signing record.
          */
         get: operations["link_signing"];
         put?: never;

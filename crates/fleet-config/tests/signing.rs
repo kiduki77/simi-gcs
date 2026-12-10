@@ -92,12 +92,32 @@ fn entry_versions(links: &Links, sysid: u8) -> Option<(u32, Option<u32>, bool)> 
     })
 }
 
-/// The signing view and the config status answer only for a registered vehicle, so neither
-/// makes up a vehicle for a sysid it was asked about. Vehicle 3 stays registered unpaired.
+/// The signing view and the config status answer only for a vehicle the GCS has, so neither
+/// makes up a vehicle for a sysid it was asked about. Vehicle 3 stays registered unpaired. Signing
+/// also knows an unregistered vehicle a site names (9) or a link heard (8), since a vehicle
+/// without a companion is signed over its link; its config status stays refused.
 #[tokio::test]
-async fn only_a_registered_vehicle_has_a_signing_view_or_config_status() {
-    let (gcs, _) = Gcs::with_site().await;
+async fn only_a_vehicle_the_gcs_has_has_a_signing_view_or_config_status() {
+    let (gcs, site) = Gcs::with_site().await;
     gcs.agents.unpair(3);
+    let (status, body) = gcs
+        .call(
+            ADMIN,
+            "PUT",
+            "/vehicles/9/site-profile",
+            Some(json!({ "site_profile": site })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    gcs.agents.1.fc_signs(8, 1);
+    for sysid in [8, 9] {
+        assert_eq!(gcs.view(sysid).await["sysid"], sysid);
+        let (status, body) = gcs
+            .call(OPERATOR, "GET", &format!("/vehicles/{sysid}/config"), None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["code"], "unknown_vehicle");
+    }
     for path in ["/vehicles/77/link-signing", "/vehicles/77/config"] {
         let (status, body) = gcs.call(OPERATOR, "GET", path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");

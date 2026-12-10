@@ -8467,7 +8467,7 @@
             "session": []
           }
         ],
-        "summary": "The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of\nits frames. Never a key. Staging, enforcing, relaxing and rotating are runs\n(`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind). 404 `unknown_vehicle`\nwhen no vehicle is registered as the sysid."
+        "summary": "The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of\nits frames. Never a key. Staging, enforcing, relaxing and rotating are runs\n(`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind). 404 `unknown_vehicle`\nwhen the sysid is not registered, heard on no link, at no site, and has no signing record."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/mounts": {
