@@ -15,6 +15,7 @@ mod spatial;
 mod stream;
 pub mod studio_link;
 pub mod terrain;
+pub mod video;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -82,6 +83,7 @@ pub struct Domains<'a> {
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
+    pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
 }
 
@@ -112,6 +114,7 @@ pub fn assemble(
         host,
         first_run,
         terrain,
+        video,
         basemap,
     } = *domains;
     let document = Arc::new(OnceLock::new());
@@ -160,6 +163,7 @@ pub fn assemble(
                     config_jobs: configs.subscribe_jobs(),
                     runs: runs.subscribe(),
                     spatial: spatial.subscribe(),
+                    video: video.subscribe(),
                     basemap: basemap.subscribe(),
                     param_fetches: params.subscribe(),
                 },
@@ -194,6 +198,7 @@ pub fn assemble(
         .nest(FLEET_API, runs.routes())
         .nest(FLEET_API, signings.routes())
         .nest(FLEET_API, agent.fleet_routes())
+        .nest(FLEET_API, agent.provisioning_routes(ops.guard.clone()))
         .nest(FLEET_API, params.routes())
         .nest(FLEET_API, param_writes.routes())
         .nest(OPS_API, links::routes(ops))
@@ -237,6 +242,8 @@ pub fn assemble(
         )
         .nest(OPS_API, agent.ops_routes())
         .nest(OPS_API, records)
+        .nest(OPS_API, video.routes())
+        .nest(OPS_API, video.hook_routes())
         .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
@@ -245,6 +252,7 @@ pub fn assemble(
         .nest(PLATFORM_API, studio_link.admin_routes())
         .nest(PLATFORM_API, platform::health::routes(health.clone()))
         .nest(PLATFORM_API, audit)
+        .nest(PLATFORM_API, video.platform_routes())
         .static_files(APP, app_files(web_dir));
     let (router, mut openapi) = api.into_parts();
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));

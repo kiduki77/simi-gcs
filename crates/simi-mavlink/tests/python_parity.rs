@@ -7,8 +7,8 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, Firmware, GlobalPoint, HomeUnknown, IntType, Mode,
-    ModeCategory, MotorTest, ParamConvention, ParamType, ParamValue, Profile, Unsupported, Yaw,
-    mode_table,
+    ModeCategory, MotorTest, ParamConvention, ParamEncodeError, ParamType, ParamValue, Profile,
+    Unsupported, Yaw, mode_table,
 };
 
 const MODES: &str = include_str!("../../../parity/fixtures/mavlink/modes.json");
@@ -409,7 +409,15 @@ fn params_match_python() {
         };
         let ty = param_type(case.r#type);
         if case.kind == "encode" {
-            let ours = convention.encode(case.value.expect("encode case has a value"), ty);
+            let value = case.value.expect("encode case has a value");
+            let ours = convention.encode(value, ty);
+            // The old GCS sent integers float32 cannot hold and the vehicle stored a neighbour.
+            let python_lost_it = case.decoded.as_ref().is_some_and(Value::is_i64)
+                && case.decoded.as_ref().and_then(Value::as_f64) != Some(value);
+            if python_lost_it {
+                assert_eq!(ours, Err(ParamEncodeError::NotRepresentable), "{case:?}");
+                continue;
+            }
             assert_eq!(ours.ok().map(f32::to_bits), case.wire_bits, "{case:?}");
         }
         if let (Some(bits), Some(decoded)) = (case.wire_bits, &case.decoded) {

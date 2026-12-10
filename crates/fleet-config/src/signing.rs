@@ -448,6 +448,7 @@ impl VehicleSignings {
                     changed: Vec::new(),
                     delivery: Some(delivery),
                     needs_plaintext_ack,
+                    link_change_may_disconnect: false,
                 },
                 token,
             ));

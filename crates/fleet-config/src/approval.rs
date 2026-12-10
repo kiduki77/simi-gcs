@@ -24,6 +24,9 @@ pub(crate) struct Binding<'a> {
     pub digest: ConfigDigest,
     /// `(reference, version)` of each secret the document names, by reference.
     pub secrets: &'a [(String, u32)],
+    /// The changed paths that decide how the vehicle reaches the GCS. A push of them must
+    /// confirm the link change.
+    pub link_paths: &'a [String],
 }
 
 /// The token an approval binds to: sha256 of the canonical JSON of the binding.
@@ -40,6 +43,7 @@ pub(crate) fn token(binding: &Binding<'_>) -> String {
         "device_keys": binding.companion.keys,
         "digest": binding.digest.to_string(),
         "secrets": secrets,
+        "link_paths": binding.link_paths,
     }))
     .expect("the binding is plain JSON")
     .to_string()

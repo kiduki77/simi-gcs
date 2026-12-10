@@ -1,0 +1,8 @@
+# MediaMTX that simi-gcs supervises (G6-13). The installer ships this version and simi-gcs
+# starts the executable only when its sha256 matches the line for its platform.
+# Release https://github.com/bluenviron/mediamtx/releases/tag/v1.22.1 archives:
+# windows_amd64.zip 6e089bab90e6bc95ac1493665935c27c6f0c317df085785f14ed704c366b80a2
+# linux_amd64.tar.gz 654fefeaefacec7af6b439ab918cddef24189111a50a6df23ee29aa0c0c31d13
+version 1.22.1
+windows-amd64 ea4990b3082ac4fef9c1aca21f4da1933de9ef1816412c71f9c79812ebed2c7e
+linux-amd64 dba1aa55962ef70e9bfbed3d4c51cdb2121a289482461a098df48ee1fdc90acf

@@ -1520,6 +1520,171 @@
         ],
         "type": "string"
       },
+      "CorridorFrame": {
+        "description": "How the corridor's altitude is measured: above home, or above the ground under each waypoint,\nwhich terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.",
+        "enum": [
+          "relative",
+          "terrain"
+        ],
+        "type": "string"
+      },
+      "CorridorGeometry": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "$ref": "#/components/schemas/PlanAltitude"
+          },
+          "centerline": {
+            "description": "The line as drawn, from its start.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "width_m": {
+            "description": "Across the whole corridor, centred on the line.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "centerline",
+          "width_m",
+          "alt",
+          "line_spacing_m"
+        ],
+        "type": "object"
+      },
+      "CorridorIntent": {
+        "additionalProperties": false,
+        "description": "A corridor survey: passes parallel to `geometry.centerline`, flown back and forth.",
+        "properties": {
+          "capture": {
+            "$ref": "#/components/schemas/SurveyCapture"
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/CorridorGeometry"
+          },
+          "path": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CorridorPath",
+                "description": "The planner's passes. `null` until planned; a path planned for other geometry is stale."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "geometry",
+          "capture"
+        ],
+        "type": "object"
+      },
+      "CorridorPath": {
+        "additionalProperties": false,
+        "properties": {
+          "planned_for": {
+            "$ref": "#/components/schemas/CorridorGeometry",
+            "description": "The geometry the planner was given."
+          },
+          "waypoints": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "planned_for",
+          "waypoints"
+        ],
+        "type": "object"
+      },
+      "CorridorSurvey": {
+        "additionalProperties": false,
+        "description": "A corridor survey request: `POST /missions/survey/corridor`.",
+        "properties": {
+          "alt_frame": {
+            "$ref": "#/components/schemas/CorridorFrame",
+            "description": "What the pattern's altitude is measured from."
+          },
+          "centerline": {
+            "description": "The line as drawn, from its start. Flight starts on the first pass at this end.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "$ref": "#/components/schemas/SurveyPattern"
+          },
+          "width_m": {
+            "description": "Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "centerline",
+          "width_m",
+          "alt_frame",
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "CorridorSurveyResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlannedCorridor"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "planned"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "CreateMission": {
         "additionalProperties": false,
         "properties": {
@@ -1923,7 +2088,8 @@
           "geofence_breached",
           "geofence_cleared",
           "events_dropped",
-          "messages_dropped"
+          "messages_dropped",
+          "video_server_restarted"
         ],
         "type": "string"
       },
@@ -3157,25 +3323,24 @@
         "type": "object"
       },
       "LineSegment": {
-        "description": "One stretch of a sweep line, flown from `from` to `to`.",
+        "description": "One stretch of a line, flown from its first point to its last: two points of an area sweep,\nor a corridor pass with a point at each corner.",
         "properties": {
-          "from": {
-            "$ref": "#/components/schemas/PlanPoint"
-          },
           "line": {
-            "description": "The sweep line, from 1. A concave area cuts one line into several segments.",
+            "description": "The line, from 1. A concave area cuts one sweep line into several segments.",
             "format": "int32",
             "minimum": 0,
             "type": "integer"
           },
-          "to": {
-            "$ref": "#/components/schemas/PlanPoint"
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
           }
         },
         "required": [
           "line",
-          "from",
-          "to"
+          "points"
         ],
         "type": "object"
       },
@@ -3691,6 +3856,46 @@
           }
         ]
       },
+      "MediaAuthRequest": {
+        "description": "What MediaMTX sends (`authMethod: http`).",
+        "properties": {
+          "action": {
+            "default": "",
+            "type": "string"
+          },
+          "id": {
+            "default": "",
+            "description": "The reader session id. MediaMTX sends null for a control API call and for the check WHEP\nmakes before its session exists; both read as empty.",
+            "type": "string"
+          },
+          "ip": {
+            "default": "",
+            "type": "string"
+          },
+          "password": {
+            "default": "",
+            "type": "string"
+          },
+          "path": {
+            "default": "",
+            "type": "string"
+          },
+          "protocol": {
+            "default": "",
+            "type": "string"
+          },
+          "token": {
+            "default": "",
+            "description": "The bearer token of a WHEP request.",
+            "type": "string"
+          },
+          "user": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "MessagePage": {
         "properties": {
           "messages": {
@@ -3763,6 +3968,27 @@
                   "kind": {
                     "enum": [
                       "survey"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CorridorIntent"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "corridor"
                     ],
                     "type": "string"
                   }
@@ -4439,6 +4665,16 @@
           "bbox"
         ],
         "type": "object"
+      },
+      "NoVideoReason": {
+        "description": "Why a vehicle shows no video. The video card names each.",
+        "enum": [
+          "off",
+          "server_unreachable",
+          "no_stream",
+          "not_publishing"
+        ],
+        "type": "string"
       },
       "NotImported": {
         "description": "What a file held that the plan does not keep.",
@@ -5893,6 +6129,8 @@
           "survey_area_invalid",
           "survey_too_large",
           "survey_zero_coverage",
+          "corridor_centerline_invalid",
+          "corridor_offset_collapsed",
           "survey_too_many_photos",
           "survey_altitude_out_of_range",
           "share_grid_invalid",
@@ -5978,6 +6216,24 @@
         "required": [
           "issues",
           "checked"
+        ],
+        "type": "object"
+      },
+      "PlannedCorridor": {
+        "description": "A planned corridor and the plan step that flies it.",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/CorridorIntent",
+            "description": "Ready to put in a plan as `MissionIntent::Corridor`."
+          },
+          "lines": {
+            "$ref": "#/components/schemas/SurveyLines",
+            "description": "One segment per pass, numbered from the right of the line looking along it."
+          }
+        },
+        "required": [
+          "lines",
+          "intent"
         ],
         "type": "object"
       },
@@ -8739,6 +8995,75 @@
         ],
         "type": "string"
       },
+      "VehicleVideo": {
+        "description": "What a vehicle's video card shows.",
+        "oneOf": [
+          {
+            "properties": {
+              "codec": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "height": {
+                "format": "int32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "read_token": {
+                "description": "Sent as `Authorization: Bearer` on the WHEP request. It stands for this session and\nstops working when the session ends, which also ends the playback.",
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "live"
+                ],
+                "type": "string"
+              },
+              "whep_url": {
+                "description": "Where to play it.",
+                "type": "string"
+              },
+              "width": {
+                "format": "int32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "whep_url",
+              "read_token",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/NoVideoReason"
+              },
+              "state": {
+                "enum": [
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "VerbAvailability": {
         "description": "One verb's verdict. `reason` and `params` are the error code and params issuing it would get.",
         "properties": {
@@ -9308,7 +9633,8 @@
                 "geofence_breached",
                 "geofence_cleared",
                 "events_dropped",
-                "messages_dropped"
+                "messages_dropped",
+                "video_server_restarted"
               ],
               "type": "string"
             }
@@ -9530,6 +9856,65 @@
           }
         ],
         "summary": "Creates or replaces a fence. A polygon outside the UTM-K area around Korea, one that crosses\nitself or has holes, one under 1 m2 or 1 m in clearance, over 100 km across, a sliver, or a\nline as drawn on the map is refused as `invalid_fence`. Nothing is stored then."
+      }
+    },
+    "/api/ops/v1/internal/media-auth": {
+      "post": {
+        "operationId": "media_auth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Allowed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Decides one MediaMTX publish or read. 204 lets it through."
       }
     },
     "/api/ops/v1/links": {
@@ -10111,6 +10496,58 @@
           }
         ],
         "summary": "Plans an area survey: its lines, photo points, and the plan step that flies them."
+      }
+    },
+    "/api/ops/v1/missions/survey/corridor": {
+      "post": {
+        "operationId": "survey_corridor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorridorSurvey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorridorSurveyResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Plans a corridor survey: its passes, photo points, and the plan step that flies them."
       }
     },
     "/api/ops/v1/missions/survey/split": {
@@ -12492,6 +12929,61 @@
           }
         ],
         "summary": "The vehicle's sorties: its companion's listing joined with the index. A companion that cannot\nbe read answers `200` with `reachable: false`, the reason, and the last listing read."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/video": {
+      "get": {
+        "operationId": "vehicle_video",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleVideo"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One vehicle's video now. The stream list on the app stream says the same without the token."
       }
     }
   }

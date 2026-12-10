@@ -27,8 +27,8 @@ use utoipa::ToSchema;
 use crate::Profiles;
 use crate::approval::{self, ApprovalView, Binding};
 use crate::desired::{
-    self, AgentReport, CONTAINER_RESTART_UNITS, Change, ConfigWarning, NoDesired, Owned,
-    VEHICLE_RESTART_UNITS,
+    self, AgentReport, CONTAINER_RESTART_UNITS, Change, ConfigWarning, LinkSettings, NoDesired,
+    Owned, VEHICLE_RESTART_UNITS,
 };
 use crate::error::ConfigPushError;
 use crate::job::{
@@ -233,6 +233,15 @@ pub struct ConfigStatus {
     pub approved_at: Option<i64>,
 }
 
+/// What a preview composes beyond what the GCS owns. Absent is the same as empty.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigPreviewRequest {
+    /// Link fields to change, as the connection wizard proposed them.
+    #[serde(default)]
+    pub link: Option<LinkSettings>,
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PushRequest {
@@ -240,12 +249,22 @@ pub struct PushRequest {
     pub token: String,
     #[serde(default)]
     pub dry_run: bool,
+    /// The `link` of the preview being confirmed.
+    #[serde(default)]
+    pub link: Option<LinkSettings>,
+    /// Required `true` when the preview warns `link_change_may_disconnect`: the caller has seen
+    /// that a wrong link cuts the GCS off and only an on-site fix undoes it.
+    #[serde(default)]
+    pub confirm_link_change: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveRequest {
     pub token: String,
+    /// The `link` of the preview being approved.
+    #[serde(default)]
+    pub link: Option<LinkSettings>,
 }
 
 /// Vehicle config previews, approvals, and pushes. Cheap to clone.
@@ -369,8 +388,9 @@ impl VehicleConfigs {
         &self,
         actor: &Actor,
         sysid: Sysid,
+        request: ConfigPreviewRequest,
     ) -> Result<ConfigPreview, ConfigPushError> {
-        let inspection = self.inspect(sysid).await?;
+        let inspection = self.inspect(sysid, request.link).await?;
         let saved = approval::load(&self.inner.store, sysid.get()).await?;
         let changed = inspection.changed_paths();
         let live_only = desired::live_only(&changed);
@@ -430,7 +450,7 @@ impl VehicleConfigs {
         sysid: Sysid,
         request: ApproveRequest,
     ) -> Result<ApprovalView, ConfigPushError> {
-        let inspection = self.inspect(sysid).await?;
+        let inspection = self.inspect(sysid, request.link).await?;
         let (Some(token), Some(composed)) = (inspection.token, inspection.composed) else {
             return Err(refusal(&inspection.state));
         };
@@ -474,7 +494,7 @@ impl VehicleConfigs {
         sysid: Sysid,
         request: PushRequest,
     ) -> Result<(ConfigJob, OutgoingJob), ConfigPushError> {
-        let inspection = self.inspect(sysid).await?;
+        let inspection = self.inspect(sysid, request.link).await?;
         if !matches!(
             inspection.state,
             ConfigState::NeverPushed | ConfigState::Pending | ConfigState::Drifted
@@ -487,13 +507,16 @@ impl VehicleConfigs {
         if *token != request.token {
             return Err(ConfigPushError::PreviewStale);
         }
+        let changed = inspection.changed_paths();
+        if !request.confirm_link_change && !desired::link_paths(&changed).is_empty() {
+            return Err(ConfigPushError::LinkChangeUnconfirmed);
+        }
         if !approval::is_admin(actor) {
             let saved = approval::load(&self.inner.store, sysid.get()).await?;
             if saved.is_none_or(|saved| saved.token != *token) {
                 return Err(ConfigPushError::ConfigApprovalRequired);
             }
         }
-        let changed = inspection.changed_paths();
         // A dry run too: the flag can be lost on the way to the vehicle's root.
         if let GuardDecision::Blocked(blockers) = self.check_guard(sysid, &changed) {
             return Err(ConfigPushError::VehicleArmed {
@@ -836,7 +859,7 @@ impl VehicleConfigs {
     /// What a push to `sysid` would start from now: its state, the token a push of it takes,
     /// and the paths it changes.
     pub(crate) async fn candidate(&self, sysid: Sysid) -> Result<Candidate, ConfigPushError> {
-        let inspection = self.inspect(sysid).await?;
+        let inspection = self.inspect(sysid, None).await?;
         Ok(Candidate {
             changed: inspection.changed_paths(),
             state: inspection.state,
@@ -880,7 +903,11 @@ impl VehicleConfigs {
         serde_json::from_slice(&answer.body).map_err(|_| ConfigPushError::AgentInvalidResponse)
     }
 
-    async fn inspect(&self, sysid: Sysid) -> Result<Inspection, ConfigPushError> {
+    async fn inspect(
+        &self,
+        sysid: Sysid,
+        link: Option<LinkSettings>,
+    ) -> Result<Inspection, ConfigPushError> {
         let companion = self
             .inner
             .companions
@@ -928,15 +955,24 @@ impl VehicleConfigs {
             name: inspection.companion.name.clone(),
             site: self.inner.profiles.site_of(sysid).await?,
             signing: crate::signing::owned_signing(&self.inner.store, sysid).await?,
+            link,
         };
-        let composed = match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {
-            Ok(composed) => composed,
-            Err(no) => {
-                inspection.state = ConfigState::NoDesired(no);
-                return Ok(inspection);
-            }
-        };
+        let mut composed =
+            match desired::compose(&actual, inspection.report.runtime.as_ref(), &owned) {
+                Ok(composed) => composed,
+                Err(no) => {
+                    inspection.state = ConfigState::NoDesired(no);
+                    return Ok(inspection);
+                }
+            };
         inspection.changes = desired::changes(&actual, &composed.document);
+        let changed: Vec<String> = inspection.changes.iter().map(|c| c.path.clone()).collect();
+        let link_paths = desired::link_paths(&changed);
+        if !link_paths.is_empty() {
+            composed
+                .warnings
+                .push(ConfigWarning::LinkChangeMayDisconnect);
+        }
         let mut versions = Vec::new();
         let mut missing = Vec::new();
         for desired::ComposedSecret { path, reference } in composed.secrets.clone() {
@@ -991,6 +1027,7 @@ impl VehicleConfigs {
                 companion: &inspection.companion,
                 digest: composed.digest,
                 secrets: &versions,
+                link_paths: &link_paths,
             }));
         }
         inspection.composed = Some(composed);

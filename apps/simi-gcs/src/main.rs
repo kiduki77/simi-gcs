@@ -21,7 +21,7 @@ use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
 
-use crate::assembly::agents::{AgentPairing, ConfigCompanions, RegistryAgents};
+use crate::assembly::agents::{AgentPairing, AgentProvisioners, ConfigCompanions, RegistryAgents};
 use crate::assembly::ops::{ManagerSigning, Ops, SigningStart};
 use crate::assembly::platform::Host;
 use crate::assembly::platform::first_run::{
@@ -212,6 +212,11 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         configs.clone(),
         profiles.clone(),
         signings.clone(),
+        Arc::new(AgentProvisioners {
+            registry: registry.clone(),
+            agent: agent.clone(),
+        }),
+        fleet_config::ProvisioningTiming::default(),
     )
     .await?;
     let link = StudioLink::new(&identity, accounts.clone());
@@ -248,6 +253,14 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let video = assembly::video::start(
+        root,
+        &config,
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
+    );
     let basemap = assembly::basemap::open(
         &var,
         host.vworld.clone(),
@@ -279,6 +292,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            video: &video,
             basemap: &basemap,
         },
         &web_dir,
@@ -591,6 +605,11 @@ async fn print_openapi() -> Result<(), Error> {
         configs.clone(),
         profiles.clone(),
         signings.clone(),
+        Arc::new(AgentProvisioners {
+            registry: registry.clone(),
+            agent: agent.clone(),
+        }),
+        fleet_config::ProvisioningTiming::default(),
     )
     .await?;
     let assistant = assembly::assistant::assistant(store.clone(), secrets.clone());
@@ -615,6 +634,14 @@ async fn print_openapi() -> Result<(), Error> {
             binds: Vec::new(),
             advertised: None,
         },
+    );
+    let video = assembly::video::start(
+        dir.path(),
+        &GcsConfig::default(),
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
     );
     let basemap = assembly::basemap::open(
         dir.path(),
@@ -655,6 +682,7 @@ async fn print_openapi() -> Result<(), Error> {
                     ops_mission::terrain::GLO30_BASE_URL,
                 ),
             ),
+            video: &video,
             basemap: &basemap,
         },
         dir.path(),
