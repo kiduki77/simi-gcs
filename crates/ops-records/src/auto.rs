@@ -11,6 +11,7 @@
 //! sortie the vehicle no longer offers.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -98,6 +99,7 @@ pub struct AutoParts {
 pub struct AutoRetrieval {
     landing: watch::Receiver<LandingBook>,
     task: Mutex<Option<JoinHandle<()>>>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl AutoRetrieval {
@@ -110,12 +112,14 @@ impl AutoRetrieval {
             signals,
         } = parts;
         let (book, landing) = watch::channel(LandingBook::new());
+        let stopping = Arc::new(AtomicBool::new(false));
         let watcher = Watcher {
             ports: Ports {
                 retrievals,
                 vehicles,
                 guard,
                 listings,
+                stopping: Arc::clone(&stopping),
             },
             phases: BTreeMap::new(),
             book,
@@ -124,6 +128,7 @@ impl AutoRetrieval {
         Self {
             landing,
             task: Mutex::new(Some(task)),
+            stopping,
         }
     }
 
@@ -134,6 +139,8 @@ impl AutoRetrieval {
     /// Stops the watcher, including a start it is in the middle of. The start's slot is freed; a
     /// job row it wrote anyway resumes at the next start.
     pub async fn stop(&self) {
+        // Before the abort: a start that is past its last wait when the abort lands spawns nothing.
+        self.stopping.store(true, Ordering::SeqCst);
         let task = self
             .task
             .lock()
@@ -300,6 +307,7 @@ struct Ports {
     vehicles: Arc<dyn VehicleStates>,
     guard: ArmedGuard,
     listings: Arc<dyn CompanionSortiesPort>,
+    stopping: Arc<AtomicBool>,
 }
 
 struct Watcher {
@@ -671,7 +679,9 @@ impl Ports {
         match self
             .retrievals
             .start_offer(
-                &Starter::Landing,
+                &Starter::Landing {
+                    stopping: Arc::clone(&self.stopping),
+                },
                 sysid,
                 device.clone(),
                 offer.clone(),
@@ -682,6 +692,7 @@ impl Ports {
             Ok(Taken::Job(_)) => Take::Started,
             Ok(Taken::PersonOwned) => Take::PersonOwned,
             Ok(Taken::NotResumable) => Take::NotResumable,
+            Ok(Taken::Stopped) => Take::Deferred,
             Err(RecordsError::StorageInsufficient { .. }) => Take::NoSpace,
             Err(RecordsError::RetrievalInProgress | RecordsError::ReleaseInProgress) => {
                 Take::Deferred

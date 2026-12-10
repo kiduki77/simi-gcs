@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -419,7 +419,19 @@ impl Drop for SlotGuard {
 #[derive(Debug, Clone)]
 pub(crate) enum Starter {
     Person(Actor),
-    Landing,
+    /// Set once the watcher is stopping: a start it is in the middle of spawns no task.
+    Landing {
+        stopping: Arc<AtomicBool>,
+    },
+}
+
+impl Starter {
+    fn stopping(&self) -> bool {
+        match self {
+            Starter::Person(_) => false,
+            Starter::Landing { stopping } => stopping.load(Ordering::SeqCst),
+        }
+    }
 }
 
 /// What a start did.
@@ -431,6 +443,9 @@ pub(crate) enum Taken {
     /// A landing start found its open job of this generation stopped for a reason a retry does not
     /// cure. A person looks at it.
     NotResumable,
+    /// The watcher stopped while this landing start was under way. No task runs the job; its row
+    /// resumes at the next start.
+    Stopped,
 }
 
 /// Why the auto watcher closes one of its own landing jobs.
@@ -660,7 +675,7 @@ impl Retrievals {
             .await?
         {
             Taken::Job(job) => Ok(job),
-            Taken::PersonOwned | Taken::NotResumable => Err(RecordsError::Storage),
+            Taken::PersonOwned | Taken::NotResumable | Taken::Stopped => Err(RecordsError::Storage),
         }
     }
 
@@ -679,6 +694,7 @@ impl Retrievals {
         };
         let guard = self.inner.reserve(&key, SlotHolder::Retrieval)?;
         match self.write_start(starter, sysid, key, offer, chosen).await? {
+            Planned::Job(_) if starter.stopping() => Ok(Taken::Stopped),
             Planned::Job(job) => Ok(Taken::Job(self.spawn(job, guard))),
             Planned::PersonOwned => Ok(Taken::PersonOwned),
             Planned::NotResumable => Ok(Taken::NotResumable),
@@ -712,7 +728,7 @@ impl Retrievals {
             .write(Durability::Normal, move |tx| {
                 let trigger = match starter {
                     Starter::Person(_) => RetrievalTrigger::Manual,
-                    Starter::Landing => RetrievalTrigger::Landing,
+                    Starter::Landing { .. } => RetrievalTrigger::Landing,
                 };
                 let plan = plan_job(tx, &key, sysid, origin, trigger, &offer, &chosen, now)?;
                 if let (Starter::Person(actor), Plan::Job { job, .. }) = (&starter, &plan) {
@@ -880,16 +896,39 @@ impl Retrievals {
             Some(text) => Some(RetrievalState::parse(text).ok_or(RecordsError::InvalidQuery)?),
             None => None,
         };
-        // A key held before or after the read: a job that ends between the two still had its task
-        // when its row was read.
-        let mut held: HashSet<SortieKey> = self.inner.held_keys();
-        let jobs = self
+        let mut jobs = self
             .inner
             .parts
             .store
             .read(move |conn| select(conn, query.sysid, state, query.before, limit))
             .await?;
-        held.extend(self.inner.held_keys());
+        let mut held = self.inner.held_keys();
+        let unheld: Vec<i64> = jobs
+            .iter()
+            .filter(|job| job.state == RetrievalState::Running && !held.contains(&job.key))
+            .map(|job| job.id)
+            .collect();
+        if !unheld.is_empty() {
+            // A job's last write frees its slot before it commits, so these rows are read again
+            // through the writer, after any write in flight.
+            let settled = self
+                .inner
+                .parts
+                .store
+                .write(Durability::Normal, move |tx| {
+                    unheld
+                        .iter()
+                        .map(|id| load(tx, *id))
+                        .collect::<Result<Vec<_>, StoreError>>()
+                })
+                .await?;
+            for job in settled.into_iter().flatten() {
+                if let Some(listed) = jobs.iter_mut().find(|listed| listed.id == job.id) {
+                    *listed = job;
+                }
+            }
+            held = self.inner.held_keys();
+        }
         let book = self.inner.book.borrow();
         let jobs: Vec<RetrievalJob> = jobs
             .iter()
