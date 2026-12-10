@@ -688,6 +688,22 @@ async fn values_are_encoded_with_the_list_type() {
 }
 
 #[tokio::test]
+async fn an_integer_ardupilot_cannot_store_exactly_is_refused() {
+    let gcs = Server::new(&[("LOG_BITMASK", 176126.0, I32)]).await;
+    let list = gcs.ready(Shape::ready(Firmware::ArduPilot), AP_45).await;
+
+    let (status, body) = gcs.write(&list, "LOG_BITMASK", 16777217.0, true).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "param_value_invalid");
+    assert_eq!(body["params"]["reason"], "not_representable");
+    assert!(gcs.writes().is_empty());
+
+    let (status, body) = gcs.write(&list, "LOG_BITMASK", 16777216.0, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["value"], 16777216);
+}
+
+#[tokio::test]
 async fn a_real_beyond_float32_is_refused_even_when_confirmed() {
     let gcs = Server::new(&copter()).await;
     let list = gcs.ready(Shape::ready(Firmware::ArduPilot), AP_45).await;
