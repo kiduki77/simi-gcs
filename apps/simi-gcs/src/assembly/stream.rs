@@ -695,6 +695,7 @@ pub(crate) mod tests {
     use crate::assembly::agents::RegistryAgents;
     use crate::assembly::{AllowedHosts, Domains, assemble};
     use fleet_agent::discovery::Discovery;
+    use ops_records::retrieval::RetrievalTrigger;
 
     /// The std clock as tokio's (paused) clock moves it.
     struct TokioClock;
@@ -1205,6 +1206,7 @@ pub(crate) mod tests {
         );
         let job = |state, received_bytes| RetrievalJob {
             id: 4,
+            trigger: RetrievalTrigger::Manual,
             sysid: 3,
             device_id: "dx-0123456789ABCDEF".to_owned(),
             sortie_id: "3-20261208T101500Z".to_owned(),
@@ -1498,6 +1500,7 @@ pub(crate) mod tests {
                 )
                 .await
                 .unwrap(),
+                landing: &tokio::sync::watch::channel(ops_records::auto::LandingBook::new()).1,
                 video: &crate::assembly::video::start(
                     dir.path(),
                     &crate::config::GcsConfig::default(),

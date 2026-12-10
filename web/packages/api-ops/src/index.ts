@@ -690,6 +690,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Releases the sortie's originals on the companion once the archive holds every file of the
+         *     generation the vehicle lists, re-hashed and synced. Admins may.
+         */
+        post: operations["release_sortie"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/spatial/features": {
         parameters: {
             query?: never;
@@ -1010,6 +1030,23 @@ export interface paths {
         get: operations["vehicle_diagnostics"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/flight-log/yield": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks the vehicle's companion to pause its FC log pull for a while. Operators may. */
+        post: operations["flight_log_yield"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1897,7 +1934,7 @@ export interface components {
          * @description Where a sortie stands between the vehicle and this GCS.
          * @enum {string}
          */
-        DownloadState: "vehicle_only" | "downloaded" | "partial" | "newer_generation_available";
+        DownloadState: "vehicle_only" | "downloaded" | "partial" | "newer_generation_available" | "released";
         /** @description A ground height, or why there is none. */
         Elevation: {
             /**
@@ -2070,6 +2107,14 @@ export interface components {
         FixType: "no_gps" | "no_fix" | "fix2d" | "fix3d" | "dgps" | "rtk_float" | "rtk_fixed" | "static" | "ppp" | {
             /** Format: int32 */
             other: number;
+        };
+        /** @description `POST /vehicles/{sysid}/flight-log/yield` answer. */
+        FlightLogYield: {
+            answered: boolean;
+            /** Format: int32 */
+            attempts?: number | null;
+            sortie_id?: string | null;
+            was_pulling: boolean;
         };
         FollowPreview: {
             home: components["schemas"]["AssumedHome"];
@@ -2253,6 +2298,11 @@ export interface components {
             deadline: components["schemas"]["Moment"];
             target: components["schemas"]["Position"];
         };
+        /**
+         * @description Why the last landing's sortie was not taken, for the vehicle sortie list.
+         * @enum {string}
+         */
+        LandingRetrieval: "closing" | "late_companion_unreachable" | "late_listing_unreadable" | "late_sortie_not_offered" | "storage_insufficient" | "undetermined";
         /** @enum {string} */
         LayerKind: "airspace_blocking" | "airspace_advisory" | "building" | "road";
         /** @description What is kept of one layer in one region. */
@@ -3435,6 +3485,7 @@ export interface components {
             sysid: number;
             /** Format: int64 */
             total_bytes: number;
+            trigger: components["schemas"]["RetrievalTrigger"];
             /** Format: int64 */
             updated_at_ms: number;
         };
@@ -3451,9 +3502,14 @@ export interface components {
          * @description Why a job is not running.
          * @enum {string}
          */
-        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation";
+        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle";
         /** @enum {string} */
         RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
+        /**
+         * @description Who started a job. A person's start, widen or resume makes it `manual` for good.
+         * @enum {string}
+         */
+        RetrievalTrigger: "manual" | "landing";
         RevertMission: {
             /**
              * Format: int32
@@ -3602,6 +3658,50 @@ export interface components {
             role: string;
             sha256: string;
         };
+        /** @description One release attempt, as stored. */
+        SortieRelease: {
+            /** Format: int64 */
+            answered_at_ms?: number | null;
+            /**
+             * Format: int32
+             * @description 1-based ordinal among rows of (device, sortie, generation).
+             */
+            attempt: number;
+            device_id: string;
+            /** Format: int32 */
+            file_count: number;
+            /** Format: int64 */
+            generation: number;
+            reason?: components["schemas"]["SortieReleaseReason"] | null;
+            /** Format: int64 */
+            release_id: number;
+            /** Format: int64 */
+            requested_at_ms: number;
+            requested_by: string;
+            sortie_id: string;
+            state: components["schemas"]["SortieReleaseState"];
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            vehicle_generation?: number | null;
+            vehicle_reason?: components["schemas"]["SortieReleaseVehicleReason"] | null;
+        };
+        /** @enum {string} */
+        SortieReleaseReason: "gcs_restarted" | "outcome_unsaved" | "answer_lost" | "answer_invalid" | "unconfirmed" | "vehicle_still_lists" | "newer_generation" | "log_pending" | "not_on_vehicle" | "released_elsewhere" | "not_paired" | "vehicle_armed";
+        /** @description `POST /sorties/{device_id}/{sortie_id}/release`. */
+        SortieReleaseRequest: {
+            /**
+             * Format: int64
+             * @description The generation the archive holds and the caller means to release.
+             */
+            generation: number;
+        };
+        /** @enum {string} */
+        SortieReleaseState: "pending" | "released" | "unknown" | "refused";
+        /** @enum {string} */
+        SortieReleaseVehicleReason: "released_by_gcs" | "disk_floor" | "unknown";
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
@@ -4049,6 +4149,7 @@ export interface components {
             held_generation?: number | null;
             /** @description Whether the listing at `checked_at_ms` names it. `null` when no listing was ever read. */
             on_vehicle?: boolean | null;
+            release_state?: components["schemas"]["SortieReleaseState"] | null;
             sortie_id: string;
             /** Format: int64 */
             vehicle_generation?: number | null;
@@ -4062,6 +4163,7 @@ export interface components {
             checked_at_ms?: number | null;
             device_id: string;
             error?: components["schemas"]["ListingError"] | null;
+            landing_retrieval?: components["schemas"]["LandingRetrieval"] | null;
             /** @description Whether the companion's listing read on this request. */
             reachable: boolean;
             rejected: components["schemas"]["RejectedOffer"][];
@@ -6057,6 +6159,85 @@ export interface operations {
             };
         };
     };
+    release_sortie: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SortieReleaseRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieRelease"];
+                };
+            };
+            /** @description sortie_not_held, device_not_paired or sortie_not_on_vehicle */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description vehicle_armed, retrieval_in_progress, release_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description internal_error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description release_unknown, release_not_applied or companion_listing_failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description companion_unreachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_features: {
         parameters: {
             query: {
@@ -6843,6 +7024,66 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Diagnostics"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    flight_log_yield: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlightLogYield"];
+                };
+            };
+            /** @description unknown_vehicle or device_not_paired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description companion_yield_unsupported or companion_yield_failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description companion_unreachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

@@ -14,7 +14,7 @@ use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::readiness::Sources;
 use ops_vehicle::{
     AlertKind, AlertPort, Alerts, Commander, Condition, Delivery, FenceRegistry, Fleet, LinkView,
-    LinkViews, ReadinessJudge, Thresholds, VehicleEvent, VehicleEventKind,
+    LinkViews, LogYield, ReadinessJudge, Thresholds, VehicleEvent, VehicleEventKind,
 };
 use simi_http::BoxFuture;
 use simi_store::Store;
@@ -49,6 +49,8 @@ pub struct Ops {
     pub udp_ports: PortRange,
     /// Signing's standing alerts join the list once `fleet-config` opens its signing.
     pub signings: Arc<OnceLock<fleet_config::VehicleSignings>>,
+    /// The A-23 arm hook the commander asks, bound once the fleet agent exists.
+    pub log_yield: Arc<OnceLock<Arc<dyn LogYield>>>,
 }
 
 /// What signing the links start under, read before any link opens so none runs unenforced.
@@ -88,11 +90,12 @@ impl Ops {
         );
         tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
         // The companion log download hook arrives with the fleet agent.
+        let log_yield = Arc::new(OnceLock::new());
         let commander = Commander::new(
             fleet.clone(),
             Arc::new(manager.clone()),
             fences.subscribe(),
-            None,
+            Some(Arc::new(LateLogYield(Arc::clone(&log_yield)))),
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
@@ -140,6 +143,7 @@ impl Ops {
             readiness,
             udp_ports,
             signings,
+            log_yield,
         })
     }
 }
@@ -199,6 +203,18 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
             },
             kind,
         });
+    }
+}
+
+/// The A-23 arm hook, bound once the fleet agent exists. The commander is built before it.
+pub struct LateLogYield(pub Arc<OnceLock<Arc<dyn LogYield>>>);
+
+impl LogYield for LateLogYield {
+    fn pause_log_download(&self, sysid: Sysid) -> BoxFuture<'_, bool> {
+        match self.0.get() {
+            Some(bound) => bound.pause_log_download(sysid),
+            None => Box::pin(async { false }),
+        }
     }
 }
 

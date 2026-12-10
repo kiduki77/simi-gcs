@@ -1,12 +1,17 @@
 mod support;
 
-use std::sync::Arc;
+use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use fleet_agent::sorties::{Chunk, ChunkError, SortieListingError, fetch_chunk, list_sorties};
+use fleet_agent::sorties::{
+    Chunk, ChunkError, FlightLogYieldError, ReleaseAnswer, ReleaseReason, SortieListingError,
+    SortieReleaseError, fetch_chunk, list_sorties, release_sortie, yield_flight_log,
+};
 use fleet_agent::{AgentClient, AgentError};
 use serde_json::json;
 use simi_wire::sortie::{LISTING_PATH, MAX_LISTING_BYTES};
-use support::{Keys, Reply, read_request, serve};
+use support::{Keys, Received, Reply, read_request, serve};
 
 const DRONE: u8 = 1;
 const GCS: u8 = 3;
@@ -266,5 +271,202 @@ async fn the_listing_body_has_its_own_budget_past_the_exchange_timeout() {
     assert!(
         matches!(usual, Err(AgentError::Unreachable(_))),
         "a usual read still gives up at the exchange timeout"
+    );
+}
+
+const SORTIE: &str = "3-20261208T101500Z";
+
+fn release_receipt(id: &str, generation: u64) -> Vec<u8> {
+    json!({
+        "sortie_id": id,
+        "freed_bytes": 10,
+        "tombstone": format!("released/{id}.json"),
+        "already_released": false,
+        "release_reason": "released_by_gcs",
+        "released_at_ns": null,
+        "generation": generation,
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn release_sends_the_generation_always() {
+    let (keys, gcs) = (Keys::new(DRONE), Keys::new(GCS));
+    for (id, generation) in [(SORTIE, 1), ("0192f5a4-1111-7abc-8def-0123456789ab", 12)] {
+        let agent = drone(&keys, 200, release_receipt(id, generation)).await;
+        let client = AgentClient::new(Arc::clone(&gcs.identity), agent.paired(&keys));
+        let answer = release_sortie(
+            &client,
+            &id.parse().unwrap(),
+            NonZeroU64::new(generation).unwrap(),
+        )
+        .await;
+        let received = agent.received();
+        assert_eq!(received.len(), 1, "one request per release");
+        assert_eq!(received[0].method, "DELETE");
+        assert_eq!(
+            received[0].target,
+            format!("/api/v1/sorties/{id}?generation={generation}"),
+            "the generation goes even when it is the first one"
+        );
+        assert!(
+            received[0].signed_by(&gcs.identity, &keys.device()),
+            "the query is signed with the path"
+        );
+        assert!(
+            matches!(
+                &answer,
+                Ok(ReleaseAnswer::Released {
+                    sortie_id,
+                    generation: Some(released),
+                    already: false,
+                    reason: ReleaseReason::ReleasedByGcs,
+                }) if sortie_id == id && released.get() == generation
+            ),
+            "{answer:?}"
+        );
+    }
+
+    let other = drone(&keys, 200, release_receipt("4-20261208T101500Z", 1)).await;
+    let client = AgentClient::new(Arc::clone(&gcs.identity), other.paired(&keys));
+    let answer = release_sortie(&client, &SORTIE.parse().unwrap(), NonZeroU64::MIN).await;
+    assert!(
+        matches!(answer, Err(SortieReleaseError::Invalid)),
+        "a receipt for another sortie is no receipt for this one: {answer:?}"
+    );
+}
+
+/// An agent that takes each request and never answers it, holding the connection open.
+async fn silent_drone(keys: &Keys) -> (fleet_agent::PairedAgent, Arc<Mutex<Vec<Received>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(keys.tls()));
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&received);
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (acceptor, log) = (acceptor.clone(), Arc::clone(&log));
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(socket).await else {
+                    return;
+                };
+                if let Some(request) = read_request(&mut stream).await {
+                    log.lock().unwrap().push(request);
+                    std::future::pending::<()>().await;
+                }
+            });
+        }
+    });
+    let agent = fleet_agent::PairedAgent {
+        address,
+        device: keys.device(),
+    };
+    (agent, received)
+}
+
+/// Waits until `done` holds while the runtime runs every task and polls I/O. The waiting task never
+/// leaves the runtime idle, so paused time moves only by `advance`.
+async fn spin_until(what: &str, done: impl Fn() -> bool) {
+    let give_up = std::time::Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(std::time::Instant::now() < give_up, "{what} never happened");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Lets every task that a timer just woke run to its next wait.
+async fn settle() {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn timed_out(error: &AgentError) -> bool {
+    matches!(error, AgentError::Unreachable(io) if io.kind() == std::io::ErrorKind::TimedOut)
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_waits_longer_than_the_usual_timeout() {
+    let (keys, gcs) = (Keys::new(DRONE), Keys::new(GCS));
+    let (agent, received) = silent_drone(&keys).await;
+    let client = AgentClient::new(Arc::clone(&gcs.identity), agent);
+    let release = tokio::spawn({
+        let client = client.clone();
+        async move { release_sortie(&client, &SORTIE.parse().unwrap(), NonZeroU64::MIN).await }
+    });
+    let usual = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client
+                .delete(&format!("/api/v1/sorties/{SORTIE}?generation=1"))
+                .await
+        }
+    });
+    spin_until("both requests reaching the agent", || {
+        received.lock().unwrap().len() == 2 || release.is_finished()
+    })
+    .await;
+    if release.is_finished() {
+        let early = release.await.unwrap();
+        panic!("the release ended before the agent answered: {early:?}");
+    }
+
+    tokio::time::advance(Duration::from_secs(11)).await;
+    spin_until("the usual delete giving up", || usual.is_finished()).await;
+    assert!(
+        matches!(&usual.await.unwrap(), Err(error) if timed_out(error)),
+        "a usual delete gives up at the client's 10 s"
+    );
+    settle().await;
+    assert!(!release.is_finished(), "the release still waits at 11 s");
+
+    tokio::time::advance(Duration::from_secs(48)).await;
+    settle().await;
+    assert!(!release.is_finished(), "the release still waits at 59 s");
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    spin_until("the release giving up", || release.is_finished()).await;
+    let answer = release.await.unwrap();
+    assert!(
+        matches!(&answer, Err(SortieReleaseError::Agent(error)) if timed_out(error)),
+        "the release gives up at 60 s without an answer: {answer:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn yield_gives_up_after_its_bound() {
+    let (keys, gcs) = (Keys::new(DRONE), Keys::new(GCS));
+    let (agent, received) = silent_drone(&keys).await;
+    let client = AgentClient::new(Arc::clone(&gcs.identity), agent);
+    let asked = tokio::spawn({
+        let client = client.clone();
+        async move { yield_flight_log(&client).await }
+    });
+    spin_until("the yield reaching the agent", || {
+        !received.lock().unwrap().is_empty() || asked.is_finished()
+    })
+    .await;
+    if asked.is_finished() {
+        let early = asked.await.unwrap();
+        panic!("the yield ended before the agent answered: {early:?}");
+    }
+    {
+        let received = received.lock().unwrap();
+        assert_eq!(received[0].method, "POST");
+        assert_eq!(received[0].target, "/api/v1/flight-log/yield");
+    }
+
+    tokio::time::advance(Duration::from_millis(2400)).await;
+    settle().await;
+    assert!(!asked.is_finished(), "the yield still waits at 2.4 s");
+
+    tokio::time::advance(Duration::from_millis(200)).await;
+    spin_until("the yield giving up", || asked.is_finished()).await;
+    let answer = asked.await.unwrap();
+    assert!(
+        matches!(&answer, Err(FlightLogYieldError::Agent(error)) if timed_out(error)),
+        "the yield gives up at 2.5 s, well before the client's 10 s: {answer:?}"
     );
 }
