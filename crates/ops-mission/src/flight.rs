@@ -83,7 +83,7 @@ impl Flight {
             ));
         let mut legs = BTreeMap::new();
         for (from, next) in origins {
-            for (to, via) in flight.reached(next, true) {
+            for (to, via) in flight.reached(next) {
                 legs.entry((from, to)).or_insert(via);
             }
         }
@@ -95,8 +95,8 @@ impl Flight {
     }
 
     /// Every place the vehicle can fly to next with control at item `next`, and the first jump or
-    /// takeoff passed on the way there. With `past_takeoffs`, a takeoff reached is passed as well.
-    pub fn reached(&self, next: usize, past_takeoffs: bool) -> Vec<(Place, Option<usize>)> {
+    /// takeoff passed on the way there. A takeoff reached is passed as well.
+    fn reached(&self, next: usize) -> Vec<(Place, Option<usize>)> {
         let mut seen = vec![false; self.steps.len()];
         let mut places = Vec::new();
         let mut todo = vec![(next, None)];
@@ -108,9 +108,7 @@ impl Flight {
                 Step::Fly => places.push((Place::Item(index), via)),
                 Step::Takeoff => {
                     places.push((Place::Item(index), via));
-                    if past_takeoffs {
-                        todo.push((index + 1, via.or(Some(index))));
-                    }
+                    todo.push((index + 1, via.or(Some(index))));
                 }
                 Step::Return => places.push((Place::Home, via)),
                 Step::Jump { target } => {
