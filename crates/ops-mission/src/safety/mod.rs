@@ -932,6 +932,17 @@ async fn survey(
             if let Some(warning) = judge::mission_end_warning(&layout, &read, link_loss, items) {
                 warnings.insert(0, warning);
             }
+            let cut = match judge::fence_cut(identity.firmware, &read, profile) {
+                judge::FenceCut::Never => false,
+                judge::FenceCut::May => true,
+                // A fence that cannot be read may be there (H4).
+                judge::FenceCut::IfOnboardFence => {
+                    vehicle.fence_on_vehicle(sysid).await.unwrap_or(true)
+                }
+            };
+            if cut {
+                warnings.push(SafetyWarning::RtlFenceNotJudged);
+            }
         }
         None => {
             if vehicle.mission_on_vehicle(sysid).await.unwrap_or(true) {

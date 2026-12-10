@@ -312,8 +312,11 @@ impl SafetyVehicle for VehicleSafety {
         })
     }
 
-    fn fence_on_vehicle(&self, _sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
-        todo!("G4-22 H4")
+    fn fence_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
+        Box::pin(async move {
+            let downloaded = self.manager.download_fence(sysid).await?;
+            Ok(!downloaded.wire.is_empty())
+        })
     }
 
     fn home(&self, sysid: Sysid) -> Option<PlanPoint> {

@@ -13,10 +13,10 @@ use super::params::{
 };
 use super::table::{Allow, Kind, When};
 use super::{
-    LinkLossChoice, LinkLossValues, ParamWrite, RawParam, RcState, ReadSet, ReturnModel,
+    LinkLossChoice, LinkLossValues, ParamWrite, Px4Cone, RawParam, RcState, ReadSet, ReturnModel,
     ReturnTarget, ReturnTargets, SafetyError, SafetyWarning, TargetKind, Wanted,
 };
-use crate::plan::{MissionItem, PlanPoint, RallyPoint, SafetyProfile};
+use crate::plan::{FenceAction, MissionItem, PlanPoint, RallyPoint, SafetyProfile};
 
 /// The sysid Simi's heartbeat carries.
 pub(crate) const OURS: i64 = 255;
@@ -320,6 +320,65 @@ fn fence_cap_m(read: &ReadSet, profile: &SafetyProfile) -> Option<f64> {
         .map(|max| max - margin)
 }
 
+/// ArduPilot `FENCE_TYPE` bits a return can breach: circle, polygon, floor (H1). The altitude
+/// bit caps the return instead (L4a).
+const AP_FENCE_RETURN_BITS: i64 = 0b1110;
+/// PX4 `GF_ACTION` that only report a breach: none, warning (H3).
+const PX4_FENCE_REPORTS: &[i64] = &[0, 1];
+
+/// Whether a fence may cut a return this check does not judge (H1 to H4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FenceCut {
+    Never,
+    May,
+    /// PX4 with no stage and no distance limit: only a fence the vehicle holds can (H4).
+    IfOnboardFence,
+}
+
+/// Whether a fence may cut a return of a mission. A breach action that only reports never does;
+/// otherwise the stage's action counts, or the value read when there is no stage.
+pub(crate) fn fence_cut(firmware: Firmware, read: &ReadSet, profile: &SafetyProfile) -> FenceCut {
+    let acts = match profile.fence_action {
+        Some(action) => action != FenceAction::Report,
+        None => match firmware {
+            Firmware::ArduPilot => int_of(read, "FENCE_ACTION") != Some(0),
+            Firmware::Px4 => {
+                int_of(read, "GF_ACTION").is_none_or(|action| !PX4_FENCE_REPORTS.contains(&action))
+            }
+        },
+    };
+    if !acts {
+        return FenceCut::Never;
+    }
+    match firmware {
+        Firmware::ArduPilot => {
+            let stage_polygon = if profile.fence_action.is_some() {
+                i64::from(AP_FENCE_POLYGON_BIT)
+            } else {
+                0
+            };
+            let breachable = int_of(read, "FENCE_TYPE")
+                .is_none_or(|bits| (bits | stage_polygon) & AP_FENCE_RETURN_BITS != 0);
+            if !fence_stays_off(read, profile) && breachable {
+                FenceCut::May
+            } else {
+                FenceCut::Never
+            }
+        }
+        Firmware::Px4 => {
+            let limited = |name| real_of(read, name).is_some_and(|limit| limit > 0.0);
+            if profile.fence_action.is_some()
+                || limited("GF_MAX_HOR_DIST")
+                || limited("GF_MAX_VER_DIST")
+            {
+                FenceCut::May
+            } else {
+                FenceCut::IfOnboardFence
+            }
+        }
+    }
+}
+
 pub(crate) fn return_model(
     layout: &Layout,
     read: &ReadSet,
@@ -337,10 +396,21 @@ pub(crate) fn return_model(
         },
         Firmware::Px4 => ReturnModel::Px4 {
             return_alt_m: rtl_alt_m,
-            cone: None,
+            cone: px4_cone(read),
             rtl_type: int_of(read, "RTL_TYPE").unwrap_or(0) as i32,
         },
     }
+}
+
+/// PX4 flies a cone only when `RTL_CONE_ANG` is above 0 (`rtl.cpp:603`), and bounds the angle to
+/// 1..=89 (`rtl.cpp:623`). The three names are premises the table refuses to miss.
+fn px4_cone(read: &ReadSet) -> Option<Px4Cone> {
+    let angle = real_of(read, "RTL_CONE_ANG").filter(|&angle| angle > 0.0)?;
+    Some(Px4Cone {
+        half_angle_deg: angle.clamp(1.0, 89.0),
+        min_dist_m: real_of(read, "RTL_MIN_DIST")?,
+        acc_rad_m: real_of(read, "NAV_ACC_RAD")?,
+    })
 }
 
 /// Every place the firmware may return to: home, every rally point, and for PX4 `RTL_TYPE` 1 and
@@ -385,19 +455,14 @@ pub(crate) fn return_targets(
         });
     }
     if landings {
-        let mut last: Option<PlanPoint> = None;
-        for (step, item) in mission.unwrap_or_default().iter().enumerate() {
-            if let (MissionItem::Land, Some(at)) = (item, last) {
-                candidates.push(ReturnTarget {
-                    kind: TargetKind::MissionLanding { step },
-                    at,
-                    return_alt_m,
-                    landing: None,
-                });
-            }
-            if let Some(Some(at)) = crate::validate::position_of(item) {
-                last = Some(at);
-            }
+        let landed = crate::expand::landings(mission.unwrap_or_default(), home);
+        for (step, at, alt) in landed {
+            candidates.push(ReturnTarget {
+                kind: TargetKind::MissionLanding { step },
+                at,
+                return_alt_m,
+                landing: Some(alt),
+            });
         }
     }
     ReturnTargets { candidates }

@@ -8,8 +8,9 @@
 //!
 //! Altitudes are above sea level inside; issues give them above home. A target's `return_alt_m`
 //! is above home, before the firmware lowers it near the target: ArduPilot's cone and
-//! `FENCE_ALT_MAX` (appendix R-A7), PX4's `RTL_DESCEND_ALT` when it has a cone (L11). The vehicle
-//! never descends to return.
+//! `FENCE_ALT_MAX` (appendix R-A7), PX4's cone (L11). ArduPilot never descends to return; PX4 may,
+//! toward a destination far below its start (L11f). A PX4 mission landing's destination is the
+//! lower of where it lands and home (L10a).
 
 use std::collections::BTreeMap;
 
@@ -18,12 +19,12 @@ use serde_json::{Value, json};
 use simi_geo::LonLat;
 
 use crate::flight::{Flight, Place, Step};
-use crate::plan::{PlanPoint, StepRef};
+use crate::plan::{AltitudeFrame, PlanPoint, StepRef};
 use crate::terrain::{Elevation, MAX_PATH_CELLS, MAX_PATH_SAMPLES, Terrain, TerrainRefusal};
 use crate::terrain_follow::{Followed, HomeSource, item_lonlat};
 use crate::validate::{PlanIssue, PlanIssueCode};
 
-use super::{EffectiveSafety, Px4Cone, RTL_CLEARANCE_M, ReturnModel, TargetKind};
+use super::{EffectiveSafety, Px4Cone, RTL_CLEARANCE_M, ReturnModel, ReturnTarget, TargetKind};
 
 /// The most straight returns one check reads.
 pub const MAX_RETURN_LINES: usize = 20_000;
@@ -51,6 +52,9 @@ struct Goal {
     at: LonLat,
     name: String,
     return_alt_m: f64,
+    /// A PX4 mission landing's destination altitude (L10a), or why the ground it lands on is
+    /// unknown. `None` for every other target.
+    dest_amsl_m: Option<Result<f64, Value>>,
 }
 
 /// One straight return, by index: from a start to a goal, its issues naming goal `named`.
@@ -78,24 +82,24 @@ pub async fn judge_returns(
     let home_amsl = home.amsl_m();
     let resolution_m = terrain.resolution_m();
     let candidates = &effective.targets.candidates;
+    let landings = landing_amsl(candidates, home_amsl, terrain).await;
     let goals: Vec<Goal> = candidates
         .iter()
-        .map(|target| match target.kind {
-            TargetKind::Home => Goal {
-                at: lonlat(home.position),
-                name: "home".to_owned(),
+        .zip(landings)
+        .map(|(target, landing_amsl)| {
+            let (at, name) = match target.kind {
+                TargetKind::Home => (lonlat(home.position), "home".to_owned()),
+                TargetKind::Rally { index } => (lonlat(target.at), format!("rally[{index}]")),
+                TargetKind::MissionLanding { step } => {
+                    (lonlat(target.at), format!("landing[{step}]"))
+                }
+            };
+            Goal {
+                at,
+                name,
                 return_alt_m: target.return_alt_m,
-            },
-            TargetKind::Rally { index } => Goal {
-                at: lonlat(target.at),
-                name: format!("rally[{index}]"),
-                return_alt_m: target.return_alt_m,
-            },
-            TargetKind::MissionLanding { step } => Goal {
-                at: lonlat(target.at),
-                name: format!("landing[{step}]"),
-                return_alt_m: target.return_alt_m,
-            },
+                dest_amsl_m: landing_amsl.map(|amsl| amsl.map(|amsl_m| amsl_m.min(home_amsl))),
+            }
         })
         .collect();
 
@@ -158,6 +162,11 @@ pub async fn judge_returns(
         BTreeMap::new();
     for ((line, (from, to)), ceiling) in lines.iter().zip(ends).zip(ceilings) {
         let start = &starts[line.start];
+        let goal = &goals[line.goal];
+        let (ceiling, dest_amsl_m) = match goal.dest_amsl_m.clone().transpose() {
+            Ok(dest_amsl_m) => (ceiling, dest_amsl_m),
+            Err(reason) => (Err(reason), None),
+        };
         let issue = |code, params| {
             let (slot, index) = match &start.step {
                 Some(step) => (Some(step.slot.clone()), Some(step.index)),
@@ -183,11 +192,11 @@ pub async fn judge_returns(
                 });
             }
             Ok(ceiling_m) => {
-                let goal = &goals[line.goal];
                 let return_m = return_amsl(
                     &effective.returns,
                     home_amsl,
                     goal.return_alt_m,
+                    dest_amsl_m,
                     start.amsl_m,
                     ground_m(from, to),
                 );
@@ -283,11 +292,14 @@ fn path_starts(followed: &Followed, resolution_m: f64) -> Vec<Start> {
 }
 
 /// The altitude above sea level of a return toward a target `return_alt_m` above home, from a
-/// start `start_amsl_m` high and `distance_m` from the target.
+/// start `start_amsl_m` high and `distance_m` from the target. `dest_amsl_m` is a PX4 mission
+/// landing's destination; every other PX4 destination is `return_alt_m - RTL_RETURN_ALT` above
+/// home.
 fn return_amsl(
     model: &ReturnModel,
     home_amsl: f64,
     return_alt_m: f64,
+    dest_amsl_m: Option<f64>,
     start_amsl_m: f64,
     distance_m: f64,
 ) -> f64 {
@@ -309,23 +321,92 @@ fn return_amsl(
             cone,
             ..
         } => {
-            return px4_return_amsl(cone, r, planned - r, start_amsl_m, distance_m);
+            let dest_amsl_m = dest_amsl_m.unwrap_or(planned - r);
+            return px4_return_amsl(cone, r, dest_amsl_m, start_amsl_m, distance_m);
         }
     };
     lowered.max(start_amsl_m)
+}
+
+/// The altitude above sea level each mission landing lands at (L10a), by candidate: above home,
+/// above sea level, or for a landing above the terrain the lowest ground under it, which is below
+/// where it lands. `None` for every other target.
+async fn landing_amsl(
+    candidates: &[ReturnTarget],
+    home_amsl: f64,
+    terrain: &Terrain,
+) -> Vec<Option<Result<f64, Value>>> {
+    let on_terrain: Vec<LonLat> = candidates
+        .iter()
+        .filter(|target| {
+            target
+                .landing
+                .is_some_and(|alt| alt.frame == AltitudeFrame::Terrain)
+        })
+        .map(|target| lonlat(target.at))
+        .collect();
+    let mut grounds = if on_terrain.is_empty() {
+        Vec::new()
+    } else {
+        match terrain.standing_ground(&on_terrain).await {
+            Ok(grounds) => grounds
+                .into_iter()
+                .map(|ground| match ground {
+                    Elevation::Known { amsl_m, .. } => Ok(amsl_m),
+                    Elevation::Unknown { reason } => Err(json!(reason)),
+                })
+                .collect(),
+            Err(refusal) => vec![Err(refusal_reason(refusal)); on_terrain.len()],
+        }
+    }
+    .into_iter();
+    candidates
+        .iter()
+        .map(|target| {
+            let alt = target.landing?;
+            Some(match alt.frame {
+                AltitudeFrame::Relative => Ok(home_amsl + alt.m),
+                AltitudeFrame::Amsl => Ok(alt.m),
+                AltitudeFrame::Terrain => grounds.next().expect("one ground per terrain landing"),
+            })
+        })
+        .collect()
 }
 
 /// PX4 1.18 `computeReturnAltitude` (`navigator/rtl.cpp:601-640`): the altitude above sea level of
 /// a return from a start `start_amsl_m` high and `distance_m` from a destination `dest_amsl_m`
 /// high, `return_alt_m` being `RTL_RETURN_ALT`.
 pub fn px4_return_amsl(
-    _cone: Option<Px4Cone>,
-    _return_alt_m: f64,
-    _dest_amsl_m: f64,
-    _start_amsl_m: f64,
-    _distance_m: f64,
+    cone: Option<Px4Cone>,
+    return_alt_m: f64,
+    dest_amsl_m: f64,
+    start_amsl_m: f64,
+    distance_m: f64,
 ) -> f64 {
-    todo!("G4-22 L11")
+    let max_m = dest_amsl_m + return_alt_m;
+    let Some(cone) = cone else {
+        return start_amsl_m.max(max_m);
+    };
+    let return_m = if distance_m <= cone.acc_rad_m {
+        dest_amsl_m + 2.0 * distance_m
+    } else {
+        let within_cone = if distance_m <= cone.min_dist_m {
+            let cone_m = distance_m / cone.half_angle_deg.to_radians().tan() + dest_amsl_m;
+            cone_m.min(max_m)
+        } else {
+            max_m
+        };
+        within_cone.max(dest_amsl_m + 2.0 * cone.acc_rad_m)
+    };
+    // PX4 `math::constrain` (`Limits.hpp:110-123`). Its order matters when the start is above the
+    // maximum (L11f).
+    if return_m < start_amsl_m {
+        start_amsl_m
+    } else if return_m > max_m {
+        max_m
+    } else {
+        return_m
+    }
 }
 
 /// The highest ground under each line, or why it is unknown, read in as few terrain calls as
@@ -409,14 +490,20 @@ impl Call {
                 Elevation::Known { amsl_m, .. } => Ok(amsl_m),
                 Elevation::Unknown { reason } => Err(json!(reason)),
             },
-            Err(TerrainRefusal::TooManyTiles { .. }) => Err(json!("area_too_large")),
-            Err(TerrainRefusal::PathTooLong { .. }) => Err(json!("path_too_long")),
+            Err(refusal) => Err(refusal_reason(*refusal)),
         };
         self.legs
             .iter()
             .enumerate()
             .filter_map(|(n, line)| line.map(|line| (line, ceiling(n))))
             .collect()
+    }
+}
+
+fn refusal_reason(refusal: TerrainRefusal) -> Value {
+    match refusal {
+        TerrainRefusal::TooManyTiles { .. } => json!("area_too_large"),
+        TerrainRefusal::PathTooLong { .. } => json!("path_too_long"),
     }
 }
 
