@@ -23,16 +23,20 @@ enum At {
     Home,
     /// Home, not known to the judge.
     UnknownHome,
-    /// A home a `DO_SET_HOME` set.
+    /// Where a return goes after a `DO_SET_HOME`, or a landing sequence a `DO_LAND_START` marks.
     MovedHome,
     Item(usize),
+    /// Anywhere: the item at this index is a command the reference does not follow, or a jump to
+    /// no item.
+    Lost(usize),
 }
 
 /// Every stretch flown when ArduCopter runs `items` from home. A takeoff climbs where the vehicle
-/// is, a return to launch flies home, a jump goes to its target while its counter allows, and a
-/// command without a position stays where the vehicle is. With home unknown, a placed takeoff
-/// before any move marks where the vehicle stands, as the judge assumes.
-fn fly(items: &[WireItem], home_known: bool) -> BTreeSet<(At, At)> {
+/// is, wherever that is. A return to launch flies home, a jump goes to its target while its
+/// counter allows (a repeat of -1 is forever), and a setting or a command without a position
+/// stays where the vehicle is. With `zero_counters`, a jump's counter goes back to 0 when its loop
+/// completes, as ArduPilot master does unless `MIS_OPTIONS` sets DontZeroCounter.
+fn fly(items: &[WireItem], home_known: bool, zero_counters: bool) -> BTreeSet<(At, At)> {
     use MavCmd::*;
     let mut home = if home_known {
         At::Home
@@ -40,7 +44,6 @@ fn fly(items: &[WireItem], home_known: bool) -> BTreeSet<(At, At)> {
         At::UnknownHome
     };
     let mut at = home;
-    let mut moved = false;
     let mut jumps_run = vec![0_i64; items.len()];
     let mut flown = BTreeSet::new();
     let mut index = 0;
@@ -52,12 +55,7 @@ fn fly(items: &[WireItem], home_known: bool) -> BTreeSet<(At, At)> {
         index += 1;
         let placed = (item.x, item.y) != (0, 0);
         let to = match item.command {
-            MAV_CMD_NAV_TAKEOFF => {
-                if placed && !moved && !home_known {
-                    at = At::Item(here);
-                }
-                None
-            }
+            MAV_CMD_NAV_TAKEOFF | MAV_CMD_DO_CHANGE_SPEED | MAV_CMD_CONDITION_YAW => None,
             MAV_CMD_NAV_WAYPOINT
             | MAV_CMD_NAV_LOITER_TIME
             | MAV_CMD_NAV_LOITER_TURNS
@@ -65,17 +63,26 @@ fn fly(items: &[WireItem], home_known: bool) -> BTreeSet<(At, At)> {
             | MAV_CMD_NAV_LAND => placed.then_some(At::Item(here)),
             MAV_CMD_NAV_RETURN_TO_LAUNCH => Some(home),
             MAV_CMD_DO_JUMP => {
+                let target = item.params[0];
                 let repeat = item.params[1] as i64;
-                if repeat < 0 || jumps_run[here] < repeat {
+                if target.fract() != 0.0 || !(0.0..items.len() as f32).contains(&target) {
+                    Some(At::Lost(here))
+                } else if repeat == -1 || jumps_run[here] < repeat {
                     jumps_run[here] += 1;
-                    index = item.params[0] as usize;
+                    index = target as usize;
+                    None
+                } else {
+                    if zero_counters {
+                        jumps_run[here] = 0;
+                    }
+                    None
                 }
-                None
             }
-            MAV_CMD_DO_SET_HOME => {
+            MAV_CMD_DO_SET_HOME | MAV_CMD_DO_LAND_START => {
                 home = At::MovedHome;
                 None
             }
+            MAV_CMD_NAV_SPLINE_WAYPOINT | MAV_CMD_NAV_GUIDED_ENABLE => Some(At::Lost(here)),
             other => panic!("the reference does not fly {other:?}"),
         };
         if let Some(to) = to {
@@ -83,7 +90,6 @@ fn fly(items: &[WireItem], home_known: bool) -> BTreeSet<(At, At)> {
                 flown.insert((at, to));
             }
             at = to;
-            moved = true;
         }
         if item.command == MAV_CMD_NAV_LOITER_UNLIM {
             break;
@@ -92,7 +98,8 @@ fn fly(items: &[WireItem], home_known: bool) -> BTreeSet<(At, At)> {
     flown
 }
 
-/// The first stretch flown that `route` does not check, if any.
+/// The first stretch flown, with jump counters zeroed or kept, that `route` does not check, if
+/// any. A stretch to or from a place the judge cannot know is checked when the judge reports why.
 fn unchecked(route: &Route, items: &[WireItem], home_known: bool) -> Option<(At, At)> {
     let stop_of = |at: At| match at {
         At::Home => home_known.then_some(0),
@@ -100,13 +107,23 @@ fn unchecked(route: &Route, items: &[WireItem], home_known: bool) -> Option<(At,
             .stops
             .iter()
             .position(|stop| stop.item.as_ref().is_some_and(|(j, _)| *j == i)),
-        At::UnknownHome | At::MovedHome => None,
+        At::UnknownHome | At::MovedHome | At::Lost(_) => None,
     };
-    let home_unknown = route.unknowns.contains(&UnverifiedReason::HomeUnknown);
-    fly(items, home_known).into_iter().find(|&(a, b)| {
-        let unknown = |at| matches!(at, At::UnknownHome | At::MovedHome);
-        if unknown(a) || unknown(b) {
-            return !home_unknown;
+    let reported = |at: At| {
+        match at {
+        At::UnknownHome | At::MovedHome => route.unknowns.contains(&UnverifiedReason::HomeUnknown),
+        At::Lost(i) => route.unknowns.iter().any(|reason| {
+            matches!(reason, UnverifiedReason::UnknownCommand { point_index, .. } if *point_index == i)
+        }),
+        At::Home | At::Item(_) => false,
+    }
+    };
+    let flown = fly(items, home_known, false)
+        .into_iter()
+        .chain(fly(items, home_known, true));
+    flown.into_iter().find(|&(a, b)| {
+        if reported(a) || reported(b) {
+            return false;
         }
         match (stop_of(a), stop_of(b)) {
             (Some(a), Some(b)) => !route.legs.contains(&(a, b)),
@@ -131,36 +148,55 @@ impl Rng {
     }
 }
 
-/// 2 to 12 items of takeoffs, waypoints, loiters, jumps (to any item, chains included, counts
-/// -1 to 3), returns, landings and home sets. One positioned item in six has no position.
+/// 2 to 12 items of takeoffs, waypoints, loiters, jumps, returns, landings, home sets, landing
+/// sequences, settings and commands the judge does not know. A jump goes to any item, chains
+/// included, or one item in eight to no item, and counts -2 to 3. One positioned item in six has
+/// no position.
 fn mission(rng: &mut Rng) -> Vec<Expanded> {
     use MavCmd::*;
+    const COMMANDS: [MavCmd; 16] = [
+        MAV_CMD_NAV_TAKEOFF,
+        MAV_CMD_NAV_WAYPOINT,
+        MAV_CMD_NAV_WAYPOINT,
+        MAV_CMD_NAV_LOITER_TIME,
+        MAV_CMD_NAV_LOITER_TURNS,
+        MAV_CMD_NAV_LOITER_UNLIM,
+        MAV_CMD_DO_JUMP,
+        MAV_CMD_DO_JUMP,
+        MAV_CMD_NAV_RETURN_TO_LAUNCH,
+        MAV_CMD_NAV_LAND,
+        MAV_CMD_DO_SET_HOME,
+        MAV_CMD_DO_LAND_START,
+        MAV_CMD_DO_CHANGE_SPEED,
+        MAV_CMD_CONDITION_YAW,
+        MAV_CMD_NAV_SPLINE_WAYPOINT,
+        MAV_CMD_NAV_GUIDED_ENABLE,
+    ];
     let count = 2 + rng.below(11) as usize;
     (0..count)
         .map(|index| {
-            let command = [
-                MAV_CMD_NAV_TAKEOFF,
-                MAV_CMD_NAV_WAYPOINT,
-                MAV_CMD_NAV_WAYPOINT,
-                MAV_CMD_NAV_LOITER_TIME,
-                MAV_CMD_NAV_LOITER_TURNS,
-                MAV_CMD_NAV_LOITER_UNLIM,
-                MAV_CMD_DO_JUMP,
-                MAV_CMD_DO_JUMP,
-                MAV_CMD_NAV_RETURN_TO_LAUNCH,
-                MAV_CMD_NAV_LAND,
-                MAV_CMD_DO_SET_HOME,
-            ][rng.below(11) as usize];
+            let command = COMMANDS[rng.below(COMMANDS.len() as u64) as usize];
             let mut params = [0.0_f32; 4];
-            let positioned = !matches!(command, MAV_CMD_DO_JUMP | MAV_CMD_NAV_RETURN_TO_LAUNCH);
+            let positioned = !matches!(
+                command,
+                MAV_CMD_DO_JUMP
+                    | MAV_CMD_NAV_RETURN_TO_LAUNCH
+                    | MAV_CMD_DO_CHANGE_SPEED
+                    | MAV_CMD_CONDITION_YAW
+                    | MAV_CMD_NAV_GUIDED_ENABLE
+            );
             let (mut lon, mut lat) = (0.0, 0.0);
             if positioned && rng.below(6) != 0 {
                 lon = 127.0 + rng.below(5_000) as f64 * 1e-5;
                 lat = 37.0 + rng.below(3_000) as f64 * 1e-5;
             }
             if command == MAV_CMD_DO_JUMP {
-                params[0] = rng.below(count as u64) as f32;
-                params[1] = rng.below(5) as f32 - 1.0;
+                params[0] = if rng.below(8) == 0 {
+                    [-1.0, count as f32, 0.5][rng.below(3) as usize]
+                } else {
+                    rng.below(count as u64) as f32
+                };
+                params[1] = rng.below(6) as f32 - 2.0;
             }
             if matches!(command, MAV_CMD_NAV_LOITER_TURNS | MAV_CMD_NAV_LOITER_TIME) {
                 params[2] = rng.below(3) as f32 * 50.0;
@@ -286,5 +322,25 @@ fn the_reference_catches_a_judge_that_drops_jumps_back() {
     assert!(
         takeoffs_not_skipped.is_some(),
         "a judge that misses the stretch past a takeoff must fail"
+    );
+
+    let takeoff_taken_as_home = first_miss(CASES, SEED, |path| {
+        let takeoff = path
+            .items
+            .iter()
+            .map(|expanded| &expanded.item)
+            .find(|item| item.command == MavCmd::MAV_CMD_NAV_TAKEOFF && (item.x, item.y) != (0, 0));
+        let start = path.start.or(takeoff.map(|item| {
+            let at = item_lonlat(item);
+            PlanPoint {
+                lon_deg: at.lon,
+                lat_deg: at.lat,
+            }
+        }));
+        Route::of(&ExpandedPath { start, ..*path })
+    });
+    assert!(
+        takeoff_taken_as_home.is_some(),
+        "a judge that puts an unknown home at a placed takeoff must fail"
     );
 }

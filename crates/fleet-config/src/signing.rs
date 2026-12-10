@@ -42,7 +42,7 @@ use crate::approval::actor_name;
 use crate::desired::OwnedSigning;
 use crate::error::RunError;
 use crate::fan_out::push_and_wait;
-use crate::push::{ConfigState, now_ms};
+use crate::push::{AiSource, ConfigState, now_ms};
 use crate::run::{Exclusion, Planned, StepOutcome, Target, Verdict};
 use crate::{Profiles, SiteProfileId, VehicleConfigs};
 
@@ -609,7 +609,7 @@ impl VehicleSignings {
                 let candidate = self
                     .inner
                     .configs
-                    .candidate(sysid)
+                    .candidate(sysid, AiSource::Assigned)
                     .await
                     .map_err(|_| "agent_unreachable")?;
                 // In sync: the companion already holds this key.

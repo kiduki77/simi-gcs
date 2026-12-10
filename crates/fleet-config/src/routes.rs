@@ -1,5 +1,5 @@
 //! `/api/fleet/v1/site-profiles`, `/rtk-profiles`, `/vehicles/{sysid}/site-profile`, and
-//! `/vehicles/{sysid}/config`, and `/runs`.
+//! `/vehicles/{sysid}/config`, `/runs`, and `/work-profiles`.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -20,6 +20,10 @@ use crate::signing::{SigningView, VehicleSignings};
 use crate::{
     ProfileError, Profiles, RtkDeleted, RtkProfile, RtkProfileDraft, RtkProfileId, SiteDeleted,
     SiteProfile, SiteProfileDraft, SiteProfileId, VehicleSite, VehiclesGo,
+};
+use crate::{
+    WorkProfile, WorkProfileDraft, WorkProfileError, WorkProfileId, WorkProfileRevision,
+    WorkProfileUpdate, WorkProfiles,
 };
 
 const READ: RouteSpec = RouteSpec {
@@ -467,4 +471,113 @@ async fn link_signing(
 ) -> Result<Json<SigningView>, RunError> {
     let sysid = Sysid::new(sysid).ok_or(RunError::InvalidSysid)?;
     Ok(Json(signings.view(&actor, sysid).await?))
+}
+
+pub fn work_profile_routes(profiles: WorkProfiles) -> Routes {
+    Routes::new()
+        .route(simi_http::handler!(list_work_profiles), READ)
+        .route(simi_http::handler!(get_work_profile), READ)
+        .route(simi_http::handler!(work_profile_revisions), READ)
+        .route(
+            simi_http::handler!(create_work_profile),
+            admin("fleet.work_profile.create"),
+        )
+        .route(
+            simi_http::handler!(update_work_profile),
+            admin("fleet.work_profile.update"),
+        )
+        .route(
+            simi_http::handler!(delete_work_profile),
+            admin("fleet.work_profile.delete"),
+        )
+        .with_state(profiles)
+}
+
+fn work_profile_id(text: &str) -> Result<WorkProfileId, WorkProfileError> {
+    WorkProfileId::parse(text).ok_or(WorkProfileError::WorkProfileNotFound)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkProfileList {
+    /// By name.
+    pub profiles: Vec<WorkProfile>,
+    pub can_edit: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkProfileRevisions {
+    /// Newest first.
+    pub revisions: Vec<WorkProfileRevision>,
+}
+
+#[utoipa::path(get, path = "/work-profiles", responses((status = 200, body = WorkProfileList)))]
+async fn list_work_profiles(
+    actor: Actor,
+    State(profiles): State<WorkProfiles>,
+) -> Result<Json<WorkProfileList>, WorkProfileError> {
+    Ok(Json(WorkProfileList {
+        profiles: profiles.list().await?,
+        can_edit: can_edit(&actor),
+    }))
+}
+
+#[utoipa::path(get, path = "/work-profiles/{id}", params(("id" = String, Path)),
+    responses((status = 200, body = WorkProfile)))]
+async fn get_work_profile(
+    State(profiles): State<WorkProfiles>,
+    Path(id): Path<String>,
+) -> Result<Json<WorkProfile>, WorkProfileError> {
+    Ok(Json(profiles.get(&work_profile_id(&id)?).await?))
+}
+
+#[utoipa::path(get, path = "/work-profiles/{id}/revisions", params(("id" = String, Path)),
+    responses((status = 200, body = WorkProfileRevisions)))]
+async fn work_profile_revisions(
+    State(profiles): State<WorkProfiles>,
+    Path(id): Path<String>,
+) -> Result<Json<WorkProfileRevisions>, WorkProfileError> {
+    Ok(Json(WorkProfileRevisions {
+        revisions: profiles.revisions(&work_profile_id(&id)?).await?,
+    }))
+}
+
+#[utoipa::path(post, path = "/work-profiles", request_body = WorkProfileDraft,
+    responses((status = 201, body = WorkProfile)))]
+async fn create_work_profile(
+    actor: Actor,
+    State(profiles): State<WorkProfiles>,
+    Json(draft): Json<WorkProfileDraft>,
+) -> Result<(StatusCode, Json<WorkProfile>), WorkProfileError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(profiles.create(&actor, draft).await?),
+    ))
+}
+
+/// Saves an edit. A changed body becomes a new revision; assigned vehicles get it with their
+/// next apply.
+#[utoipa::path(put, path = "/work-profiles/{id}", params(("id" = String, Path)),
+    request_body = WorkProfileUpdate, responses((status = 200, body = WorkProfile)))]
+async fn update_work_profile(
+    actor: Actor,
+    State(profiles): State<WorkProfiles>,
+    Path(id): Path<String>,
+    Json(update): Json<WorkProfileUpdate>,
+) -> Result<Json<WorkProfile>, WorkProfileError> {
+    Ok(Json(
+        profiles
+            .update(&actor, &work_profile_id(&id)?, update)
+            .await?,
+    ))
+}
+
+/// Deletes a profile no vehicle is assigned; otherwise 409 `work_profile_assigned`.
+#[utoipa::path(delete, path = "/work-profiles/{id}", params(("id" = String, Path)),
+    responses((status = 204)))]
+async fn delete_work_profile(
+    State(profiles): State<WorkProfiles>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, WorkProfileError> {
+    profiles.delete(&work_profile_id(&id)?).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
