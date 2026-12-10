@@ -1353,13 +1353,39 @@ async fn a_release_that_waited_for_another_answers_its_released_row() {
     let mut first = gcs.spawn_release(1);
     held.reached(&mut first).await;
 
-    let woken = Arc::new(Woken::default());
-    let waker = Waker::from(Arc::clone(&woken));
-    let mut second: Pin<Box<dyn Future<Output = (StatusCode, Value)> + Send>> =
-        Box::pin(send(gcs.router.clone(), release_request(SORTIE, 1)));
-    if let Poll::Ready(answer) = second.as_mut().poll(&mut Context::from_waker(&waker)) {
-        panic!("the second request answered without reading the store: {answer:?}");
-    }
+    let (rows_before, audits_before, asked_before) =
+        (gcs.rows().await, gcs.audits().await, gcs.releases.asked());
+    let mut tries = 0;
+    let (woken, second) = loop {
+        tries += 1;
+        assert!(
+            tries <= 100,
+            "the second request never waited on its read of the released rows"
+        );
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut second: Pin<Box<dyn Future<Output = (StatusCode, Value)> + Send>> =
+            Box::pin(send(gcs.router.clone(), release_request(SORTIE, 1)));
+        match second.as_mut().poll(&mut Context::from_waker(&waker)) {
+            Poll::Pending => break (woken, second),
+            // Its read ended within the first poll, so it found the first release's slot held.
+            Poll::Ready(answer) => {
+                assert_error(
+                    &answer,
+                    StatusCode::CONFLICT,
+                    "release_in_progress",
+                    &json!({}),
+                );
+                assert_eq!(
+                    gcs.rows().await,
+                    rows_before,
+                    "the refused request wrote no row"
+                );
+                assert_eq!(gcs.audits().await, audits_before, "and no audit row");
+                assert_eq!(gcs.releases.asked(), asked_before, "and sent nothing");
+            }
+        }
+    };
     tokio::time::timeout(WAIT, woken.0.notified())
         .await
         .expect("the second request's read ends");
