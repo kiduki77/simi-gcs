@@ -230,6 +230,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether `sysid` runs an unfinished job of any kind, so [`Self::start`] would refuse it.
+    pub async fn busy(&self, sysid: Sysid) -> Result<bool, EngineError> {
+        let busy = self
+            .inner
+            .store
+            .read(move |conn| store::busy(conn, &[sysid]))
+            .await?;
+        Ok(!busy.is_empty())
+    }
+
     pub async fn rollout(&self, id: &RolloutId) -> Result<Option<RolloutView>, EngineError> {
         let id = id.clone();
         let found = self

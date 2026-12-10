@@ -209,6 +209,15 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
     let _ = ops.signings.set(signings.clone());
+    let (work_profiles, deploy) = assembly::work_profile::open(
+        store.clone(),
+        configs.clone(),
+        models.clone(),
+        ops.guard.clone(),
+        transfer.clone(),
+    )
+    .await
+    .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
     let runs = fleet_config::Runs::open(
         store.clone(),
         configs.clone(),
@@ -255,6 +264,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let world_packages = assembly::terrain::world_packages(store.clone(), &var, &terrain).await?;
     let retrievals =
         assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
             .await?;
@@ -288,6 +298,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             configs: &configs,
             runs: &runs,
             signings: &signings,
+            work_profiles: &work_profiles,
+            deploy: &deploy,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -297,6 +309,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            world_packages: &world_packages,
             retrievals: &retrievals,
             video: &video,
             basemap: &basemap,
@@ -581,6 +594,7 @@ async fn print_openapi() -> Result<(), Error> {
         .migrate(&[
             assistant::MIGRATIONS,
             fleet_config::MIGRATIONS,
+            fleet_deploy::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_mission::MIGRATIONS,
@@ -634,6 +648,15 @@ async fn print_openapi() -> Result<(), Error> {
         NetworkBinding::of(&GcsConfig::default()),
         RestartRequest::new().0,
     );
+    let terrain = assembly::terrain::terrain(
+        dir.path(),
+        assembly::terrain::Glo30Https::new(
+            assembly::platform::settings::Settings::new(store.clone()),
+            ops_mission::terrain::GLO30_BASE_URL,
+        ),
+    );
+    let world_packages =
+        assembly::terrain::world_packages(store.clone(), dir.path(), &terrain).await?;
     let transfer = fleet_deploy::Transfer::new(
         store.clone(),
         Arc::new(ops_api::SystemClock),
@@ -642,6 +665,15 @@ async fn print_openapi() -> Result<(), Error> {
             advertised: None,
         },
     );
+    let (work_profiles, deploy) = assembly::work_profile::open(
+        store.clone(),
+        configs.clone(),
+        models.clone(),
+        ops.guard.clone(),
+        transfer.clone(),
+    )
+    .await
+    .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
     let video = assembly::video::start(
         dir.path(),
         &GcsConfig::default(),
@@ -668,6 +700,8 @@ async fn print_openapi() -> Result<(), Error> {
             configs: &configs,
             runs: &runs,
             signings: &signings,
+            work_profiles: &work_profiles,
+            deploy: &deploy,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -682,13 +716,8 @@ async fn print_openapi() -> Result<(), Error> {
             ),
             host: &host,
             first_run: &first_run,
-            terrain: &assembly::terrain::terrain(
-                dir.path(),
-                assembly::terrain::Glo30Https::new(
-                    assembly::platform::settings::Settings::new(store.clone()),
-                    ops_mission::terrain::GLO30_BASE_URL,
-                ),
-            ),
+            terrain: &terrain,
+            world_packages: &world_packages,
             retrievals: &assembly::records::retrievals(
                 &store,
                 dir.path(),

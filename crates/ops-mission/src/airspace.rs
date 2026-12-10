@@ -68,7 +68,9 @@ const M_PER_DEG_LON_EQUATOR: f64 = 111_320.0;
 #[derive(Debug, Clone, Copy)]
 pub struct ExpandedPath<'a> {
     /// The vehicle's home. A return to launch is taken to fly back here, though rally points,
-    /// `RTL_TYPE` and a `DO_SET_HOME` can send it elsewhere (issue #109).
+    /// `RTL_TYPE` and a `DO_SET_HOME` can send it elsewhere (issue #109). `None` when unknown:
+    /// every stretch from it or back to it is then unchecked, a takeoff point included, because
+    /// ArduCopter climbs wherever it stands. A plan check that assumes a launch passes it here.
     pub start: Option<PlanPoint>,
     pub items: &'a [Expanded],
     /// Metres, the radius a loiter whose own radius is 0 circles at, as read from the vehicle.
@@ -142,10 +144,9 @@ pub enum UnverifiedReason {
         layer: String,
         feature_id: String,
     },
-    /// The home is unknown, and the path leaves it for a point other than a placed takeoff or
-    /// returns to it, so that stretch is not checked. Also when a `DO_SET_HOME` moves the home a
-    /// return to launch flies to, or a `DO_LAND_START` may turn the return into a landing
-    /// sequence.
+    /// The home is unknown, and the path leaves it or returns to it, so that stretch is not
+    /// checked. Also when a `DO_SET_HOME` moves the home a return to launch flies to, or a
+    /// `DO_LAND_START` may turn the return into a landing sequence.
     HomeUnknown,
     /// A loiter has no radius of its own and the vehicle's default radius
     /// ([`ExpandedPath::default_loiter_radius_m`]) is unknown. Only its centre is checked.
@@ -364,11 +365,11 @@ impl Route {
                 MavCmd::MAV_CMD_DO_SET_HOME | MavCmd::MAV_CMD_DO_LAND_START
             )
         });
-        let leaves_unknown_home = path.start.is_none()
-            && flight.reached(0, false).iter().any(
-                |(place, _)| !matches!(place, Place::Item(i) if flight.steps[*i] == Step::Takeoff),
-            );
-        if leaves_unknown_home || returns && (path.start.is_none() || moves_home) {
+        let touches_home = flight
+            .legs
+            .iter()
+            .any(|leg| leg.from == Place::Home || leg.to == Place::Home);
+        if path.start.is_none() && touches_home || returns && moves_home {
             unknowns.push(UnverifiedReason::HomeUnknown);
         }
         Route {
@@ -598,8 +599,8 @@ fn is_loiter(command: MavCmd) -> bool {
     )
 }
 
-/// The radius a loiter gives itself, when it gives one above 0. A negative radius only turns the
-/// other way.
+/// The radius a loiter gives itself, when it gives one of 1 m or more. A negative radius only
+/// turns the other way. ArduCopter keeps the radius in whole metres, so under 1 m it is 0.
 fn own_loiter_radius(item: &WireItem) -> Option<f64> {
     use MavCmd::*;
     let own = match item.command {
@@ -610,7 +611,7 @@ fn own_loiter_radius(item: &WireItem) -> Option<f64> {
         _ => return None,
     };
     let own = f64::from(own).abs();
-    (own.is_finite() && own > 0.0).then_some(own)
+    (own.is_finite() && own >= 1.0).then_some(own)
 }
 
 /// How near a zone the stop comes, and how far inside a region's box it must stay.

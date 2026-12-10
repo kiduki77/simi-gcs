@@ -10,10 +10,10 @@ pub use axum::Router;
 pub use axum::body::Body;
 pub use axum::http::{HeaderMap, Request, StatusCode, header};
 pub use fleet_config::{
-    AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, Provisioners,
-    ProvisioningFailure, ProvisioningJobState, ProvisioningOrder, ProvisioningTiming, RunState,
-    Runs, SendFailure, SigningLinks, SigningRoute, SigningTiming, Timing, Unreachable,
-    VehicleConfigs, VehicleSignings,
+    AgentAnswer, Companion, Companions, LinkRefused, ModelLabels, ModelsUnavailable, OutgoingJob,
+    Profiles, Provisioners, ProvisioningFailure, ProvisioningJobState, ProvisioningOrder,
+    ProvisioningTiming, RunState, Runs, SendFailure, SigningLinks, SigningRoute, SigningTiming,
+    Timing, Unreachable, VehicleConfigs, VehicleSignings, WorkProfiles,
 };
 pub use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
@@ -76,12 +76,29 @@ pub struct Agent {
     /// Installed secrets by reference: their versions, and every reference it was ever sent.
     installed: BTreeMap<String, (u64, String)>,
     pub sent_secrets: Vec<String>,
+    /// The capability words it reports.
+    pub capabilities: Vec<&'static str>,
+    /// Its AI runtime runs the task profile its document holds. When false it keeps reporting no
+    /// profile, as a runtime that never picked the change up.
+    pub runs_profile: bool,
 }
 
 /// Paired companions by sysid, each applying pushes as the drone does. A MAVLink key a push
-/// delivers goes to the vehicle's flight controller, which signs with it on the links.
+/// delivers goes to the vehicle's flight controller, which signs with it on the links. The third
+/// field holds back the next `GET` of one path until the test lets it answer.
 #[derive(Default)]
-pub struct Agents(pub Mutex<BTreeMap<u8, Agent>>, pub Arc<Links>);
+pub struct Agents(
+    pub Mutex<BTreeMap<u8, Agent>>,
+    pub Arc<Links>,
+    pub Mutex<Option<Hold>>,
+);
+
+/// The next `GET` of `path` says it arrived on `reached` and answers once `release` fires.
+pub struct Hold {
+    pub path: &'static str,
+    pub reached: tokio::sync::oneshot::Sender<()>,
+    pub release: tokio::sync::oneshot::Receiver<()>,
+}
 
 impl Agents {
     pub fn pair(&self, sysid: u8) {
@@ -94,8 +111,19 @@ impl Agents {
                 refuse: false,
                 installed: BTreeMap::new(),
                 sent_secrets: Vec::new(),
+                capabilities: vec!["ai_task_profile", "ai_task_regions"],
+                runs_profile: true,
             },
         );
+    }
+
+    pub fn with<T>(&self, sysid: u8, edit: impl FnOnce(&mut Agent) -> T) -> T {
+        edit(self.0.lock().unwrap().get_mut(&sysid).unwrap())
+    }
+
+    /// Changes the vehicle's own document, as a local edit on the vehicle does.
+    pub fn edit_document(&self, sysid: u8, edit: impl FnOnce(&mut Value)) {
+        self.with(sysid, |agent| edit(&mut agent.document));
     }
 
     pub fn refuse(&self, sysid: u8) {
@@ -104,6 +132,71 @@ impl Agents {
 
     pub fn received(&self, sysid: u8) -> usize {
         self.0.lock().unwrap()[&sysid].received
+    }
+
+    /// Holds back the next `GET` of `path`. Await the first receiver to know it arrived; send on
+    /// the second to let it answer.
+    pub fn hold(
+        &self,
+        path: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, arrived) = tokio::sync::oneshot::channel();
+        let (go, release) = tokio::sync::oneshot::channel();
+        *self.2.lock().unwrap() = Some(Hold {
+            path,
+            reached,
+            release,
+        });
+        (arrived, go)
+    }
+
+    fn answer(&self, sysid: Sysid, path: &str) -> Result<AgentAnswer, Unreachable> {
+        let agents = self.0.lock().unwrap();
+        let agent = &agents[&sysid.get()];
+        if path == "/api/v1/capabilities" {
+            // As dxsky_ai/runtime.py reports it: revision 0 and no id without a profile.
+            let profile = &agent.document["ai"]["task_profile"];
+            let runtime = if agent.runs_profile && profile.is_object() {
+                json!({ "state": "running", "profile_revision": profile["revision"],
+                        "profile_id": profile["profile_id"] })
+            } else {
+                json!({ "state": "running", "profile_revision": 0, "profile_id": null })
+            };
+            Ok(answer(
+                200,
+                &json!({
+                    "capabilities": agent.capabilities,
+                    "ai": { "schema_version": 1,
+                            "workloads": { "camera.detection": { "runtime": runtime } } },
+                }),
+            ))
+        } else if path == "/api/v1/config" {
+            Ok(answer(
+                200,
+                &json!({
+                    "digest": digest_of(&agent.document),
+                    "document": agent.document,
+                    "document_error": null,
+                    "secrets_meta": agent.installed.iter().map(|(reference, (version, digest))| {
+                        (reference.clone(), json!({
+                            "version": version,
+                            "installed_digest": digest,
+                        }))
+                    }).collect::<serde_json::Map<_, _>>(),
+                    "push_enabled": true,
+                    "runtime": null,
+                }),
+            ))
+        } else {
+            let request = path.strip_prefix("/api/v1/config/requests/").unwrap();
+            Ok(match agent.jobs.get(request) {
+                Some(status) => answer(200, status),
+                None => answer(404, &json!({ "detail": { "code": "job_not_found" } })),
+            })
+        }
     }
 
     pub fn unpair(&self, sysid: u8) {
@@ -142,32 +235,27 @@ impl Companions for Agents {
     }
 
     fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
-        let agents = self.0.lock().unwrap();
-        let agent = &agents[&sysid.get()];
-        let answered = if path == "/api/v1/config" {
-            Ok(answer(
-                200,
-                &json!({
-                    "digest": digest_of(&agent.document),
-                    "document": agent.document,
-                    "document_error": null,
-                    "secrets_meta": agent.installed.iter().map(|(reference, (version, digest))| {
-                        (reference.clone(), json!({
-                            "version": version,
-                            "installed_digest": digest,
-                        }))
-                    }).collect::<serde_json::Map<_, _>>(),
-                    "push_enabled": true,
-                    "runtime": null,
-                }),
-            ))
-        } else {
-            let request = path.strip_prefix("/api/v1/config/requests/").unwrap();
-            Ok(match agent.jobs.get(request) {
-                Some(status) => answer(200, status),
-                None => answer(404, &json!({ "detail": { "code": "job_not_found" } })),
-            })
+        let held = {
+            let mut hold = self.2.lock().unwrap();
+            match hold.take() {
+                Some(held) if held.path == path => Some(held),
+                other => {
+                    *hold = other;
+                    None
+                }
+            }
         };
+        if let Some(Hold {
+            reached, release, ..
+        }) = held
+        {
+            let _ = reached.send(());
+            return Box::pin(async move {
+                let _ = release.await;
+                self.answer(sysid, &path)
+            });
+        }
+        let answered = self.answer(sysid, &path);
         Box::pin(async move { answered })
     }
 
@@ -540,10 +628,27 @@ impl Provisioners for FakeProvisioning {
     }
 }
 
+/// Registered models by sha256 and their labels.
+#[derive(Default)]
+pub struct FakeModels(pub Mutex<BTreeMap<String, Vec<String>>>);
+
+impl ModelLabels for FakeModels {
+    fn labels(
+        &self,
+        sha256: String,
+    ) -> BoxFuture<'_, Result<Option<Vec<String>>, ModelsUnavailable>> {
+        let labels = self.0.lock().unwrap().get(&sha256).cloned();
+        Box::pin(async move { Ok(labels) })
+    }
+}
+
 pub struct Gcs {
     pub router: Router,
     pub store: Store,
     pub runs: Runs,
+    pub configs: VehicleConfigs,
+    pub work_profiles: WorkProfiles,
+    pub models: Arc<FakeModels>,
     pub signings: VehicleSignings,
     pub links: Arc<Links>,
     pub agents: Arc<Agents>,
@@ -598,8 +703,11 @@ impl Gcs {
         )
         .await
         .unwrap();
+        let models = Arc::new(FakeModels::default());
+        let work_profiles = WorkProfiles::new(store.clone(), configs.clone(), models.clone());
         let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
             .nest(PREFIX, profiles.routes())
+            .nest(PREFIX, work_profiles.routes())
             .nest(PREFIX, configs.routes())
             .nest(PREFIX, runs.routes())
             .nest(PREFIX, signings.routes())
@@ -608,6 +716,9 @@ impl Gcs {
             router,
             store,
             runs,
+            configs,
+            work_profiles,
+            models,
             signings,
             links,
             agents,
@@ -624,6 +735,9 @@ impl Gcs {
             router,
             store,
             runs,
+            configs,
+            work_profiles,
+            models,
             signings,
             links,
             agents,
@@ -632,6 +746,7 @@ impl Gcs {
             dir,
         } = self;
         drop((router, store, runs, signings, links, provisioning));
+        drop((configs, work_profiles, models));
         Gcs::open(dir, agents, vehicles).await
     }
 

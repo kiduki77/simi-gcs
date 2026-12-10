@@ -1303,6 +1303,7 @@ mod tests {
                 fleet_models::MIGRATIONS,
                 fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
+                ops_mission::MIGRATIONS,
                 ops_records::MIGRATIONS,
                 ops_vehicle::fence::MIGRATIONS,
                 crate::assembly::platform::first_run::MIGRATIONS,
@@ -1423,6 +1424,34 @@ mod tests {
         )
         .await
         .unwrap();
+        let terrain = crate::assembly::terrain::terrain(
+            dir.path(),
+            crate::assembly::terrain::Glo30Https::new(
+                crate::assembly::platform::settings::Settings::new(store.clone()),
+                ops_mission::terrain::GLO30_BASE_URL,
+            ),
+        );
+        let world_packages =
+            crate::assembly::terrain::world_packages(store.clone(), dir.path(), &terrain)
+                .await
+                .unwrap();
+        let transfer = fleet_deploy::Transfer::new(
+            store.clone(),
+            Arc::new(ops_api::SystemClock),
+            fleet_deploy::TransferConfig {
+                binds: Vec::new(),
+                advertised: None,
+            },
+        );
+        let (work_profiles, deploy) = crate::assembly::work_profile::open(
+            store.clone(),
+            configs.clone(),
+            models.clone(),
+            ops.guard.clone(),
+            transfer.clone(),
+        )
+        .await
+        .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -1430,18 +1459,13 @@ mod tests {
                 assistant: &assistant,
                 catalog: &Catalog::new(store.clone()),
                 models: &models,
-                transfer: &fleet_deploy::Transfer::new(
-                    store.clone(),
-                    Arc::new(ops_api::SystemClock),
-                    fleet_deploy::TransferConfig {
-                        binds: Vec::new(),
-                        advertised: None,
-                    },
-                ),
+                transfer: &transfer,
                 profiles: &profiles,
                 configs: &configs,
                 runs: &runs,
                 signings: &signings,
+                work_profiles: &work_profiles,
+                deploy: &deploy,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),
@@ -1453,13 +1477,8 @@ mod tests {
                 health: &health,
                 host: &host,
                 first_run: &first_run,
-                terrain: &crate::assembly::terrain::terrain(
-                    dir.path(),
-                    crate::assembly::terrain::Glo30Https::new(
-                        crate::assembly::platform::settings::Settings::new(store.clone()),
-                        ops_mission::terrain::GLO30_BASE_URL,
-                    ),
-                ),
+                terrain: &terrain,
+                world_packages: &world_packages,
                 retrievals: &crate::assembly::records::retrievals(
                     &store,
                     dir.path(),

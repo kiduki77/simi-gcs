@@ -10,12 +10,14 @@ mod missions;
 pub mod ops;
 pub mod platform;
 pub mod records;
+pub mod roi_preview;
 pub mod sim_host;
 mod spatial;
 mod stream;
 pub mod studio_link;
 pub mod terrain;
 pub mod video;
+pub mod work_profile;
 
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -73,6 +75,10 @@ pub struct Domains<'a> {
     pub runs: &'a fleet_config::Runs,
     /// MAVLink signing per vehicle.
     pub signings: &'a fleet_config::VehicleSignings,
+    /// Detection work profiles and each vehicle's assignment.
+    pub work_profiles: &'a fleet_config::WorkProfiles,
+    /// The deploy engine. Applies work profiles.
+    pub deploy: &'a fleet_deploy::Engine,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -83,6 +89,7 @@ pub struct Domains<'a> {
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
+    pub world_packages: &'a ops_mission::world_import::WorldPackages,
     /// Sortie retrieval from the vehicles into the archive.
     pub retrievals: &'a ops_records::Retrievals,
     pub video: &'a ops_video::Video,
@@ -107,6 +114,8 @@ pub fn assemble(
         configs,
         runs,
         signings,
+        work_profiles,
+        deploy,
         registry,
         agent,
         discovery,
@@ -116,6 +125,7 @@ pub fn assemble(
         host,
         first_run,
         terrain,
+        world_packages,
         retrievals,
         video,
         basemap,
@@ -201,6 +211,22 @@ pub fn assemble(
         .nest(FLEET_API, configs.routes())
         .nest(FLEET_API, runs.routes())
         .nest(FLEET_API, signings.routes())
+        .nest(FLEET_API, work_profiles.routes())
+        .nest(
+            FLEET_API,
+            work_profile::routes(work_profiles.clone(), deploy.clone()),
+        )
+        .nest(
+            FLEET_API,
+            roi_preview::routes(
+                work_profiles.clone(),
+                video.subscribe(),
+                Arc::new(roi_preview::AgentStills {
+                    registry: registry.clone(),
+                    agent: agent.clone(),
+                }),
+            ),
+        )
         .nest(FLEET_API, agent.fleet_routes())
         .nest(FLEET_API, agent.provisioning_routes(ops.guard.clone()))
         .nest(FLEET_API, params.routes())
@@ -220,6 +246,7 @@ pub fn assemble(
         )
         .nest(OPS_API, missions::routes(ops.fences.clone()))
         .nest(OPS_API, terrain::routes(terrain))
+        .nest(OPS_API, terrain::world_package_routes(world_packages))
         .nest(OPS_API, terrain::follow_routes(terrain))
         .nest(OPS_API, spatial::routes(&spatial))
         .nest(OPS_API, basemap::routes(basemap))

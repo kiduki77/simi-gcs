@@ -209,6 +209,7 @@ async fn an_armed_or_unknown_vehicle_is_held_and_sent_once_safe() {
 async fn a_vehicle_runs_one_unfinished_job_and_a_rollout_names_it_once() {
     let world = World::new(&[2]).await;
     world.kind.behave(2, Behavior::Hang);
+    assert_eq!(world.engine.busy(sysid(2)).await, Ok(false));
     world
         .engine
         .start(rollout(
@@ -225,6 +226,8 @@ async fn a_vehicle_runs_one_unfinished_job_and_a_rollout_names_it_once() {
         ))
         .await;
     assert_eq!(busy, Err(StartError::VehicleBusy(vec![sysid(2)])));
+    assert_eq!(world.engine.busy(sysid(2)).await, Ok(true));
+    assert_eq!(world.engine.busy(sysid(3)).await, Ok(false));
     let twice = world
         .engine
         .start(rollout(

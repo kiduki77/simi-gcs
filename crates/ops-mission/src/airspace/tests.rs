@@ -769,6 +769,20 @@ async fn loiter_without_radius_uses_the_vehicle_radius_or_is_unverified() {
         .await;
     assert!(verdict.hits.is_empty());
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+
+    // ArduCopter keeps a loiter's radius in whole metres, so under 1 m it has none of its own.
+    let under_a_metre = vec![loiter_turns(0, 127.015, 37.015, -0.5)];
+    let verdict = kept
+        .judge_path(centre, &under_a_metre, Some(600.0), Some(NOW))
+        .await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(0))], "{verdict:?}");
+    let verdict = kept
+        .judge_path(centre, &under_a_metre, None, Some(NOW))
+        .await;
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::LoiterRadiusUnknown { point_index: 0 }]
+    );
 }
 
 #[tokio::test]
@@ -896,9 +910,52 @@ async fn leaving_an_unknown_home_is_unverified() {
     );
     let verdict = kept.judge_path(None, &placed, None, Some(NOW)).await;
     assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::HomeUnknown],
+        "ArduCopter climbs where it stands, not at the takeoff point"
+    );
+
+    // Issue #116: a setting first, then a takeoff and a loiter. The copter flies to the loiter
+    // from wherever it stands.
+    let takeoff = PlanPoint {
+        lon_deg: 127.005,
+        lat_deg: 37.004,
+    };
+    let items = vec![
+        item(
+            0,
+            MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+            0.0,
+            0.0,
+            [1.0, 5.0, -1.0, 0.0],
+        ),
+        item(
+            1,
+            MavCmd::MAV_CMD_NAV_TAKEOFF,
+            takeoff.lon_deg,
+            takeoff.lat_deg,
+            [0.0; 4],
+        ),
+        item(
+            2,
+            MavCmd::MAV_CMD_NAV_LOITER_TIME,
+            127.01,
+            37.005,
+            [10.0, 0.0, 20.0, 0.0],
+        ),
+    ];
+    let verdict = kept.judge_path(None, &items, None, Some(NOW)).await;
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::HomeUnknown]
+    );
+    let verdict = kept
+        .judge_path(Some(takeoff), &items, None, Some(NOW))
+        .await;
+    assert_eq!(
         verified_at(&verdict),
         NOW - DAY_MS,
-        "a placed takeoff climbs where the vehicle stands"
+        "a plan check passes its planned launch as the start"
     );
 }
 

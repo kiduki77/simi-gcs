@@ -4,7 +4,8 @@
 //! `(west_post_lon + col * step_lon, north_post_lat - row * step_lat)`. A file that says
 //! `PixelIsArea` has its posts at the cell centres and one that says `PixelIsPoint` at the tie
 //! point itself, which is where GDAL puts them too. A post is void when it is NaN or equals the
-//! file's `GDAL_NODATA` value; void is never read as 0.
+//! file's `GDAL_NODATA` value in the band's own sample type, as GDAL compares them, so a nodata
+//! value a float band cannot hold exactly still matches its fill. Void is never read as 0.
 //!
 //! Opening a raster reads only its header. [`ChunkCache`] decodes a chunk (a TIFF tile or strip)
 //! the first time one of its posts is read, and keeps decoded chunks up to a byte budget.
@@ -190,11 +191,6 @@ impl GeoRaster {
         self.nodata
     }
 
-    /// Whether a value read from this raster is void.
-    pub fn is_void(&self, value: f32) -> bool {
-        value.is_nan() || self.nodata == Some(f64::from(value))
-    }
-
     /// The post nearest to `p`, which is the post whose cell holds it, as GDAL's sampling picks.
     /// `None` outside the raster's cells.
     pub fn nearest_post(&self, p: LonLat) -> Option<(u32, u32)> {
@@ -204,6 +200,31 @@ impl GeoRaster {
             && (0.0..f64::from(self.height)).contains(&row);
         // In range of u32 by the check above.
         inside.then_some((row as u32, col as u32))
+    }
+
+    /// Chunks in the file, for [`GeoRaster::chunk`].
+    pub fn chunk_count(&self) -> u32 {
+        self.chunks_across * self.height.div_ceil(self.chunk_height)
+    }
+
+    /// Chunk `index` decoded, for a pass over every post without a [`ChunkCache`].
+    pub fn chunk(&self, index: u32) -> Result<RasterChunk, RasterError> {
+        let first_col = index % self.chunks_across * self.chunk_width;
+        let first_row = index / self.chunks_across * self.chunk_height;
+        let width = self.chunk_width.min(self.width - first_col);
+        let rows = self.chunk_height.min(self.height - first_row);
+        let mut posts = self.read_chunk(index)?.into_vec();
+        let len = width as usize * rows as usize;
+        if posts.len() < len {
+            return Err(RasterError::Tiff(format!("chunk {index} is short")));
+        }
+        posts.truncate(len);
+        Ok(RasterChunk {
+            first_row,
+            first_col,
+            width,
+            posts: posts.into_boxed_slice(),
+        })
     }
 
     /// The chunk holding post `(row, col)` and the post's index in it. Edge chunks are only as
@@ -217,19 +238,56 @@ impl GeoRaster {
         (down * self.chunks_across + across, offset)
     }
 
+    /// The chunk's posts, void ones NaN. Voids are found before narrowing to f32, in the band's
+    /// own type.
     fn read_chunk(&self, index: u32) -> Result<Box<[f32]>, RasterError> {
         let mut decoder = Decoder::new(BufReader::new(File::open(&self.path)?))?;
+        let nodata = self.nodata;
+        // Every 16 and 32 bit integer is exact in f64, so comparing there is comparing in the
+        // band's type, and a nodata value the band cannot hold matches nothing.
+        let int_void = |v: f64| nodata == Some(v);
         // Narrowing to f32 keeps well under a millimetre at any terrain height.
-        let values: Box<[f32]> = match decoder.read_chunk(index)? {
-            DecodingResult::F32(values) => values.into(),
-            DecodingResult::F64(values) => values.into_iter().map(|v| v as f32).collect(),
-            DecodingResult::I16(values) => values.into_iter().map(f32::from).collect(),
-            DecodingResult::U16(values) => values.into_iter().map(f32::from).collect(),
-            DecodingResult::I32(values) => values.into_iter().map(|v| v as f32).collect(),
+        let values = match decoder.read_chunk(index)? {
+            DecodingResult::F32(values) => {
+                let nodata = nodata.map(|n| n as f32);
+                void_as_nan(values, |v| nodata == Some(v), |v| v)
+            }
+            DecodingResult::F64(values) => void_as_nan(values, |v| nodata == Some(v), |v| v as f32),
+            DecodingResult::I16(values) => {
+                void_as_nan(values, |v| int_void(f64::from(v)), f32::from)
+            }
+            DecodingResult::U16(values) => {
+                void_as_nan(values, |v| int_void(f64::from(v)), f32::from)
+            }
+            DecodingResult::I32(values) => {
+                void_as_nan(values, |v| int_void(f64::from(v)), |v| v as f32)
+            }
             _ => return Err(RasterError::UnsupportedSamples),
         };
         Ok(values)
     }
+}
+
+/// One TIFF tile or strip, cut at the raster's edges.
+#[derive(Debug)]
+pub struct RasterChunk {
+    pub first_row: u32,
+    pub first_col: u32,
+    /// Posts a row.
+    pub width: u32,
+    /// Row by row, void ones NaN.
+    pub posts: Box<[f32]>,
+}
+
+fn void_as_nan<T: Copy>(
+    values: Vec<T>,
+    is_void: impl Fn(T) -> bool,
+    to_f32: impl Fn(T) -> f32,
+) -> Box<[f32]> {
+    values
+        .into_iter()
+        .map(|v| if is_void(v) { f32::NAN } else { to_f32(v) })
+        .collect()
 }
 
 fn read_georef<R: std::io::Read + std::io::Seek>(
@@ -334,22 +392,25 @@ impl ChunkCache {
         }
     }
 
-    /// The raw value of post `(row, col)`; check it with [`GeoRaster::is_void`]. Panics outside
-    /// the raster.
-    pub fn post(&self, raster: &GeoRaster, row: u32, col: u32) -> Result<f32, RasterError> {
+    /// The value of post `(row, col)`, `None` where it is void. Panics outside the raster.
+    pub fn post(&self, raster: &GeoRaster, row: u32, col: u32) -> Result<Option<f32>, RasterError> {
         assert!(
             row < raster.height && col < raster.width,
             "post outside the raster"
         );
         let (index, offset) = raster.chunk_of(row, col);
         let key = (raster.id, index);
-        if let Some(chunk) = self.lock().get(key) {
-            return Ok(chunk[offset]);
-        }
-        let chunk: Arc<[f32]> = raster.read_chunk(index)?.into();
-        let value = chunk[offset];
-        self.lock().insert(key, chunk, self.budget_bytes);
-        Ok(value)
+        let cached = self.lock().get(key);
+        let value = match cached {
+            Some(chunk) => chunk[offset],
+            None => {
+                let chunk: Arc<[f32]> = raster.read_chunk(index)?.into();
+                let value = chunk[offset];
+                self.lock().insert(key, chunk, self.budget_bytes);
+                value
+            }
+        };
+        Ok(Some(value).filter(|v| !v.is_nan()))
     }
 
     pub fn resident_bytes(&self) -> usize {
