@@ -126,6 +126,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             assistant::MIGRATIONS,
             catalog::MIGRATIONS,
             fleet_config::MIGRATIONS,
+            fleet_deploy::MIGRATIONS,
             fleet_models::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
@@ -199,6 +200,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         },
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
+    let transfer = fleet_deploy::Transfer::new(
+        store.clone(),
+        Arc::new(ops_api::SystemClock),
+        transfer_config(&config),
+    );
+    let transfer_task = transfer.serve(Arc::new(identity.tls_server_config()));
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
     let _ = ops.signings.set(signings.clone());
@@ -276,6 +283,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             assistant: &assistant,
             catalog: &catalog,
             models: &models,
+            transfer: &transfer,
             profiles: &profiles,
             configs: &configs,
             runs: &runs,
@@ -353,6 +361,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     if let Some(task) = link_task {
         let _ = task.await;
     }
+    transfer_task.abort();
     ops.recorder.flush().await;
     retrievals.stop().await;
     filler.stop().await;
@@ -471,6 +480,32 @@ fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
     println!("temporary password for {username}: {temporary}");
     println!("It must be changed at next login. The account's sessions end within 30 s.");
     Ok(())
+}
+
+/// The transfer listener binds the HTTP listen address. Real vehicles are
+/// told that address, or with a wildcard listen the first hostname that is
+/// an IP address. A loopback listen tells them nothing: no vehicle reaches
+/// it. Port 0 turns the listener off.
+fn transfer_config(config: &GcsConfig) -> fleet_deploy::TransferConfig {
+    if config.transfer_port == 0 {
+        return fleet_deploy::TransferConfig {
+            binds: Vec::new(),
+            advertised: None,
+        };
+    }
+    let advertised = if config.listen.is_unspecified() {
+        config
+            .hostnames
+            .iter()
+            .filter_map(|name| name.parse::<std::net::IpAddr>().ok())
+            .find(|ip| !ip.is_loopback())
+    } else {
+        Some(config.listen).filter(|ip| !ip.is_loopback())
+    };
+    fleet_deploy::TransferConfig {
+        binds: vec![SocketAddr::new(config.listen, config.transfer_port)],
+        advertised,
+    }
 }
 
 /// The ports the system check watches. A port bound to loopback needs no firewall rule.
@@ -599,6 +634,14 @@ async fn print_openapi() -> Result<(), Error> {
         NetworkBinding::of(&GcsConfig::default()),
         RestartRequest::new().0,
     );
+    let transfer = fleet_deploy::Transfer::new(
+        store.clone(),
+        Arc::new(ops_api::SystemClock),
+        fleet_deploy::TransferConfig {
+            binds: Vec::new(),
+            advertised: None,
+        },
+    );
     let video = assembly::video::start(
         dir.path(),
         &GcsConfig::default(),
@@ -620,6 +663,7 @@ async fn print_openapi() -> Result<(), Error> {
             assistant: &assistant,
             catalog: &catalog,
             models: &models,
+            transfer: &transfer,
             profiles: &profiles,
             configs: &configs,
             runs: &runs,

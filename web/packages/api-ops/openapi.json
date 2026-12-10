@@ -6144,6 +6144,7 @@
           "jump_target_missing",
           "jump_self",
           "jump_after_end",
+          "jump_target_unsupported",
           "survey_not_planned",
           "survey_photo_distance",
           "terrain_unknown",
@@ -6167,7 +6168,10 @@
           "survey_altitude_out_of_range",
           "share_grid_invalid",
           "share_too_thin",
-          "share_disjoint"
+          "share_disjoint",
+          "airspace_prohibited",
+          "airspace_advisory",
+          "airspace_unverified"
         ],
         "type": "string"
       },

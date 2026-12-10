@@ -1,0 +1,39 @@
+//! The deploy engine AI models and drone software share (DEP-23), and the
+//! transfer listener vehicles download from (DEP-15).
+//!
+//! A rollout sends one job per vehicle in waves its [`Strategy`] sets, at
+//! most `max_concurrent` at a time, and halts once more vehicles fail than
+//! it allows. What differs between kinds lives behind [`JobKindSpec`]. Every
+//! send passes the [`ops_api::ArmedGuard`] the engine is built with.
+
+mod engine;
+mod kind;
+mod model;
+mod routes;
+mod state;
+mod store;
+mod ticket;
+mod transfer;
+mod waves;
+
+pub use engine::{Engine, EngineError, EngineParts, StartError};
+pub use kind::{BoxFuture, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress};
+pub use model::{
+    DEFAULT_MAX_CONCURRENT, HaltReason, HoldReason, Job, JobId, JobState, NewRollout, Rollout,
+    RolloutId, RolloutPolicy, RolloutStatus, RolloutView, Strategy, Target, TransferTarget,
+};
+pub use state::{Event, Finish};
+pub use ticket::{TICKET_TTL, stored_form as ticket_stored_form};
+pub use transfer::{
+    Artifact, ArtifactError, RETRY_AFTER_S, SimHostStatus, TRANSFER_CONCURRENCY, Transfer,
+    TransferBindFailure, TransferConfig, TransferListenerState, TransferRoute, TransferStatus,
+};
+
+pub const MIGRATIONS: simi_store::MigrationSet =
+    simi_store::migrations!("fleet_deploy", ["0001_deploy"]);
+
+impl Transfer {
+    pub fn routes(&self) -> simi_http::Routes {
+        routes::routes(self.clone())
+    }
+}

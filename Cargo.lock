@@ -738,6 +738,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-deploy"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64",
+ "getrandom 0.4.4",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "ops-api",
+ "proptest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "simi-http",
+ "simi-identity",
+ "simi-store",
+ "simi-wire",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "fleet-models"
 version = "0.0.0"
 dependencies = [
@@ -2182,6 +2211,7 @@ dependencies = [
  "design-api",
  "fleet-agent",
  "fleet-config",
+ "fleet-deploy",
  "fleet-models",
  "fleet-registry",
  "fleet-setup",

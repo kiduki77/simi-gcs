@@ -13,6 +13,7 @@ catalog = { path = "../../crates/catalog" }
 design-api = { path = "../../crates/design-api" }
 fleet-agent = { path = "../../crates/fleet-agent" }
 fleet-config = { path = "../../crates/fleet-config" }
+fleet-deploy = { path = "../../crates/fleet-deploy" }
 fleet-models = { path = "../../crates/fleet-models" }
 fleet-registry = { path = "../../crates/fleet-registry" }
 fleet-setup = { path = "../../crates/fleet-setup" }

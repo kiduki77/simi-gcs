@@ -253,9 +253,20 @@ fn links_survive_restart_and_removing_a_sole_route_asks_for_the_vehicle_name() {
     );
     assert_eq!(unknown.status, 404);
     assert_eq!(json(&unknown)["code"], "unknown_link");
+    let db = simi_store::rusqlite::Connection::open(root.path().join("var/gcs.db")).unwrap();
+    // The gate closes an audit row after the response, so wait for it
+    // before the kill below can cut it off.
+    eventually("the last audit row is closed", || {
+        db.query_row(
+            "SELECT count(*) FROM audit_events WHERE result = 'result_unknown'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 0
+    });
     drop(server);
 
-    let db = simi_store::rusqlite::Connection::open(root.path().join("var/gcs.db")).unwrap();
     let audited: Vec<(String, String, String)> = db
         .prepare("SELECT kind, result, params_json FROM audit_events WHERE kind LIKE 'ops.link.%' ORDER BY id")
         .unwrap()
