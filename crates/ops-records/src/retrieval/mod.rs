@@ -281,6 +281,7 @@ impl RetrievalTrigger {
 /// A retrieval job as the routes and the stream show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct RetrievalJob {
+    /// Never given to another job, also after this one is pruned.
     pub id: i64,
     pub trigger: RetrievalTrigger,
     pub sysid: u8,
