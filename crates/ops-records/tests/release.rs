@@ -2880,7 +2880,7 @@ async fn a_crash_before_the_intent_leaves_no_trace() {
 
 #[tokio::test]
 async fn a_pending_release_becomes_unknown_after_a_restart() {
-    let (gcs, files) = held_and_listed(1).await;
+    let (gcs, _) = held_and_listed(1).await;
     gcs.insert_row(1, "pending", None, 1).await;
     let gcs = gcs.restarted().await;
     assert_eq!(
