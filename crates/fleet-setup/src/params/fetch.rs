@@ -220,6 +220,18 @@ impl Params {
         start(&self.inner, sysid, Trigger::Admin)
     }
 
+    /// The version the autopilot last reported in the epoch the fleet shows now, with that epoch.
+    /// It is there before a list is fetched, and gone once the epoch ends.
+    pub fn firmware_version(&self, sysid: Sysid) -> Option<(LinkEpoch, FirmwareVersion)> {
+        let vehicle = self.inner.states.snapshot(sysid)?;
+        let book = self.inner.book.borrow();
+        let entry = book.vehicles.get(&sysid)?;
+        if entry.epoch != vehicle.link_epoch {
+            return None;
+        }
+        Some((entry.epoch, entry.version?))
+    }
+
     pub(crate) fn link(&self) -> &Arc<dyn LinkControl> {
         &self.inner.link
     }
