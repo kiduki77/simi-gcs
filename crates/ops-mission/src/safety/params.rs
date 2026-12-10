@@ -1,13 +1,16 @@
-//! The firmware tables (design 4.11): `(firmware, names the list has, choice)` to one row per
-//! parameter name. Bit rows of one name are merged, so no two fields own one bit.
+//! The writes (design 4.11): `(firmware, names the list has, choice)` to one row per parameter
+//! name. Bit rows of one name are merged, so no two fields own one bit. Which names are read
+//! comes from the release's table (design 4.12).
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use ops_api::ParamName;
 use serde::{Deserialize, Serialize};
 use simi_mavlink::{Firmware, ParamConvention, ParamEncodeError, ParamType, ParamValue};
 use utoipa::ToSchema;
 
+use super::table::{self, Missing, Release, TableRow, When, instance};
 use super::{LinkLossChoice, ParamIndex, PortError, ReadSet, SafetyError};
 use crate::plan::{ReserveAction, SafetyProfile};
 
@@ -180,55 +183,24 @@ pub fn rows(
     Ok(rows)
 }
 
-/// Every name the table may write or read on `firmware`, across the releases it supports.
+/// Every name the tables of `firmware`'s releases write or read.
 pub fn table_names(firmware: Firmware) -> &'static [&'static str] {
+    static NAMES: LazyLock<[Vec<&'static str>; 2]> =
+        LazyLock::new(|| [Firmware::ArduPilot, Firmware::Px4].map(names_of));
     match firmware {
-        Firmware::ArduPilot => &[
-            "RTL_ALT",
-            "RTL_ALT_M",
-            "RTL_ALT_FINAL",
-            "RTL_ALT_FINAL_M",
-            "RTL_ALT_TYPE",
-            "RTL_CONE_SLOPE",
-            "FS_THR_ENABLE",
-            "FS_OPTIONS",
-            "FS_GCS_ENABLE",
-            "FS_GCS_TIMEOUT",
-            "SYSID_MYGCS",
-            "MAV_GCS_SYSID",
-            "MAV_GCS_SYSID_HI",
-            "RC_OPTIONS",
-            "BATT_MONITOR",
-            "BATT_CAPACITY",
-            "BATT_CRT_MAH",
-            "BATT_LOW_MAH",
-            "BATT_FS_LOW_ACT",
-            "FENCE_ACTION",
-            "FENCE_ENABLE",
-            "FENCE_AUTOENABLE",
-            "FENCE_TYPE",
-            "FENCE_ALT_MAX",
-            "FENCE_MARGIN",
-        ],
-        Firmware::Px4 => &[
-            "RTL_RETURN_ALT",
-            "RTL_DESCEND_ALT",
-            "RTL_CONE_ANG",
-            "RTL_TYPE",
-            "NAV_RCL_ACT",
-            "COM_RCL_EXCEPT",
-            "COM_RC_IN_MODE",
-            "NAV_DLL_ACT",
-            "COM_DL_LOSS_T",
-            "COM_DLL_EXCEPT",
-            "COM_LOW_BAT_ACT",
-            "BAT_CRIT_THR",
-            "BAT_LOW_THR",
-            "BAT_EMERGEN_THR",
-            "BAT1_SOURCE",
-            "GF_ACTION",
-        ],
+        Firmware::ArduPilot => &NAMES[0],
+        Firmware::Px4 => &NAMES[1],
     }
+}
+
+fn names_of(firmware: Firmware) -> Vec<&'static str> {
+    let names: BTreeSet<&'static str> = Release::ALL
+        .into_iter()
+        .filter(|release| release.firmware() == firmware)
+        .flat_map(table::rows)
+        .map(|row| row.name.as_str())
+        .collect();
+    names.into_iter().collect()
 }
 
 /// ArduPilot `FS_OPTIONS`: bit0 continues Auto on RC loss (off), bit2 continues Guided on RC loss
@@ -246,9 +218,10 @@ const PX4_RCL_SET: u32 = 0b0_0110;
 /// PX4 1.18 `COM_DLL_EXCEPT` bit0 Mission, bit1 Auto modes, bit2 Offboard.
 const PX4_DLL_MASK: u32 = 0b111;
 pub(crate) const PX4_DLL_RECORDED: u32 = PX4_DLL_MASK;
-/// ArduPilot `FENCE_TYPE` bit0, the altitude fence the return model reads. G2-17 sets the polygon
-/// bit with every upload, so only this bit is recorded.
+/// ArduPilot `FENCE_TYPE` bit0, the altitude fence the return model reads.
 pub(crate) const AP_FENCE_ALT_BIT: u32 = 0b001;
+/// ArduPilot `FENCE_TYPE` bit2, the polygon fence G2-17 turns on with every upload.
+pub(crate) const AP_FENCE_POLYGON_BIT: u32 = 0b100;
 
 fn ap_options(choice: LinkLossChoice) -> Wanted {
     let (mask, set) = match choice {
@@ -332,7 +305,14 @@ pub(crate) enum GcsSysid {
     Range { low: ParamName, high: ParamName },
 }
 
-/// Which name of each renamed pair the vehicle lists, and every name prepare reads.
+/// One table row the vehicle lists, by the spelling it lists.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Listed {
+    pub name: ParamName,
+    pub row: &'static TableRow,
+}
+
+/// Which name of each renamed pair the vehicle lists, and the table rows it lists.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Layout {
     pub firmware: Firmware,
@@ -341,170 +321,130 @@ pub(crate) struct Layout {
     pub rtl_alt_final: Option<(ParamName, Unit)>,
     pub gcs_sysid: Option<GcsSysid>,
     /// In table order.
-    pub reads: Vec<ParamName>,
+    pub listed: Vec<Listed>,
 }
 
 impl Layout {
     pub(crate) fn of(index: &ParamIndex, profile: &SafetyProfile) -> Result<Layout, SafetyError> {
+        let (release, _) = super::release_of(&index.identity)?;
         let firmware = index.identity.firmware;
         let has = |name: &str| index.types.contains_key(&param_name(name));
-        let battery = profile.battery.is_some();
-        let (rtl_alt, rtl_alt_final, gcs_sysid, required, optional): (_, _, _, &[&str], &[&str]) =
-            match firmware {
-                Firmware::ArduPilot => {
-                    let rtl_alt = renamed(&has, "rtl_alt", "RTL_ALT_M", "RTL_ALT")?;
-                    let final_ =
-                        renamed(&has, "rtl_alt_final", "RTL_ALT_FINAL_M", "RTL_ALT_FINAL")?;
-                    let gcs = match (has("MAV_GCS_SYSID"), has("SYSID_MYGCS")) {
-                        (true, true) => {
-                            return Err(SafetyError::ParamAmbiguous {
-                                names: vec![param_name("SYSID_MYGCS"), param_name("MAV_GCS_SYSID")],
-                            });
-                        }
-                        (false, false) => {
-                            return Err(SafetyError::ParamMissing {
-                                field: "gcs_sysid",
-                                names: vec![param_name("MAV_GCS_SYSID"), param_name("SYSID_MYGCS")],
-                            });
-                        }
-                        (true, false) if !has("MAV_GCS_SYSID_HI") => {
-                            return Err(SafetyError::ParamMissing {
-                                field: "gcs_sysid",
-                                names: vec![param_name("MAV_GCS_SYSID_HI")],
-                            });
-                        }
-                        (true, false) => GcsSysid::Range {
-                            low: param_name("MAV_GCS_SYSID"),
-                            high: param_name("MAV_GCS_SYSID_HI"),
-                        },
-                        (false, true) => GcsSysid::One(param_name("SYSID_MYGCS")),
-                    };
-                    let required: &[&str] = if battery {
-                        &[
-                            "RTL_ALT_TYPE",
-                            "FS_THR_ENABLE",
-                            "FS_OPTIONS",
-                            "FS_GCS_ENABLE",
-                            "FS_GCS_TIMEOUT",
-                            "RC_OPTIONS",
-                            "BATT_MONITOR",
-                            "BATT_CAPACITY",
-                            "BATT_CRT_MAH",
-                            "BATT_LOW_MAH",
-                            "BATT_FS_LOW_ACT",
-                        ]
-                    } else {
-                        &[
-                            "RTL_ALT_TYPE",
-                            "FS_THR_ENABLE",
-                            "FS_OPTIONS",
-                            "FS_GCS_ENABLE",
-                            "FS_GCS_TIMEOUT",
-                            "RC_OPTIONS",
-                        ]
-                    };
-                    (
-                        rtl_alt,
-                        Some(final_),
-                        Some(gcs),
-                        required,
-                        &[
-                            "RTL_CONE_SLOPE",
-                            "BATT_MONITOR",
-                            "BATT_CAPACITY",
-                            "BATT_CRT_MAH",
-                            "BATT_LOW_MAH",
-                            "BATT_FS_LOW_ACT",
-                            "FENCE_ACTION",
-                            "FENCE_ENABLE",
-                            "FENCE_AUTOENABLE",
-                            "FENCE_TYPE",
-                            "FENCE_ALT_MAX",
-                            "FENCE_MARGIN",
-                        ] as &[&str],
-                    )
-                }
-                Firmware::Px4 => {
-                    if !has("RTL_RETURN_ALT") {
-                        return Err(missing(&param_name("RTL_RETURN_ALT")));
+        let (rtl_alt, rtl_alt_final, gcs_sysid) = match firmware {
+            Firmware::ArduPilot => {
+                let rtl_alt = renamed(&has, "rtl_alt", "RTL_ALT_M", "RTL_ALT")?;
+                let final_ = renamed(&has, "rtl_alt_final", "RTL_ALT_FINAL_M", "RTL_ALT_FINAL")?;
+                let gcs = match (has("MAV_GCS_SYSID"), has("SYSID_MYGCS")) {
+                    (true, true) => {
+                        return Err(SafetyError::ParamAmbiguous {
+                            names: vec![param_name("SYSID_MYGCS"), param_name("MAV_GCS_SYSID")],
+                        });
                     }
-                    let required: &[&str] = if battery {
-                        &[
-                            "RTL_DESCEND_ALT",
-                            "RTL_CONE_ANG",
-                            "RTL_TYPE",
-                            "NAV_RCL_ACT",
-                            "COM_RCL_EXCEPT",
-                            "COM_RC_IN_MODE",
-                            "NAV_DLL_ACT",
-                            "COM_DL_LOSS_T",
-                            "COM_DLL_EXCEPT",
-                            "COM_LOW_BAT_ACT",
-                            "BAT_CRIT_THR",
-                            "BAT_LOW_THR",
-                            "BAT_EMERGEN_THR",
-                            "BAT1_SOURCE",
-                        ]
-                    } else {
-                        &[
-                            "RTL_DESCEND_ALT",
-                            "RTL_CONE_ANG",
-                            "RTL_TYPE",
-                            "NAV_RCL_ACT",
-                            "COM_RCL_EXCEPT",
-                            "COM_RC_IN_MODE",
-                            "NAV_DLL_ACT",
-                            "COM_DL_LOSS_T",
-                            "COM_DLL_EXCEPT",
-                        ]
-                    };
-                    let rtl_alt = (param_name("RTL_RETURN_ALT"), Unit::Metres);
-                    (
-                        rtl_alt,
-                        None,
-                        None,
-                        required,
-                        &[
-                            "COM_LOW_BAT_ACT",
-                            "BAT_CRIT_THR",
-                            "BAT_LOW_THR",
-                            "BAT_EMERGEN_THR",
-                            "BAT1_SOURCE",
-                            "GF_ACTION",
-                        ] as &[&str],
-                    )
-                }
-            };
-        if let Some(name) = required.iter().find(|name| !has(name)) {
-            return Err(missing(&param_name(name)));
-        }
-        let mut wanted: BTreeSet<&str> = required.iter().chain(optional).copied().collect();
-        wanted.insert(rtl_alt.0.as_str());
-        if let Some((name, _)) = &rtl_alt_final {
-            wanted.insert(name.as_str());
-        }
-        match &gcs_sysid {
-            Some(GcsSysid::One(name)) => {
-                wanted.insert(name.as_str());
+                    (false, false) => {
+                        return Err(SafetyError::ParamMissing {
+                            field: "gcs_sysid",
+                            names: vec![param_name("MAV_GCS_SYSID"), param_name("SYSID_MYGCS")],
+                        });
+                    }
+                    (true, false) if !has("MAV_GCS_SYSID_HI") => {
+                        return Err(SafetyError::ParamMissing {
+                            field: "gcs_sysid",
+                            names: vec![param_name("MAV_GCS_SYSID_HI")],
+                        });
+                    }
+                    (true, false) => GcsSysid::Range {
+                        low: param_name("MAV_GCS_SYSID"),
+                        high: param_name("MAV_GCS_SYSID_HI"),
+                    },
+                    (false, true) => GcsSysid::One(param_name("SYSID_MYGCS")),
+                };
+                (rtl_alt, Some(final_), Some(gcs))
             }
-            Some(GcsSysid::Range { low, high }) => {
-                wanted.insert(low.as_str());
-                wanted.insert(high.as_str());
+            Firmware::Px4 => ((param_name("RTL_RETURN_ALT"), Unit::Metres), None, None),
+        };
+        let battery = profile.battery.is_some();
+        let mut listed = Vec::new();
+        for row in table::rows(release) {
+            let spelled = [Some(&row.name), row.pair.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|name| index.types.contains_key(*name));
+            let required = row.missing == Missing::Refuse
+                && match row.when {
+                    When::Battery => battery,
+                    // The GCS sysid names were resolved above.
+                    When::GcsJudged => false,
+                    When::Always | When::BatteryInstance | When::RcChannel => true,
+                };
+            match spelled {
+                Some(name) => listed.push(Listed {
+                    name: name.clone(),
+                    row,
+                }),
+                None if required => return Err(missing(&row.name)),
+                None => {}
             }
-            None => {}
         }
-        let reads = table_names(firmware)
-            .iter()
-            .filter(|name| wanted.contains(*name) && has(name))
-            .map(|name| param_name(name))
-            .collect();
+        // A 4.5 or 4.6 vehicle that lists 4.7's GCS range is heard on both ends of it.
+        if let Some(GcsSysid::Range { high, .. }) = &gcs_sysid
+            && listed.iter().all(|listed| &listed.name != high)
+            && let Some(gcs) = listed
+                .iter()
+                .find(|listed| listed.row.when == When::GcsJudged)
+        {
+            listed.push(Listed {
+                name: high.clone(),
+                row: gcs.row,
+            });
+        }
         Ok(Layout {
             firmware,
             rtl_alt,
             rtl_alt_final,
             gcs_sysid,
-            reads,
+            listed,
         })
+    }
+
+    /// The first read: every listed row but the extra battery instances and the RC channels,
+    /// which the values of this read pick.
+    pub(crate) fn reads(&self) -> Vec<ParamName> {
+        self.listed
+            .iter()
+            .filter(|listed| !matches!(listed.row.when, When::BatteryInstance | When::RcChannel))
+            .map(|listed| listed.name.clone())
+            .collect()
+    }
+
+    /// The second read (Q8, Q21): with a battery reserve, the rows of every extra battery whose
+    /// `BATTn_MONITOR` is on, and the two rows of the channel the RC-loss threshold is read on.
+    pub(crate) fn second_reads(&self, read: &ReadSet, profile: &SafetyProfile) -> Vec<ParamName> {
+        let channel = rc_channel(self.firmware, read);
+        let battery_on = |n: i64| int_of(read, &format!("BATT{n}_MONITOR")).is_some_and(|m| m != 0);
+        self.listed
+            .iter()
+            .filter(|listed| {
+                let name = listed.row.name.as_str();
+                match listed.row.when {
+                    When::BatteryInstance => {
+                        profile.battery.is_some() && instance(name, "BATT").is_some_and(battery_on)
+                    }
+                    When::RcChannel => channel.is_some() && instance(name, "RC") == channel,
+                    When::Always | When::Battery | When::GcsJudged => false,
+                }
+            })
+            .map(|listed| listed.name.clone())
+            .collect()
+    }
+}
+
+/// The channel whose PWM the RC-loss threshold is compared with: ArduPilot's throttle channel;
+/// PX4's `RC_MAP_FAILSAFE` when above 0, its throttle channel otherwise (`rc_update.cpp:423-428`).
+fn rc_channel(firmware: Firmware, read: &ReadSet) -> Option<i64> {
+    match firmware {
+        Firmware::ArduPilot => int_of(read, "RCMAP_THROTTLE"),
+        Firmware::Px4 => int_of(read, "RC_MAP_FAILSAFE")
+            .filter(|n| *n > 0)
+            .or_else(|| int_of(read, "RC_MAP_THROTTLE")),
     }
 }
 
@@ -539,7 +479,8 @@ fn missing(name: &ParamName) -> SafetyError {
 fn field_of(name: &str) -> &'static str {
     match name {
         "RTL_RETURN_ALT" | "RTL_ALT" | "RTL_ALT_M" => "rtl_alt",
-        "RTL_ALT_TYPE" | "RTL_DESCEND_ALT" | "RTL_CONE_ANG" | "RTL_TYPE" => "rtl",
+        "RTL_ALT_TYPE" | "RTL_DESCEND_ALT" | "RTL_CONE_ANG" | "RTL_TYPE" | "RTL_MIN_DIST"
+        | "NAV_ACC_RAD" => "rtl",
         "FS_THR_ENABLE" | "RC_OPTIONS" | "NAV_RCL_ACT" | "COM_RCL_EXCEPT" | "COM_RC_IN_MODE" => {
             "rc_loss"
         }

@@ -5,7 +5,8 @@
 //!
 //! - [`link_loss`]: the operator's link-loss choice, its request boundary, and the vehicle's
 //!   current values decoded.
-//! - [`params`]: the firmware tables, one row per parameter name.
+//! - [`table`]: the judged-premise table of each release.
+//! - [`params`]: the writes, and which names the vehicle lists.
 //! - [`read`]: reads with retries.
 //! - [`turns`]: one fair turn per vehicle for previews, pushes, checks and readiness reads.
 //! - [`push`]: the write phase and what it records.
@@ -271,6 +272,7 @@ pub(crate) struct Staged {
     pub judged: ReadSet,
     pub premises: Vec<ParamName>,
     pub recorded: BTreeMap<ParamName, judge::Recorded>,
+    pub sealed: BTreeMap<ParamName, judge::Recorded>,
     pub vehicle_link_loss: CurrentLinkLoss,
     pub rally_previous: Vec<RallyPoint>,
     pub fence: Option<FenceStage>,
@@ -849,6 +851,19 @@ fn landed(
     params::encodable(firmware, value, ty).map_err(invalid)
 }
 
+/// The release whose table judges the vehicle, and its version (Q1, Q2, T15, T16).
+pub(crate) fn release_of(
+    identity: &VehicleIdentity,
+) -> Result<(table::Release, FirmwareVersion), SafetyError> {
+    let firmware = identity.firmware;
+    let version = identity
+        .version
+        .ok_or(SafetyError::FirmwareVersionUnknown { firmware })?;
+    let release = table::Release::of(firmware, version)
+        .ok_or(SafetyError::FirmwareUnsupported { firmware, version })?;
+    Ok((release, version))
+}
+
 /// Everything prepare and the preview read and judged.
 struct Survey {
     identity: VehicleIdentity,
@@ -878,25 +893,19 @@ async fn survey(
     let identity = vehicle
         .identity(sysid)
         .ok_or(SafetyError::Link(LinkUnavailable::NoRoute))?;
-    let version = identity
-        .version
-        .ok_or(SafetyError::FirmwareVersionUnknown {
-            firmware: identity.firmware,
-        })?;
-    if identity.firmware == Firmware::Px4 && !simi_mavlink::px4_release_verified(version) {
-        return Err(SafetyError::FirmwareUnsupported {
-            firmware: identity.firmware,
-            version,
-        });
-    }
+    let (_, version) = release_of(&identity)?;
     if profile.fence_action.is_some() && fences.is_empty() {
         return Err(SafetyError::FenceActionWithoutFences);
     }
     let index = vehicle.param_index(sysid)?;
     let layout = params::Layout::of(&index, profile)?;
-    let read = read_names(vehicle, sysid, &layout.reads, None)
+    let mut read = read_names(vehicle, sysid, &layout.reads(), None)
         .await
         .map_err(SafetyError::ReadFailed)?;
+    let second = read_names(vehicle, sysid, &layout.second_reads(&read, profile), None)
+        .await
+        .map_err(SafetyError::ReadFailed)?;
+    read.0.extend(second.0);
     let rows = params::rows(&index, &read, profile, choice)?;
     let link_loss = judge::effective_link_loss(identity.firmware, &rows, &read);
     let mut warnings = judge::judge(&layout, &read, profile, choice, link_loss, rc_refuses)?;
@@ -985,8 +994,7 @@ pub async fn prepare_safety(
         true,
     )
     .await?;
-    let (premises, recorded) =
-        judge::comparisons(&survey.layout, &survey.read, profile, choice.choice());
+    let comparisons = judge::comparisons(&survey.layout, &survey.read, profile, choice.choice());
     Ok(SafetyPlan {
         effective: survey.effective,
         warnings: survey.warnings,
@@ -999,8 +1007,9 @@ pub async fn prepare_safety(
             rows: survey.rows,
             vehicle_link_loss: decode_link_loss(survey.identity.firmware, &survey.read),
             judged: survey.read,
-            premises,
-            recorded,
+            premises: comparisons.premises,
+            recorded: comparisons.recorded,
+            sealed: comparisons.sealed,
             rally_previous: survey.rally_previous,
             fence: survey.fence,
         },

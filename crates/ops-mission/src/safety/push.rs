@@ -18,8 +18,8 @@ use utoipa::ToSchema;
 use super::{
     AckWarning, ConfirmLinkLoss, CurrentLinkLoss, EffectiveSafety, FenceFault, FirmwareName,
     LinkLossChoice, OperatorChoice, ParamWrite, PassCache, PortError, RallyFault, RawParam,
-    RowOutcome, SafetyError, SafetyField, SafetyPlan, SafetyVehicle, SafetyWarning, Staged, judge,
-    read_names, version_text,
+    ReadSet, RowOutcome, SafetyError, SafetyField, SafetyPlan, SafetyVehicle, SafetyWarning,
+    Staged, judge, read_names, version_text,
 };
 use crate::plan::{FenceAction, RallyPoint};
 
@@ -387,6 +387,8 @@ struct Push<'a> {
     onboard: OnboardChange,
     /// The start row was written and the record cleared.
     started: bool,
+    /// The sealed names as the final read-back found them, once every stage verified.
+    sealed: ReadSet,
 }
 
 impl<'a> Push<'a> {
@@ -439,6 +441,7 @@ impl<'a> Push<'a> {
             },
             onboard: OnboardChange::Untouched,
             started: false,
+            sealed: ReadSet::default(),
         }
     }
 
@@ -658,7 +661,8 @@ impl<'a> Push<'a> {
     }
 
     /// Every name, the rally points and the fence read again and compared: written names with
-    /// what landed, premises and recorded names with what the judgment read.
+    /// what landed, premises and recorded names with what the judgment read. The names a stage
+    /// writes are kept as read once the rally points and the fence verified.
     async fn read_back(&mut self, vehicle: &dyn SafetyVehicle) -> Result<(), SafetyError> {
         let staged = self.staged;
         let sysid = staged.sysid;
@@ -679,7 +683,16 @@ impl<'a> Push<'a> {
             if self.rows.iter().all(|row| &row.write.name != name)
                 && let Some(judged) = staged.judged.value(name.as_str())
             {
-                expected.push((name.clone(), judged, staged.compared(None, name)));
+                let compared = match (staged.compared(None, name), staged.sealed.get(name)) {
+                    (Compared::Bits { owned, recorded }, Some(judge::Recorded::Bits(sealed))) => {
+                        Compared::Bits {
+                            owned,
+                            recorded: recorded & !sealed,
+                        }
+                    }
+                    (compared, _) => compared,
+                };
+                expected.push((name.clone(), judged, compared));
             }
         }
         for name in &staged.premises {
@@ -687,7 +700,12 @@ impl<'a> Push<'a> {
                 expected.push((name.clone(), judged, Compared::Whole));
             }
         }
-        let names: Vec<ParamName> = expected.iter().map(|(name, ..)| name.clone()).collect();
+        let mut names: Vec<ParamName> = expected.iter().map(|(name, ..)| name.clone()).collect();
+        for name in staged.sealed.keys() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
         let read = read_names(vehicle, sysid, &names, None)
             .await
             .map_err(SafetyError::ReadFailed)?;
@@ -717,6 +735,12 @@ impl<'a> Push<'a> {
                 return Err(SafetyError::FenceFailed(FenceFault::NotVerified));
             }
         }
+        self.sealed = ReadSet(
+            read.0
+                .into_iter()
+                .filter(|(name, _)| staged.sealed.contains_key(name))
+                .collect(),
+        );
         Ok(())
     }
 
@@ -748,11 +772,12 @@ impl<'a> Push<'a> {
                 } else {
                     BTreeSet::new()
                 };
+            let value = self.sealed.0.get(name).copied().unwrap_or(judged);
             params.push(AppliedParam {
                 name: name.as_str().to_owned(),
                 fields,
                 previous: ExactValue::of(judged),
-                value: ExactValue::of(judged),
+                value: ExactValue::of(value),
                 wrote: false,
                 compared: staged.compared(None, name),
             });
@@ -777,6 +802,15 @@ impl<'a> Push<'a> {
                         staged.judged.value(name.as_str())?,
                     ))
                 })
+                .chain(
+                    staged
+                        .sealed
+                        .iter()
+                        .filter(|(_, part)| **part == judge::Recorded::Whole)
+                        .filter_map(|(name, _)| {
+                            Some(RawParam::of(name.as_str(), *self.sealed.0.get(name)?))
+                        }),
+                )
                 .collect(),
             rally: AppliedRally {
                 previous: staged.rally_previous.clone(),

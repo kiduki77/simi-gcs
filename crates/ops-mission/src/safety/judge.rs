@@ -8,8 +8,10 @@ use simi_mavlink::{Firmware, ParamValue};
 
 use super::link_loss::link_loss_names;
 use super::params::{
-    AP_FENCE_ALT_BIT, AP_GCS_RECORDED, GcsSysid, Layout, PX4_DLL_RECORDED, int_of, param_name,
+    AP_FENCE_ALT_BIT, AP_FENCE_POLYGON_BIT, AP_GCS_RECORDED, GcsSysid, Layout, PX4_DLL_RECORDED,
+    int_of, param_name,
 };
+use super::table::{Allow, Kind, When};
 use super::{
     LinkLossChoice, LinkLossValues, ParamWrite, RawParam, RcState, ReadSet, ReturnModel,
     ReturnTarget, ReturnTargets, SafetyError, SafetyWarning, TargetKind, Wanted,
@@ -120,10 +122,46 @@ pub(crate) fn judge(
             }
         }
     }
+    allowed(layout, read, profile)?;
     if effective.action == 0 {
         warnings.insert(0, SafetyWarning::NoGcsFailsafe);
     }
     Ok(warnings)
+}
+
+/// Refuses a value outside its row's allowlist (Q7, Q16), and an ArduCopter fence altitude frame
+/// other than above home while the cap is in force (L4e): the model's cap is above home.
+fn allowed(layout: &Layout, read: &ReadSet, profile: &SafetyProfile) -> Result<(), SafetyError> {
+    for listed in &layout.listed {
+        let Allow::OneOf(values) = listed.row.allow else {
+            continue;
+        };
+        let judged = match (listed.row.kind, listed.row.when) {
+            // The stage writes its own value.
+            (Kind::FenceStage, _) if profile.fence_action.is_some() => false,
+            (_, When::Battery) => profile.battery.is_some(),
+            _ => true,
+        };
+        let Some(value) = real_of(read, listed.name.as_str()) else {
+            continue;
+        };
+        if judged && !values.iter().any(|allowed| *allowed as f64 == value) {
+            return Err(SafetyError::ParamUnsupported {
+                param: listed.name.clone(),
+                value,
+            });
+        }
+    }
+    if let Some(frame) = real_of(read, "FENCE_ALT_MAX_TP")
+        && frame != 1.0
+        && fence_cap_m(read, profile).is_some()
+    {
+        return Err(SafetyError::ParamUnsupported {
+            param: param_name("FENCE_ALT_MAX_TP"),
+            value: frame,
+        });
+    }
+    Ok(())
 }
 
 /// Whether ArduPilot's GCS failsafe counts our heartbeat: `Err` carries the sysid it hears.
@@ -271,6 +309,17 @@ fn fence_stays_off(read: &ReadSet, profile: &SafetyProfile) -> bool {
         && int_of(read, "FENCE_AUTOENABLE").unwrap_or(0) == 0
 }
 
+/// ArduPilot's altitude fence cap on the return, `FENCE_ALT_MAX - FENCE_MARGIN`, when the fence
+/// can be on and its altitude bit is set.
+fn fence_cap_m(read: &ReadSet, profile: &SafetyProfile) -> Option<f64> {
+    let altitude_fence = !fence_stays_off(read, profile)
+        && int_of(read, "FENCE_TYPE").is_some_and(|bits| bits & i64::from(AP_FENCE_ALT_BIT) != 0);
+    let margin = real_of(read, "FENCE_MARGIN").unwrap_or(AP_FENCE_MARGIN_M);
+    real_of(read, "FENCE_ALT_MAX")
+        .filter(|_| altitude_fence)
+        .map(|max| max - margin)
+}
+
 pub(crate) fn return_model(
     layout: &Layout,
     read: &ReadSet,
@@ -281,19 +330,11 @@ pub(crate) fn return_model(
         .or_else(|| vehicle_rtl_alt_m(layout, read))
         .unwrap_or(0.0);
     match layout.firmware {
-        Firmware::ArduPilot => {
-            let altitude_fence = !fence_stays_off(read, profile)
-                && int_of(read, "FENCE_TYPE")
-                    .is_some_and(|bits| bits & i64::from(AP_FENCE_ALT_BIT) != 0);
-            let margin = real_of(read, "FENCE_MARGIN").unwrap_or(AP_FENCE_MARGIN_M);
-            ReturnModel::ArduPilot {
-                rtl_alt_m,
-                cone_slope: real_of(read, "RTL_CONE_SLOPE"),
-                fence_alt_max_m: real_of(read, "FENCE_ALT_MAX")
-                    .filter(|_| altitude_fence)
-                    .map(|max| max - margin),
-            }
-        }
+        Firmware::ArduPilot => ReturnModel::ArduPilot {
+            rtl_alt_m,
+            cone_slope: real_of(read, "RTL_CONE_SLOPE"),
+            fence_alt_max_m: fence_cap_m(read, profile),
+        },
         Firmware::Px4 => ReturnModel::Px4 {
             return_alt_m: rtl_alt_m,
             cone: None,
@@ -362,90 +403,85 @@ pub(crate) fn return_targets(
     ReturnTargets { candidates }
 }
 
-/// How the read-back and the start check compare a name the push does not write.
+/// How the read-back and the start check compare a name the push does not write, or the part a
+/// stage seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Recorded {
     Whole,
     Bits(u32),
 }
 
-/// The names compared whole against what prepare read, and the names recorded with the part
-/// compared.
+/// What the read-back and the start check compare besides the written values.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Comparisons {
+    /// Compared whole with what prepare read.
+    pub premises: Vec<ParamName>,
+    /// Compared with what prepare read within the part recorded.
+    pub recorded: BTreeMap<ParamName, Recorded>,
+    /// Written by a stage of the push, so not compared with prepare: the final read-back records
+    /// them once the stage verified (Q10 to Q12). `Bits` seals only those bits of a recorded name.
+    pub sealed: BTreeMap<ParamName, Recorded>,
+}
+
+/// The table rows the vehicle lists, sorted by how the read-back and the start check compare them.
+/// A row is compared only when its condition holds and it was read.
 pub(crate) fn comparisons(
     layout: &Layout,
     read: &ReadSet,
     profile: &SafetyProfile,
     choice: LinkLossChoice,
-) -> (Vec<ParamName>, BTreeMap<ParamName, Recorded>) {
-    let mut premises: Vec<&str> = Vec::new();
-    let mut recorded = BTreeMap::new();
-    let judged_gcs = !matches!(choice, LinkLossChoice::Off {});
-    let keep = matches!(choice, LinkLossChoice::KeepVehicle {});
-    if profile.rtl_alt_m.is_none() {
-        premises.push(layout.rtl_alt.0.as_str());
+) -> Comparisons {
+    let mut out = Comparisons::default();
+    let fence_stage = profile.fence_action.is_some();
+    if profile.rtl_alt_m.is_none() && read.value(layout.rtl_alt.0.as_str()).is_some() {
+        out.premises.push(layout.rtl_alt.0.clone());
     }
-    match layout.firmware {
-        Firmware::ArduPilot => {
-            premises.extend([
-                "RTL_ALT_TYPE",
-                "RTL_CONE_SLOPE",
-                "RC_OPTIONS",
-                "FENCE_ALT_MAX",
-                "FENCE_AUTOENABLE",
-                "FENCE_MARGIN",
-            ]);
-            // The onboard fence stage writes FENCE_ENABLE itself; the model then counts the fence
-            // as on whatever it held.
-            if profile.fence_action.is_none() {
-                premises.push("FENCE_ENABLE");
-            }
-            if let Some((name, _)) = &layout.rtl_alt_final {
-                premises.push(name.as_str());
-            }
-            match (&layout.gcs_sysid, judged_gcs) {
-                (Some(GcsSysid::One(name)), true) => premises.push(name.as_str()),
-                (Some(GcsSysid::Range { low, high }), true) => {
-                    premises.extend([low.as_str(), high.as_str()]);
+    for listed in &layout.listed {
+        let name = &listed.name;
+        let applies = match listed.row.when {
+            When::Always | When::BatteryInstance | When::RcChannel => true,
+            When::Battery => profile.battery.is_some(),
+            When::GcsJudged => !matches!(choice, LinkLossChoice::Off {}),
+        };
+        if !applies || read.value(name.as_str()).is_none() {
+            continue;
+        }
+        match listed.row.kind {
+            Kind::Write => {}
+            Kind::Premise => out.premises.push(name.clone()),
+            Kind::Bits(bits) => {
+                out.recorded.insert(name.clone(), Recorded::Bits(bits));
+                if fence_stage && name.as_str() == "FENCE_TYPE" {
+                    out.sealed
+                        .insert(name.clone(), Recorded::Bits(AP_FENCE_POLYGON_BIT));
                 }
-                _ => {}
             }
-            if profile.battery.is_some() {
-                premises.extend(["BATT_MONITOR", "BATT_CAPACITY", "BATT_CRT_MAH"]);
-            }
-            recorded.insert(param_name("FENCE_TYPE"), Recorded::Bits(AP_FENCE_ALT_BIT));
-            if keep {
-                recorded.insert(param_name("FS_GCS_ENABLE"), Recorded::Whole);
-                recorded.insert(param_name("FS_GCS_TIMEOUT"), Recorded::Whole);
-                recorded.insert(param_name("FS_OPTIONS"), Recorded::Bits(AP_GCS_RECORDED));
-            }
-        }
-        Firmware::Px4 => {
-            premises.extend([
-                "RTL_DESCEND_ALT",
-                "RTL_CONE_ANG",
-                "RTL_TYPE",
-                "COM_RC_IN_MODE",
-            ]);
-            if profile.battery.is_some() {
-                premises.extend(["BAT_LOW_THR", "BAT_EMERGEN_THR", "BAT1_SOURCE"]);
-            }
-            if keep {
-                recorded.insert(param_name("NAV_DLL_ACT"), Recorded::Whole);
-                recorded.insert(param_name("COM_DL_LOSS_T"), Recorded::Whole);
-                recorded.insert(
-                    param_name("COM_DLL_EXCEPT"),
-                    Recorded::Bits(PX4_DLL_RECORDED),
-                );
+            Kind::FenceStage if !fence_stage => out.premises.push(name.clone()),
+            Kind::FenceStage | Kind::RallyStage => {
+                out.sealed.insert(name.clone(), Recorded::Whole);
             }
         }
     }
-    let premises = premises
-        .into_iter()
-        .filter(|name| read.value(name).is_some())
-        .map(param_name)
-        .collect();
-    recorded.retain(|name, _| read.value(name.as_str()).is_some());
-    (premises, recorded)
+    if matches!(choice, LinkLossChoice::KeepVehicle {}) {
+        let kept = match layout.firmware {
+            Firmware::ArduPilot => [
+                ("FS_GCS_ENABLE", Recorded::Whole),
+                ("FS_GCS_TIMEOUT", Recorded::Whole),
+                ("FS_OPTIONS", Recorded::Bits(AP_GCS_RECORDED)),
+            ],
+            Firmware::Px4 => [
+                ("NAV_DLL_ACT", Recorded::Whole),
+                ("COM_DL_LOSS_T", Recorded::Whole),
+                ("COM_DLL_EXCEPT", Recorded::Bits(PX4_DLL_RECORDED)),
+            ],
+        };
+        for (name, part) in kept {
+            if read.value(name).is_some() {
+                out.recorded.insert(param_name(name), part);
+            }
+        }
+    }
+    out
 }
 
 /// The names the preview shows as the vehicle's battery reserve.

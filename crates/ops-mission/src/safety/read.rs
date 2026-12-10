@@ -1,10 +1,10 @@
-//! Reads with retries: every name asked at once, each up to [`PARAM_TRIES`] times. A read refused
-//! because another request for the same name is in flight waits and asks again without spending
-//! a try.
+//! Reads with retries: at most [`READ_BURST`] names asked at once, each up to [`PARAM_TRIES`]
+//! times. A read refused because another request for the same name is in flight waits and asks
+//! again without spending a try.
 
 use std::time::Duration;
 
-use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use ops_api::{LinkUnavailable, ParamError, ParamName, Sysid};
 use simi_mavlink::ParamValue;
 use tokio::time::{Instant, sleep, timeout_at};
@@ -36,19 +36,24 @@ pub enum ReadCause {
 /// own read timeout, within which that other request ends.
 const IN_FLIGHT_TRY: Duration = Duration::from_secs(3);
 
-/// Reads every name at once, each up to [`PARAM_TRIES`] times. `until` bounds the whole call. The
-/// first failure in `names` order is returned.
+/// Reads every name, each up to [`PARAM_TRIES`] times, through a sliding window of [`READ_BURST`]:
+/// one ends, the next is asked. ArduPilot drops requests past a queue of twenty that every channel
+/// shares (appendix R-A21). `until` bounds the whole call. The first failure in `names` order is
+/// returned.
 pub async fn read_names(
     reader: &dyn SafetyReader,
     sysid: Sysid,
     names: &[ParamName],
     until: Option<Instant>,
 ) -> Result<ReadSet, ReadFailure> {
-    let reads = names
-        .iter()
-        .map(|name| async move { read_one(reader, sysid, name, until).await });
+    let mut reads: Vec<(usize, Result<ParamValue, ReadFailure>)> = stream::iter(0..names.len())
+        .map(|at| async move { (at, read_one(reader, sysid, &names[at], until).await) })
+        .buffer_unordered(READ_BURST)
+        .collect()
+        .await;
+    reads.sort_by_key(|(at, _)| *at);
     let mut values = ReadSet::default();
-    for (name, read) in names.iter().zip(join_all(reads).await) {
+    for (name, (_, read)) in names.iter().zip(reads) {
         values.0.insert(name.clone(), read?);
     }
     Ok(values)
