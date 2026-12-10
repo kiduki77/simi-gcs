@@ -22,7 +22,8 @@ pub enum InstallTokenState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct InstallTokenReport {
-    /// Absolute.
+    /// Relative to the GCS root, `var/install-token`, so it does not carry the Windows account
+    /// name to a screen or to the assistant's provider.
     pub path: String,
     pub state: InstallTokenState,
     /// Who else can read it: SDDL trustees on Windows (`BU`, `AU`, `WD`, ...), `group` and
@@ -30,11 +31,12 @@ pub struct InstallTokenReport {
     pub exposed_to: Vec<String>,
 }
 
+/// `path` is the token's place, `var/install-token` under the GCS root.
 pub fn inspect(path: &Path) -> InstallTokenReport {
-    let shown = std::path::absolute(path)
-        .unwrap_or_else(|_| path.to_owned())
-        .display()
-        .to_string();
+    let shown = format!(
+        "var/{}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
     let (state, exposed_to) = match path.try_exists() {
         Ok(false) => (InstallTokenState::Absent, Vec::new()),
         Ok(true) => match readers_besides_owner(path) {
@@ -158,7 +160,7 @@ mod tests {
         assert!(crate::install_token::ensure(&path).unwrap());
         let report = inspect(&path);
         assert_eq!(report.state, InstallTokenState::Private, "{report:?}");
-        assert!(Path::new(&report.path).is_absolute());
+        assert_eq!(report.path, "var/install-token");
     }
 
     #[cfg(unix)]

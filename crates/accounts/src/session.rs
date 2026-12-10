@@ -11,7 +11,7 @@ use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, BoxFuture, SESSION_COOKIE};
 use tokio::sync::watch;
@@ -43,14 +43,7 @@ impl Token {
 
     /// The session cookie's value, or `None` when the request has none.
     pub(crate) fn from_headers(headers: &HeaderMap) -> Option<Token> {
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(';'))
-            .filter_map(|pair| pair.trim().split_once('='))
-            .find(|(name, _)| *name == SESSION_COOKIE)
-            .map(|(_, value)| Token(value.to_owned()))
+        simi_http::session_cookie(headers).map(|value| Token(value.to_owned()))
     }
 
     pub(crate) fn key(&self) -> SessionKey {
@@ -358,7 +351,7 @@ mod tests {
 
     fn headers(cookie: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        headers.insert(axum::http::header::COOKIE, cookie.parse().unwrap());
         headers
     }
 

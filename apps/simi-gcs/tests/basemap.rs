@@ -27,7 +27,10 @@ fn tiles_need_the_session_cookie_and_downloads_keep_a_region() {
         "",
     ));
     assert_eq!(empty["regions"], json!([]));
-    assert!(empty["path"].as_str().unwrap().ends_with("basemap.mbtiles"));
+    assert_eq!(
+        empty["path"], "var/basemap.mbtiles",
+        "the path carries no account name"
+    );
 
     let request = json!({ "name": " 현장 ", "layers": ["base", "satellite"], "max_zoom": 14,
         "bbox": { "west": 127.0, "south": 37.5, "east": 127.01, "north": 37.51 } });

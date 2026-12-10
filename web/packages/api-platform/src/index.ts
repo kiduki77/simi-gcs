@@ -602,7 +602,10 @@ export interface components {
              *     `others` on Linux. Empty unless `state` is `exposed`.
              */
             exposed_to: string[];
-            /** @description Absolute. */
+            /**
+             * @description Relative to the GCS root, `var/install-token`, so it does not carry the Windows account
+             *     name to a screen or to the assistant's provider.
+             */
             path: string;
             state: components["schemas"]["InstallTokenState"];
         };

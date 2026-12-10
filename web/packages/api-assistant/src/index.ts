@@ -20,6 +20,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant/v1/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The tool server a provider's CLI on this PC calls during a turn (MCP over JSON-RPC 2.0).
+         *     Loopback only, never from a browser, and only with the running turn's bearer credential.
+         */
+        post: operations["post_mcp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant/v1/providers": {
         parameters: {
             query?: never;
@@ -95,6 +115,11 @@ export interface components {
         /** @enum {string} */
         AnswerPart: "fact" | "guess" | "next_check";
         AnsweredBy: {
+            /** @enum {string} */
+            by: "fast_path";
+        } | {
+            /** @enum {string} */
+            by: "provider";
             /** @description As the provider names it. */
             model: string;
             provider: components["schemas"]["ProviderId"];
@@ -119,40 +144,117 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
-        /** @description A fact the rows confirm. `value` is the row's own value. */
-        EvidenceFact: {
-            field: string;
-            source_id: string;
-            value: Record<string, unknown>;
-        };
-        /** @description A guess that names the rows it rests on. */
+        /** @description A guess with the cards it rests on. */
         EvidenceGuess: {
-            source_ids: string[];
+            facts: components["schemas"]["FactCard"][];
+            /** @description Plain text, shown verbatim and never rendered as Markdown or HTML. */
             text: string;
         };
-        /** @description Why part of an answer did not survive the check. */
+        /**
+         * @description Why part of an answer did not survive the check. No variant carries text the model wrote;
+         *     the details go to the server log.
+         */
         EvidenceProblem: {
             /** @enum {string} */
-            reason: "not_in_evidence";
+            reason: "unknown_fact";
         } | {
             /** @enum {string} */
-            reason: "value_mismatch";
+            reason: "not_a_fact";
         } | {
             /** @enum {string} */
-            reason: "unknown_source";
+            reason: "too_many_facts";
         } | {
-            numbers: string[];
             /** @enum {string} */
-            reason: "unknown_numbers";
+            reason: "unsupported_characters";
         } | {
-            identifiers: string[];
             /** @enum {string} */
-            reason: "unknown_identifiers";
+            reason: "unknown_vehicle";
+        } | {
+            /** @enum {string} */
+            reason: "plain_vehicle_name";
+        } | {
+            /** @enum {string} */
+            reason: "number_in_prose";
         };
         /** @description One row the answer may cite: a source id and the fields read under it. */
         EvidenceRow: {
             fields: Record<string, unknown>;
             source_id: string;
+        };
+        /**
+         * @description A value the server read this turn, shown to the operator as a card. Only [`resolve`] builds
+         *     one, from a row the server kept; there is no public constructor and no `Deserialize`.
+         *
+         *     ```compile_fail
+         *     use assistant::{FactCard, FactFreshness, FactQuantity, FactValue};
+         *     let _ = FactCard {
+         *         vehicle: None,
+         *         source_id: String::new(),
+         *         quantity: FactQuantity::ListLength { list: String::new() },
+         *         value: FactValue::Flag { value: true },
+         *         freshness: FactFreshness::Read { at_ms: 0 },
+         *     };
+         *     ```
+         */
+        FactCard: {
+            freshness: components["schemas"]["FactFreshness"];
+            quantity: components["schemas"]["FactQuantity"];
+            /** @description The row it was read from: `<tool>#<call>`, `<tool>#<call>/<field>/<i>`, `turn/now`. */
+            source_id: string;
+            value: components["schemas"]["FactValue"];
+            /**
+             * Format: int32
+             * @description A vehicle known at turn start, or `None` when the row names no vehicle.
+             */
+            vehicle?: number | null;
+        };
+        FactFreshness: {
+            /** Format: int64 */
+            at_ms: number;
+            /** @enum {string} */
+            basis: "observed";
+            stale: boolean;
+        } | {
+            /** Format: int64 */
+            at_ms: number;
+            /** @enum {string} */
+            basis: "read";
+        };
+        FactQuantity: {
+            /** @enum {string} */
+            kind: "field";
+            path: string;
+        } | {
+            /** @enum {string} */
+            kind: "list_length";
+            list: string;
+        };
+        /** @enum {string} */
+        FactUnit: "meters" | "kilometers" | "millis" | "seconds" | "minutes" | "hours" | "percent" | "meters_per_second" | "km_per_hour" | "degrees" | "celsius" | "volts" | "amps" | "milliamp_hours";
+        FactValue: {
+            /** @enum {string} */
+            type: "number";
+            unit?: components["schemas"]["FactUnit"] | null;
+            /** Format: double */
+            value: number;
+        } | {
+            digits: string;
+            /** @enum {string} */
+            type: "big_integer";
+            unit?: components["schemas"]["FactUnit"] | null;
+        } | {
+            /** Format: int64 */
+            at_ms: number;
+            /** @enum {string} */
+            type: "instant";
+        } | {
+            /** @enum {string} */
+            type: "text";
+            value: string;
+        } | {
+            /** @enum {string} */
+            type: "flag";
+            value: boolean;
         };
         /**
          * @description A model name as its provider spells it. It reaches a command line, so only ASCII letters,
@@ -192,6 +294,12 @@ export interface components {
         } | {
             /** @enum {string} */
             state: "unreachable";
+        };
+        /** @description Why a turn was answered without a model. */
+        Refusal: {
+            /** @enum {string} */
+            kind: "vehicle_command";
+            sysids: number[];
         };
         /** @description Where the operator was when they asked. */
         ScreenContext: {
@@ -233,7 +341,7 @@ export interface components {
             lookup: components["schemas"]["TaskRoute"];
             summary: components["schemas"]["TaskRoute"];
         };
-        /** @description A checked answer and the rows it was checked against. */
+        /** @description A checked answer, its fact cards, and the rows of the turn. */
         TurnReply: {
             answered_by: components["schemas"]["AnsweredBy"];
             conversation_id: string;
@@ -241,10 +349,16 @@ export interface components {
             dropped: components["schemas"]["DroppedPart"][];
             /** @description Every row of this turn. */
             evidence: components["schemas"]["EvidenceRow"][];
-            facts: components["schemas"]["EvidenceFact"][];
+            /** @description Every value the reply shows, each read from a row the server kept this turn. */
+            facts: components["schemas"]["FactCard"][];
             guesses: components["schemas"]["EvidenceGuess"][];
+            /** @description Plain text, shown verbatim like `reply`. */
             next_checks: string[];
-            /** @description Absent when the model wrote none or the check hid it. */
+            refusal?: components["schemas"]["Refusal"] | null;
+            /**
+             * @description Plain text, shown verbatim and never rendered as Markdown or HTML: a screen puts it in a
+             *     text node. Absent when the model wrote none or the check hid it.
+             */
             reply?: string | null;
             task: components["schemas"]["TaskKind"];
             withheld?: components["schemas"]["EvidenceProblem"] | null;
@@ -281,6 +395,55 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_mcp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, unknown>;
+            };
+        };
+        responses: {
+            /** @description A JSON-RPC reply */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description A notification, no reply */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

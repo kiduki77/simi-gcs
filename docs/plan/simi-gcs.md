@@ -392,6 +392,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 | `Ota` | 거부, 다음 기체 차례마다 다시 판정 | G5-29 |
 | `BackgroundDefer` | 미룸 | G6-01 |
 | `FlightLogRetrieval` | `GroundRetrieval` 정책 | G6-02 |
+| `SortieRelease` | `Maintenance` 정책. 해시 전, 해시 뒤, DELETE 바로 전에 판정 | G6-03 |
 | `AssistantCardExecute` | 카드 안 각 요청의 위치를 그대로 지남 | G7-03 |
 | `BackupRun`, `RestoreRestart` | 미룸, 거부 | G8-01, G8-03 |
 | `ShellQuit`, `Upgrade` | 확인 받기, 거부 | G8-05, G8-06 |
@@ -1581,8 +1582,8 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 #### G6-03 착륙 뒤 자동 받기, 원본 해제, FC 로그 양보
 - **기능.** REC-19, REC-20, REC-21
 - **의존.** G6-02, G2-15
-- **만든다.** `ops-records/src/auto.rs`(기체 actor `broadcast`의 disarm 이벤트로 시작), `src/release.rs`(관리자. 해시가 맞은 소티만 기체 원본 해제), `src/yield_port.rs`(FC 로그 받기 양보. G2-15의 arm 대기와 같은 포트). `POST /api/ops/v1/sorties/{key}/release`.
-- **검증.** `release_requires_verified_hash`, 운용 시나리오 `auto_retrieval_after_landing.py`.
+- **만든다.** `ops-records/src/auto.rs`(기체 actor `broadcast`의 disarm 이벤트로 시작), `src/release.rs`(관리자. 해시가 맞은 소티만 기체 원본 해제), `src/yield_port.rs`(FC 로그 받기 양보. G2-15의 arm 대기와 같은 포트). `POST /api/ops/v1/sorties/{device_id}/{sortie_id}/release`(`ArmedGuard(SortieRelease, Maintenance)`), `POST /api/ops/v1/vehicles/{sysid}/flight-log/yield`. `crates/ops-api/src/guard.rs`(`SortieRelease` 한 줄).
+- **검증.** `release_requires_verified_hash`, `b_site_sortie_release`, 운용 시나리오 `auto_retrieval_after_landing.py`.
 - **끝.** 착륙하면 받기가 저절로 시작되고 끝나면 해제할 수 있다.
 
 #### G6-04 소티 목록, 달력, 항적, 함께 보기, 시뮬 구분

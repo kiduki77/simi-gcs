@@ -3340,6 +3340,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "trigger": {
+            "$ref": "#/components/schemas/RetrievalTrigger"
+          },
           "updated_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -3347,6 +3350,7 @@
         },
         "required": [
           "id",
+          "trigger",
           "sysid",
           "device_id",
           "sortie_id",
@@ -3406,7 +3410,9 @@
           "armed_unknown",
           "stale",
           "link_lost",
-          "newer_generation"
+          "newer_generation",
+          "task_failed",
+          "not_on_vehicle"
         ],
         "type": "string"
       },
@@ -3419,6 +3425,14 @@
           "verified",
           "cancelled",
           "superseded"
+        ],
+        "type": "string"
+      },
+      "RetrievalTrigger": {
+        "description": "Who started a job. A person's start, widen or resume makes it `manual` for good.",
+        "enum": [
+          "manual",
+          "landing"
         ],
         "type": "string"
       },

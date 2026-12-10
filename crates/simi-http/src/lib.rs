@@ -25,6 +25,7 @@ mod audit;
 mod auth;
 mod error;
 mod gate;
+mod instant;
 mod openapi;
 mod origin;
 mod route;
@@ -37,8 +38,9 @@ use simi_store::Store;
 pub use audit::{
     AuditCloser, AuditOutcome, LOCAL_ACTOR, MIGRATIONS, record_audit, record_local_audit,
 };
-pub use auth::{Actor, Authenticator, BoxFuture, Role, SESSION_COOKIE, Scope};
+pub use auth::{Actor, Authenticator, BoxFuture, Role, SESSION_COOKIE, Scope, session_cookie};
 pub use error::{ApiError, DomainError, ErrorEnvelope, HttpError, Params};
+pub use instant::{CanonicalInstant, canonical_instant};
 pub use openapi::Api;
 pub use origin::origin_allowed;
 pub use route::{AssistantClass, Audit, Auth, EventKind, Handler, RouteInfo, RouteSpec, Routes};

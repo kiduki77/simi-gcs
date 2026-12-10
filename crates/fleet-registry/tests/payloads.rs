@@ -647,3 +647,91 @@ async fn a_designed_vehicle_offers_its_design_stations() {
         .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// C24. A time that has the RFC 3339 shape but names no real instant is refused, so SQLite never
+/// turns the model's 24:00 or 30 February into a time the route then answers with.
+#[tokio::test]
+async fn a_mounts_time_that_is_no_real_instant_is_refused() {
+    let server = server().await;
+    for at in [
+        "2026-10-19T24:00:00%2B09:00",
+        "2026-02-30T00:00:00%2B09:00",
+        "2026-10-19T23:59:60Z",
+        "2026-13-01T00:00:00Z",
+        "2026-10-19T09:60:00Z",
+    ] {
+        let (status, error) = server
+            .call(
+                "GET",
+                &format!("/vehicles/3/mounts?at={at}"),
+                OPERATOR,
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_time")),
+            "{at}"
+        );
+    }
+    let (status, mounts) = server
+        .call(
+            "GET",
+            "/vehicles/3/mounts?at=2026-10-19T00:00:00%2B09:00",
+            OPERATOR,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{mounts}");
+    assert_eq!(mounts["at"], "2026-10-18T15:00:00.000Z");
+}
+
+/// C26. A time with more than three fraction digits is refused: the route never rounds a time a
+/// caller wrote.
+#[tokio::test]
+async fn a_mounts_time_finer_than_a_millisecond_is_refused() {
+    let server = server().await;
+    for at in [
+        "2026-10-18T15:00:00.0005Z",
+        "2026-10-18T15:00:00.0009Z",
+        "2026-10-19T00:00:00.0009%2B09:00",
+        "2026-10-18T15:00:00.1234567890Z",
+    ] {
+        let (status, error) = server
+            .call(
+                "GET",
+                &format!("/vehicles/3/mounts?at={at}"),
+                OPERATOR,
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_time")),
+            "{at}"
+        );
+    }
+}
+
+/// C27. The route answers with the time it read, in the one canonical form the assistant compares
+/// arguments by.
+#[tokio::test]
+async fn a_mounts_time_comes_back_in_the_shared_canonical_form() {
+    let server = server().await;
+    for at in [
+        "2026-10-19T00:00:00+09:00",
+        "2026-10-18T15:00:00.5Z",
+        "2026-10-19T00:30:00.999+09:30",
+        "2026-10-19T06:00:00+15:00",
+        "2026-10-18T05:00:00-10:00",
+    ] {
+        let mounts = server.mounts(3, Some(at)).await;
+        assert_eq!(
+            mounts["at"].as_str(),
+            simi_http::canonical_instant(at)
+                .as_ref()
+                .map(simi_http::CanonicalInstant::as_str),
+            "{at}"
+        );
+    }
+}

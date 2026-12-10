@@ -18,13 +18,18 @@
 //! that any key differing only in case names, and a start is refused while such a key holds a slot.
 //!
 //! The guard is asked before the job starts, which refuses, and before each chunk, which pauses the
-//! job as `paused_armed`. Only a person resumes it, by starting the sortie again.
+//! job as `paused_armed`. A person resumes a job by starting the sortie again, which makes it theirs.
+//! The auto watcher resumes only its own landing jobs, and only those a retry can cure.
+//!
+//! A sortie's slot is held from the start's first write until its task ends, by a [`SlotGuard`]
+//! that frees it on every exit: a return, an error, a panic and a dropped future. A release takes
+//! the same slot, so a retrieval and a release of one sortie never run at once.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -48,12 +53,17 @@ use crate::index::{
     SortieIndexRow, SortieKey,
 };
 use crate::listing::{CompanionListing, CompanionSortiesPort, ListingError, OfferedSortie};
+use crate::release::CompanionReleasePort;
 use crate::{RecordOrigin, RecordsError, page_limit, unix_ms};
 
-mod fetch;
+mod book;
+pub(crate) mod fetch;
 mod jobs;
+#[cfg(test)]
+mod late_end_tests;
 
-use fetch::{file_len, part_name, remove_dir_if_present, run, space, staged_name};
+use book::{Book, Change, Epoch};
+use fetch::{Attempt, file_len, part_name, remove_dir_if_present, run, space, staged_name};
 use jobs::{load, open_job, open_jobs, plan_job, prune, resumes, select};
 
 /// The bytes asked for in one ranged request, as the old GCS asked.
@@ -61,8 +71,6 @@ pub const CHUNK_BYTES: u64 = 1024 * 1024;
 /// Where unverified and not yet published files wait, under the archive root, one directory per
 /// job id. A dot keeps it apart from every device directory.
 pub const PARTIAL_DIR: &str = ".partial";
-/// Finished jobs the live book keeps for the stream.
-const BOOK_FINISHED: usize = 100;
 
 const START: EventKind = EventKind::setting("records.retrieval_start");
 const CANCEL: EventKind = EventKind::setting("records.retrieval_cancel");
@@ -160,7 +168,7 @@ impl RetrievalState {
     }
 }
 
-const OPEN_STATES: &str = "('running', 'paused_armed', 'interrupted', 'failed')";
+pub(crate) const OPEN_STATES: &str = "('running', 'paused_armed', 'interrupted', 'failed')";
 
 /// Why a job is not running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -184,10 +192,15 @@ pub enum RetrievalReason {
     Stale,
     LinkLost,
     NewerGeneration,
+    /// The job's task ended without writing its state: it panicked, its last write failed, or
+    /// its start was dropped. A start resumes it.
+    TaskFailed,
+    /// A listing that read no longer offers the sortie of this landing job.
+    NotOnVehicle,
 }
 
 impl RetrievalReason {
-    const ALL: [RetrievalReason; 14] = [
+    const ALL: [RetrievalReason; 16] = [
         RetrievalReason::GcsRestarted,
         RetrievalReason::CompanionUnreachable,
         RetrievalReason::ResponseForged,
@@ -202,6 +215,8 @@ impl RetrievalReason {
         RetrievalReason::Stale,
         RetrievalReason::LinkLost,
         RetrievalReason::NewerGeneration,
+        RetrievalReason::TaskFailed,
+        RetrievalReason::NotOnVehicle,
     ];
 
     fn as_str(self) -> &'static str {
@@ -220,6 +235,8 @@ impl RetrievalReason {
             RetrievalReason::Stale => "stale",
             RetrievalReason::LinkLost => "link_lost",
             RetrievalReason::NewerGeneration => "newer_generation",
+            RetrievalReason::TaskFailed => "task_failed",
+            RetrievalReason::NotOnVehicle => "not_on_vehicle",
         }
     }
 
@@ -237,10 +254,35 @@ impl RetrievalReason {
     }
 }
 
+/// Who started a job. A person's start, widen or resume makes it `manual` for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalTrigger {
+    Manual,
+    /// The auto watcher, after a landing.
+    Landing,
+}
+
+impl RetrievalTrigger {
+    fn as_str(self) -> &'static str {
+        match self {
+            RetrievalTrigger::Manual => "manual",
+            RetrievalTrigger::Landing => "landing",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [RetrievalTrigger::Manual, RetrievalTrigger::Landing]
+            .into_iter()
+            .find(|trigger| trigger.as_str() == text)
+    }
+}
+
 /// A retrieval job as the routes and the stream show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct RetrievalJob {
     pub id: i64,
+    pub trigger: RetrievalTrigger,
     pub sysid: u8,
     pub device_id: String,
     pub sortie_id: String,
@@ -270,6 +312,8 @@ pub struct RetrievalParts {
     pub vehicles: Arc<dyn VehicleStates>,
     pub listings: Arc<dyn CompanionSortiesPort>,
     pub files: Arc<dyn CompanionFilesPort>,
+    /// The companion's release call.
+    pub releases: Arc<dyn CompanionReleasePort>,
     /// Called after a sortie is indexed, as to wake the cache filler.
     pub on_indexed: Arc<dyn Fn() + Send + Sync>,
     /// [`CHUNK_BYTES`], or smaller in tests.
@@ -284,24 +328,156 @@ pub struct Retrievals {
 
 struct Inner {
     parts: RetrievalParts,
-    book: watch::Sender<RetrievalBook>,
-    running: Mutex<HashMap<SortieKey, Running>>,
+    book: Book,
+    slots: Mutex<Slots>,
+    tokens: AtomicU64,
+    /// Test only: holds the next job task between its end write and its end publish.
+    #[cfg(test)]
+    end_hold: Mutex<Option<late_end_tests::EndHold>>,
+    /// Test only: notified once a guard dropped while its thread panicked handled the book.
+    #[cfg(test)]
+    panic_handled: tokio::sync::Notify,
+}
+
+/// Every held sortie slot. No code holds its lock across `tokio::spawn`, an abort or a guard drop.
+/// Only [`Inner::name_job`] updates the book under it; the book never takes this lock.
+#[derive(Default)]
+struct Slots {
+    /// Set by [`Retrievals::stop`]: no slot is reserved after it.
+    closed: bool,
+    map: HashMap<SortieKey, Running>,
 }
 
 /// A sortie's slot, taken before its job is written so a cancel or a second start finds it.
 struct Running {
-    /// `None` until the job is written.
-    job: Option<i64>,
+    holder: SlotHolder,
+    /// The reservation's own token, so a guard frees only its own entry.
+    token: u64,
+    /// The job and the book epoch of its attempt. `None` until the job is written, and always for a
+    /// release.
+    job: Option<(i64, Epoch)>,
     /// The id of a job a person cancelled while it held the slot, `0` for none. A job stops only
     /// on its own id, so a job planned after the cancel never inherits it.
     cancelled: Arc<AtomicI64>,
     task: Option<JoinHandle<()>>,
 }
 
+/// What holds a sortie's slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotHolder {
+    Retrieval,
+    Release,
+}
+
+/// Why [`Inner::reserve`] refused. `Held(Retrieval)` answers `retrieval_in_progress`,
+/// `Held(Release)` `release_in_progress`, `Closed` `internal_error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    Held(SlotHolder),
+    /// [`Retrievals::stop`] ran.
+    Closed,
+}
+
+impl From<Refused> for RecordsError {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Held(SlotHolder::Retrieval) => RecordsError::RetrievalInProgress,
+            Refused::Held(SlotHolder::Release) => RecordsError::ReleaseInProgress,
+            Refused::Closed => RecordsError::Storage,
+        }
+    }
+}
+
+/// A sortie's slot, held from `reserve` until it drops. It frees only the entry with its token.
+/// Dropped while its thread panics, it shows its job `interrupted` (`task_failed`).
+pub(crate) struct SlotGuard {
+    inner: Arc<Inner>,
+    key: SortieKey,
+    token: u64,
+    /// The job and the book epoch of the attempt the guard's task runs.
+    attempt: Option<(i64, Epoch)>,
+    cancelled: Arc<AtomicI64>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        {
+            let mut slots = self.inner.lock_slots();
+            if slots
+                .map
+                .get(&self.key)
+                .is_some_and(|running| running.token == self.token)
+            {
+                slots.map.remove(&self.key);
+            }
+        }
+        if std::thread::panicking()
+            && let Some((id, epoch)) = self.attempt
+        {
+            self.inner.book.change(epoch, Change::Panicked { id });
+            #[cfg(test)]
+            self.inner.panic_handled.notify_one();
+        }
+    }
+}
+
+/// Who starts a job. A person's start is audited and makes the job `manual`. A landing start is not
+/// audited, never takes a sortie a person owns, and resumes only what a retry can cure.
+#[derive(Debug, Clone)]
+pub(crate) enum Starter {
+    Person(Actor),
+    /// Set once the watcher is stopping: a start it is in the middle of spawns no task.
+    Landing {
+        stopping: Arc<AtomicBool>,
+    },
+}
+
+impl Starter {
+    fn stopping(&self) -> bool {
+        match self {
+            Starter::Person(_) => false,
+            Starter::Landing { stopping } => stopping.load(Ordering::SeqCst),
+        }
+    }
+}
+
+/// What a start did.
+#[derive(Debug)]
+pub(crate) enum Taken {
+    Job(RetrievalJob),
+    /// A landing start found a sortie a person started, widened or cancelled.
+    PersonOwned,
+    /// A landing start found its open job of this generation stopped for a reason a retry does not
+    /// cure. A person looks at it.
+    NotResumable,
+    /// The watcher stopped while this landing start was under way. No task runs the job; its row
+    /// resumes at the next start.
+    Stopped,
+}
+
+/// Why the auto watcher closes one of its own landing jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LandingClose {
+    /// The vehicle lists a newer generation whose judgment files the archive already holds.
+    NewerGeneration,
+    /// A listing that read no longer offers the sortie.
+    NotOnVehicle,
+}
+
+/// An open landing job, as the auto watcher sees it before it takes a listing.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenLandingJob {
+    pub(crate) id: i64,
+    pub(crate) sortie: SortieId,
+    pub(crate) generation: NonZeroU64,
+    pub(crate) running: bool,
+}
+
 /// A job as stored.
 #[derive(Debug, Clone)]
 struct Job {
     id: i64,
+    trigger: RetrievalTrigger,
     key: SortieKey,
     sysid: Sysid,
     generation: NonZeroU64,
@@ -323,6 +499,7 @@ impl Job {
     fn view(&self) -> RetrievalJob {
         RetrievalJob {
             id: self.id,
+            trigger: self.trigger,
             sysid: self.sysid.get(),
             device_id: self.key.device.to_string(),
             sortie_id: self.key.sortie.to_string(),
@@ -370,7 +547,8 @@ impl From<io::Error> for Stop {
 }
 
 impl Stop {
-    fn of_chunk(error: ChunkError) -> Self {
+    /// A landing job whose vehicle files changed is replaced by the next landing check, not failed.
+    fn of_chunk(error: ChunkError, trigger: RetrievalTrigger) -> Self {
         let (state, reason) = match error {
             ChunkError::Unreachable => (
                 RetrievalState::Interrupted,
@@ -381,7 +559,14 @@ impl Stop {
             ChunkError::CompanionFailed { .. } => {
                 (RetrievalState::Failed, RetrievalReason::CompanionFailed)
             }
-            ChunkError::SortieChanged => (RetrievalState::Failed, RetrievalReason::SortieChanged),
+            ChunkError::SortieChanged => match trigger {
+                RetrievalTrigger::Manual => {
+                    (RetrievalState::Failed, RetrievalReason::SortieChanged)
+                }
+                RetrievalTrigger::Landing => {
+                    (RetrievalState::Superseded, RetrievalReason::SortieChanged)
+                }
+            },
             ChunkError::Invalid => (RetrievalState::Failed, RetrievalReason::ChunkInvalid),
         };
         Stop::At(state, reason)
@@ -396,9 +581,10 @@ pub struct StartRetrieval {
 }
 
 impl Retrievals {
-    /// Jobs that were running when the GCS stopped become `interrupted` (`gcs_restarted`). Every
-    /// generation directory the index and the open jobs do not name is removed, and every partial
-    /// directory of a job that is not open.
+    /// Jobs that were running when the GCS stopped become `interrupted` (`gcs_restarted`), and
+    /// release attempts still `pending` become `unknown` (`gcs_restarted`): their DELETE may have
+    /// left. Every generation directory the index and the open jobs do not name is removed, and
+    /// every partial directory of a job that is not open.
     pub async fn open(parts: RetrievalParts) -> Result<Self, StoreError> {
         let now = unix_ms(SystemTime::now());
         let (held, open) = parts
@@ -408,6 +594,11 @@ impl Retrievals {
                     "UPDATE retrieval_jobs SET state = 'interrupted', reason = 'gcs_restarted',
                          updated_at_ms = ?1 WHERE state = 'running'",
                     [now],
+                )?;
+                tx.execute(
+                    "UPDATE sortie_releases SET state = 'unknown', reason = 'gcs_restarted'
+                         WHERE state = 'pending'",
+                    [],
                 )?;
                 prune(tx, now)?;
                 Ok::<_, StoreError>((index::rows(tx)?, open_jobs(tx)?))
@@ -431,8 +622,13 @@ impl Retrievals {
         Ok(Self {
             inner: Arc::new(Inner {
                 parts,
-                book: watch::channel(RetrievalBook::new()).0,
-                running: Mutex::new(HashMap::new()),
+                book: Book::new(),
+                slots: Mutex::new(Slots::default()),
+                tokens: AtomicU64::new(1),
+                #[cfg(test)]
+                end_hold: Mutex::new(None),
+                #[cfg(test)]
+                panic_handled: tokio::sync::Notify::new(),
             }),
         })
     }
@@ -442,15 +638,15 @@ impl Retrievals {
         self.inner.book.subscribe()
     }
 
-    /// Stops every running task where it is. Its job stays `running` in the store until the next
-    /// [`Retrievals::open`] marks it `interrupted`.
+    /// Stops every running task, job and release alike, where it is, and refuses every later
+    /// reservation. A job stays `running` in the store until the next [`Retrievals::open`] marks it
+    /// `interrupted`; a release attempt stays `pending` until it marks it `unknown`.
     pub async fn stop(&self) {
-        let running: Vec<Running> = self
-            .inner
-            .lock_running()
-            .drain()
-            .map(|(_, running)| running)
-            .collect();
+        let running: Vec<Running> = {
+            let mut slots = self.inner.lock_slots();
+            slots.closed = true;
+            slots.map.drain().map(|(_, running)| running).collect()
+        };
         for task in running.into_iter().filter_map(|running| running.task) {
             task.abort();
             let _ = task.await;
@@ -479,28 +675,59 @@ impl Retrievals {
             .find(|offer| offer.sortie == sortie)
             .ok_or(RecordsError::SortieNotOnVehicle)?;
         let chosen = chosen_files(&offer, request.files.as_deref())?;
-        let key = SortieKey { device, sortie };
-        let cancelled = self.inner.reserve(&key)?;
-        let started = self
-            .write_start(actor, sysid, key.clone(), offer, chosen)
-            .await;
-        match started {
-            Ok(job) => Ok(self.spawn(job, cancelled)),
-            Err(error) => {
-                self.inner.lock_running().remove(&key);
-                Err(error)
+        match self
+            .start_offer(
+                &Starter::Person(actor.clone()),
+                sysid,
+                device,
+                offer,
+                chosen,
+            )
+            .await?
+        {
+            Taken::Job(job) => Ok(job),
+            Taken::PersonOwned | Taken::NotResumable | Taken::Stopped => Err(RecordsError::Storage),
+        }
+    }
+
+    /// Starts or resumes the job for `chosen` files of a listed sortie in the sortie's slot.
+    pub(crate) async fn start_offer(
+        &self,
+        starter: &Starter,
+        sysid: Sysid,
+        device: DeviceId,
+        offer: OfferedSortie,
+        chosen: Vec<SortieFile>,
+    ) -> Result<Taken, RecordsError> {
+        let key = SortieKey {
+            device,
+            sortie: offer.sortie.clone(),
+        };
+        let guard = self.inner.reserve(&key, SlotHolder::Retrieval)?;
+        match self.write_start(starter, sysid, key, offer, chosen).await? {
+            // No task runs the job, so it shows as `GET /retrievals` shows a `running` row without
+            // a slot, over any late end of an earlier attempt.
+            Planned::Job(job) if starter.stopping() => {
+                let mut view = job.view();
+                view.state = RetrievalState::Interrupted;
+                view.reason = Some(RetrievalReason::TaskFailed);
+                self.inner.book.replace(view);
+                Ok(Taken::Stopped)
             }
+            Planned::Job(job) => Ok(Taken::Job(self.spawn(job, guard))),
+            Planned::PersonOwned => Ok(Taken::PersonOwned),
+            Planned::NotResumable => Ok(Taken::NotResumable),
         }
     }
 
     async fn write_start(
         &self,
-        actor: &Actor,
+        starter: &Starter,
         sysid: Sysid,
         key: SortieKey,
         offer: OfferedSortie,
         chosen: Vec<SortieFile>,
-    ) -> Result<Job, RecordsError> {
+    ) -> Result<Planned, RecordsError> {
         let parts = &self.inner.parts;
         self.check_space(&key, &offer, &chosen).await?;
         let origin = match parts
@@ -513,36 +740,49 @@ impl Retrievals {
         };
         // Asked again right before the write: the companion round trip took time.
         blocked(&parts.guard, sysid)?;
-        let actor = actor.clone();
+        let starter = starter.clone();
         let now = unix_ms(SystemTime::now());
-        let (job, superseded) = parts
+        let planned = parts
             .store
             .write(Durability::Normal, move |tx| {
-                let (job, superseded) = plan_job(tx, &key, sysid, origin, &offer, &chosen, now)?;
-                record_audit(
-                    tx,
-                    &actor,
-                    START,
-                    &format!("vehicle:{}", sysid.get()),
-                    &serde_json::json!({
-                        "sysid": sysid.get(),
-                        "device_id": job.key.device.as_str(),
-                        "sortie_id": job.key.sortie.as_str(),
-                        "job_id": job.id,
-                        "generation": job.generation.get(),
-                        "files": job.files.len(),
-                    }),
-                )
-                .map_err(StoreError::from)?;
-                Ok::<_, RecordsError>((job, superseded))
+                let trigger = match starter {
+                    Starter::Person(_) => RetrievalTrigger::Manual,
+                    Starter::Landing { .. } => RetrievalTrigger::Landing,
+                };
+                let plan = plan_job(tx, &key, sysid, origin, trigger, &offer, &chosen, now)?;
+                if let (Starter::Person(actor), Plan::Job { job, .. }) = (&starter, &plan) {
+                    record_audit(
+                        tx,
+                        actor,
+                        START,
+                        &format!("vehicle:{}", sysid.get()),
+                        &serde_json::json!({
+                            "sysid": sysid.get(),
+                            "device_id": job.key.device.as_str(),
+                            "sortie_id": job.key.sortie.as_str(),
+                            "job_id": job.id,
+                            "generation": job.generation.get(),
+                            "files": job.files.len(),
+                        }),
+                    )
+                    .map_err(StoreError::from)?;
+                }
+                Ok::<_, RecordsError>(plan)
             })
             .await?;
-        // This start holds the sortie's slot, so no task writes the superseded job's files.
-        if let Some(old) = superseded {
-            let staging = self.inner.staging(old);
-            let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
+        match planned {
+            Plan::Job { job, superseded } => {
+                // This start holds the sortie's slot, so no task writes the superseded job's files.
+                if let Some(old) = superseded {
+                    let staging = self.inner.staging(old);
+                    let _ =
+                        tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
+                }
+                Ok(Planned::Job(job))
+            }
+            Plan::PersonOwned => Ok(Planned::PersonOwned),
+            Plan::NotResumable => Ok(Planned::NotResumable),
         }
-        Ok(job)
     }
 
     /// Refuses a start that would not fit in the archive's free space. A file counts as held when
@@ -649,15 +889,18 @@ impl Retrievals {
                 Ok::<_, RecordsError>(job)
             })
             .await?;
-        // A task running this job stops at its next chunk and removes its partial files itself.
-        let task_owns = match self.inner.lock_running().get(&job.key) {
+        // A task running this job stops at its next chunk, removes its partial files itself and
+        // publishes the cancel as its end, so the cancel is part of that attempt.
+        let attempt = match self.inner.lock_slots().map.get(&job.key) {
             Some(running) => {
                 running.cancelled.store(id, Ordering::SeqCst);
-                running.job == Some(id)
+                running
+                    .job
+                    .and_then(|(job, epoch)| (job == id).then_some(epoch))
             }
-            None => false,
+            None => None,
         };
-        if !task_owns {
+        if attempt.is_none() {
             let staging = self.inner.staging(id);
             let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
         }
@@ -665,7 +908,18 @@ impl Retrievals {
         if let Some(live) = self.inner.book.borrow().get(&id) {
             view.received_bytes = live.received_bytes;
         }
-        self.inner.publish(view.clone());
+        match attempt {
+            Some(epoch) => {
+                self.inner
+                    .book
+                    .change(epoch, Change::Cancelled(view.clone()));
+            }
+            // No task holds the job: an attempt that already stored its end publishes nothing
+            // over the cancel.
+            None => {
+                self.inner.book.replace(view.clone());
+            }
+        }
         Ok(view)
     }
 
@@ -675,20 +929,53 @@ impl Retrievals {
             Some(text) => Some(RetrievalState::parse(text).ok_or(RecordsError::InvalidQuery)?),
             None => None,
         };
-        let jobs = self
+        let mut jobs = self
             .inner
             .parts
             .store
             .read(move |conn| select(conn, query.sysid, state, query.before, limit))
             .await?;
+        let mut held = self.inner.held_keys();
+        let unheld: Vec<i64> = jobs
+            .iter()
+            .filter(|job| job.state == RetrievalState::Running && !held.contains(&job.key))
+            .map(|job| job.id)
+            .collect();
+        if !unheld.is_empty() {
+            // A job's last write frees its slot before it commits, so these rows are read again
+            // through the writer, after any write in flight.
+            let settled = self
+                .inner
+                .parts
+                .store
+                .write(Durability::Normal, move |tx| {
+                    unheld
+                        .iter()
+                        .map(|id| load(tx, *id))
+                        .collect::<Result<Vec<_>, StoreError>>()
+                })
+                .await?;
+            for job in settled.into_iter().flatten() {
+                if let Some(listed) = jobs.iter_mut().find(|listed| listed.id == job.id) {
+                    *listed = job;
+                }
+            }
+            held = self.inner.held_keys();
+        }
         let book = self.inner.book.borrow();
         let jobs: Vec<RetrievalJob> = jobs
             .iter()
             .map(|job| {
                 let mut view = job.view();
-                if job.state == RetrievalState::Running
-                    && let Some(live) = book.get(&job.id)
-                {
+                if job.state != RetrievalState::Running {
+                    return view;
+                }
+                if !held.contains(&job.key) {
+                    // A running row whose sortie holds no slot has no task: it panicked, its last
+                    // write failed, or its start was dropped. A start resumes it.
+                    view.state = RetrievalState::Interrupted;
+                    view.reason = Some(RetrievalReason::TaskFailed);
+                } else if let Some(live) = book.get(&job.id) {
                     view.received_bytes = live.received_bytes;
                 }
                 view
@@ -714,63 +1001,261 @@ impl Retrievals {
         })
     }
 
-    /// Starts the job's task in the sortie's slot, unless a cancel already took the job.
-    fn spawn(&self, job: Job, cancelled: Arc<AtomicI64>) -> RetrievalJob {
-        let (key, id, view) = (job.key.clone(), job.id, job.view());
-        self.inner.publish(view.clone());
+    /// The open landing jobs of the device's sorties.
+    pub(crate) async fn open_landing_jobs(
+        &self,
+        device: &DeviceId,
+    ) -> Result<Vec<OpenLandingJob>, StoreError> {
+        let device = device.clone();
+        let jobs = self
+            .inner
+            .parts
+            .store
+            .read(move |conn| jobs::open_landing_jobs(conn, &device))
+            .await?;
+        Ok(jobs
+            .into_iter()
+            .map(|job| OpenLandingJob {
+                id: job.id,
+                sortie: job.key.sortie,
+                generation: job.generation,
+                running: job.state == RetrievalState::Running,
+            })
+            .collect())
+    }
+
+    /// Closes the sortie's landing job `id` as `superseded` in the sortie's slot, then removes its
+    /// partial files. A manual job, a job no longer open and a sortie a person owns are left as
+    /// they are.
+    pub(crate) async fn close_landing(
+        &self,
+        key: &SortieKey,
+        id: i64,
+        why: LandingClose,
+    ) -> Result<(), RecordsError> {
+        let guard = self.inner.reserve(key, SlotHolder::Retrieval)?;
+        let reason = match why {
+            LandingClose::NewerGeneration => RetrievalReason::NewerGeneration,
+            LandingClose::NotOnVehicle => RetrievalReason::NotOnVehicle,
+        };
+        let now = unix_ms(SystemTime::now());
+        let found = key.clone();
+        let closed = self
+            .inner
+            .parts
+            .store
+            .write(Durability::Normal, move |tx| {
+                jobs::close_landing(tx, &found, id, reason, now)
+            })
+            .await?;
+        if let Some(job) = closed {
+            let staging = self.inner.staging(job.id);
+            let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
+            drop(guard);
+            self.inner.book.replace(job.view());
+        }
+        Ok(())
+    }
+
+    /// What the jobs were opened with: the store, the archive, the guard and the companion ports.
+    pub(crate) fn parts(&self) -> &RetrievalParts {
+        &self.inner.parts
+    }
+
+    /// Takes the sortie's slot, as a start does, for another holder such as a release.
+    pub(crate) fn reserve(
+        &self,
+        key: &SortieKey,
+        holder: SlotHolder,
+    ) -> Result<SlotGuard, Refused> {
+        self.inner.reserve(key, holder)
+    }
+
+    /// Runs `work` in its own task, which owns the slot `guard` holds. `stop()` aborts it like a
+    /// job's task. `work` drops the guard when it no longer needs the slot.
+    pub(crate) fn spawn_holding<F, Fut>(&self, guard: SlotGuard, work: F)
+    where
+        F: FnOnce(SlotGuard) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let (key, token) = (guard.key.clone(), guard.token);
+        let task = tokio::spawn(work(guard));
+        self.inner.attach(&key, token, task);
+    }
+
+    /// Starts the job's task, which owns the sortie's slot from here on. The task frees the slot
+    /// with the write that stores how the job ended, so a client that reads the end can start
+    /// again. The attempt's progress and end land in the book only while no later view of the job
+    /// was published.
+    fn spawn(&self, job: Job, mut guard: SlotGuard) -> RetrievalJob {
+        let (id, view) = (job.id, job.view());
+        let (key, token) = (guard.key.clone(), guard.token);
+        let epoch = self.inner.name_job(&key, token, view.clone());
+        guard.attempt = Some((id, epoch));
         let inner = Arc::clone(&self.inner);
-        let (flag, task_key) = (Arc::clone(&cancelled), key.clone());
-        // Held across the spawn, so the task cannot free its slot before the slot names it.
-        let mut running = self.inner.lock_running();
         let task = tokio::spawn(async move {
-            let ended = run(&inner, job, &flag).await;
-            {
-                let mut running = inner.lock_running();
-                if running
-                    .get(&task_key)
-                    .is_some_and(|running| running.job == Some(id))
-                {
-                    running.remove(&task_key);
-                }
-            }
-            if let Some(view) = ended {
-                inner.publish(view);
+            let attempt = Attempt {
+                epoch,
+                cancelled: Arc::clone(&guard.cancelled),
+            };
+            let fallback = job.view();
+            let ended = run(&inner, job, &attempt, guard).await;
+            let view = match ended {
+                Some(view) => view,
+                None => inner.unsaved_end(fallback).await,
+            };
+            #[cfg(test)]
+            let published = inner.hold_end().await;
+            inner.book.change(epoch, Change::End(view));
+            #[cfg(test)]
+            if let Some(published) = published {
+                let _ = published.send(());
             }
         });
-        running.insert(
-            key,
-            Running {
-                job: Some(id),
-                cancelled,
-                task: Some(task),
-            },
-        );
+        self.inner.attach(&key, token, task);
         view
     }
 }
 
+/// What a start's transaction did, before its task is spawned.
+enum Planned {
+    Job(Job),
+    PersonOwned,
+    NotResumable,
+}
+
+/// What [`plan_job`] decided.
+enum Plan {
+    Job { job: Job, superseded: Option<i64> },
+    PersonOwned,
+    NotResumable,
+}
+
 impl Inner {
-    /// Takes the sortie's slot, or refuses while another start or task holds it or the slot of a
-    /// sortie that shares its directory.
-    fn reserve(&self, key: &SortieKey) -> Result<Arc<AtomicI64>, RecordsError> {
-        let mut running = self.lock_running();
-        if running.keys().any(|held| held.shares_directory(key)) {
-            return Err(RecordsError::RetrievalInProgress);
-        }
+    /// Takes the sortie's slot for `holder` under a fresh token, or refuses while a sortie that
+    /// shares its directory is held, or after [`Retrievals::stop`].
+    pub(crate) fn reserve(
+        self: &Arc<Self>,
+        key: &SortieKey,
+        holder: SlotHolder,
+    ) -> Result<SlotGuard, Refused> {
         let cancelled = Arc::new(AtomicI64::new(0));
-        running.insert(
-            key.clone(),
-            Running {
-                job: None,
-                cancelled: Arc::clone(&cancelled),
-                task: None,
-            },
-        );
-        Ok(cancelled)
+        let token = self.tokens.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut slots = self.lock_slots();
+            if slots.closed {
+                return Err(Refused::Closed);
+            }
+            if let Some((_, running)) = slots
+                .map
+                .iter()
+                .find(|(held, _)| held.shares_directory(key))
+            {
+                return Err(Refused::Held(running.holder));
+            }
+            slots.map.insert(
+                key.clone(),
+                Running {
+                    holder,
+                    token,
+                    job: None,
+                    cancelled: Arc::clone(&cancelled),
+                    task: None,
+                },
+            );
+        }
+        Ok(SlotGuard {
+            inner: Arc::clone(self),
+            key: key.clone(),
+            token,
+            attempt: None,
+            cancelled,
+        })
     }
 
-    fn lock_running(&self) -> std::sync::MutexGuard<'_, HashMap<SortieKey, Running>> {
-        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Names the job on the slot entry with `token` before its task runs, so a cancel in between
+    /// leaves the partial files to the task, and publishes the attempt under a fresh epoch it
+    /// returns. Both happen in one hold of the slots lock, so a cancel that finds the job finds its
+    /// attempt's epoch.
+    fn name_job(&self, key: &SortieKey, token: u64, view: RetrievalJob) -> Epoch {
+        let mut slots = self.lock_slots();
+        let id = view.id;
+        let epoch = self.book.replace(view);
+        if let Some(running) = slots
+            .map
+            .get_mut(key)
+            .filter(|running| running.token == token)
+        {
+            running.job = Some((id, epoch));
+        }
+        epoch
+    }
+
+    /// Attaches a spawned task's handle to the slot entry with `token`. It never inserts: with no
+    /// such entry the task already freed its slot, or `stop()` drained it and the task is aborted.
+    pub(crate) fn attach(&self, key: &SortieKey, token: u64, task: JoinHandle<()>) {
+        let orphan = {
+            let mut slots = self.lock_slots();
+            let closed = slots.closed;
+            match slots
+                .map
+                .get_mut(key)
+                .filter(|running| running.token == token)
+            {
+                Some(running) => {
+                    running.task = Some(task);
+                    None
+                }
+                None => closed.then_some(task),
+            }
+        };
+        if let Some(task) = orphan {
+            task.abort();
+        }
+    }
+
+    /// How a job whose task could not write its end shows: as the store holds it when a cancel
+    /// moved it, otherwise `interrupted` (`task_failed`), which a start resumes.
+    async fn unsaved_end(&self, mut view: RetrievalJob) -> RetrievalJob {
+        let id = view.id;
+        if let Ok(Some(job)) = self.parts.store.read(move |conn| load(conn, id)).await
+            && job.state == RetrievalState::Cancelled
+        {
+            return job.view();
+        }
+        if let Some(live) = self.book.borrow().get(&id) {
+            view.received_bytes = live.received_bytes;
+        }
+        view.state = RetrievalState::Interrupted;
+        view.reason = Some(RetrievalReason::TaskFailed);
+        view
+    }
+
+    /// Test only: waits while a test holds this end publish, and hands back where to say it ran.
+    #[cfg(test)]
+    async fn hold_end(&self) -> Option<tokio::sync::oneshot::Sender<()>> {
+        let hold = self
+            .end_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        let _ = hold.reached.send(());
+        let _ = hold.release.await;
+        Some(hold.published)
+    }
+
+    fn held_keys(&self) -> HashSet<SortieKey> {
+        self.lock_slots().map.keys().cloned().collect()
+    }
+
+    /// How many sortie slots are held.
+    #[cfg(test)]
+    fn slot_entries(&self) -> usize {
+        self.lock_slots().map.len()
+    }
+
+    fn lock_slots(&self) -> std::sync::MutexGuard<'_, Slots> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn staging(&self, job: i64) -> PathBuf {
@@ -779,31 +1264,6 @@ impl Inner {
             .root()
             .join(PARTIAL_DIR)
             .join(job.to_string())
-    }
-
-    fn publish(&self, view: RetrievalJob) {
-        self.book.send_modify(|book| {
-            book.insert(view.id, view);
-            let finished: Vec<i64> = book
-                .values()
-                .filter(|job| !job.state.is_open())
-                .map(|job| job.id)
-                .collect();
-            for id in finished
-                .iter()
-                .take(finished.len().saturating_sub(BOOK_FINISHED))
-            {
-                book.remove(id);
-            }
-        });
-    }
-
-    fn progress(&self, id: i64, received: u64) {
-        self.book.send_modify(|book| {
-            if let Some(job) = book.get_mut(&id) {
-                job.received_bytes = received;
-            }
-        });
     }
 }
 
@@ -821,7 +1281,7 @@ fn blocked(guard: &ArmedGuard, sysid: Sysid) -> Result<(), RecordsError> {
 }
 
 /// The offered files a start asked for, in path order.
-fn chosen_files(
+pub(crate) fn chosen_files(
     offer: &OfferedSortie,
     asked: Option<&[String]>,
 ) -> Result<Vec<SortieFile>, RecordsError> {
@@ -887,11 +1347,18 @@ fn sweep_archive(root: &Path, kept: &HashSet<(SortieKey, NonZeroU64)>) {
 
 /// Removes every generation directory of one sortie but those in `keep`. Other names stay.
 fn sweep_sortie(sortie_dir: &Path, keep: &[NonZeroU64]) {
-    for (generation, dir) in named_dirs(sortie_dir, index::parse_generation_dir) {
-        if !keep.contains(&generation) {
-            remove_dir_if_present(&dir);
-        }
+    for dir in unnamed_generations(sortie_dir, keep) {
+        remove_dir_if_present(&dir);
     }
+}
+
+/// Every generation directory of one sortie but those in `keep`.
+fn unnamed_generations(sortie_dir: &Path, keep: &[NonZeroU64]) -> Vec<PathBuf> {
+    named_dirs(sortie_dir, index::parse_generation_dir)
+        .into_iter()
+        .filter(|(generation, _)| !keep.contains(generation))
+        .map(|(_, dir)| dir)
+        .collect()
 }
 
 /// The directories under `dir` whose names `parse` reads.
@@ -1007,4 +1474,105 @@ pub(crate) async fn archive_usage(
     State(retrievals): State<Retrievals>,
 ) -> Result<Json<ArchiveUsage>, RecordsError> {
     Ok(Json(retrievals.usage().await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use ops_api::{FleetSnapshot, SystemClock};
+
+    use super::*;
+    use crate::release::{ReleaseAnswer, ReleaseCallError};
+
+    /// Every port, answering nothing useful: the slot handoff never reaches them.
+    struct Unused;
+
+    impl CompanionSortiesPort for Unused {
+        fn list(&self, _: Sysid) -> BoxFuture<'_, CompanionListing> {
+            Box::pin(async { CompanionListing::NotPaired })
+        }
+    }
+
+    impl CompanionFilesPort for Unused {
+        fn fetch(&self, _: Sysid, _: ChunkRequest) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
+            Box::pin(async { Err(ChunkError::Unreachable) })
+        }
+    }
+
+    impl CompanionReleasePort for Unused {
+        fn paired_sysid(&self, _: &DeviceId) -> Option<Sysid> {
+            None
+        }
+
+        fn release(
+            &self,
+            _: Sysid,
+            _: &DeviceId,
+            _: &SortieId,
+            _: NonZeroU64,
+        ) -> BoxFuture<'_, Result<ReleaseAnswer, ReleaseCallError>> {
+            Box::pin(async { Err(ReleaseCallError::NotPaired) })
+        }
+    }
+
+    impl VehicleStates for Unused {
+        fn snapshot(&self, _: Sysid) -> Option<Arc<ops_api::VehicleSnapshot>> {
+            None
+        }
+
+        fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+            watch::channel(FleetSnapshot::default()).1
+        }
+    }
+
+    async fn retrievals(dir: &Path) -> Retrievals {
+        let store = Store::open(&dir.join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, crate::MIGRATIONS])
+            .await
+            .unwrap();
+        Retrievals::open(RetrievalParts {
+            store,
+            archive: Archive::new(dir.join("sorties")),
+            guard: ArmedGuard::new(Arc::new(Unused), Arc::new(SystemClock)),
+            vehicles: Arc::new(Unused),
+            listings: Arc::new(Unused),
+            files: Arc::new(Unused),
+            releases: Arc::new(Unused),
+            on_indexed: Arc::new(|| {}),
+            chunk_bytes: CHUNK_BYTES,
+        })
+        .await
+        .unwrap()
+    }
+
+    /// On a multi-thread runtime a job with nothing left to fetch can end, and drop its guard,
+    /// before `spawn` attaches its handle. Dropping the guard before the attach step is that order.
+    #[tokio::test]
+    async fn a_task_that_ends_before_its_handle_is_attached_leaves_no_slot() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let retrievals = retrievals(dir.path()).await;
+        let inner = &retrievals.inner;
+        let key = SortieKey {
+            device: DeviceId::parse("dx-0123456789ABCDEF").unwrap(),
+            sortie: SortieId::parse("3-20261208T101500Z").unwrap(),
+        };
+
+        let guard = inner
+            .reserve(&key, SlotHolder::Retrieval)
+            .expect("a free sortie's slot is reserved");
+        let token = guard.token;
+        drop(guard);
+        let ended = tokio::spawn(async {});
+        inner.attach(&key, token, ended);
+
+        assert_eq!(
+            inner.slot_entries(),
+            0,
+            "the attach step found no entry with its token and inserted none"
+        );
+        assert!(
+            inner.reserve(&key, SlotHolder::Retrieval).is_ok(),
+            "the sortie's slot is free for the next start"
+        );
+    }
 }

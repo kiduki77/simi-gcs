@@ -8,16 +8,21 @@
 //! sha256 in `X-DXSky-SHA256`, so a file that changed on the vehicle stops the download at once.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 
 pub use simi_wire::collect::Stamp;
-use simi_wire::sortie::{LISTING_PATH, MAX_LISTING_BYTES};
-/// The listing as the wire contract reads it, for the assembly to turn into the index's terms.
+use simi_wire::sortie::{
+    LISTING_PATH, MAX_LISTING_BYTES, ReleaseAnswerError, YIELD_PATH, YieldAnswerInvalid,
+    parse_release_answer, parse_yield_answer, release_path,
+};
+/// The listing, release and yield answers as the wire contract reads them, for the assembly to turn
+/// into the records terms.
 pub use simi_wire::sortie::{
-    ListingError, RejectedSortie, SortieFile, SortieListing, SortieOffer, SortieState,
-    parse_listing,
+    ListingError, RejectedSortie, ReleaseAnswer, ReleaseReason, SortieFile, SortieId,
+    SortieListing, SortieOffer, SortieState, YieldAnswer, parse_listing,
 };
 
 use crate::client::{AgentClient, AgentError};
@@ -174,6 +179,95 @@ pub async fn fetch_chunk(client: &AgentClient, chunk: &Chunk<'_>) -> Result<Vec<
         }
     }
     Ok(body)
+}
+
+/// How long a release may take to answer: the agent answers after removing the sortie's files and
+/// syncing the shelf, and thousands of files on an SD card take tens of seconds.
+pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a log pull yield may take, connection included. The agent waits 1.5 s for its recorder.
+pub const YIELD_TIMEOUT: Duration = Duration::from_millis(2500);
+
+#[derive(Debug)]
+pub enum SortieReleaseError {
+    /// No verified answer: unreachable, not the paired device, unsigned, or no answer in
+    /// [`RELEASE_TIMEOUT`].
+    Agent(AgentError),
+    /// The agent answered, signed, with a status or refusal the contract does not name for a
+    /// release.
+    Status(u16),
+    /// A signed 200 that is no receipt for this sortie.
+    Invalid,
+}
+
+impl fmt::Display for SortieReleaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent(error) => error.fmt(f),
+            Self::Status(status) => write!(f, "sortie release answered {status}"),
+            Self::Invalid => f.write_str("the sortie release receipt is invalid"),
+        }
+    }
+}
+
+impl std::error::Error for SortieReleaseError {}
+
+/// `DELETE /api/v1/sorties/{id}?generation={generation}` on the paired agent.
+pub async fn release_sortie(
+    client: &AgentClient,
+    id: &SortieId,
+    generation: NonZeroU64,
+) -> Result<ReleaseAnswer, SortieReleaseError> {
+    let answer = client
+        .delete_within(&release_path(id, generation), RELEASE_TIMEOUT)
+        .await
+        .map_err(SortieReleaseError::Agent)?;
+    let answer =
+        parse_release_answer(answer.status(), answer.bytes()).map_err(|error| match error {
+            ReleaseAnswerError::Invalid => SortieReleaseError::Invalid,
+            ReleaseAnswerError::Status(status) => SortieReleaseError::Status(status),
+        })?;
+    match &answer {
+        ReleaseAnswer::Released { sortie_id, .. } if sortie_id != id.as_str() => {
+            Err(SortieReleaseError::Invalid)
+        }
+        _ => Ok(answer),
+    }
+}
+
+#[derive(Debug)]
+pub enum FlightLogYieldError {
+    /// No verified answer: unreachable, not the paired device, unsigned, or no answer in
+    /// [`YIELD_TIMEOUT`].
+    Agent(AgentError),
+    /// The agent answered, signed, with a status other than 200 (404 or 405 from a companion
+    /// without the route).
+    Status(u16),
+    /// A signed 200 without the two booleans.
+    Invalid,
+}
+
+impl fmt::Display for FlightLogYieldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent(error) => error.fmt(f),
+            Self::Status(status) => write!(f, "flight log yield answered {status}"),
+            Self::Invalid => f.write_str("the flight log yield answer is invalid"),
+        }
+    }
+}
+
+impl std::error::Error for FlightLogYieldError {}
+
+/// `POST /api/v1/flight-log/yield` on the paired agent.
+pub async fn yield_flight_log(client: &AgentClient) -> Result<YieldAnswer, FlightLogYieldError> {
+    let answer = client
+        .post_within(YIELD_PATH, Vec::new(), YIELD_TIMEOUT)
+        .await
+        .map_err(FlightLogYieldError::Agent)?;
+    if answer.status() != 200 {
+        return Err(FlightLogYieldError::Status(answer.status()));
+    }
+    parse_yield_answer(answer.bytes()).map_err(|YieldAnswerInvalid| FlightLogYieldError::Invalid)
 }
 
 /// A path segment as the agent's router reads it back.

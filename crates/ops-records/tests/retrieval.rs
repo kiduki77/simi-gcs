@@ -18,6 +18,7 @@ use ops_api::{
     VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use ops_records::RecordOrigin;
+use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
 use ops_records::index::{
     self, Archive, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, SortieFile, SortieId,
     SortieIndexRow, SortieKey,
@@ -25,15 +26,18 @@ use ops_records::index::{
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferState, OfferedSortie, OfferedSorties,
 };
+use ops_records::release::{CompanionReleasePort, ReleaseAnswer, ReleaseCallError};
 use ops_records::retrieval::{
-    ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, RetrievalState, Retrievals,
+    ChunkError, ChunkRequest, CompanionFilesPort, RetrievalBook, RetrievalParts, RetrievalReason,
+    RetrievalState, Retrievals,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
-use simi_store::{Durability, Store};
+use simi_store::rusqlite::params;
+use simi_store::{Durability, Store, StoreError};
 use tempfile::TempDir;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tower::ServiceExt;
 
 const PREFIX: &str = "/api/ops/v1";
@@ -94,13 +98,19 @@ impl Vehicle {
 }
 
 /// The companion as both ports see it. Each fetch first takes a permit when `paced` is set, and
-/// fails once as unreachable at `fail_at` bytes into a file.
+/// fails once as `fail_as` (unreachable unless set) at `fail_at` bytes into a file, or panics once
+/// at `panic_at`. With `paired` set, only that sysid reaches the device: the others list as not
+/// paired and fetch as `DeviceChanged`, as after a re-pair.
 #[derive(Clone)]
 struct Companion {
     vehicle: Arc<Mutex<Vehicle>>,
     listed: Arc<AtomicUsize>,
     fetched: Arc<Mutex<Vec<(String, u64)>>>,
+    fetched_by: Arc<Mutex<Vec<u8>>>,
     fail_at: Arc<Mutex<Option<u64>>>,
+    fail_as: Arc<Mutex<Option<ChunkError>>>,
+    panic_at: Arc<Mutex<Option<u64>>>,
+    paired: Arc<Mutex<Option<u8>>>,
     paced: Arc<Mutex<Option<Arc<Semaphore>>>>,
 }
 
@@ -110,7 +120,11 @@ impl Companion {
             vehicle: Arc::new(Mutex::new(vehicle)),
             listed: Arc::default(),
             fetched: Arc::default(),
+            fetched_by: Arc::default(),
             fail_at: Arc::default(),
+            fail_as: Arc::default(),
+            panic_at: Arc::default(),
+            paired: Arc::default(),
             paced: Arc::default(),
         }
     }
@@ -136,8 +150,9 @@ impl CompanionSortiesPort for Companion {
     fn list(&self, sysid: Sysid) -> BoxFuture<'_, CompanionListing> {
         self.listed.fetch_add(1, Ordering::SeqCst);
         let vehicle = self.vehicle.lock().unwrap().clone();
+        let paired = *self.paired.lock().unwrap();
         Box::pin(async move {
-            if sysid.get() == 9 {
+            if sysid.get() == 9 || paired.is_some_and(|paired| paired != sysid.get()) {
                 return CompanionListing::NotPaired;
             }
             let listing: Result<OfferedSorties, ListingError> = Ok(OfferedSorties {
@@ -161,7 +176,11 @@ impl CompanionSortiesPort for Companion {
 }
 
 impl CompanionFilesPort for Companion {
-    fn fetch(&self, _: Sysid, chunk: ChunkRequest) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
+    fn fetch(
+        &self,
+        sysid: Sysid,
+        chunk: ChunkRequest,
+    ) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
         Box::pin(async move {
             let gate = self.paced.lock().unwrap().clone();
             if let Some(gate) = gate {
@@ -171,11 +190,33 @@ impl CompanionFilesPort for Companion {
                 .lock()
                 .unwrap()
                 .push((chunk.path.clone(), chunk.offset));
+            self.fetched_by.lock().unwrap().push(sysid.get());
+            let panics = self
+                .panic_at
+                .lock()
+                .unwrap()
+                .take_if(|at| chunk.offset >= *at)
+                .is_some();
+            if panics {
+                panic!("the companion port panics at offset {}", chunk.offset);
+            }
+            if self
+                .paired
+                .lock()
+                .unwrap()
+                .is_some_and(|paired| paired != sysid.get())
+            {
+                return Err(ChunkError::DeviceChanged);
+            }
             {
                 let mut fail_at = self.fail_at.lock().unwrap();
                 if fail_at.is_some_and(|at| chunk.offset >= at) {
                     *fail_at = None;
-                    return Err(ChunkError::Unreachable);
+                    return Err(self
+                        .fail_as
+                        .lock()
+                        .unwrap()
+                        .unwrap_or(ChunkError::Unreachable));
                 }
             }
             let vehicle = self.vehicle.lock().unwrap().clone();
@@ -188,6 +229,22 @@ impl CompanionFilesPort for Companion {
             let end = (start + usize::try_from(chunk.len).unwrap()).min(bytes.len());
             Ok(bytes[start..end].to_vec())
         })
+    }
+}
+
+impl CompanionReleasePort for Companion {
+    fn paired_sysid(&self, _: &DeviceId) -> Option<Sysid> {
+        Sysid::new(3)
+    }
+
+    fn release(
+        &self,
+        _: Sysid,
+        _: &DeviceId,
+        _: &SortieId,
+        _: NonZeroU64,
+    ) -> BoxFuture<'_, Result<ReleaseAnswer, ReleaseCallError>> {
+        Box::pin(async { Err(ReleaseCallError::Lost) })
     }
 }
 
@@ -237,8 +294,12 @@ impl VehicleStates for Fleet {
 impl Fleet {
     /// Vehicle 3 on a live link, last seen `armed` just now.
     fn put(&self, armed: Armed) {
+        self.put_each(&[(3, armed)]);
+    }
+
+    /// Each vehicle on a live link, last seen as given just now.
+    fn put_each(&self, vehicles: &[(u8, Armed)]) {
         let now = Stamp::now();
-        let sysid = Sysid::new(3).unwrap();
         let link = LinkState::Alive {
             route: RouteSummary {
                 link: LinkId::new(1),
@@ -248,19 +309,25 @@ impl Fleet {
             },
             last_heartbeat: now,
         };
-        let snapshot = VehicleSnapshot {
-            armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
-            ..VehicleSnapshot::unobserved(
-                sysid,
-                VehicleOrigin::Real,
-                link,
-                IdentityState::Ok,
-                Availabilities::from_fn(|_| Availability::Allowed),
-                now,
-            )
-        };
-        self.0
-            .send_replace(Arc::new(BTreeMap::from([(sysid, Arc::new(snapshot))])));
+        let fleet: BTreeMap<Sysid, Arc<VehicleSnapshot>> = vehicles
+            .iter()
+            .map(|&(id, armed)| {
+                let sysid = Sysid::new(id).unwrap();
+                let snapshot = VehicleSnapshot {
+                    armed: Fresh::observed((armed, ArmedBasis::Telemetry), now),
+                    ..VehicleSnapshot::unobserved(
+                        sysid,
+                        VehicleOrigin::Real,
+                        link,
+                        IdentityState::Ok,
+                        Availabilities::from_fn(|_| Availability::Allowed),
+                        now,
+                    )
+                };
+                (sysid, Arc::new(snapshot))
+            })
+            .collect();
+        self.0.send_replace(Arc::new(fleet));
     }
 
     fn forget(&self) {
@@ -313,6 +380,7 @@ async fn gcs_on(dir: TempDir, store: Store, vehicle: Vehicle) -> Gcs {
         vehicles: vehicles.clone(),
         listings: Arc::new(companion.clone()),
         files: Arc::new(companion.clone()),
+        releases: Arc::new(companion.clone()),
         on_indexed: Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         }),
@@ -1324,4 +1392,674 @@ async fn space_counts_partials_only_of_the_job_a_start_resumes() {
         HUGE + 8 + 8,
         "a superseded job's partial does not count, as the start removes it"
     );
+}
+
+/// A job row as stored, read with SQL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stored {
+    state: String,
+    reason: Option<String>,
+    trigger: String,
+    sysid: u8,
+}
+
+const SECOND_SORTIE: &str = "3-20261208T111500Z";
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn now_ms() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// A job row of the device at generation 1 for vehicle 3, as an earlier run or the auto watcher
+/// would have left it.
+#[derive(Clone)]
+struct JobRow {
+    sortie: String,
+    trigger: &'static str,
+    state: &'static str,
+    reason: Option<&'static str>,
+    holding: &'static str,
+    files: Vec<SortieFile>,
+    updated_at_ms: i64,
+}
+
+impl JobRow {
+    fn new(trigger: &'static str, state: &'static str, reason: Option<&'static str>) -> Self {
+        JobRow {
+            sortie: SORTIE.to_owned(),
+            trigger,
+            state,
+            reason,
+            holding: "all",
+            files: Vec::new(),
+            updated_at_ms: now_ms(),
+        }
+    }
+}
+
+fn insert_row(tx: &simi_store::rusqlite::Transaction<'_>, row: &JobRow) -> Result<i64, StoreError> {
+    let total: u64 = row.files.iter().map(|file| file.bytes).sum();
+    tx.execute(
+        "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
+             end_reason, holding, files_json, total_bytes, state, reason, trigger,
+             created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, 3, 1, 'real', 'disarm', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        params![
+            DEVICE,
+            row.sortie,
+            row.holding,
+            serde_json::to_string(&row.files).unwrap(),
+            i64::try_from(total).unwrap(),
+            row.state,
+            row.reason,
+            row.trigger,
+            row.updated_at_ms,
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+impl Gcs {
+    async fn insert_job(&self, row: JobRow) -> i64 {
+        self.store
+            .write(Durability::Normal, move |tx| insert_row(tx, &row))
+            .await
+            .unwrap()
+    }
+
+    async fn stored(&self, id: i64) -> Stored {
+        self.store
+            .read(move |conn| {
+                conn.query_row(
+                    "SELECT state, reason, trigger, sysid FROM retrieval_jobs WHERE id = ?1",
+                    [id],
+                    |row| {
+                        Ok(Stored {
+                            state: row.get(0)?,
+                            reason: row.get(1)?,
+                            trigger: row.get(2)?,
+                            sysid: row.get(3)?,
+                        })
+                    },
+                )
+                .map_err(StoreError::from)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn stored_ids(&self) -> Vec<i64> {
+        self.store
+            .read(|conn| {
+                let mut rows = conn.prepare("SELECT id FROM retrieval_jobs ORDER BY id")?;
+                let ids = rows
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                Ok::<_, StoreError>(ids)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn until_stored(&self, id: i64, what: &str, done: impl Fn(&Stored) -> bool) -> Stored {
+        let mut last = None;
+        for _ in 0..500 {
+            let row = self.stored(id).await;
+            if done(&row) {
+                return row;
+            }
+            last = Some(row);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{what}: last {last:?}");
+    }
+
+    async fn until_book(&self, id: i64, what: &str, done: impl Fn(&RetrievalBook) -> bool) {
+        let mut book = self.retrievals.subscribe();
+        let reached =
+            tokio::time::timeout(Duration::from_secs(5), book.wait_for(|book| done(book)))
+                .await
+                .is_ok_and(|seen| seen.is_ok());
+        assert!(reached, "{what}: book {:?}", book.borrow().get(&id));
+    }
+
+    /// The auto watcher over this GCS's ports, with the sender of its armed signals.
+    fn watch_landings(&self) -> (AutoRetrieval, mpsc::Sender<ArmedSignal>) {
+        let (signals, receiver) = mpsc::channel(256);
+        let auto = AutoRetrieval::spawn(AutoParts {
+            retrievals: self.retrievals.clone(),
+            vehicles: self.vehicles.clone(),
+            guard: ArmedGuard::new(self.fleet.clone(), Arc::new(SystemClock)),
+            listings: Arc::new(self.companion.clone()),
+            signals: receiver,
+        });
+        (auto, signals)
+    }
+}
+
+fn task_failed(book: &RetrievalBook, id: i64) -> bool {
+    book.get(&id).is_some_and(|job| {
+        job.state == RetrievalState::Interrupted && job.reason == Some(RetrievalReason::TaskFailed)
+    })
+}
+
+#[tokio::test]
+async fn a_manual_start_during_a_running_landing_job_is_refused() {
+    let vehicle = Vehicle::with(&[("channels/position.jsonl", TRACK)]);
+    let gcs = gcs(vehicle.clone()).await;
+    let id = gcs
+        .insert_job(JobRow {
+            files: vehicle.listed.clone(),
+            ..JobRow::new("landing", "interrupted", Some("gcs_restarted"))
+        })
+        .await;
+    let gate = gcs.companion.pace();
+    let (auto, _signals) = gcs.watch_landings();
+    gcs.until_stored(id, "the watcher resumes the landing job", |row| {
+        row.state == "running"
+    })
+    .await;
+
+    let (status, refused) = gcs.start_once(None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "retrieval_in_progress");
+    let row = gcs.stored(id).await;
+    assert_eq!(
+        (row.state.as_str(), row.trigger.as_str()),
+        ("running", "landing"),
+        "a refused start changes nothing"
+    );
+    let listed = gcs.job(&json!(id)).await;
+    assert_eq!(listed["state"], "running");
+    assert_eq!(listed["trigger"], "landing");
+    assert!(
+        gcs.audit_params().await.is_empty(),
+        "a refused start leaves no audit row, and an auto start writes none"
+    );
+
+    gate.add_permits(100);
+    gcs.until_state(&json!(id), "verified").await;
+    assert_eq!(gcs.stored(id).await.trigger, "landing");
+    auto.stop().await;
+}
+
+#[tokio::test]
+async fn a_person_resuming_a_landing_job_owns_it() {
+    for (state, reason) in [
+        ("paused_armed", "armed"),
+        ("interrupted", "companion_unreachable"),
+        ("failed", "hash_mismatch"),
+    ] {
+        let vehicle = Vehicle::with(&[("channels/position.jsonl", TRACK), ("photo.jpg", PHOTO)]);
+        let gcs = gcs(vehicle.clone()).await;
+        let id = gcs
+            .insert_job(JobRow {
+                holding: "some",
+                files: vec![vehicle.listed[0].clone()],
+                ..JobRow::new("landing", state, Some(reason))
+            })
+            .await;
+
+        let (status, resumed) = gcs.start(None).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{state}: {resumed}");
+        assert_eq!(
+            resumed["id"], id,
+            "{state}: the landing job is resumed, not doubled"
+        );
+        assert_eq!(resumed["trigger"], "manual", "{state}");
+        assert_eq!(
+            resumed["file_count"], 2,
+            "{state}: the person's start widens it to every listed file"
+        );
+        assert_eq!(
+            gcs.stored(id).await.trigger,
+            "manual",
+            "{state}: the person's start made the job theirs"
+        );
+        let audit = gcs.audit_params().await;
+        assert_eq!(audit.len(), 1, "{state}: {audit:?}");
+        assert_eq!(audit[0].0, "records.retrieval_start");
+        assert_eq!(audit[0].1["job_id"], id);
+
+        gcs.until_state(&json!(id), "verified").await;
+        assert_eq!(gcs.stored(id).await.trigger, "manual", "{state}");
+        assert_eq!(gcs.held().await.unwrap().row.holding, Holding::All);
+    }
+}
+
+#[tokio::test]
+async fn a_resume_after_a_re_pair_follows_the_new_sysid() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    gcs.fleet
+        .put_each(&[(3, Armed::Disarmed), (4, Armed::Disarmed)]);
+    *gcs.companion.fail_at.lock().unwrap() = Some(2 * CHUNK);
+    let (_, job) = gcs.start(None).await;
+    let id = job["id"].as_i64().unwrap();
+    gcs.until_state(&job["id"], "interrupted").await;
+
+    *gcs.companion.paired.lock().unwrap() = Some(4);
+    gcs.companion.fetched_by.lock().unwrap().clear();
+    let (status, resumed) = gcs
+        .call(
+            "POST",
+            "/vehicles/4/retrievals",
+            Some(json!({"sortie_id": SORTIE})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{resumed}");
+    assert_eq!(
+        resumed["id"], id,
+        "the device's open job resumes through its new sysid"
+    );
+    assert_eq!(resumed["sysid"], 4);
+    assert_eq!(
+        gcs.stored(id).await.sysid,
+        4,
+        "the resume wrote the starter's sysid"
+    );
+
+    let done = gcs
+        .until(&job["id"], "the resumed job ends", |job| {
+            job["state"] != "running"
+        })
+        .await;
+    assert_eq!(done["state"], "verified", "no device_changed loop: {done}");
+    let by = gcs.companion.fetched_by.lock().unwrap().clone();
+    assert!(
+        !by.is_empty() && by.iter().all(|sysid| *sysid == 4),
+        "every chunk after the resume went to the new sysid: {by:?}"
+    );
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
+}
+
+#[tokio::test]
+async fn prune_keeps_the_newest_person_owned_row_of_each_sortie() {
+    let dir = TempDir::new().unwrap();
+    let store = open_store(dir.path()).await;
+    let now = now_ms();
+    let old = now - 100 * DAY_MS;
+    let recent = now - DAY_MS;
+    let row = |sortie: &str, trigger, state, updated_at_ms| JobRow {
+        sortie: sortie.to_owned(),
+        updated_at_ms,
+        ..JobRow::new(trigger, state, None)
+    };
+    let (kept, pruned) = store
+        .write(Durability::Normal, move |tx| {
+            let mut kept = Vec::new();
+            let mut pruned = Vec::new();
+            let s1 = "3-20261101T000000Z";
+            pruned.push(insert_row(tx, &row(s1, "manual", "verified", old))?);
+            kept.push(insert_row(tx, &row(s1, "manual", "verified", old))?);
+            pruned.push(insert_row(tx, &row(s1, "landing", "verified", old))?);
+            let s2 = "3-20261102T000000Z";
+            kept.push(insert_row(tx, &row(s2, "landing", "cancelled", old))?);
+            let s3 = "3-20261103T000000Z";
+            pruned.push(insert_row(tx, &row(s3, "landing", "superseded", old))?);
+            let s5 = "3-20261105T000000Z";
+            pruned.push(insert_row(tx, &row(s5, "manual", "verified", old))?);
+            kept.push(insert_row(tx, &row(s5, "landing", "cancelled", old))?);
+            for i in 0..1001_i64 {
+                let sortie = format!("4-{i:05}");
+                let id = insert_row(tx, &row(&sortie, "landing", "verified", recent + i))?;
+                if i == 0 {
+                    pruned.push(id);
+                } else {
+                    kept.push(id);
+                }
+            }
+            let s4 = "3-20261104T000000Z";
+            kept.push(insert_row(
+                tx,
+                &row(s4, "manual", "verified", recent + 5000),
+            )?);
+            Ok::<_, StoreError>((kept, pruned))
+        })
+        .await
+        .unwrap();
+
+    let gcs = gcs_on(dir, store, Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    let left = gcs.stored_ids().await;
+    let stayed: Vec<&i64> = pruned.iter().filter(|id| left.contains(id)).collect();
+    assert!(
+        stayed.is_empty(),
+        "rows that prune as before stayed: {stayed:?}"
+    );
+    let lost: Vec<&i64> = kept.iter().filter(|id| !left.contains(id)).collect();
+    assert!(
+        lost.is_empty(),
+        "the newest person-owned row of each sortie stays, outside the 1000: {lost:?}"
+    );
+    assert_eq!(left.len(), kept.len());
+}
+
+#[tokio::test]
+async fn a_changed_sortie_supersedes_a_landing_job_and_fails_a_manual_one() {
+    let vehicle = Vehicle::with(&[("channels/position.jsonl", TRACK)]);
+    let gcs = gcs(vehicle.clone()).await;
+    let landing = gcs
+        .insert_job(JobRow {
+            files: vehicle.listed.clone(),
+            ..JobRow::new("landing", "interrupted", Some("gcs_restarted"))
+        })
+        .await;
+    *gcs.companion.fail_as.lock().unwrap() = Some(ChunkError::SortieChanged);
+    *gcs.companion.fail_at.lock().unwrap() = Some(0);
+    let (auto, _signals) = gcs.watch_landings();
+    let row = gcs
+        .until_stored(landing, "the resumed landing job stops", |row| {
+            row.state != "interrupted" && row.state != "running"
+        })
+        .await;
+    assert_eq!(
+        (row.state.as_str(), row.reason.as_deref()),
+        ("superseded", Some("sortie_changed"))
+    );
+    assert_eq!(row.trigger, "landing");
+    auto.stop().await;
+
+    *gcs.companion.fail_at.lock().unwrap() = Some(0);
+    let (status, manual) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{manual}");
+    assert_ne!(manual["id"], landing);
+    let failed = gcs
+        .until(&manual["id"], "the manual job stops", |job| {
+            job["state"] != "running"
+        })
+        .await;
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["reason"], "sortie_changed");
+}
+
+#[tokio::test]
+async fn a_panicking_job_frees_its_slot_and_shows_interrupted() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    *gcs.companion.panic_at.lock().unwrap() = Some(2 * CHUNK);
+    let (_, job) = gcs.start(None).await;
+    let id = job["id"].as_i64().unwrap();
+
+    gcs.until_book(
+        id,
+        "the panicked job shows interrupted task_failed",
+        |book| task_failed(book, id),
+    )
+    .await;
+    assert_eq!(
+        gcs.stored(id).await.state,
+        "running",
+        "the store row stays running until a start resumes it"
+    );
+    let listed = gcs.job(&job["id"]).await;
+    assert_eq!(
+        (&listed["state"], &listed["reason"]),
+        (&json!("interrupted"), &json!("task_failed")),
+        "the list shows it as the book does"
+    );
+
+    let (status, resumed) = gcs.start_once(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the slot is free: {resumed}");
+    assert_eq!(resumed["id"], id, "the running row is resumed");
+    gcs.until_state(&job["id"], "verified").await;
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
+}
+
+#[tokio::test]
+async fn a_job_whose_last_state_write_fails_shows_interrupted_and_resumes() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    gcs.store
+        .write(Durability::Normal, |tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER no_stop BEFORE UPDATE OF state ON retrieval_jobs
+                 WHEN NEW.state = 'interrupted'
+                 BEGIN SELECT RAISE(ABORT, 'stop refused'); END;",
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    *gcs.companion.fail_at.lock().unwrap() = Some(2 * CHUNK);
+    let (_, job) = gcs.start(None).await;
+    let id = job["id"].as_i64().unwrap();
+
+    gcs.until_book(id, "the job shows interrupted task_failed", |book| {
+        task_failed(book, id)
+    })
+    .await;
+    assert_eq!(gcs.stored(id).await.state, "running");
+    let listed = gcs.job(&job["id"]).await;
+    assert_eq!(
+        (&listed["state"], &listed["reason"]),
+        (&json!("interrupted"), &json!("task_failed"))
+    );
+
+    gcs.store
+        .write(Durability::Normal, |tx| {
+            tx.execute_batch("DROP TRIGGER no_stop;")?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    let (status, resumed) = gcs.start_once(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the slot is free: {resumed}");
+    assert_eq!(resumed["id"], id, "the running row is resumed");
+    gcs.until_state(&job["id"], "verified").await;
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_start_frees_its_slot() {
+    let gcs = Arc::new(gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await);
+    let (held, release) = gcs.vehicles.hold();
+    let starting = tokio::spawn({
+        let gcs = Arc::clone(&gcs);
+        async move { gcs.start_once(None).await }
+    });
+    tokio::task::spawn_blocking(move || held.recv().unwrap())
+        .await
+        .unwrap();
+    // The store's one writer waits here, so the start's write is queued and its future pends.
+    let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+    let writer = gcs.store.write(Durability::Normal, move |_| {
+        blocked.recv().unwrap();
+        Ok::<_, StoreError>(())
+    });
+    starting.abort();
+    release.send(()).unwrap();
+    let ended = starting.await;
+    assert!(
+        ended.is_err_and(|error| error.is_cancelled()),
+        "the start's future was dropped mid-write"
+    );
+    unblock.send(()).unwrap();
+    writer.await.unwrap();
+    gcs.store
+        .write(Durability::Normal, |_| Ok::<_, StoreError>(()))
+        .await
+        .unwrap();
+
+    let ids = gcs.stored_ids().await;
+    assert_eq!(ids.len(), 1, "the dropped start's write committed anyway");
+    let id = ids[0];
+    assert_eq!(gcs.stored(id).await.state, "running");
+    assert!(
+        !gcs.retrievals.subscribe().borrow().contains_key(&id),
+        "the book never showed the dropped start's job"
+    );
+    let listed = gcs.job(&json!(id)).await;
+    assert_eq!(
+        (&listed["state"], &listed["reason"]),
+        (&json!("interrupted"), &json!("task_failed"))
+    );
+
+    let (status, resumed) = gcs.start_once(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the slot is free: {resumed}");
+    assert_eq!(resumed["id"], id, "the running row is resumed");
+    gcs.until_state(&json!(id), "verified").await;
+}
+
+/// Over HTTP in the app this is unreachable: `serve` ends before `retrievals.stop()`. The route is
+/// how a test reaches `reserve` after it.
+#[tokio::test]
+async fn a_reserve_after_stop_is_refused() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    gcs.retrievals.stop().await;
+
+    let (status, refused) = gcs.start_once(None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    assert_eq!(refused["code"], "internal_error");
+    assert_eq!(gcs.stored_ids().await, Vec::<i64>::new(), "no job written");
+    assert!(gcs.audit_params().await.is_empty(), "no audit row written");
+    assert!(gcs.retrievals.subscribe().borrow().is_empty());
+    assert!(
+        gcs.companion.fetched.lock().unwrap().is_empty(),
+        "nothing fetched"
+    );
+}
+
+#[tokio::test]
+async fn the_list_shows_a_running_row_without_a_task_as_interrupted() {
+    let vehicle = Vehicle::with(&[("logs/fc.bin", LOG)]);
+    let gcs = gcs(vehicle.clone()).await;
+    let dead = gcs
+        .insert_job(JobRow {
+            sortie: SECOND_SORTIE.to_owned(),
+            files: vehicle.listed.clone(),
+            ..JobRow::new("manual", "running", None)
+        })
+        .await;
+    let gate = gcs.companion.pace();
+    let (_, live) = gcs.start(None).await;
+    gate.add_permits(1);
+    gcs.until(&live["id"], "the first chunk lands", |job| {
+        job["received_bytes"] == CHUNK
+    })
+    .await;
+
+    let shown = gcs.job(&json!(dead)).await;
+    assert_eq!(
+        (&shown["state"], &shown["reason"]),
+        (&json!("interrupted"), &json!("task_failed")),
+        "a running row whose sortie holds no slot has no task"
+    );
+    let running = gcs.job(&live["id"]).await;
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["reason"], Value::Null);
+    assert_eq!(running["received_bytes"], CHUNK, "the book's progress");
+
+    let ids = |page: &Value| -> Vec<Value> {
+        page["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["id"].clone())
+            .collect()
+    };
+    let (_, page) = gcs.call("GET", "/retrievals?state=running", None).await;
+    assert_eq!(
+        ids(&page),
+        [live["id"].clone(), json!(dead)],
+        "the filter matches the stored state"
+    );
+    assert_eq!(page["jobs"][1]["state"], "interrupted");
+    let (_, page) = gcs.call("GET", "/retrievals?state=interrupted", None).await;
+    assert_eq!(page["jobs"], json!([]));
+    gate.add_permits(100);
+}
+
+#[tokio::test]
+async fn a_job_cancelled_while_its_last_read_fails_shows_cancelled() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    let gate = gcs.companion.pace();
+    let (_, job) = gcs.start(None).await;
+    let id = job["id"].as_i64().unwrap();
+    gate.add_permits(1);
+    gcs.until(&job["id"], "the first chunk lands", |job| {
+        job["received_bytes"] == CHUNK
+    })
+    .await;
+
+    let (status, cancelled) = gcs
+        .call("POST", &format!("/retrievals/{id}/cancel"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    // The task's own end write fails: its prune deletes an expired row and the trigger refuses.
+    let expired = JobRow {
+        sortie: SECOND_SORTIE.to_owned(),
+        updated_at_ms: now_ms() - 100 * DAY_MS,
+        ..JobRow::new("landing", "verified", None)
+    };
+    gcs.store
+        .write(Durability::Normal, move |tx| {
+            insert_row(tx, &expired)?;
+            tx.execute_batch(
+                "CREATE TRIGGER no_prune BEFORE DELETE ON retrieval_jobs
+                 BEGIN SELECT RAISE(ABORT, 'prune refused'); END;",
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    let mut book = gcs.retrievals.subscribe();
+    book.borrow_and_update();
+    *gcs.companion.fail_at.lock().unwrap() = Some(0);
+    gate.add_permits(1);
+
+    tokio::time::timeout(Duration::from_secs(5), book.changed())
+        .await
+        .expect("the task publishes how its job ended")
+        .unwrap();
+    let shown = book.borrow().get(&id).cloned().unwrap();
+    assert_eq!(
+        (shown.state, shown.reason),
+        (RetrievalState::Cancelled, None),
+        "the stored cancel stands, never task_failed"
+    );
+    assert_eq!(gcs.stored(id).await.state, "cancelled");
+}
+
+#[tokio::test]
+async fn a_manual_start_repairs_an_archive_marked_bad() {
+    let gcs = gcs(Vehicle::with(&[
+        ("logs/fc.bin", LOG),
+        ("channels/position.jsonl", TRACK),
+    ]))
+    .await;
+    let (_, first) = gcs.start(None).await;
+    gcs.until_state(&first["id"], "verified").await;
+
+    let dir = gcs.generation_dir(1);
+    std::fs::write(dir.join("channels/position.jsonl"), b"{\"lat\":9}\n").unwrap();
+    std::fs::remove_file(dir.join("logs/fc.bin")).unwrap();
+    gcs.store
+        .write(Durability::Normal, |tx| {
+            tx.execute("UPDATE sorties SET archive_state = 'hash_mismatch'", [])?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        gcs.held().await.unwrap().row.archive,
+        ArchiveState::HashMismatch
+    );
+    gcs.companion.fetched.lock().unwrap().clear();
+
+    let (status, repair) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{repair}");
+    assert_eq!(repair["generation"], 1);
+    gcs.until_state(&repair["id"], "verified").await;
+    assert_eq!(gcs.companion.offsets("logs/fc.bin")[0], 0);
+    assert_eq!(gcs.companion.offsets("channels/position.jsonl")[0], 0);
+    assert_eq!(gcs.held().await.unwrap().row.archive, ArchiveState::Ok);
+    assert_eq!(gcs.archived("logs/fc.bin").await.as_deref(), Some(LOG));
+    assert_eq!(
+        gcs.archived("channels/position.jsonl").await.as_deref(),
+        Some(TRACK)
+    );
+    gcs.assert_index_matches_disk().await;
 }

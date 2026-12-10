@@ -93,6 +93,8 @@ pub struct Domains<'a> {
     pub world_packages: &'a ops_mission::world_import::WorldPackages,
     /// Sortie retrieval from the vehicles into the archive.
     pub retrievals: &'a ops_records::Retrievals,
+    /// Why each vehicle's last landing sortie was not auto-retrieved.
+    pub landing: &'a tokio::sync::watch::Receiver<ops_records::auto::LandingBook>,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
 }
@@ -128,6 +130,7 @@ pub fn assemble(
         terrain,
         world_packages,
         retrievals,
+        landing,
         video,
         basemap,
     } = *domains;
@@ -142,7 +145,12 @@ pub fn assemble(
             registry: registry.clone(),
             agent: agent.clone(),
         }),
+        landing.clone(),
     );
+    let log_yield = Arc::new(records::CompanionYield {
+        registry: registry.clone(),
+        agent: agent.clone(),
+    });
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
@@ -286,6 +294,8 @@ pub fn assemble(
         .nest(OPS_API, video.hook_routes())
         .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
+        .nest(OPS_API, ops_records::release_routes(retrievals.clone()))
+        .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
@@ -295,7 +305,9 @@ pub fn assemble(
         .nest(PLATFORM_API, audit)
         .nest(PLATFORM_API, video.platform_routes())
         .static_files(APP, app_files(web_dir));
+    let routes: Vec<_> = api.routes().collect();
     let (router, mut openapi) = api.into_parts();
+    let tools = ::assistant::ToolRegistry::new(routes, &openapi);
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
     let json = serde_json::to_value(&openapi).expect("an OpenAPI document serializes");
     document
@@ -308,6 +320,19 @@ pub fn assemble(
     // A layer on the whole router, so the check runs before the gate, the
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
+    // The assistant's tools go through this same router, Host check and gate included.
+    assistant.connect_tools(tools, router.clone());
+    // A vehicle token names a vehicle the registry or the live fleet holds, never one a tool
+    // answered about. Registered names are withheld in the assistant's prose.
+    let (registered, live) = (registry.clone(), Arc::clone(&ops.vehicles));
+    assistant.connect_vehicles(Arc::new(move || {
+        let live = live.subscribe().borrow().clone();
+        let mut fleet: ::assistant::Fleet = live.keys().map(|sysid| (sysid.get(), None)).collect();
+        for (sysid, vehicle) in registered.vehicles().iter() {
+            fleet.insert(sysid.get(), Some(vehicle.name.as_str().to_owned()));
+        }
+        fleet
+    }));
     (router, openapi)
 }
 

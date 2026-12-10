@@ -14,6 +14,7 @@ use ops_api::{
     FleetSnapshot, Fresh, IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid,
     SystemClock, VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
+use ops_records::auto::{LandingBook, LandingRetrieval};
 use ops_records::cache::{
     CACHE_FILE, CacheWrite, DeriveError, DerivedStep, Fill, Filler, SortieCache,
 };
@@ -23,6 +24,10 @@ use ops_records::index::{
 };
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferState, OfferedSortie, OfferedSorties,
+};
+use ops_records::release::{CompanionReleasePort, ReleaseAnswer, ReleaseCallError};
+use ops_records::retrieval::{
+    ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
 };
 use ops_records::{RecordOrigin, Sorties};
 use serde_json::{Value, json};
@@ -147,14 +152,16 @@ struct Gcs {
     router: Router,
     store: Store,
     companion: Companion,
-    _dir: TempDir,
+    landing: watch::Sender<LandingBook>,
+    dir: TempDir,
 }
 
 async fn gcs(first: Result<OfferedSorties, ListingError>) -> Gcs {
     let dir = TempDir::new().unwrap();
     let store = store(dir.path()).await;
     let companion = Companion(Arc::new(Mutex::new(first)));
-    let sorties = Sorties::new(store.clone(), Arc::new(companion.clone()));
+    let (landing, landing_book) = watch::channel(LandingBook::new());
+    let sorties = Sorties::new(store.clone(), Arc::new(companion.clone()), landing_book);
     let api = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
         .nest(PREFIX, ops_records::sortie_routes(sorties));
     let (router, _) = api.into_parts();
@@ -162,8 +169,18 @@ async fn gcs(first: Result<OfferedSorties, ListingError>) -> Gcs {
         router,
         store,
         companion,
-        _dir: dir,
+        landing,
+        dir,
     }
+}
+
+async fn send(router: &Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
 }
 
 impl Gcs {
@@ -172,12 +189,7 @@ impl Gcs {
             .header("host", "localhost")
             .body(Body::empty())
             .unwrap();
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&body).unwrap())
+        send(&self.router, request).await
     }
 
     fn answer(&self, next: Result<OfferedSorties, ListingError>) {
@@ -841,4 +853,258 @@ async fn put_refuses_a_file_list_the_archive_cannot_hold() {
         )],
     )
     .await;
+}
+
+const F: &str = "3-20261205T091500Z";
+
+/// The retrieval routes reach only the listing before they refuse an unlisted sortie.
+impl CompanionFilesPort for Companion {
+    fn fetch(&self, _: Sysid, _: ChunkRequest) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
+        Box::pin(async { Err(ChunkError::Unreachable) })
+    }
+}
+
+impl CompanionReleasePort for Companion {
+    fn paired_sysid(&self, _: &DeviceId) -> Option<Sysid> {
+        Sysid::new(3)
+    }
+
+    fn release(
+        &self,
+        _: Sysid,
+        _: &DeviceId,
+        _: &SortieId,
+        _: NonZeroU64,
+    ) -> BoxFuture<'_, Result<ReleaseAnswer, ReleaseCallError>> {
+        Box::pin(async { Err(ReleaseCallError::Lost) })
+    }
+}
+
+/// One `sortie_releases` row of the device for vehicle 3.
+struct ReleaseRow {
+    sortie: &'static str,
+    generation: u64,
+    state: &'static str,
+    attempt: u32,
+}
+
+/// Inserts the rows in order, so a later row has a larger id.
+async fn release_rows(store: &Store, rows: Vec<ReleaseRow>) {
+    store
+        .write(Durability::Normal, move |tx| {
+            for row in &rows {
+                let (reason, vehicle_reason) = match row.state {
+                    "unknown" => (Some("answer_lost"), None),
+                    "refused" => (Some("vehicle_armed"), None),
+                    "released" => (None, Some("released_by_gcs")),
+                    _ => (None, None),
+                };
+                tx.execute(
+                    "INSERT INTO sortie_releases (device_id, sortie_id, generation, sysid, state,
+                         reason, vehicle_reason, file_count, total_bytes, attempt, requested_by,
+                         requested_at_ms, answered_at_ms)
+                     VALUES (?1, ?2, ?3, 3, ?4, ?5, ?6, 1, 10, ?7, 'admin', 1765000700000,
+                         NULL)",
+                    params![
+                        DEVICE,
+                        row.sortie,
+                        i64::try_from(row.generation).unwrap(),
+                        row.state,
+                        reason,
+                        vehicle_reason,
+                        row.attempt,
+                    ],
+                )?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+}
+
+fn row_of<'a>(body: &'a Value, sortie: &str) -> &'a Value {
+    body["sorties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["sortie_id"] == sortie)
+        .unwrap_or_else(|| panic!("{sortie} listed in {body}"))
+}
+
+#[tokio::test]
+async fn the_vehicle_listing_carries_landing_retrieval() {
+    let gcs = gcs(Ok(OfferedSorties {
+        sorties: vec![offer(A, 1, vec![file("a.jsonl", 'a')])],
+        rejected: Vec::new(),
+    }))
+    .await;
+    let three = Sysid::new(3).unwrap();
+    let (status, body) = gcs.get(3).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["landing_retrieval"],
+        Value::Null,
+        "nothing is missing before any landing"
+    );
+
+    gcs.landing.send_replace(BTreeMap::from([
+        (three, LandingRetrieval::LateSortieNotOffered),
+        (Sysid::new(4).unwrap(), LandingRetrieval::Closing),
+    ]));
+    let (_, body) = gcs.get(3).await;
+    assert_eq!(body["landing_retrieval"], "late_sortie_not_offered");
+
+    gcs.landing.send_replace(BTreeMap::from([(
+        three,
+        LandingRetrieval::StorageInsufficient,
+    )]));
+    let (_, body) = gcs.get(3).await;
+    assert_eq!(
+        body["landing_retrieval"], "storage_insufficient",
+        "each request reads the watcher's current value"
+    );
+
+    gcs.landing.send_replace(BTreeMap::from([(
+        Sysid::new(4).unwrap(),
+        LandingRetrieval::Undetermined,
+    )]));
+    let (_, body) = gcs.get(3).await;
+    assert_eq!(
+        body["landing_retrieval"],
+        Value::Null,
+        "another vehicle's value is not this one's"
+    );
+}
+
+#[tokio::test]
+async fn a_released_sortie_lists_as_released() {
+    let gcs = gcs(Ok(OfferedSorties {
+        sorties: vec![offer(B, 1, vec![file("b.jsonl", 'b')])],
+        rejected: Vec::new(),
+    }))
+    .await;
+    index(
+        &gcs.store,
+        vec![held(A, 1, Holding::All, vec![file("a.jsonl", 'a')])],
+    )
+    .await;
+    release_rows(
+        &gcs.store,
+        vec![ReleaseRow {
+            sortie: A,
+            generation: 1,
+            state: "released",
+            attempt: 1,
+        }],
+    )
+    .await;
+
+    let (status, body) = gcs.get(3).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let released = row_of(&body, A);
+    assert_eq!(released["download_state"], "released");
+    assert_eq!(released["release_state"], "released");
+    assert_eq!(released["on_vehicle"], false);
+    assert_eq!(released["held_generation"], 1);
+    assert_eq!(released["files"][0]["path"], "a.jsonl", "as held");
+    assert_eq!(row_of(&body, B)["release_state"], Value::Null);
+
+    let fleet = Arc::new(Fleet(watch::channel(FleetSnapshot::default()).0));
+    fleet.put(&[(3, Armed::Disarmed)]);
+    let retrievals = Retrievals::open(RetrievalParts {
+        store: gcs.store.clone(),
+        archive: Archive::new(gcs.dir.path().join("sorties")),
+        guard: ArmedGuard::new(fleet.clone(), Arc::new(SystemClock)),
+        vehicles: fleet,
+        listings: Arc::new(gcs.companion.clone()),
+        files: Arc::new(gcs.companion.clone()),
+        releases: Arc::new(gcs.companion.clone()),
+        on_indexed: Arc::new(|| {}),
+        chunk_bytes: 4,
+    })
+    .await
+    .unwrap();
+    let (router, _) = Api::new(ApiContext::new(gcs.store.clone(), Arc::new(Operator)))
+        .nest(PREFIX, ops_records::retrieval_routes(retrievals))
+        .into_parts();
+    let start = Request::post(format!("{PREFIX}/vehicles/3/retrievals"))
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"sortie_id": A}).to_string()))
+        .unwrap();
+    let (status, refused) = send(&router, start).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["code"], "sortie_not_on_vehicle");
+}
+
+#[tokio::test]
+async fn release_state_prefers_released_then_unknown() {
+    let gcs = gcs(Ok(OfferedSorties {
+        sorties: vec![
+            offer(B, 2, vec![file("b.jsonl", 'b')]),
+            offer(C, 2, vec![file("c.jsonl", 'c')]),
+        ],
+        rejected: Vec::new(),
+    }))
+    .await;
+    index(
+        &gcs.store,
+        [(A, 'a'), (B, 'b'), (C, 'c'), (D, 'd'), (E, 'e'), (F, 'f')]
+            .into_iter()
+            .map(|(sortie, sha)| held(sortie, 2, Holding::All, vec![file("x.jsonl", sha)]))
+            .collect(),
+    )
+    .await;
+    let row = |sortie, generation, state, attempt| ReleaseRow {
+        sortie,
+        generation,
+        state,
+        attempt,
+    };
+    release_rows(
+        &gcs.store,
+        vec![
+            row(A, 2, "unknown", 1),
+            row(A, 2, "released", 2),
+            row(A, 2, "refused", 3),
+            row(B, 2, "refused", 1),
+            row(B, 2, "unknown", 2),
+            row(B, 2, "refused", 3),
+            row(C, 2, "refused", 1),
+            row(C, 2, "pending", 2),
+            row(D, 2, "refused", 1),
+            row(E, 1, "unknown", 1),
+            row(E, 1, "released", 2),
+        ],
+    )
+    .await;
+
+    let (status, body) = gcs.get(3).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let release_state = |sortie| row_of(&body, sortie)["release_state"].clone();
+    assert_eq!(
+        release_state(A),
+        "released",
+        "a released row of the held generation wins over a later refusal"
+    );
+    assert_eq!(
+        release_state(B),
+        "unknown",
+        "an unknown row wins over a later refusal"
+    );
+    assert_eq!(
+        release_state(C),
+        "pending",
+        "otherwise the latest row's state"
+    );
+    assert_eq!(release_state(D), "refused");
+    assert_eq!(
+        release_state(E),
+        Value::Null,
+        "rows of another generation do not count"
+    );
+    assert_eq!(release_state(F), Value::Null, "no row");
+    assert_eq!(row_of(&body, A)["download_state"], "released");
+    assert_eq!(row_of(&body, B)["download_state"], "downloaded");
+    assert_eq!(row_of(&body, E)["download_state"], "downloaded");
 }

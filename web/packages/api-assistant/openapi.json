@@ -10,20 +10,46 @@
         "type": "string"
       },
       "AnsweredBy": {
-        "properties": {
-          "model": {
-            "description": "As the provider names it.",
-            "type": "string"
+        "oneOf": [
+          {
+            "description": "A rule answered before any model, such as refusing a vehicle command.",
+            "properties": {
+              "by": {
+                "enum": [
+                  "fast_path"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "by"
+            ],
+            "type": "object"
           },
-          "provider": {
-            "$ref": "#/components/schemas/ProviderId"
+          {
+            "properties": {
+              "by": {
+                "enum": [
+                  "provider"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "description": "As the provider names it.",
+                "type": "string"
+              },
+              "provider": {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            },
+            "required": [
+              "provider",
+              "model",
+              "by"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "provider",
-          "model"
-        ],
-        "type": "object"
+        ]
       },
       "AssistantSettings": {
         "additionalProperties": false,
@@ -95,54 +121,34 @@
         ],
         "type": "object"
       },
-      "EvidenceFact": {
-        "description": "A fact the rows confirm. `value` is the row's own value.",
-        "properties": {
-          "field": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "value": {
-            "type": "object"
-          }
-        },
-        "required": [
-          "source_id",
-          "field",
-          "value"
-        ],
-        "type": "object"
-      },
       "EvidenceGuess": {
-        "description": "A guess that names the rows it rests on.",
+        "description": "A guess with the cards it rests on.",
         "properties": {
-          "source_ids": {
+          "facts": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/FactCard"
             },
             "type": "array"
           },
           "text": {
+            "description": "Plain text, shown verbatim and never rendered as Markdown or HTML.",
             "type": "string"
           }
         },
         "required": [
           "text",
-          "source_ids"
+          "facts"
         ],
         "type": "object"
       },
       "EvidenceProblem": {
-        "description": "Why part of an answer did not survive the check.",
+        "description": "Why part of an answer did not survive the check. No variant carries text the model wrote;\nthe details go to the server log.",
         "oneOf": [
           {
-            "description": "No row has this source id and field.",
             "properties": {
               "reason": {
                 "enum": [
-                  "not_in_evidence"
+                  "unknown_fact"
                 ],
                 "type": "string"
               }
@@ -153,11 +159,10 @@
             "type": "object"
           },
           {
-            "description": "The row holds a different value.",
             "properties": {
               "reason": {
                 "enum": [
-                  "value_mismatch"
+                  "not_a_fact"
                 ],
                 "type": "string"
               }
@@ -168,11 +173,10 @@
             "type": "object"
           },
           {
-            "description": "A guess names no source id, or one no row has.",
             "properties": {
               "reason": {
                 "enum": [
-                  "unknown_source"
+                  "too_many_facts"
                 ],
                 "type": "string"
               }
@@ -183,45 +187,57 @@
             "type": "object"
           },
           {
-            "description": "Numbers no row holds, as written.",
             "properties": {
-              "numbers": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
               "reason": {
                 "enum": [
-                  "unknown_numbers"
+                  "unsupported_characters"
                 ],
                 "type": "string"
               }
             },
             "required": [
-              "numbers",
               "reason"
             ],
             "type": "object"
           },
           {
-            "description": "Identifiers such as `KARI-12` no row holds.",
             "properties": {
-              "identifiers": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
               "reason": {
                 "enum": [
-                  "unknown_identifiers"
+                  "unknown_vehicle"
                 ],
                 "type": "string"
               }
             },
             "required": [
-              "identifiers",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "plain_vehicle_name"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "number_in_prose"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
               "reason"
             ],
             "type": "object"
@@ -243,6 +259,268 @@
           "fields"
         ],
         "type": "object"
+      },
+      "FactCard": {
+        "description": "A value the server read this turn, shown to the operator as a card. Only [`resolve`] builds\none, from a row the server kept; there is no public constructor and no `Deserialize`.\n\n```compile_fail\nuse assistant::{FactCard, FactFreshness, FactQuantity, FactValue};\nlet _ = FactCard {\n    vehicle: None,\n    source_id: String::new(),\n    quantity: FactQuantity::ListLength { list: String::new() },\n    value: FactValue::Flag { value: true },\n    freshness: FactFreshness::Read { at_ms: 0 },\n};\n```",
+        "properties": {
+          "freshness": {
+            "$ref": "#/components/schemas/FactFreshness"
+          },
+          "quantity": {
+            "$ref": "#/components/schemas/FactQuantity"
+          },
+          "source_id": {
+            "description": "The row it was read from: `<tool>#<call>`, `<tool>#<call>/<field>/<i>`, `turn/now`.",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/FactValue"
+          },
+          "vehicle": {
+            "description": "A vehicle known at turn start, or `None` when the row names no vehicle.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source_id",
+          "quantity",
+          "value",
+          "freshness"
+        ],
+        "type": "object"
+      },
+      "FactFreshness": {
+        "oneOf": [
+          {
+            "description": "The vehicle reported it at `at_ms`, as the row's ops `Observed` wrapper says. `stale` is\nthe wrapper's own verdict.",
+            "properties": {
+              "at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "basis": {
+                "enum": [
+                  "observed"
+                ],
+                "type": "string"
+              },
+              "stale": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "at_ms",
+              "stale",
+              "basis"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The row says nothing about when. The server read it at `at_ms`.",
+            "properties": {
+              "at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "basis": {
+                "enum": [
+                  "read"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at_ms",
+              "basis"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FactQuantity": {
+        "oneOf": [
+          {
+            "description": "A leaf of the row by its JSON Pointer: `/battery/value/remaining_pct`.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "field"
+                ],
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The length of a list this call returned, as `ToolRows` named it. Not a total over pages.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "list_length"
+                ],
+                "type": "string"
+              },
+              "list": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "list",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FactUnit": {
+        "enum": [
+          "meters",
+          "kilometers",
+          "millis",
+          "seconds",
+          "minutes",
+          "hours",
+          "percent",
+          "meters_per_second",
+          "km_per_hour",
+          "degrees",
+          "celsius",
+          "volts",
+          "amps",
+          "milliamp_hours"
+        ],
+        "type": "string"
+      },
+      "FactValue": {
+        "oneOf": [
+          {
+            "description": "A float, or an integer within ±(2^53−1).",
+            "properties": {
+              "type": {
+                "enum": [
+                  "number"
+                ],
+                "type": "string"
+              },
+              "unit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FactUnit"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "value": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "value",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An integer outside ±(2^53−1), as its decimal digits, so the screen never rounds it.",
+            "properties": {
+              "digits": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "big_integer"
+                ],
+                "type": "string"
+              },
+              "unit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FactUnit"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "digits",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A wall time, Unix milliseconds.",
+            "properties": {
+              "at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "instant"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at_ms",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "enum": [
+                  "text"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "enum": [
+                  "flag"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "value",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ModelName": {
         "description": "A model name as its provider spells it. It reaches a command line, so only ASCII letters,\ndigits, and `.`, `_`, `-`, `:`, `/` are allowed, and it never starts with `-`, so it cannot\npass for a flag.",
@@ -389,6 +667,35 @@
           }
         ]
       },
+      "Refusal": {
+        "description": "Why a turn was answered without a model.",
+        "oneOf": [
+          {
+            "description": "The operator asked the assistant to command a vehicle. The screen points them to the\nvehicle's own controls. `sysids` are the vehicles the request named by number.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "vehicle_command"
+                ],
+                "type": "string"
+              },
+              "sysids": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sysids",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ScreenContext": {
         "additionalProperties": false,
         "description": "Where the operator was when they asked.",
@@ -504,7 +811,7 @@
         "type": "object"
       },
       "TurnReply": {
-        "description": "A checked answer and the rows it was checked against.",
+        "description": "A checked answer, its fact cards, and the rows of the turn.",
         "properties": {
           "answered_by": {
             "$ref": "#/components/schemas/AnsweredBy"
@@ -527,8 +834,9 @@
             "type": "array"
           },
           "facts": {
+            "description": "Every value the reply shows, each read from a row the server kept this turn.",
             "items": {
-              "$ref": "#/components/schemas/EvidenceFact"
+              "$ref": "#/components/schemas/FactCard"
             },
             "type": "array"
           },
@@ -539,13 +847,25 @@
             "type": "array"
           },
           "next_checks": {
+            "description": "Plain text, shown verbatim like `reply`.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Refusal",
+                "description": "Set when the turn was refused without asking a model."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reply": {
-            "description": "Absent when the model wrote none or the check hid it.",
+            "description": "Plain text, shown verbatim and never rendered as Markdown or HTML: a screen puts it in a\ntext node. Absent when the model wrote none or the check hid it.",
             "type": [
               "string",
               "null"
@@ -558,7 +878,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EvidenceProblem",
-                "description": "Why the check hid the reply. The screen says so and offers to ask again."
+                "description": "Why the check hid the reply. The screen says so and offers to ask again. The cards still\nshow."
               },
               {
                 "type": "null"
@@ -667,6 +987,57 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/assistant/v1/mcp": {
+      "post": {
+        "operationId": "post_mcp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "A JSON-RPC reply"
+          },
+          "202": {
+            "description": "A notification, no reply"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "The tool server a provider's CLI on this PC calls during a turn (MCP over JSON-RPC 2.0).\nLoopback only, never from a browser, and only with the running turn's bearer credential."
       }
     },
     "/api/assistant/v1/providers": {

@@ -25,7 +25,7 @@
 
 ### 적용 위치
 
-- 지금 `guard.rs`(`:56-87`)에 `GuardSite` 30개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 34개가 된다. `OnboardFenceUpload`는 결정(2026-12-09)으로 G2-17이 더했다. `MissionSafetyPush`는 결정(2026-12-09 셋째)으로 G4-22가 더한다. `FieldAnalysis`는 월드 엔진 계획(사용자 승인 2026-12-09)으로 G6-20이 더한다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
+- 지금 `guard.rs`(`:56-93`)에 `GuardSite` 30개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 34개가 된다. `OnboardFenceUpload`는 결정(2026-12-09)으로 G2-17이 더했다. `MissionSafetyPush`는 결정(2026-12-09 셋째)으로 G4-22가 더한다. `FieldAnalysis`는 월드 엔진 계획(사용자 승인 2026-12-09)으로 G6-20이 더한다. `SortieRelease`는 결정(2026-12-10)으로 G6-03이 더했다. 그래서 `FieldAnalysis`가 들어오기 전인 지금은 36개다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
 - 옛 위치 칸은 그 작업의 옛 코드와 옛 판정이다. "검사 없음"이면 새 판이 처음 막는다.
 
 | `GuardSite` | 작업 | 정책 | 호출부 동작 | 옛 위치와 옛 판정 | 시험 | PR |
@@ -61,6 +61,7 @@
 | `FieldAnalysis` | 착륙 뒤 현장 품질 분석을 운용자가 직접 시작 | `Maintenance`, `AllVehicles` | 거부하지 않는다. 플릿에 시동이거나 시동 상태를 모르는 기체가 하나라도 있으면 판정은 막힘이고, 호출부는 거부 대신 낮은 우선순위, 코어 절반, GPU 미사용으로 돌고 그 결정을 감사에 남긴다. 정책 칸은 판정 규칙(`Maintenance`)과 범위(`AllVehicles`, 분석 대상이 아닌 다른 기체도 본다)이고, 호출부 동작은 거부가 아니라 자원 줄이기다. 자동 실행은 `BackgroundDefer`가 미룬다 | 옛 제품에 없다. 월드 엔진 계획으로 새로 둔다 | `b_site_field_analysis` | G6-20 |
 | `BackgroundDefer` | 배경 작업 미룸(파생 데이터 채우기, 판정 미리 계산) | `Maintenance`, `AllVehicles` | 미룸, 통과하면 이어 감 | `api/startup_loads.py:256`(파생 데이터 채우기), `api/judgment_prefetch.py:53`(판정 미리 받기). `flight_possible`이라 armed 모름과 stale disarmed는 미루지 않았다. 결정 3으로 새로 둔다 | `b_site_background_defer` | G6-01(G6-09도 부른다) |
 | `FlightLogRetrieval` | 비행 로그 받기 | `GroundRetrieval` | 시작 전 거부, 받는 중 막히면 일시정지, 재개는 사람이 | `flight_records/companion_retrieval.py:263-282`(`arm_block`), 120 s(`:120`, `config.py:93`, `app.py:1321`). 라우터 409(`api/routers/companion_retrieval.py:153-156`), 넣기 거부(`:308`), 시작 `paused_armed`(`:388-390`), 조각마다 일시정지(`:432-445`), 재개 거부(`:777`), 착륙 뒤 감시는 읽기만(`after_landing_retrieval.py:158-163`). `8fc11477` | `b_site_flight_log_retrieval` | G6-02 |
+| `SortieRelease` | 소티 원본 해제 | `Maintenance` | 거부. 해시 전, 해시 뒤, DELETE 바로 전에 다시 판정 | 옛 `flight_records/companion_retrieval.py` 해제는 시동 검사 없음 | `b_site_sortie_release` | G6-03 |
 | `AssistantCardExecute` | 도우미 카드 실행 | `Maintenance` | 카드 안 요청마다 그 요청의 위치를 그대로 지난다 | 화면 비활성화만(`docs/core/contracts.md:177`) | `b_site_assistant_card_execute` | G7-03 |
 | `BackupRun` | DB 백업 | `Maintenance` | 정기 백업은 미룸, 지금 실행·내보내기는 거부 | `platform/storage/database_backup_service.py:217-239`(미룸), `:250`, `:271`, `:370-394`. 옛 정본. 판정이 예외를 내면 `telemetry_stale`. 409 매핑 `api/routers/database_backups.py:36-37`. `7b31347be9` | `b_site_backup_run` | G8-01 |
 | `RestoreRestart` | 복원 확인 뒤 재시작 | `Maintenance` | 거부 | `api/routers/setup_restore.py` 시동 검사 없음(명세 README 결정 8) | `b_site_restore_restart` | G8-03 |

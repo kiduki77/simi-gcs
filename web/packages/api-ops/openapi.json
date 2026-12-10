@@ -676,7 +676,7 @@
             "type": "integer"
           },
           "path": {
-            "description": "The file on this PC.",
+            "description": "The file, relative to the GCS root: `var/basemap.mbtiles`. The absolute path would carry\nthe Windows account name to a screen or to the assistant's provider.",
             "type": "string"
           },
           "regions": {
@@ -2310,7 +2310,8 @@
           "vehicle_only",
           "downloaded",
           "partial",
-          "newer_generation_available"
+          "newer_generation_available",
+          "released"
         ],
         "type": "string"
       },
@@ -2973,6 +2974,36 @@
           }
         ]
       },
+      "FlightLogYield": {
+        "description": "`POST /vehicles/{sysid}/flight-log/yield` answer.",
+        "properties": {
+          "answered": {
+            "type": "boolean"
+          },
+          "attempts": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sortie_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "was_pulling": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answered",
+          "was_pulling"
+        ],
+        "type": "object"
+      },
       "FollowPreview": {
         "oneOf": [
           {
@@ -3541,6 +3572,18 @@
           "deadline"
         ],
         "type": "object"
+      },
+      "LandingRetrieval": {
+        "description": "Why the last landing's sortie was not taken, for the vehicle sortie list.",
+        "enum": [
+          "closing",
+          "late_companion_unreachable",
+          "late_listing_unreadable",
+          "late_sortie_not_offered",
+          "storage_insufficient",
+          "undetermined"
+        ],
+        "type": "string"
       },
       "LayerKind": {
         "enum": [
@@ -7781,6 +7824,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "trigger": {
+            "$ref": "#/components/schemas/RetrievalTrigger"
+          },
           "updated_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -7788,6 +7834,7 @@
         },
         "required": [
           "id",
+          "trigger",
           "sysid",
           "device_id",
           "sortie_id",
@@ -7840,7 +7887,9 @@
           "armed_unknown",
           "stale",
           "link_lost",
-          "newer_generation"
+          "newer_generation",
+          "task_failed",
+          "not_on_vehicle"
         ],
         "type": "string"
       },
@@ -7853,6 +7902,14 @@
           "verified",
           "cancelled",
           "superseded"
+        ],
+        "type": "string"
+      },
+      "RetrievalTrigger": {
+        "description": "Who started a job. A person's start, widen or resume makes it `manual` for good.",
+        "enum": [
+          "manual",
+          "landing"
         ],
         "type": "string"
       },
@@ -8658,6 +8715,155 @@
           "bytes"
         ],
         "type": "object"
+      },
+      "SortieRelease": {
+        "description": "One release attempt, as stored.",
+        "properties": {
+          "answered_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "attempt": {
+            "description": "1-based ordinal among rows of (device, sortie, generation).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "file_count": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieReleaseReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requested_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requested_by": {
+            "type": "string"
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SortieReleaseState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vehicle_generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "vehicle_reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieReleaseVehicleReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "release_id",
+          "device_id",
+          "sortie_id",
+          "generation",
+          "state",
+          "sysid",
+          "file_count",
+          "total_bytes",
+          "attempt",
+          "requested_by",
+          "requested_at_ms"
+        ],
+        "type": "object"
+      },
+      "SortieReleaseReason": {
+        "enum": [
+          "gcs_restarted",
+          "outcome_unsaved",
+          "answer_lost",
+          "answer_invalid",
+          "unconfirmed",
+          "vehicle_still_lists",
+          "newer_generation",
+          "log_pending",
+          "not_on_vehicle",
+          "released_elsewhere",
+          "not_paired",
+          "vehicle_armed"
+        ],
+        "type": "string"
+      },
+      "SortieReleaseRequest": {
+        "description": "`POST /sorties/{device_id}/{sortie_id}/release`.",
+        "properties": {
+          "generation": {
+            "description": "The generation the archive holds and the caller means to release.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation"
+        ],
+        "type": "object"
+      },
+      "SortieReleaseState": {
+        "enum": [
+          "pending",
+          "released",
+          "unknown",
+          "refused"
+        ],
+        "type": "string"
+      },
+      "SortieReleaseVehicleReason": {
+        "enum": [
+          "released_by_gcs",
+          "disk_floor",
+          "unknown"
+        ],
+        "type": "string"
       },
       "SourceKind": {
         "enum": [
@@ -10264,6 +10470,17 @@
               "null"
             ]
           },
+          "release_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieReleaseState",
+                "description": "Over the release rows of the held generation: `released` if any is, else `unknown` if any\nis, else the latest row's state. `null` with no row."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sortie_id": {
             "type": "string"
           },
@@ -10314,6 +10531,17 @@
               {
                 "$ref": "#/components/schemas/ListingError",
                 "description": "Why it did not, when it did not."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "landing_retrieval": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LandingRetrieval",
+                "description": "Why the last landing's sortie was not auto-retrieved. `null` when nothing is missing."
               },
               {
                 "type": "null"
@@ -13013,6 +13241,91 @@
         "summary": "Reads a boundary or line file into WGS84 shapes. A refusal is one of the `ImportRefusal`\ncodes, with `index` or `crs` in its params."
       }
     },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/release": {
+      "post": {
+        "operationId": "release_sortie",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SortieReleaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieRelease"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held, device_not_paired or sortie_not_on_vehicle"
+          },
+          "409": {
+            "description": "vehicle_armed, retrieval_in_progress, release_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "500": {
+            "description": "internal_error"
+          },
+          "502": {
+            "description": "release_unknown, release_not_applied or companion_listing_failed"
+          },
+          "503": {
+            "description": "companion_unreachable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Releases the sortie's originals on the companion once the archive holds every file of the\ngeneration the vehicle lists, re-hashed and synced. Admins may."
+      }
+    },
     "/api/ops/v1/spatial/features": {
       "get": {
         "operationId": "list_features",
@@ -14038,6 +14351,69 @@
           }
         ],
         "summary": "The paired companion agent's health as it observes it, apart from what it declares it can do."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/flight-log/yield": {
+      "post": {
+        "operationId": "flight_log_yield",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlightLogYield"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown_vehicle or device_not_paired"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "502": {
+            "description": "companion_yield_unsupported or companion_yield_failed"
+          },
+          "503": {
+            "description": "companion_unreachable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Asks the vehicle's companion to pause its FC log pull for a while. Operators may."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/identity-alert": {

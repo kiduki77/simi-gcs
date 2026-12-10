@@ -71,43 +71,6 @@ impl AuditTime {
     }
 }
 
-/// The shape of RFC 3339 `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`, the form the audit page's
-/// filters take. Whether the date exists is SQLite's call.
-pub(crate) fn is_rfc3339(time: &str) -> bool {
-    let b = time.as_bytes();
-    let digits =
-        |r: std::ops::Range<usize>| b.get(r).is_some_and(|p| p.iter().all(u8::is_ascii_digit));
-    let shaped = digits(0..4)
-        && b.get(4) == Some(&b'-')
-        && digits(5..7)
-        && b.get(7) == Some(&b'-')
-        && digits(8..10)
-        && b.get(10) == Some(&b'T')
-        && digits(11..13)
-        && b.get(13) == Some(&b':')
-        && digits(14..16)
-        && b.get(16) == Some(&b':')
-        && digits(17..19);
-    if !shaped {
-        return false;
-    }
-    let mut rest = &time[19..];
-    if let Some(fraction) = rest.strip_prefix('.') {
-        let end = fraction
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(fraction.len());
-        if end == 0 {
-            return false;
-        }
-        rest = &fraction[end..];
-    }
-    match rest.as_bytes() {
-        [b'Z'] => true,
-        [b'+' | b'-', h1, h2, b':', m1, m2] => [h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit()),
-        _ => false,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Unmounted {
     pub at: AuditTime,
@@ -462,29 +425,28 @@ impl Payloads {
             .await?)
     }
 
-    /// `text` (RFC 3339, any offset) as an audit time, or now on the audit log's clock when
-    /// `None`.
+    /// `text` (RFC 3339, any offset, at most milliseconds) as an audit time, or now on the audit
+    /// log's clock when `None`. A caller's time is read and written back in Rust by
+    /// [`simi_http::canonical_instant`], never by SQLite, so the route answers with exactly the
+    /// instant it was given or refuses it. The assistant reads tool answers by the same function.
     pub async fn audit_time(&self, text: Option<String>) -> Result<AuditTime, RegistryError> {
-        if text.as_deref().is_some_and(|text| !is_rfc3339(text)) {
-            return Err(RegistryError::InvalidTime);
+        if let Some(text) = text {
+            return simi_http::canonical_instant(&text)
+                .map(|at| AuditTime(at.as_str().to_owned()))
+                .ok_or(RegistryError::InvalidTime);
         }
-        let normalized: Option<String> = self
+        let now: String = self
             .registry
             .inner
             .store
-            .read(move |conn| {
-                conn.query_row(
-                    "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1)",
-                    [text.as_deref().unwrap_or("now")],
-                    |row| row.get(0),
-                )
+            .read(|conn| {
+                conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
+                    row.get(0)
+                })
                 .map_err(StoreError::from)
             })
             .await?;
-        normalized
-            .as_deref()
-            .and_then(AuditTime::from_audit)
-            .ok_or(RegistryError::InvalidTime)
+        AuditTime::from_audit(&now).ok_or(RegistryError::InvalidTime)
     }
 
     /// What was mounted on `sysid` at `at`, by station. For sortie judgment as for screens;
@@ -610,10 +572,6 @@ mod tests {
         ] {
             assert!(AuditTime::from_audit(bad).is_none(), "{bad}");
         }
-        assert!(is_rfc3339("2026-12-08T09:00:00+09:00"));
-        assert!(is_rfc3339("2026-12-08T09:00:00.5Z"));
-        assert!(!is_rfc3339("now"));
-        assert!(!is_rfc3339("2026-12-08"));
     }
 
     #[test]

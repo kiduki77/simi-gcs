@@ -13,6 +13,20 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// The session cookie the accounts crate sets. OpenAPI names it.
 pub const SESSION_COOKIE: &str = "simi_session";
 
+/// The value of the first [`SESSION_COOKIE`] cookie, the one a session is read from. An
+/// [`Authenticator`] and anything that passes the session on read it here, so both mean the same
+/// cookie.
+pub fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SESSION_COOKIE)
+        .map(|(_, value)| value)
+}
+
 /// Ordered: a route that needs `Operator` admits an `Admin`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {

@@ -7,7 +7,7 @@ use ops_api::Sysid;
 use simi_store::StoreError;
 use simi_store::rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
-use super::{Job, OPEN_STATES, RetrievalReason, RetrievalState};
+use super::{Job, OPEN_STATES, Plan, RetrievalReason, RetrievalState, RetrievalTrigger};
 use crate::index::{self, DeviceId, EndReason, Holding, SortieFile, SortieId, SortieKey};
 use crate::listing::OfferedSortie;
 use crate::{RecordOrigin, RecordsError};
@@ -23,20 +23,62 @@ pub(super) fn resumes(job: &Job, offer: &OfferedSortie) -> bool {
     job.generation == offer.generation && job.files.iter().all(|file| offered.contains(file))
 }
 
+/// Whether the auto watcher resumes its own open landing job of the listed generation: only when a
+/// retry may cure what stopped it.
+fn landing_resumes(state: RetrievalState, reason: Option<RetrievalReason>) -> bool {
+    use RetrievalReason as R;
+    match state {
+        // Seen under the start's slot, so no task runs it.
+        RetrievalState::Running => true,
+        // The arm that paused it is over.
+        RetrievalState::PausedArmed => true,
+        RetrievalState::Interrupted => {
+            matches!(reason, Some(R::GcsRestarted | R::CompanionUnreachable))
+        }
+        // A full disk may have room now, a status error may pass, a truncated answer is asked
+        // again, and the listing just proved the device is paired to the listed sysid. A hash
+        // mismatch or another device's answer waits for a person.
+        RetrievalState::Failed => matches!(
+            reason,
+            Some(R::ArchiveWriteFailed | R::CompanionFailed | R::ChunkInvalid | R::DeviceChanged)
+        ),
+        RetrievalState::Verified | RetrievalState::Cancelled | RetrievalState::Superseded => false,
+    }
+}
+
+/// Whether a person started, widened or cancelled any job of the sortie, at any generation.
+pub(super) fn person_owned(conn: &Connection, key: &SortieKey) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM retrieval_jobs WHERE device_id = ?1 AND sortie_id = ?2
+             AND (trigger = 'manual' OR state = 'cancelled'))",
+        params![key.device.as_str(), key.sortie.as_str()],
+        |row| row.get(0),
+    )?)
+}
+
 /// Resumes the sortie's open job when it is for the offered generation and files, or replaces it
 /// with a new one. The job fetches what was asked, what the open job fetches, and what the index
 /// already holds of this generation, so the index row it writes loses nothing. The id of the open
 /// job it superseded goes with it. A generation older than the indexed one is refused: its job
 /// would replace the archive's newer files with older ones.
+///
+/// A resume writes the starter's sysid, as the device may have been paired anew, and a person's
+/// resume makes the job `manual`. A landing start never takes a sortie a person owns, and resumes
+/// its open job of this generation only when [`landing_resumes`] allows.
+#[expect(clippy::too_many_arguments, reason = "one start's facts, used once")]
 pub(super) fn plan_job(
     tx: &Transaction<'_>,
     key: &SortieKey,
     sysid: Sysid,
     origin: RecordOrigin,
+    trigger: RetrievalTrigger,
     offer: &OfferedSortie,
     chosen: &[SortieFile],
     now: i64,
-) -> Result<(Job, Option<i64>), RecordsError> {
+) -> Result<Plan, RecordsError> {
+    if trigger == RetrievalTrigger::Landing && person_owned(tx, key)? {
+        return Ok(Plan::PersonOwned);
+    }
     let offered: BTreeMap<&str, &SortieFile> = offer
         .files
         .iter()
@@ -64,6 +106,12 @@ pub(super) fn plan_job(
     // write failed. It resumes like any open job.
     let open = open_job(tx, key)?;
     let resumable = open.as_ref().filter(|job| resumes(job, offer));
+    if trigger == RetrievalTrigger::Landing
+        && let Some(job) = resumable
+        && !landing_resumes(job.state, job.reason)
+    {
+        return Ok(Plan::NotResumable);
+    }
     if let Some(job) = resumable {
         for file in &job.files {
             wanted.insert(file.path.clone(), file.clone());
@@ -82,13 +130,17 @@ pub(super) fn plan_job(
         (Some(job), _) => {
             tx.execute(
                 "UPDATE retrieval_jobs SET state = 'running', reason = NULL, holding = ?2,
-                     files_json = ?3, total_bytes = ?4, updated_at_ms = ?5 WHERE id = ?1",
+                     files_json = ?3, total_bytes = ?4, updated_at_ms = ?5, sysid = ?6,
+                     trigger = CASE WHEN ?7 = 'manual' THEN 'manual' ELSE trigger END
+                 WHERE id = ?1",
                 params![
                     job.id,
                     holding.as_str(),
                     files_json,
                     to_i64(total_bytes),
-                    now
+                    now,
+                    sysid.get(),
+                    trigger.as_str(),
                 ],
             )
             .map_err(StoreError::from)?;
@@ -112,8 +164,8 @@ pub(super) fn plan_job(
             tx.execute(
                 "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
                      armed_at_ms, disarmed_at_ms, end_reason, holding, files_json, total_bytes,
-                     state, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'running', ?12, ?12)",
+                     state, created_at_ms, updated_at_ms, trigger)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'running', ?12, ?12, ?13)",
                 params![
                     key.device.as_str(),
                     key.sortie.as_str(),
@@ -127,6 +179,7 @@ pub(super) fn plan_job(
                     files_json,
                     to_i64(total_bytes),
                     now,
+                    trigger.as_str(),
                 ],
             )
             .map_err(StoreError::from)?;
@@ -134,7 +187,7 @@ pub(super) fn plan_job(
         }
     };
     let job = load(tx, id)?.ok_or(RecordsError::Storage)?;
-    Ok((job, superseded))
+    Ok(Plan::Job { job, superseded })
 }
 
 /// Every generation that the index or an open job names for a sortie sharing `key`'s directory,
@@ -164,13 +217,22 @@ pub(super) fn directory_generations(
     Ok(generations)
 }
 
-/// Drops finished jobs past the newest [`KEEP_FINISHED`] and older than [`KEEP_FINISHED_MS`].
+/// The newest row of each sortie a person started, widened or cancelled. It marks the sortie as
+/// theirs for the auto watcher, so it is never pruned.
+const PERSON_OWNED: &str = "SELECT MAX(id) FROM retrieval_jobs
+    WHERE trigger = 'manual' OR state = 'cancelled' GROUP BY device_id, sortie_id";
+
+/// Drops finished jobs past the newest [`KEEP_FINISHED`] and older than [`KEEP_FINISHED_MS`]. The
+/// newest person-owned row of each sortie stays and does not count.
 pub(super) fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
     tx.execute(
         &format!(
-            "DELETE FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES} AND (updated_at_ms < ?1
-                 OR id NOT IN (SELECT id FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES}
-                     ORDER BY updated_at_ms DESC, id DESC LIMIT ?2))"
+            "DELETE FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES}
+                 AND id NOT IN ({PERSON_OWNED})
+                 AND (updated_at_ms < ?1
+                     OR id NOT IN (SELECT id FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES}
+                         AND id NOT IN ({PERSON_OWNED})
+                         ORDER BY updated_at_ms DESC, id DESC LIMIT ?2))"
         ),
         params![now - KEEP_FINISHED_MS, KEEP_FINISHED],
     )?;
@@ -179,7 +241,7 @@ pub(super) fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
 
 const SELECT_JOBS: &str = "SELECT id, device_id, sortie_id, sysid, generation, origin, armed_at_ms,
     disarmed_at_ms, end_reason, holding, files_json, total_bytes, received_bytes, state, reason,
-    created_at_ms, updated_at_ms FROM retrieval_jobs";
+    created_at_ms, updated_at_ms, trigger FROM retrieval_jobs";
 
 pub(super) fn load(conn: &Connection, id: i64) -> Result<Option<Job>, StoreError> {
     conn.query_row(&format!("{SELECT_JOBS} WHERE id = ?1"), [id], job_row)
@@ -197,6 +259,54 @@ pub(super) fn open_job(conn: &Connection, key: &SortieKey) -> Result<Option<Job>
     )
     .optional()?
     .transpose()
+}
+
+/// Every open landing job of the device's sorties.
+pub(super) fn open_landing_jobs(
+    conn: &Connection,
+    device: &DeviceId,
+) -> Result<Vec<Job>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "{SELECT_JOBS} WHERE device_id = ?1 AND trigger = 'landing' AND state IN {OPEN_STATES}"
+    ))?;
+    let rows = statement.query_map([device.as_str()], job_row)?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        jobs.push(row??);
+    }
+    Ok(jobs)
+}
+
+/// Sets the sortie's job `id` `superseded` for `reason` while it is an open landing job. A
+/// sortie a person owns is left as it is. `None` when nothing changed.
+pub(super) fn close_landing(
+    tx: &Transaction<'_>,
+    key: &SortieKey,
+    id: i64,
+    reason: RetrievalReason,
+    now: i64,
+) -> Result<Option<Job>, StoreError> {
+    if person_owned(tx, key)? {
+        return Ok(None);
+    }
+    let changed = tx.execute(
+        &format!(
+            "UPDATE retrieval_jobs SET state = 'superseded', reason = ?2, updated_at_ms = ?3
+                 WHERE id = ?1 AND device_id = ?4 AND sortie_id = ?5 AND trigger = 'landing'
+                     AND state IN {OPEN_STATES}"
+        ),
+        params![
+            id,
+            reason.as_str(),
+            now,
+            key.device.as_str(),
+            key.sortie.as_str()
+        ],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    load(tx, id)
 }
 
 /// Every job a person can still resume.
@@ -273,6 +383,7 @@ pub(super) fn job_row(
             },
             created_at_ms: raw.get(15).map_err(|_| "created_at_ms")?,
             updated_at_ms: raw.get(16).map_err(|_| "updated_at_ms")?,
+            trigger: RetrievalTrigger::parse(&text(17).map_err(|_| "trigger")?).ok_or("trigger")?,
         })
     })();
     Ok(read.map_err(corrupt))

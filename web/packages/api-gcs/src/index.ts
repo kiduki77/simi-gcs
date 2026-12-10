@@ -971,6 +971,7 @@ export interface components {
             sysid: number;
             /** Format: int64 */
             total_bytes: number;
+            trigger: components["schemas"]["RetrievalTrigger"];
             /** Format: int64 */
             updated_at_ms: number;
         };
@@ -988,9 +989,14 @@ export interface components {
          * @description Why a job is not running.
          * @enum {string}
          */
-        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation";
+        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle";
         /** @enum {string} */
         RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
+        /**
+         * @description Who started a job. A person's start, widen or resume makes it `manual` for good.
+         * @enum {string}
+         */
+        RetrievalTrigger: "manual" | "landing";
         /** @description A random UUID, so an id is never reused after a delete. */
         RtkProfileId: string;
         Run: components["schemas"]["RunKind"] & {
