@@ -96,8 +96,9 @@ impl AgentClient {
         body_timeout: Duration,
     ) -> Result<VerifiedBody, AgentError> {
         let limit = ReadLimit {
-            max_bytes,
             body_timeout: Some(body_timeout),
+            max_bytes,
+            ..ReadLimit::USUAL
         };
         self.send("GET", path_and_query, "", Vec::new(), limit)
             .await
@@ -122,21 +123,30 @@ impl AgentClient {
     /// The body shares that bound.
     pub async fn delete_within(
         &self,
-        _path_and_query: &str,
-        _header_timeout: Duration,
+        path_and_query: &str,
+        header_timeout: Duration,
     ) -> Result<VerifiedBody, AgentError> {
-        todo!("G6-03 delete_within")
+        let limit = ReadLimit {
+            header_timeout,
+            ..ReadLimit::USUAL
+        };
+        self.send("DELETE", path_and_query, "", Vec::new(), limit)
+            .await
     }
 
     /// A signed JSON `POST` that gives up after `header_timeout`, connection included, not
     /// [`TIMEOUT`]. The body shares that bound.
     pub async fn post_within(
         &self,
-        _path_and_query: &str,
-        _body: Vec<u8>,
-        _header_timeout: Duration,
+        path_and_query: &str,
+        body: Vec<u8>,
+        header_timeout: Duration,
     ) -> Result<VerifiedBody, AgentError> {
-        todo!("G6-03 post_within")
+        let limit = ReadLimit {
+            header_timeout,
+            ..ReadLimit::USUAL
+        };
+        self.send("POST", path_and_query, JSON, body, limit).await
     }
 
     /// A signed `GET` for a file the agent streams from its disk and does not sign
@@ -215,7 +225,7 @@ impl AgentClient {
         body: Vec<u8>,
         limit: ReadLimit,
     ) -> Result<VerifiedBody, AgentError> {
-        let headers_by = tokio::time::Instant::now() + TIMEOUT;
+        let headers_by = tokio::time::Instant::now() + limit.header_timeout;
         let timed_out = || AgentError::Unreachable(io::ErrorKind::TimedOut.into());
         let exchange = async {
             let uri = relative_uri(path_and_query)?;
@@ -329,13 +339,16 @@ impl AgentClient {
 #[derive(Debug, Clone, Copy)]
 struct ReadLimit {
     max_bytes: usize,
-    /// `None`: the body shares [`TIMEOUT`] with the rest of the exchange.
+    /// How long the exchange may take up to the response headers, connection included.
+    header_timeout: Duration,
+    /// `None`: the body shares `header_timeout` with the rest of the exchange.
     body_timeout: Option<Duration>,
 }
 
 impl ReadLimit {
     const USUAL: ReadLimit = ReadLimit {
         max_bytes: MAX_RESPONSE_BYTES,
+        header_timeout: TIMEOUT,
         body_timeout: None,
     };
 }

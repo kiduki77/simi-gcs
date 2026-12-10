@@ -14,7 +14,10 @@ use std::time::Duration;
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 
 pub use simi_wire::collect::Stamp;
-use simi_wire::sortie::{LISTING_PATH, MAX_LISTING_BYTES};
+use simi_wire::sortie::{
+    LISTING_PATH, MAX_LISTING_BYTES, ReleaseAnswerError, YIELD_PATH, YieldAnswerInvalid,
+    parse_release_answer, parse_yield_answer, release_path,
+};
 /// The listing, release and yield answers as the wire contract reads them, for the assembly to turn
 /// into the records terms.
 pub use simi_wire::sortie::{
@@ -210,11 +213,25 @@ impl std::error::Error for SortieReleaseError {}
 
 /// `DELETE /api/v1/sorties/{id}?generation={generation}` on the paired agent.
 pub async fn release_sortie(
-    _client: &AgentClient,
-    _id: &SortieId,
-    _generation: NonZeroU64,
+    client: &AgentClient,
+    id: &SortieId,
+    generation: NonZeroU64,
 ) -> Result<ReleaseAnswer, SortieReleaseError> {
-    todo!("G6-03 release_sortie")
+    let answer = client
+        .delete_within(&release_path(id, generation), RELEASE_TIMEOUT)
+        .await
+        .map_err(SortieReleaseError::Agent)?;
+    let answer =
+        parse_release_answer(answer.status(), answer.bytes()).map_err(|error| match error {
+            ReleaseAnswerError::Invalid => SortieReleaseError::Invalid,
+            ReleaseAnswerError::Status(status) => SortieReleaseError::Status(status),
+        })?;
+    match &answer {
+        ReleaseAnswer::Released { sortie_id, .. } if sortie_id != id.as_str() => {
+            Err(SortieReleaseError::Invalid)
+        }
+        _ => Ok(answer),
+    }
 }
 
 #[derive(Debug)]
@@ -242,8 +259,15 @@ impl fmt::Display for FlightLogYieldError {
 impl std::error::Error for FlightLogYieldError {}
 
 /// `POST /api/v1/flight-log/yield` on the paired agent.
-pub async fn yield_flight_log(_client: &AgentClient) -> Result<YieldAnswer, FlightLogYieldError> {
-    todo!("G6-03 yield_flight_log")
+pub async fn yield_flight_log(client: &AgentClient) -> Result<YieldAnswer, FlightLogYieldError> {
+    let answer = client
+        .post_within(YIELD_PATH, Vec::new(), YIELD_TIMEOUT)
+        .await
+        .map_err(FlightLogYieldError::Agent)?;
+    if answer.status() != 200 {
+        return Err(FlightLogYieldError::Status(answer.status()));
+    }
+    parse_yield_answer(answer.bytes()).map_err(|YieldAnswerInvalid| FlightLogYieldError::Invalid)
 }
 
 /// A path segment as the agent's router reads it back.

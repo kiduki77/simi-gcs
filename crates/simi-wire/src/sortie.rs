@@ -596,8 +596,8 @@ fn file(entry: &RawValue, sortie_id: &SortieId) -> Result<SortieFile, ListingErr
 
 /// `DELETE /api/v1/sorties/{id}?generation={generation}`. The generation always goes: without it the
 /// agent releases whatever generation it holds then.
-pub fn release_path(_id: &SortieId, _generation: NonZeroU64) -> String {
-    todo!("G6-03 release path")
+pub fn release_path(id: &SortieId, generation: NonZeroU64) -> String {
+    format!("{LISTING_PATH}/{id}?generation={generation}")
 }
 
 /// What the agent answered to a release, when it is one of the answers the contract names.
@@ -636,11 +636,57 @@ pub enum ReleaseAnswerError {
 }
 
 /// Reads a release answer the agent signed.
-pub fn parse_release_answer(
-    _status: u16,
-    _body: &[u8],
-) -> Result<ReleaseAnswer, ReleaseAnswerError> {
-    todo!("G6-03 release answer")
+pub fn parse_release_answer(status: u16, body: &[u8]) -> Result<ReleaseAnswer, ReleaseAnswerError> {
+    let document = serde_json::from_slice::<Value>(body).ok();
+    let code = || {
+        document
+            .as_ref()?
+            .get("detail")?
+            .get("code")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    match (status, code().as_deref()) {
+        (200, _) => document
+            .as_ref()
+            .and_then(released)
+            .ok_or(ReleaseAnswerError::Invalid),
+        (404, Some("sortie_not_found")) => Ok(ReleaseAnswer::NotFound),
+        (409, Some("sortie_log_pending")) => Ok(ReleaseAnswer::LogPending),
+        (409, Some("generation_mismatch")) => document
+            .as_ref()
+            .and_then(|document| document["detail"]["generation"].as_u64())
+            .and_then(NonZeroU64::new)
+            .map(|generation| ReleaseAnswer::GenerationMismatch { generation })
+            .ok_or(ReleaseAnswerError::Status(status)),
+        _ => Err(ReleaseAnswerError::Status(status)),
+    }
+}
+
+/// A 200 that names its sortie and its tombstone. An absent `already_released` reads false and a
+/// `generation` that is not a positive integer reads as none, which the caller treats as another
+/// edition.
+fn released(document: &Value) -> Option<ReleaseAnswer> {
+    let object = document.as_object()?;
+    object.get("tombstone")?.as_str()?;
+    let already = match object.get("already_released") {
+        None | Some(Value::Null) => false,
+        Some(already) => already.as_bool()?,
+    };
+    let reason = match object.get("release_reason").and_then(Value::as_str) {
+        Some("released_by_gcs") => ReleaseReason::ReleasedByGcs,
+        Some("disk_floor") => ReleaseReason::DiskFloor,
+        _ => ReleaseReason::Unknown,
+    };
+    Some(ReleaseAnswer::Released {
+        sortie_id: object.get("sortie_id")?.as_str()?.to_owned(),
+        generation: object
+            .get("generation")
+            .and_then(Value::as_u64)
+            .and_then(NonZeroU64::new),
+        already,
+        reason,
+    })
 }
 
 /// `POST`, no body. Asks the companion to stop a running FC log pull before an ArduPilot arm.
@@ -661,8 +707,26 @@ pub struct YieldAnswer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct YieldAnswerInvalid;
 
-pub fn parse_yield_answer(_body: &[u8]) -> Result<YieldAnswer, YieldAnswerInvalid> {
-    todo!("G6-03 yield answer")
+pub fn parse_yield_answer(body: &[u8]) -> Result<YieldAnswer, YieldAnswerInvalid> {
+    let document: Value = serde_json::from_slice(body).map_err(|_| YieldAnswerInvalid)?;
+    let flag = |key: &str| {
+        document
+            .get(key)
+            .and_then(Value::as_bool)
+            .ok_or(YieldAnswerInvalid)
+    };
+    Ok(YieldAnswer {
+        answered: flag("answered")?,
+        was_pulling: flag("was_pulling")?,
+        sortie_id: document
+            .get("sortie_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        attempts: document
+            .get("attempts")
+            .and_then(Value::as_u64)
+            .and_then(|attempts| u32::try_from(attempts).ok()),
+    })
 }
 
 /// Every file gets its own archive file on Windows: no two paths equal without case, and no path is
