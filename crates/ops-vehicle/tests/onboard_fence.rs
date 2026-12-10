@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ops_api::link::BoxFuture;
+use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
     ArmedGuard, Availability, Downloaded, FenceKind, FenceName, IdentityState, LinkAdminError,
     LinkControl, LinkId, LinkSpec, LinkStatus, MissionError, MissionTransfer, Onboard, ParamError,
-    ParamName, ParamReading, RejectReason, SendError, Sysid, SystemClock, TargetComponent,
-    VehicleStates, Verb,
+    ParamName, ParamReading, RejectReason, Sysid, SystemClock, TargetComponent, VehicleStates,
+    Verb,
 };
 use ops_vehicle::Fences;
 use ops_vehicle::fence::{
@@ -168,12 +168,18 @@ impl LinkControl for Vehicle {
         Vec::new()
     }
 
-    fn send_command(
+    fn queue_command(
         &self,
         _: Sysid,
         _: TargetComponent,
         _: MavCommand,
-    ) -> BoxFuture<'_, Result<(), SendError>> {
+        _: ops_api::QueuedBy,
+        _: ops_api::EarlierCopies,
+    ) -> BoxFuture<'_, CommandAnswer> {
+        unimplemented!("parameters only")
+    }
+
+    fn stop_resends(&self, _: Sysid, _: Option<MavCommand>) -> BoxFuture<'_, ()> {
         unimplemented!("parameters only")
     }
 

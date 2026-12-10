@@ -4,11 +4,17 @@
 //! client went away, the handler panicked, or the second phase failed while
 //! the handler ran, so nobody knows whether the change took effect.
 
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use simi_store::rusqlite::{self, Transaction};
 use simi_store::{Durability, MigrationSet, Store, StoreError};
 
 use crate::auth::Actor;
+use crate::error::{ApiError, HttpError};
 use crate::route::EventKind;
 
 /// The `audit_events` table. Apply it with the other domains' sets.
@@ -19,6 +25,81 @@ pub(crate) struct AuditRow {
     pub(crate) kind: &'static str,
     pub(crate) target: String,
     pub(crate) params_json: String,
+}
+
+/// What the handler learned only by running, such as how a flight command was confirmed. Put
+/// it in the response's extensions; the second phase stores it under `outcome` in the row's
+/// params.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditOutcome(pub serde_json::Map<String, serde_json::Value>);
+
+/// The first phase as the gate queued it, resolving to the row id.
+pub(crate) type Opened = Pin<Box<dyn Future<Output = Result<i64, StoreError>> + Send>>;
+
+/// The second phase of a flight command's row, for a handler that finishes the command on a task
+/// of its own. A handler that takes it owns the row: the gate no longer closes it, so the row
+/// gets the command's real end even after the client went away. Dropped without closing, as when
+/// the task panicked, the row stays `result_unknown`.
+pub struct AuditCloser {
+    store: Store,
+    kind: &'static str,
+    pub(crate) opened: Opened,
+}
+
+impl AuditCloser {
+    pub(crate) fn new(store: Store, kind: &'static str, opened: Opened) -> Self {
+        Self {
+            store,
+            kind,
+            opened,
+        }
+    }
+
+    /// Sets the row's result from `status` and stores `outcome`, as the gate does for a handler
+    /// that answers.
+    pub fn close(self, status: StatusCode, outcome: Option<AuditOutcome>) {
+        let Self {
+            store,
+            kind,
+            opened,
+        } = self;
+        tokio::spawn(async move {
+            match opened.await {
+                Ok(id) => close(&store, id, AuditResult::of(status), outcome),
+                Err(error) => {
+                    tracing::error!(kind, %error, "audit row not written, command ran");
+                }
+            }
+        });
+    }
+}
+
+/// Where the gate leaves the closer for the handler. Empty once the handler took it.
+#[derive(Clone)]
+pub(crate) struct Handover(Arc<Mutex<Option<AuditCloser>>>);
+
+impl Handover {
+    pub(crate) fn new(closer: AuditCloser) -> Self {
+        Self(Arc::new(Mutex::new(Some(closer))))
+    }
+
+    /// The closer, unless the handler took it.
+    pub(crate) fn take(&self) -> Option<AuditCloser> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for AuditCloser {
+    type Rejection = ApiError;
+
+    /// Only an audited route has a row to hand over, and only once.
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<Handover>()
+            .and_then(Handover::take)
+            .ok_or_else(|| HttpError::Status(StatusCode::INTERNAL_SERVER_ERROR).into())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -107,11 +188,17 @@ pub(crate) fn open(
 /// Queues the second phase without making the response wait for it. If it
 /// fails the row stays `result_unknown`, which is still true, and the
 /// failure is logged.
-pub(crate) fn close(store: &Store, id: i64, result: AuditResult) {
+pub(crate) fn close(store: &Store, id: i64, result: AuditResult, outcome: Option<AuditOutcome>) {
+    let outcome =
+        outcome.map(|AuditOutcome(outcome)| serde_json::Value::Object(outcome).to_string());
     let closed = store.write(Durability::Normal, move |tx| {
         tx.execute(
-            "UPDATE audit_events SET result = ?2 WHERE id = ?1",
-            (id, result.as_str()),
+            "UPDATE audit_events
+             SET result = ?2,
+                 params_json = CASE WHEN ?3 IS NULL THEN params_json
+                     ELSE json_set(params_json, '$.outcome', json(?3)) END
+             WHERE id = ?1",
+            (id, result.as_str(), outcome),
         )?;
         Ok::<_, StoreError>(())
     });

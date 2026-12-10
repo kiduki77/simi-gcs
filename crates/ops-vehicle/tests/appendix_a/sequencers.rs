@@ -183,7 +183,7 @@ async fn a05_land_here_cancelled_by_next_command() {
     // The HTTP layer cancels even for a body that does not parse.
     operator(&commander, 1, land_here()).await.unwrap();
     settle().await;
-    commander.cancel_land_here(sysid(1));
+    commander.interrupt(sysid(1)).await;
     settle().await;
     assert!(!waiting(&rig, 1));
 }
@@ -202,6 +202,7 @@ async fn a05_land_here_input_during_the_ack_cancels() {
         link.delay(Duration::from_secs(2));
         let issuing = commander.clone();
         let move_sent = tokio::spawn(async move { operator(&issuing, 1, land_here()).await });
+        until_sent(&link, 1).await;
         advance(Duration::from_millis(500)).await;
         link.delay(Duration::ZERO);
         match input {
@@ -210,7 +211,7 @@ async fn a05_land_here_input_during_the_ack_cancels() {
                 operator(&commander, 1, Command::Disarm).await,
                 Err(IssueError::Rejected(RejectReason::Airborne)),
             ),
-            _ => commander.cancel_land_here(sysid(1)),
+            _ => commander.interrupt(sysid(1)).await,
         }
         run_for(Duration::from_secs(2)).await;
         move_sent.await.unwrap().unwrap();

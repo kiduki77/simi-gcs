@@ -19,7 +19,7 @@ pub mod signing;
 mod stream;
 pub mod transport;
 
-pub use ack::{ACK_QUARANTINE, ACK_TIMEOUT};
+pub use ack::{ACK_QUARANTINE, ACK_TIMEOUT, RESEND_AFTER};
 pub use beacon::{
     AGREEING_BEACONS, BEACON_MIN_GAP, BEACON_PORT, Beacon, DISCOVERED_EXPIRY, MAX_DISCOVERED_LINKS,
     MAX_SYSIDS_PER_DISCOVERED_LINK, REPLACE_AFTER_SILENCE, SignedBeacon, listen_beacons,
