@@ -42,6 +42,9 @@ pub enum ParamEncodeError {
     NotFinite,
     NotInteger,
     OutOfRange,
+    /// ArduPilot stores every parameter as float32, so an integer float32 cannot hold exactly
+    /// would be stored as a neighbouring value.
+    NotRepresentable,
 }
 
 impl ParamConvention {
@@ -93,10 +96,17 @@ impl ParamConvention {
             return Err(ParamEncodeError::OutOfRange);
         }
         let integer = value as i64;
-        Ok(match self {
-            Self::Cast => integer as f32,
-            Self::Bytewise => f32::from_bits((integer as u32) & int.mask()),
-        })
+        match self {
+            Self::Cast => {
+                let wire = integer as f32;
+                if wire as i64 == integer {
+                    Ok(wire)
+                } else {
+                    Err(ParamEncodeError::NotRepresentable)
+                }
+            }
+            Self::Bytewise => Ok(f32::from_bits((integer as u32) & int.mask())),
+        }
     }
 }
 
@@ -184,13 +194,37 @@ mod tests {
         }
     }
 
+    const U32: ParamType = ParamType::Int(IntType::U32);
+
     #[test]
-    fn cast_rounds_through_float32() {
+    fn cast_decodes_half_to_even() {
         let cast = ParamConvention::Cast;
         assert_eq!(cast.decode(2.5, I32), ParamValue::Int(2));
         assert_eq!(cast.decode(3.5, I32), ParamValue::Int(4));
-        let wire = cast.encode(i32::MAX.into(), I32).unwrap();
-        assert_eq!(cast.decode(wire, I32), ParamValue::Int(1 << 31));
+    }
+
+    #[test]
+    fn cast_refuses_integers_float32_cannot_hold() {
+        let cast = ParamConvention::Cast;
+        for value in [1 << 24, -(1 << 24), 1 << 30] {
+            let wire = cast.encode(value as f64, I32).unwrap();
+            assert_eq!(cast.decode(wire, I32), ParamValue::Int(value), "{value}");
+        }
+        for value in [(1 << 24) + 1, -(1 << 24) - 1, i64::from(i32::MAX)] {
+            assert_eq!(
+                cast.encode(value as f64, I32),
+                Err(ParamEncodeError::NotRepresentable),
+                "{value}"
+            );
+        }
+        let u32_max = f64::from(u32::MAX);
+        assert_eq!(
+            cast.encode(u32_max, U32),
+            Err(ParamEncodeError::NotRepresentable)
+        );
+        let px4 = ParamConvention::Bytewise;
+        let wire = px4.encode(u32_max, U32).unwrap();
+        assert_eq!(px4.decode(wire, U32), ParamValue::Int(u32::MAX.into()));
     }
 
     #[test]
@@ -219,13 +253,22 @@ mod tests {
     #[test]
     fn reals_that_overflow_float32_are_not_finite() {
         for convention in [ParamConvention::Cast, ParamConvention::Bytewise] {
-            for value in [1e300, -1e39] {
+            // Halfway between f32::MAX and 2^128 rounds to even, which is infinity.
+            for value in [1e300, -1e39, 3.4028235677973366e38] {
                 assert_eq!(
                     convention.encode(value, ParamType::Real32),
                     Err(ParamEncodeError::NotFinite),
                     "{convention:?} {value}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn negative_zero_survives_as_a_real() {
+        for convention in [ParamConvention::Cast, ParamConvention::Bytewise] {
+            let wire = convention.encode(-0.0, ParamType::Real32).unwrap();
+            assert_eq!(wire.to_bits(), (-0.0f32).to_bits(), "{convention:?}");
         }
     }
 

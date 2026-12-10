@@ -174,8 +174,7 @@ pub fn plan_survey(
             .iter()
             .map(|s| LineSegment {
                 line: numbers[s.line],
-                from: plan_point(s.a),
-                to: plan_point(s.b),
+                points: vec![plan_point(s.a), plan_point(s.b)],
             })
             .collect(),
         photos: photos.into_iter().map(plan_point).collect(),

@@ -4,7 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
-use ops_api::Sysid;
+use ops_api::{ArmedGuard, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet};
 use serde::{Deserialize, Serialize};
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, DomainError, EventKind, Params, Role, RouteSpec,
@@ -18,6 +18,7 @@ use crate::collect_hub::{ChannelStreamMessage, ChannelSubscription, MAX_SUBSCRIB
 use crate::diagnostics::{Diagnostics, read_diagnostics};
 use crate::identity_alert::{AcknowledgeAlert, AlertCode, IdentityAlert, IdentityAlerts};
 use crate::probe::{AgentIdentity, ProbeError, parse_address, probe_each, resolve};
+use crate::provisioning::{self, ProvisioningError, ProvisioningPreview, ProvisioningRequest};
 use crate::{FleetAgent, PairedDevice};
 
 const ACKNOWLEDGE_ALERT: EventKind = EventKind::setting("ops.identity_alert.ack");
@@ -35,6 +36,48 @@ pub(crate) fn fleet_routes(agent: FleetAgent) -> Routes {
             },
         )
         .with_state(agent)
+}
+
+/// `POST /vehicles/{sysid}/provisioning/preview`, for `/api/fleet/v1`. Running the request is a
+/// `companion_provisioning` run.
+pub(crate) fn provisioning_routes(agent: FleetAgent, guard: ArmedGuard) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(provisioning_preview),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: the agent's dry run changes nothing"),
+                assistant: AssistantClass::Proposal,
+            },
+        )
+        .with_state((agent, guard))
+}
+
+/// What the vehicle's companion offers to bring up, and its dry run of the request: the changes
+/// it plans and whether it needs a reboot. Refused like the run itself while the vehicle is armed
+/// or its armed state is not known: 409 `vehicle_armed`, or `telemetry_stale` with the reason.
+/// 409 `capability_missing` names a profile or service the agent does not offer.
+#[utoipa::path(post, path = "/vehicles/{sysid}/provisioning/preview",
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250)),
+    request_body = ProvisioningRequest,
+    responses((status = 200, body = ProvisioningPreview)))]
+async fn provisioning_preview(
+    State((agent, guard)): State<(FleetAgent, ArmedGuard)>,
+    Path(sysid): Path<u8>,
+    Json(request): Json<ProvisioningRequest>,
+) -> Result<Json<ProvisioningPreview>, ProvisioningError> {
+    let not_paired = ProvisioningError::DeviceNotPaired { sysid };
+    let id = Sysid::new(sysid).ok_or(not_paired.clone())?;
+    let scope = GuardScope::Vehicles(SysidSet::one(id));
+    if let GuardDecision::Blocked(blockers) = guard.check(GuardSite::CompanionProvisioning, &scope)
+    {
+        return Err(ProvisioningError::NotDisarmed {
+            reason: blockers[0].reason,
+        });
+    }
+    let paired = agent.agents.paired_device(id).await.ok_or(not_paired)?;
+    let client = agent.client(paired.agent);
+    Ok(Json(provisioning::preview(&client, sysid, &request).await?))
 }
 
 /// `GET /vehicles/{sysid}/diagnostics` and the identity alert, for `/api/ops/v1`.

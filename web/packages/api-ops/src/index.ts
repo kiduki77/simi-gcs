@@ -227,6 +227,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/internal/media-auth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decides one MediaMTX publish or read. 204 lets it through. */
+        post: operations["media_auth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/links": {
         parameters: {
             query?: never;
@@ -386,6 +403,23 @@ export interface paths {
         put?: never;
         /** Plans an area survey: its lines, photo points, and the plan step that flies them. */
         post: operations["survey_area"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/corridor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plans a corridor survey: its passes, photo points, and the plan step that flies them. */
+        post: operations["survey_corridor"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1158,6 +1192,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One vehicle's video now. The stream list on the app stream says the same without the token. */
+        get: operations["vehicle_video"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1356,7 +1407,7 @@ export interface components {
             tiles: number;
         };
         /** @enum {string} */
-        BasemapRegionStatus: "downloading" | "complete" | "partial";
+        BasemapRegionStatus: "downloading" | "complete" | "partial" | "empty";
         BasemapRegions: {
             /**
              * Format: int64
@@ -1658,6 +1709,56 @@ export interface components {
         };
         /** @enum {string} */
         ConfirmedBy: "ack" | "mode_observed";
+        /**
+         * @description How the corridor's altitude is measured: above home, or above the ground under each waypoint,
+         *     which terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.
+         * @enum {string}
+         */
+        CorridorFrame: "relative" | "terrain";
+        CorridorGeometry: {
+            alt: components["schemas"]["PlanAltitude"];
+            /** @description The line as drawn, from its start. */
+            centerline: components["schemas"]["PlanPoint"][];
+            /** Format: double */
+            line_spacing_m: number;
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line.
+             */
+            width_m: number;
+        };
+        /** @description A corridor survey: passes parallel to `geometry.centerline`, flown back and forth. */
+        CorridorIntent: {
+            capture: components["schemas"]["SurveyCapture"];
+            geometry: components["schemas"]["CorridorGeometry"];
+            path?: components["schemas"]["CorridorPath"] | null;
+        };
+        CorridorPath: {
+            /** @description The geometry the planner was given. */
+            planned_for: components["schemas"]["CorridorGeometry"];
+            waypoints: components["schemas"]["PlanPoint"][];
+        };
+        /** @description A corridor survey request: `POST /missions/survey/corridor`. */
+        CorridorSurvey: {
+            /** @description What the pattern's altitude is measured from. */
+            alt_frame: components["schemas"]["CorridorFrame"];
+            /** @description The line as drawn, from its start. Flight starts on the first pass at this end. */
+            centerline: components["schemas"]["PlanPoint"][];
+            pattern: components["schemas"]["SurveyPattern"];
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.
+             */
+            width_m: number;
+        };
+        CorridorSurveyResult: (components["schemas"]["PlannedCorridor"] & {
+            /** @enum {string} */
+            outcome: "planned";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         CreateMission: {
             /** @description `null` is the top level. */
             folder?: string | null;
@@ -1776,7 +1877,7 @@ export interface components {
          * @description The `kind` column and the `kind` filter.
          * @enum {string}
          */
-        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped";
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted";
         EventPage: {
             /** @description Newest first. */
             events: components["schemas"]["RecordedEvent"][];
@@ -2150,15 +2251,17 @@ export interface components {
             name: string;
             plan: number;
         };
-        /** @description One stretch of a sweep line, flown from `from` to `to`. */
+        /**
+         * @description One stretch of a line, flown from its first point to its last: two points of an area sweep,
+         *     or a corridor pass with a point at each corner.
+         */
         LineSegment: {
-            from: components["schemas"]["PlanPoint"];
             /**
              * Format: int32
-             * @description The sweep line, from 1. A concave area cuts one line into several segments.
+             * @description The line, from 1. A concave area cuts one sweep line into several segments.
              */
             line: number;
-            to: components["schemas"]["PlanPoint"];
+            points: components["schemas"]["PlanPoint"][];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -2299,6 +2402,32 @@ export interface components {
             /** @enum {string} */
             code: "listing_invalid";
         };
+        /** @description What MediaMTX sends (`authMethod: http`). */
+        MediaAuthRequest: {
+            /** @default  */
+            action: string;
+            /**
+             * @description The reader session id. MediaMTX sends null for a control API call and for the check WHEP
+             *     makes before its session exists; both read as empty.
+             * @default
+             */
+            id: string;
+            /** @default  */
+            ip: string;
+            /** @default  */
+            password: string;
+            /** @default  */
+            path: string;
+            /** @default  */
+            protocol: string;
+            /**
+             * @description The bearer token of a WHEP request.
+             * @default
+             */
+            token: string;
+            /** @default  */
+            user: string;
+        };
         MessagePage: {
             /** @description Newest first. */
             messages: components["schemas"]["VehicleMessage"][];
@@ -2319,10 +2448,13 @@ export interface components {
          * @description What the operator asked for when a step is a pattern rather than one command. Each kind
          *     expands to items of its own.
          */
-        MissionIntent: components["schemas"]["SurveyIntent"] & {
+        MissionIntent: (components["schemas"]["SurveyIntent"] & {
             /** @enum {string} */
             kind: "survey";
-        };
+        }) | (components["schemas"]["CorridorIntent"] & {
+            /** @enum {string} */
+            kind: "corridor";
+        });
         /** @description One command of a plan. `at` is `null` while the editor has no position for it. */
         MissionItem: {
             alt: components["schemas"]["PlanAltitude"];
@@ -2511,6 +2643,11 @@ export interface components {
             /** @description Trimmed, 1 to 100 characters. */
             name: string;
         };
+        /**
+         * @description Why a vehicle shows no video. The video card names each.
+         * @enum {string}
+         */
+        NoVideoReason: "off" | "server_unreachable" | "no_stream" | "not_publishing";
         /** @description What a file held that the plan does not keep. */
         NotImported: {
             fence_circles: number;
@@ -2935,7 +3072,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
         PlanLane: {
             id: string;
             name: string;
@@ -2956,6 +3093,13 @@ export interface components {
         PlanValidation: {
             checked: components["schemas"]["PlanCheck"][];
             issues: components["schemas"]["PlanIssue"][];
+        };
+        /** @description A planned corridor and the plan step that flies it. */
+        PlannedCorridor: {
+            /** @description Ready to put in a plan as `MissionIntent::Corridor`. */
+            intent: components["schemas"]["CorridorIntent"];
+            /** @description One segment per pass, numbered from the right of the line looking along it. */
+            lines: components["schemas"]["SurveyLines"];
         };
         /** @description A planned area survey and the plan step that flies it. */
         PlannedSurvey: {
@@ -3836,6 +3980,27 @@ export interface components {
         };
         /** @enum {string} */
         VehicleStatus: "unknown" | "offline" | "landed" | "ready" | "flying" | "returning";
+        /** @description What a vehicle's video card shows. */
+        VehicleVideo: {
+            codec?: string | null;
+            /** Format: int32 */
+            height?: number | null;
+            /**
+             * @description Sent as `Authorization: Bearer` on the WHEP request. It stands for this session and
+             *     stops working when the session ends, which also ends the playback.
+             */
+            read_token: string;
+            /** @enum {string} */
+            state: "live";
+            /** @description Where to play it. */
+            whep_url: string;
+            /** Format: int32 */
+            width?: number | null;
+        } | {
+            reason: components["schemas"]["NoVideoReason"];
+            /** @enum {string} */
+            state: "none";
+        };
         /** @description One verb's verdict. `reason` and `params` are the error code and params issuing it would get. */
         VerbAvailability: {
             allowed: boolean;
@@ -4284,7 +4449,7 @@ export interface operations {
                 from?: number;
                 /** @description Unix milliseconds, exclusive. */
                 to?: number;
-                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped";
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted";
                 sysid?: number;
                 /** @description Only events older than this id. */
                 before?: number;
@@ -4421,6 +4586,62 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    media_auth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaAuthRequest"];
+            };
+        };
+        responses: {
+            /** @description Allowed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -4882,6 +5103,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AreaSurveyResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_corridor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorridorSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorridorSurveyResult"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -6919,6 +7181,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_video: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleVideo"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

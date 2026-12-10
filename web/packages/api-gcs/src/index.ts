@@ -768,6 +768,11 @@ export interface components {
             /** @enum {string} */
             type: "spatial_fetch";
         } | {
+            /** @description Every vehicle video stream, after one changed. */
+            data: components["schemas"]["VideoStreams"];
+            /** @enum {string} */
+            type: "video_streams";
+        } | {
             /** @description The newest basemap download, after it moved. */
             data: components["schemas"]["BasemapDownload"];
             /** @enum {string} */
@@ -904,6 +909,18 @@ export interface components {
             position: components["schemas"]["Position"];
             source: components["schemas"]["SourceKind"];
         };
+        /** @description What a provisioning run asks one companion for. */
+        ProvisioningOrder: {
+            /**
+             * @description A profile capability the agent offers (`wifi_profile`, `lte_apn`, `vpn`) to the
+             *     reference of one of its profiles. References name profiles; secrets stay on the vehicle.
+             */
+            profile_refs?: {
+                [key: string]: string;
+            };
+            /** @description Services the agent offers to restart (`link`, `ntrip`). */
+            services?: string[];
+        };
         /** @description Every vehicle's readiness, by sysid. */
         ReadinessList: {
             vehicles: components["schemas"]["ReadinessView"][];
@@ -1006,17 +1023,30 @@ export interface components {
             kind: "vehicle_signing";
             /** Format: int32 */
             sysid: number;
+        } | {
+            /** @enum {string} */
+            kind: "companion_provisioning";
+            order: components["schemas"]["ProvisioningOrder"];
+            /** Format: int32 */
+            sysid: number;
         };
         /** @enum {string} */
         RunState: "running" | "succeeded" | "failed" | "stopped" | "interrupted";
         RunStep: components["schemas"]["StepOutcome"] & {
-            /** @description The config job the step started, streamed as `Fleet(ConfigJob)`. */
+            /**
+             * @description The config job the step started, streamed as `Fleet(ConfigJob)`, or the agent's
+             *     provisioning job.
+             */
             job_id?: string | null;
             /** Format: int32 */
             sysid: number;
             /** Format: int64 */
             updated_at: number;
         };
+        /** @enum {string} */
+        ServerProblem: "starting" | "executable_missing" | "executable_mismatch" | "start_failed" | "exited" | "api_unreachable";
+        /** @enum {string} */
+        ServerState: "off" | "unreachable" | "ready";
         /** @enum {string} */
         SeverityName: "critical" | "warning";
         /**
@@ -1231,6 +1261,27 @@ export interface components {
          * @enum {string}
          */
         VerbName: "arm" | "disarm" | "takeoff" | "land" | "rtl" | "set_mode" | "change_speed" | "pause" | "continue" | "mission_start" | "set_current" | "goto" | "land_here" | "change_altitude" | "set_yaw" | "hold_yaw" | "capture" | "gimbal" | "point_gimbal_at" | "point_gimbal_clear" | "stop_tracking" | "motor_test" | "motor_stop";
+        /** @description One vehicle path. */
+        VideoStream: {
+            codec?: string | null;
+            /** Format: int32 */
+            height?: number | null;
+            /** @description A publisher is sending to it now. */
+            publishing: boolean;
+            /** Format: int32 */
+            sysid: number;
+            /** @description Where a browser plays it. */
+            whep_url: string;
+            /** Format: int32 */
+            width?: number | null;
+        };
+        /** @description Every vehicle path MediaMTX has, and whether the server can play anything at all. */
+        VideoStreams: {
+            problem?: components["schemas"]["ServerProblem"] | null;
+            server: components["schemas"]["ServerState"];
+            /** @description By sysid. Empty unless the server is ready. */
+            streams: components["schemas"]["VideoStream"][];
+        };
         /**
          * @description `peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any
          *     flight command releases this vehicle from the order.
