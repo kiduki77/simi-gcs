@@ -46,4 +46,4 @@ pub use vehicle::{
     TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
 };
 
-pub use simi_mavlink::{Firmware, Mode, Profile};
+pub use simi_mavlink::{Firmware, MavCommand, Mode, ParamEncodeError, ParamType, Profile};

@@ -11,10 +11,11 @@ use fleet_setup::params::{
 use ops_api::link::BoxFuture;
 use ops_api::{
     Blocker, FenceName, LinkAdminError, LinkControl, LinkEpoch, LinkId, LinkSpec, LinkStatus,
-    LinkUnavailable, MissionError, ParamError, ParamName, ParamReading, SafetyVerify, SendError,
-    Sysid, TargetComponent, UnverifiedCause, VehicleStates, VerifyReuse,
+    LinkUnavailable, MavCommand, MissionError, ParamEncodeError, ParamError, ParamName,
+    ParamReading, ParamType, Profile, SafetyVerify, SendError, Sysid, TargetComponent,
+    UnverifiedCause, VehicleStates, VerifyReuse,
 };
-use ops_link::LinkManager;
+use ops_link::{LinkManager, RallyItem};
 use ops_mission::Library;
 use ops_mission::plan::{FenceAction, PlanPoint, RallyPoint};
 use ops_mission::safety::http::SafetyApi;
@@ -24,7 +25,6 @@ use ops_mission::safety::{
 };
 use ops_vehicle::fence::{BreachAction, OnboardError, OnboardFences};
 use simi_http::{Actor, Routes};
-use simi_mavlink::{MavCommand, ParamEncodeError, ParamType, Profile, RallyItem};
 use simi_store::Store;
 
 use super::ops::Ops;
