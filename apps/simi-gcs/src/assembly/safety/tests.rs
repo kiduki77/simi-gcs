@@ -32,6 +32,21 @@ impl LinkControl for Answering {
         unreachable!("reads only")
     }
 
+    fn queue_command(
+        &self,
+        _: Sysid,
+        _: TargetComponent,
+        _: MavCommand,
+        _: ops_api::QueuedBy,
+        _: ops_api::EarlierCopies,
+    ) -> BoxFuture<'_, ops_api::link::CommandAnswer> {
+        unreachable!("reads only")
+    }
+
+    fn stop_resends(&self, _: Sysid, _: Option<MavCommand>) -> BoxFuture<'_, ()> {
+        unreachable!("reads only")
+    }
+
     fn read_param(
         &self,
         _: Sysid,

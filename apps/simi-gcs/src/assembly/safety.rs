@@ -8,11 +8,11 @@ use fleet_setup::params::{
     InvalidValue, NoCurrentList, ParamWrites, Params, SafetyRow, SafetyWanted, SafetyWrite,
     WriteError,
 };
-use ops_api::link::BoxFuture;
+use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
-    Blocker, FenceName, LinkAdminError, LinkControl, LinkEpoch, LinkId, LinkSpec, LinkStatus,
-    LinkUnavailable, MavCommand, MissionError, ParamEncodeError, ParamError, ParamName,
-    ParamReading, ParamType, Profile, SafetyVerify, SendError, Sysid, TargetComponent,
+    Blocker, EarlierCopies, FenceName, LinkAdminError, LinkControl, LinkEpoch, LinkId, LinkSpec,
+    LinkStatus, LinkUnavailable, MavCommand, MissionError, ParamEncodeError, ParamError, ParamName,
+    ParamReading, ParamType, Profile, QueuedBy, SafetyVerify, Sysid, TargetComponent,
     UnverifiedCause, VehicleStates, VerifyReuse,
 };
 use ops_link::{LinkManager, RallyItem};
@@ -68,13 +68,20 @@ impl LinkControl for QueuedReads {
         self.link.link_statuses()
     }
 
-    fn send_command(
+    fn queue_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
-    ) -> BoxFuture<'_, Result<(), SendError>> {
-        self.link.send_command(sysid, component, command)
+        by: QueuedBy,
+        earlier: EarlierCopies,
+    ) -> BoxFuture<'_, CommandAnswer> {
+        self.link
+            .queue_command(sysid, component, command, by, earlier)
+    }
+
+    fn stop_resends(&self, sysid: Sysid, keep: Option<MavCommand>) -> BoxFuture<'_, ()> {
+        self.link.stop_resends(sysid, keep)
     }
 
     fn read_param(
