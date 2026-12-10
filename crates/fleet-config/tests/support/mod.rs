@@ -451,7 +451,11 @@ impl FakeProvisioning {
             .profile_refs
             .iter()
             .find(|(kind, reference)| {
-                ![("wifi_profile", "field-wifi"), ("vpn", "field-vpn")]
+                ![
+                    ("wifi_profile", "field-wifi"),
+                    ("lte_apn", "field-lte"),
+                    ("vpn", "field-vpn"),
+                ]
                     .contains(&(kind.as_str(), reference.as_str()))
             })
             .map(|(kind, _)| kind.clone())

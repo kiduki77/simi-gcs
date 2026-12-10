@@ -17,7 +17,15 @@ fn order(services: &[&str]) -> Value {
     json!({
         "kind": "companion_provisioning",
         "sysid": 1,
-        "order": { "profile_refs": { "wifi_profile": "field-wifi" }, "services": services },
+        "order": { "services": services },
+    })
+}
+
+fn profile(kind: &str, reference: &str) -> Value {
+    json!({
+        "kind": "companion_provisioning",
+        "sysid": 1,
+        "order": { "profile_refs": { kind: reference }, "services": [] },
     })
 }
 
@@ -59,7 +67,9 @@ async fn b_site_companion_provisioning() {
 #[tokio::test]
 async fn a_provisioning_run_starts_the_job_and_follows_it() {
     let gcs = one_vehicle().await;
-    let preview = run_preview(&gcs, order(&["link"])).await;
+    let mut wifi_and_link = profile("wifi_profile", "field-wifi");
+    wifi_and_link["order"]["services"] = json!(["link"]);
+    let preview = run_preview(&gcs, wifi_and_link).await;
     assert_eq!(
         preview["targets"][0]["changed"],
         json!(["wifi_profile:field-wifi", "link:"])
@@ -88,7 +98,7 @@ async fn a_provisioning_run_starts_the_job_and_follows_it() {
 async fn a_failed_job_fails_the_run_with_the_agents_code() {
     let gcs = one_vehicle().await;
     *gcs.provisioning.fail_with.lock().unwrap() = Some("nmcli_failed".to_owned());
-    let preview = run_preview(&gcs, order(&[])).await;
+    let preview = run_preview(&gcs, order(&["ntrip"])).await;
     let (_, run) = gcs.start(&preview).await;
     let run = gcs.ended(&run).await;
     assert_eq!(run["state"], "failed");
@@ -240,12 +250,14 @@ async fn a_link_cutting_order_requires_reconfirm() {
     assert_eq!(status, StatusCode::ACCEPTED, "{run}");
     gcs.ended(&run).await;
 
-    let vpn = json!({
-        "kind": "companion_provisioning",
-        "sysid": 1,
-        "order": { "profile_refs": { "vpn": "field-vpn" }, "services": [] },
-    });
-    for kind in [order(&["link"]), vpn] {
+    // `nmcli connection up` on any profile can move the route the GCS link uses.
+    for kind in [
+        order(&["link"]),
+        order(&["ntrip", "link"]),
+        profile("vpn", "field-vpn"),
+        profile("wifi_profile", "field-wifi"),
+        profile("lte_apn", "field-lte"),
+    ] {
         let preview = run_preview(&gcs, kind).await;
         assert_eq!(
             preview["targets"][0]["link_change_may_disconnect"], true,
