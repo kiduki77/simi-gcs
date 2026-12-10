@@ -48,8 +48,13 @@ impl SpatialHost for Host {
     }
 }
 
+/// The map key and the airspace age limit, for the spatial layers and the basemap.
+pub fn host(vworld: Vworld, settings: Settings) -> Arc<dyn SpatialHost> {
+    Arc::new(Host { vworld, settings })
+}
+
 pub fn spatial(store: Store, vworld: Vworld, settings: Settings) -> Spatial {
-    Spatial::new(store, Arc::new(Host { vworld, settings }), VWORLD_BASE)
+    Spatial::new(store, host(vworld, settings), VWORLD_BASE)
 }
 
 pub fn routes(spatial: &Spatial) -> Routes {

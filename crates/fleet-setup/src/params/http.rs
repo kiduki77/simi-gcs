@@ -177,6 +177,8 @@ pub struct VehicleParamsView {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ParamListView {
+    /// Names this list. A parameter write sends it back as `list_revision`.
+    pub revision: u64,
     pub firmware: ParamFirmware,
     /// From AUTOPILOT_VERSION, such as `4.5.7`. `None` when the vehicle has not said.
     pub firmware_version: Option<String>,
@@ -244,7 +246,7 @@ impl From<ParamType> for ParamTypeName {
 
 /// A float32 as the shortest decimal that reads back as the same float32, so 0.1 shows as 0.1
 /// rather than 0.10000000149011612.
-fn number(value: ParamValue) -> Option<serde_json::Number> {
+pub(super) fn number(value: ParamValue) -> Option<serde_json::Number> {
     match value {
         ParamValue::Int(int) => Some(int.into()),
         ParamValue::Real(real) => real
@@ -258,6 +260,7 @@ fn number(value: ParamValue) -> Option<serde_json::Number> {
 fn list_view(list: &ParamList) -> ParamListView {
     let choice = metadata::choose(list.firmware, list.version);
     ParamListView {
+        revision: list.revision,
         firmware: match list.firmware {
             Firmware::ArduPilot => ParamFirmware::Ardupilot,
             Firmware::Px4 => ParamFirmware::Px4,
