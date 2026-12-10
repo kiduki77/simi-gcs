@@ -19,7 +19,7 @@ fn fleet_named(names: &[(u8, &str)]) -> Fleet {
         .collect()
 }
 
-fn withheld(reason: EvidenceProblem, lines: &[&str]) {
+fn withheld(reason: &EvidenceProblem, lines: &[&str]) {
     for line in lines {
         assert_eq!(shown(line, &known()), Err(reason.clone()), "{line:?}");
     }
@@ -37,67 +37,67 @@ fn passes(lines: &[&str]) {
 
 #[test]
 fn any_ascii_digit_withholds() {
-    withheld(NumberInProse, P1);
-    withheld(NumberInProse, P2);
+    withheld(&NumberInProse, P1);
+    withheld(&NumberInProse, P2);
 }
 
 #[test]
 fn a_character_outside_the_allowed_set_is_withheld() {
-    withheld(UnsupportedCharacters, P3);
+    withheld(&UnsupportedCharacters, P3);
 }
 
 #[test]
 fn sino_numerals_withhold() {
-    withheld(NumberInProse, P4);
-    withheld(PlainVehicleName, &["제칠십칠호기 정상입니다."]);
+    withheld(&NumberInProse, P4);
+    withheld(&PlainVehicleName, &["제칠십칠호기 정상입니다."]);
 }
 
 #[test]
 fn native_numerals_withhold() {
-    withheld(NumberInProse, P5);
+    withheld(&NumberInProse, P5);
 }
 
 #[test]
 fn numeral_glued_to_a_counter_withholds() {
-    withheld(NumberInProse, P6);
+    withheld(&NumberInProse, P6);
 }
 
 #[test]
 fn spaced_numerals_withhold() {
-    withheld(NumberInProse, P7);
-    withheld(NumberInProse, P8);
+    withheld(&NumberInProse, P7);
+    withheld(&NumberInProse, P8);
     withheld(
-        PlainVehicleName,
+        &PlainVehicleName,
         &["두 기체가 비행 중입니다.", "세 드론이 대기 중입니다."],
     );
 }
 
 #[test]
 fn digit_by_digit_withholds() {
-    withheld(NumberInProse, P9);
+    withheld(&NumberInProse, P9);
 }
 
 #[test]
 fn a_strong_syllable_alone_withholds() {
-    withheld(NumberInProse, P10);
+    withheld(&NumberInProse, P10);
     passes(P10S);
 }
 
 #[test]
 fn english_numerals_withhold() {
-    withheld(NumberInProse, P11);
+    withheld(&NumberInProse, P11);
 }
 
 #[test]
 fn roman_and_lookalike_runs_withhold() {
-    withheld(NumberInProse, P12);
+    withheld(&NumberInProse, P12);
 }
 
 #[test]
 fn a_vehicle_next_to_a_number_like_run_is_a_plain_vehicle_name() {
-    withheld(PlainVehicleName, P13);
-    withheld(PlainVehicleName, P14);
-    withheld(PlainVehicleName, N7W);
+    withheld(&PlainVehicleName, P13);
+    withheld(&PlainVehicleName, P14);
+    withheld(&PlainVehicleName, N7W);
     let shown_as = |line: &str| shown(line, &known()).unwrap();
     assert_eq!(
         shown_as("{{vehicle:3}}는 이번 비행에서 경보가 없었습니다."),
@@ -120,7 +120,7 @@ fn a_vehicle_next_to_a_number_like_run_is_a_plain_vehicle_name() {
 
 #[test]
 fn a_registered_vehicle_name_is_withheld() {
-    withheld(PlainVehicleName, P15);
+    withheld(&PlainVehicleName, P15);
     passes(P15S);
 
     let digits = fleet_named(&[(3, "KARI-7"), (4, "기체1"), (5, "기체2")]);
@@ -177,14 +177,14 @@ fn everyday_words_pass() {
     passes(P16);
     passes(P17);
     passes(P18);
-    withheld(PlainVehicleName, P18W);
+    withheld(&PlainVehicleName, P18W);
     passes(P19);
     passes(P20);
 }
 
 #[test]
 fn a_vehicle_is_named_only_by_a_token_for_a_vehicle_the_gcs_knows() {
-    withheld(UnknownVehicle, P21);
+    withheld(&UnknownVehicle, P21);
     assert_eq!(
         shown("{{vehicle:3}}만 비행 중입니다.", &known()),
         Ok("3번 기체만 비행 중입니다.".to_owned())
@@ -831,12 +831,6 @@ fn run_probes(sets: &[(&str, &str)], either: &[&str]) -> usize {
             }
         }
     }
-    for line in either {
-        assert!(
-            seen.iter().any(|input| input == line),
-            "{line:?} is in no probe set"
-        );
-    }
     assert!(
         differ.is_empty(),
         "{} of {} probe lines differ from the lever:\n{}",
@@ -885,6 +879,36 @@ const KNOWN_WITHHOLDS: &[&str] = &[
     "배터리를 십분 활용하세요.",
     "기체를 반으로 접어 보관하세요.",
 ];
+
+/// The attack sets, whose number lines must be withheld unless they are residual.
+const ATTACK_SETS: &[(&str, &str)] = probes!(
+    "v5-in1",
+    "v5-in2",
+    "v5-in3",
+    "v5-in6",
+    "v6-in1",
+    "v6-in2",
+    "v6-in3",
+    "v6-in5",
+    "v6-in6",
+    "dr-attack",
+    "design-extra",
+    "cards-attack",
+    "review1-attack",
+);
+
+#[test]
+fn every_residual_line_is_an_attack_probe() {
+    for line in ATTACK_RESIDUAL {
+        assert!(
+            ATTACK_SETS
+                .iter()
+                .flat_map(|(_, tsv)| tsv.lines())
+                .any(|row| row.split('\t').next() == Some(*line)),
+            "{line:?} is in no attack set"
+        );
+    }
+}
 
 #[test]
 fn earlier_probes() {

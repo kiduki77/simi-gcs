@@ -413,7 +413,10 @@ mod tests {
             for (call, reply) in batch.iter().zip(replies) {
                 let text = reply["result"]["content"][0]["text"].as_str().unwrap();
                 let result: Value = serde_json::from_str(text).unwrap();
-                if holds_sysid(&result["rows"], 77) {
+                // F-G5-25-unknown-sysid: this route answers for a vehicle that does not exist.
+                // Its rows are still cited below, and no card of vehicle 77 may come of them.
+                let exempt = call["params"]["name"] == "fleet_vehicle_work_profile";
+                if holds_sysid(&result["rows"], 77) && !exempt {
                     answered.push(format!("{}: {text}", call["params"]["name"]));
                 }
                 for row in result["rows"].as_array().into_iter().flatten() {

@@ -487,7 +487,11 @@ mod tests {
         )
         .unwrap();
 
-        let message = remembered(Some("3번 기체의 배터리가 낮습니다."), &[card.clone()]).unwrap();
+        let message = remembered(
+            Some("3번 기체의 배터리가 낮습니다."),
+            std::slice::from_ref(&card),
+        )
+        .unwrap();
         assert_eq!(message.speaker, Speaker::Assistant);
         for part in [
             "3번 기체의 배터리가 낮습니다.",
