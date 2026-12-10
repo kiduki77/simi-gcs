@@ -29,10 +29,12 @@ const SORTIE: &str = "3-20261208T101500Z";
 const BYTES: &[u8] = b"abcd";
 
 /// Vehicle 3, disarmed on a live link. The companion fails the first chunk with 500 and never
-/// answers a later one.
+/// answers a later one, unless a test armed `panic_next`.
 struct Ports {
     fleet: watch::Sender<FleetSnapshot>,
     fetches: AtomicUsize,
+    /// The next chunk says it was asked for, waits to be let go, then panics.
+    panic_next: std::sync::Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 }
 
 impl Ports {
@@ -63,6 +65,7 @@ impl Ports {
         Self {
             fleet: watch::channel(Arc::new(fleet)).0,
             fetches: AtomicUsize::new(0),
+            panic_next: std::sync::Mutex::new(None),
         }
     }
 }
@@ -79,6 +82,13 @@ impl VehicleStates for Ports {
 
 impl CompanionFilesPort for Ports {
     fn fetch(&self, _: Sysid, _: ChunkRequest) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
+        if let Some((asked, go)) = self.panic_next.lock().unwrap().take() {
+            return Box::pin(async move {
+                asked.send(()).unwrap();
+                go.await.unwrap();
+                panic!("the companion port panics, as a test asked");
+            });
+        }
         let first = self.fetches.fetch_add(1, Ordering::SeqCst) == 0;
         Box::pin(async move {
             if first {
@@ -171,6 +181,7 @@ async fn start(retrievals: &Retrievals, starter: &Starter) -> RetrievalJob {
 struct Gcs {
     _dir: tempfile::TempDir,
     store: Store,
+    ports: Arc<Ports>,
     retrievals: Retrievals,
 }
 
@@ -221,6 +232,7 @@ async fn held() -> (Gcs, Hold) {
     let gcs = Gcs {
         _dir: dir,
         store,
+        ports,
         retrievals,
     };
     let hold = Hold {
@@ -355,6 +367,49 @@ async fn a_late_end_publish_does_not_cover_a_closed_landing_job() {
         gcs.booked(id),
         superseded,
         "the book shows the close, not the first attempt's end"
+    );
+    gcs.retrievals.stop().await;
+}
+
+/// A person cancels the job while its task holds it, then the task panics. The book keeps the
+/// cancel, as the store does: a panic never shows a finished job as `task_failed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_after_a_cancel_leaves_the_job_cancelled() {
+    let (gcs, _) = held().await;
+    let (asked, fetching) = oneshot::channel();
+    let (go, waiting) = oneshot::channel();
+    *gcs.ports.panic_next.lock().unwrap() = Some((asked, waiting));
+    let job = start(&gcs.retrievals, &Starter::Person(operator())).await;
+    fetching.await.expect("the task asks for its first chunk");
+
+    let cancelled = gcs
+        .retrievals
+        .cancel(&operator(), job.id)
+        .await
+        .expect("an open job is cancelled");
+    assert_eq!(cancelled.state, RetrievalState::Cancelled);
+    assert_eq!(
+        gcs.booked(job.id),
+        Some((RetrievalState::Cancelled, None)),
+        "the book shows the cancel at once"
+    );
+    go.send(()).unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        gcs.retrievals.inner.panic_handled.notified(),
+    )
+    .await
+    .expect("the panicking task's guard handled the book");
+
+    assert_eq!(
+        gcs.stored(job.id).await,
+        Some((RetrievalState::Cancelled, None)),
+        "the store holds the cancel"
+    );
+    assert_eq!(
+        gcs.booked(job.id),
+        Some((RetrievalState::Cancelled, None)),
+        "the book shows the cancel, not task_failed"
     );
     gcs.retrievals.stop().await;
 }

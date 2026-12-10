@@ -334,6 +334,9 @@ struct Inner {
     /// Test only: holds the next job task between its end write and its end publish.
     #[cfg(test)]
     end_hold: Mutex<Option<late_end_tests::EndHold>>,
+    /// Test only: notified once a guard dropped while its thread panicked handled the book.
+    #[cfg(test)]
+    panic_handled: tokio::sync::Notify,
 }
 
 /// Every held sortie slot. No code holds its lock across `tokio::spawn`, an abort or a guard drop.
@@ -412,6 +415,8 @@ impl Drop for SlotGuard {
             && let Some((id, epoch)) = self.attempt
         {
             self.inner.book.change(epoch, Change::Panicked { id });
+            #[cfg(test)]
+            self.inner.panic_handled.notify_one();
         }
     }
 }
@@ -622,6 +627,8 @@ impl Retrievals {
                 tokens: AtomicU64::new(1),
                 #[cfg(test)]
                 end_hold: Mutex::new(None),
+                #[cfg(test)]
+                panic_handled: tokio::sync::Notify::new(),
             }),
         })
     }
