@@ -207,6 +207,37 @@
         ],
         "type": "string"
       },
+      "ArchiveUsage": {
+        "properties": {
+          "free_bytes": {
+            "description": "Free and total bytes of the archive's volume, `null` when they cannot be read.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "held_bytes": {
+            "description": "The bytes of every file the index holds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "held_bytes"
+        ],
+        "type": "object"
+      },
       "AreaSurvey": {
         "additionalProperties": false,
         "description": "An area survey request: `POST /missions/survey/area`.",
@@ -6967,6 +6998,137 @@
         ],
         "type": "object"
       },
+      "RetrievalJob": {
+        "description": "A retrieval job as the routes and the stream show it.",
+        "properties": {
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "file_count": {
+            "description": "How many files it fetches.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetrievalReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "received_bytes": {
+            "description": "Bytes on the GCS so far, verified or not. Equal to `total_bytes` does not mean verified;\nonly `state: verified` does.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RetrievalState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "sysid",
+          "device_id",
+          "sortie_id",
+          "generation",
+          "state",
+          "file_count",
+          "total_bytes",
+          "received_bytes",
+          "created_at_ms",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "RetrievalPage": {
+        "description": "Newest first.",
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/RetrievalJob"
+            },
+            "type": "array"
+          },
+          "next_before": {
+            "description": "Pass as `before` for the next page. `null` on the last page.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "RetrievalReason": {
+        "description": "Why a job is not running.",
+        "enum": [
+          "gcs_restarted",
+          "companion_unreachable",
+          "response_forged",
+          "device_changed",
+          "companion_failed",
+          "sortie_changed",
+          "chunk_invalid",
+          "hash_mismatch",
+          "archive_write_failed",
+          "armed",
+          "armed_unknown",
+          "stale",
+          "link_lost",
+          "newer_generation"
+        ],
+        "type": "string"
+      },
+      "RetrievalState": {
+        "enum": [
+          "running",
+          "paused_armed",
+          "interrupted",
+          "failed",
+          "verified",
+          "cancelled",
+          "superseded"
+        ],
+        "type": "string"
+      },
       "RevertMission": {
         "additionalProperties": false,
         "properties": {
@@ -7520,6 +7682,27 @@
             "type": "object"
           }
         ]
+      },
+      "StartRetrieval": {
+        "description": "`POST /vehicles/{sysid}/retrievals`. No `files` means every file the vehicle lists.",
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sortie_id"
+        ],
+        "type": "object"
       },
       "StreamRatesBody": {
         "additionalProperties": false,
@@ -9253,6 +9436,48 @@
           }
         ],
         "summary": "Records that the caller saw the alert. The alert stays until its condition clears; a second\nacknowledgement keeps the first. 404 `unknown_alert` once the condition cleared."
+      }
+    },
+    "/api/ops/v1/archive/usage": {
+      "get": {
+        "operationId": "archive_usage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveUsage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What the archive holds and the room left on its volume."
       }
     },
     "/api/ops/v1/basemap/downloads": {
@@ -11313,6 +11538,151 @@
         "summary": "Ends a pad order. A vehicle it holds stays held until the operator commands it."
       }
     },
+    "/api/ops/v1/retrievals": {
+      "get": {
+        "operationId": "list_retrievals",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "sysid",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "One `RetrievalState`.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only jobs with a smaller id: the `next_before` of the previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrievalPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Retrieval jobs, newest first, by vehicle and state."
+      }
+    },
+    "/api/ops/v1/retrievals/{id}/cancel": {
+      "post": {
+        "operationId": "cancel_retrieval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrievalJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown_retrieval"
+          },
+          "409": {
+            "description": "retrieval_finished"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Cancels a job. A running one stops at its next chunk. Its partial files are removed, so a new\nstart fetches from the first byte."
+      }
+    },
     "/api/ops/v1/shapes/import": {
       "post": {
         "operationId": "import_shapes",
@@ -12877,6 +13247,85 @@
           }
         ],
         "summary": "The vehicle's pre-flight checks, judged now. Each is `pass`, `fail` or `unknown` with a\nreason code; an unreachable vehicle is `unknown` as a whole."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/retrievals": {
+      "post": {
+        "operationId": "start_retrieval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRetrieval"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrievalJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "unknown_sortie_file or no_files_chosen"
+          },
+          "404": {
+            "description": "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"
+          },
+          "409": {
+            "description": "vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "502": {
+            "description": "companion_listing_failed"
+          },
+          "503": {
+            "description": "companion_unreachable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts retrieving one sortie, or resumes its open job. Operators may. Refused while the guard\nblocks the vehicle (`vehicle_armed` with the reason), before the companion is asked."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/sorties": {

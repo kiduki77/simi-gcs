@@ -1,36 +1,124 @@
-//! Flight records joined with the fleet: the companion's sortie listing that `ops-records` reads
-//! through its port, fetched over the paired agent's signed client and put in the index's terms.
+//! Flight records joined with the fleet: the companion's sortie listing and file reads that
+//! `ops-records` reaches through its ports, over the paired agent's signed client and put in the
+//! index's terms.
+
+use std::path::Path;
+use std::sync::Arc;
 
 use fleet_agent::sorties::{
-    ListingError as WireError, RejectedSortie, SortieFile, SortieListing, SortieListingError,
-    SortieOffer, SortieState, Stamp, list_sorties,
+    Chunk, ChunkError as WireChunkError, ListingError as WireError, RejectedSortie, SortieFile,
+    SortieListing, SortieListingError, SortieOffer, SortieState, Stamp, fetch_chunk, list_sorties,
 };
 use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Registry;
 use ops_api::Sysid;
-use ops_records::index::{self, DeviceId, EndReason, SortieId};
+use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
     OfferedSortie, OfferedSorties, RejectedOffer,
 };
+use ops_records::retrieval::{
+    CHUNK_BYTES, ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
+};
 use simi_http::BoxFuture;
+use simi_store::{Store, StoreError};
 
-/// The paired companion of each sysid, as the sortie listing reaches it.
+use super::ops::Ops;
+
+/// The paired companion of each sysid, as the sortie listing and retrieval reach it.
 pub struct AgentSorties {
     pub registry: Registry,
     pub agent: FleetAgent,
 }
 
-impl CompanionSortiesPort for AgentSorties {
-    fn list(&self, sysid: Sysid) -> BoxFuture<'_, CompanionListing> {
-        let paired = self.registry.paired_device(sysid).and_then(|device| {
+impl AgentSorties {
+    fn paired(&self, sysid: Sysid) -> Option<(PairedAgent, DeviceId)> {
+        self.registry.paired_device(sysid).and_then(|device| {
             let agent = PairedAgent::parse(&device.address, &device.public_key);
             let id = DeviceId::parse(&device.device_id);
             if agent.is_none() || id.is_none() {
                 tracing::error!(device_id = device.device_id, "stored device does not parse");
             }
             agent.zip(id)
-        });
+        })
+    }
+}
+
+/// Sortie retrieval into `var/sorties/`, over the paired agents. `on_indexed` runs after each
+/// sortie is indexed.
+pub async fn retrievals(
+    store: &Store,
+    var: &Path,
+    registry: &Registry,
+    agent: &FleetAgent,
+    ops: &Ops,
+    on_indexed: Arc<dyn Fn() + Send + Sync>,
+) -> Result<Retrievals, StoreError> {
+    let port = Arc::new(AgentSorties {
+        registry: registry.clone(),
+        agent: agent.clone(),
+    });
+    Retrievals::open(RetrievalParts {
+        store: store.clone(),
+        archive: Archive::new(var.join(ARCHIVE_DIR)),
+        guard: ops.guard.clone(),
+        vehicles: Arc::clone(&ops.vehicles),
+        listings: port.clone(),
+        files: port,
+        on_indexed,
+        chunk_bytes: CHUNK_BYTES,
+    })
+    .await
+}
+
+impl CompanionFilesPort for AgentSorties {
+    fn fetch(
+        &self,
+        sysid: Sysid,
+        chunk: ChunkRequest,
+    ) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
+        let paired = self.paired(sysid);
+        Box::pin(async move {
+            let Some((agent, device)) = paired.filter(|(_, device)| *device == chunk.device) else {
+                return Err(ChunkError::DeviceChanged);
+            };
+            let read = Chunk {
+                sortie_id: chunk.sortie.as_str(),
+                path: &chunk.path,
+                offset: chunk.offset,
+                len: chunk.len,
+                sha256: &chunk.sha256,
+                size: chunk.size,
+            };
+            fetch_chunk(&self.agent.client(agent), &read)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, sysid = sysid.get(), device = %device, "sortie chunk not read");
+                    chunk_error(&error)
+                })
+        })
+    }
+}
+
+fn chunk_error(error: &WireChunkError) -> ChunkError {
+    match error {
+        WireChunkError::Agent(AgentError::TlsPinMismatch(_)) => ChunkError::ResponseForged,
+        WireChunkError::Agent(
+            AgentError::Unreachable(_) | AgentError::Tls(_) | AgentError::Protocol(_),
+        ) => ChunkError::Unreachable,
+        WireChunkError::Agent(_) | WireChunkError::RangeNotHonored | WireChunkError::BadLength => {
+            ChunkError::Invalid
+        }
+        WireChunkError::Status(status) => ChunkError::CompanionFailed { status: *status },
+        WireChunkError::ContentRangeMismatch | WireChunkError::HashHeaderMismatch => {
+            ChunkError::SortieChanged
+        }
+    }
+}
+
+impl CompanionSortiesPort for AgentSorties {
+    fn list(&self, sysid: Sysid) -> BoxFuture<'_, CompanionListing> {
+        let paired = self.paired(sysid);
         Box::pin(async move {
             let Some((agent, device)) = paired else {
                 return CompanionListing::NotPaired;

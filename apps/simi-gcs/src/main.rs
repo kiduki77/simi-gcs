@@ -166,11 +166,13 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     // Derived data only, outside the backup: deleting it rebuilds it from the archive.
     let sortie_cache = SortieCache::open(&var.join(CACHE_FILE), &[]).await?;
+    let roster = registry.subscribe();
     let filler = Filler {
         cache: sortie_cache.clone(),
         index: store.clone(),
         archive: Archive::new(var.join(ARCHIVE_DIR)),
         guard: ops.guard.clone(),
+        registered: Arc::new(move || roster.borrow().keys().copied().collect()),
         steps: Vec::new(),
     }
     .spawn();
@@ -253,6 +255,9 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let retrievals =
+        assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
+            .await?;
     let video = assembly::video::start(
         root,
         &config,
@@ -292,6 +297,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            retrievals: &retrievals,
             video: &video,
             basemap: &basemap,
         },
@@ -357,6 +363,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     }
     transfer_task.abort();
     ops.recorder.flush().await;
+    retrievals.stop().await;
     filler.stop().await;
     if let Err(error) = sortie_cache.close().await {
         tracing::error!(%error, "sortie cache not closed cleanly");
@@ -682,6 +689,15 @@ async fn print_openapi() -> Result<(), Error> {
                     ops_mission::terrain::GLO30_BASE_URL,
                 ),
             ),
+            retrievals: &assembly::records::retrievals(
+                &store,
+                dir.path(),
+                &registry,
+                &agent,
+                &ops,
+                Arc::new(|| {}),
+            )
+            .await?,
             video: &video,
             basemap: &basemap,
         },

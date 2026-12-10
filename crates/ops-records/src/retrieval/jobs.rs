@@ -1,0 +1,291 @@
+//! The `retrieval_jobs` table: planning a start, reading jobs back, and pruning finished ones.
+
+use std::collections::{BTreeMap, HashSet};
+use std::num::NonZeroU64;
+
+use ops_api::Sysid;
+use simi_store::StoreError;
+use simi_store::rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+
+use super::{Job, OPEN_STATES, RetrievalReason, RetrievalState};
+use crate::index::{self, DeviceId, EndReason, Holding, SortieFile, SortieId, SortieKey};
+use crate::listing::OfferedSortie;
+use crate::{RecordOrigin, RecordsError};
+
+/// Finished jobs kept, newest first, and the longest any is kept.
+const KEEP_FINISHED: i64 = 1000;
+const KEEP_FINISHED_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
+/// Whether a start for `offer` resumes `job` instead of superseding it: the same generation, with
+/// every file of the job still offered as it was.
+pub(super) fn resumes(job: &Job, offer: &OfferedSortie) -> bool {
+    let offered: HashSet<&SortieFile> = offer.files.iter().collect();
+    job.generation == offer.generation && job.files.iter().all(|file| offered.contains(file))
+}
+
+/// Resumes the sortie's open job when it is for the offered generation and files, or replaces it
+/// with a new one. The job fetches what was asked, what the open job fetches, and what the index
+/// already holds of this generation, so the index row it writes loses nothing. The id of the open
+/// job it superseded goes with it. A generation older than the indexed one is refused: its job
+/// would replace the archive's newer files with older ones.
+pub(super) fn plan_job(
+    tx: &Transaction<'_>,
+    key: &SortieKey,
+    sysid: Sysid,
+    origin: RecordOrigin,
+    offer: &OfferedSortie,
+    chosen: &[SortieFile],
+    now: i64,
+) -> Result<(Job, Option<i64>), RecordsError> {
+    let offered: BTreeMap<&str, &SortieFile> = offer
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let still_offered = |file: &&SortieFile| offered.get(file.path.as_str()) == Some(file);
+    let mut wanted: BTreeMap<String, SortieFile> = chosen
+        .iter()
+        .map(|file| (file.path.clone(), file.clone()))
+        .collect();
+    if let Some(held) = index::get(tx, key)? {
+        if held.row.generation > offer.generation {
+            return Err(RecordsError::GenerationRegressed {
+                held: held.row.generation.get(),
+                offered: offer.generation.get(),
+            });
+        }
+        if held.row.generation == offer.generation {
+            for file in held.files.iter().filter(still_offered) {
+                wanted.insert(file.path.clone(), file.clone());
+            }
+        }
+    }
+    // The caller holds the sortie's slot, so a `running` row here has no task: its last state
+    // write failed. It resumes like any open job.
+    let open = open_job(tx, key)?;
+    let resumable = open.as_ref().filter(|job| resumes(job, offer));
+    if let Some(job) = resumable {
+        for file in &job.files {
+            wanted.insert(file.path.clone(), file.clone());
+        }
+    }
+    let files: Vec<SortieFile> = wanted.into_values().collect();
+    let holding = if files.len() == offer.files.len() {
+        Holding::All
+    } else {
+        Holding::Some
+    };
+    let total_bytes: u64 = files.iter().map(|file| file.bytes).sum();
+    let files_json = serde_json::to_string(&files).map_err(|_| RecordsError::Storage)?;
+    let mut superseded = None;
+    let id = match (resumable, &open) {
+        (Some(job), _) => {
+            tx.execute(
+                "UPDATE retrieval_jobs SET state = 'running', reason = NULL, holding = ?2,
+                     files_json = ?3, total_bytes = ?4, updated_at_ms = ?5 WHERE id = ?1",
+                params![
+                    job.id,
+                    holding.as_str(),
+                    files_json,
+                    to_i64(total_bytes),
+                    now
+                ],
+            )
+            .map_err(StoreError::from)?;
+            job.id
+        }
+        (None, open) => {
+            if let Some(old) = open {
+                let reason = if offer.generation > old.generation {
+                    RetrievalReason::NewerGeneration
+                } else {
+                    RetrievalReason::SortieChanged
+                };
+                tx.execute(
+                    "UPDATE retrieval_jobs SET state = 'superseded', reason = ?3,
+                         updated_at_ms = ?2 WHERE id = ?1",
+                    params![old.id, now, reason.as_str()],
+                )
+                .map_err(StoreError::from)?;
+                superseded = Some(old.id);
+            }
+            tx.execute(
+                "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
+                     armed_at_ms, disarmed_at_ms, end_reason, holding, files_json, total_bytes,
+                     state, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'running', ?12, ?12)",
+                params![
+                    key.device.as_str(),
+                    key.sortie.as_str(),
+                    sysid.get(),
+                    index::generation_column(offer.generation)?,
+                    origin.as_str(),
+                    offer.armed_at_ms,
+                    offer.disarmed_at_ms,
+                    offer.end.as_str(),
+                    holding.as_str(),
+                    files_json,
+                    to_i64(total_bytes),
+                    now,
+                ],
+            )
+            .map_err(StoreError::from)?;
+            tx.last_insert_rowid()
+        }
+    };
+    let job = load(tx, id)?.ok_or(RecordsError::Storage)?;
+    Ok((job, superseded))
+}
+
+/// Every generation that the index or an open job names for a sortie sharing `key`'s directory,
+/// where a volume that folds ASCII case puts them all.
+pub(super) fn directory_generations(
+    conn: &Connection,
+    key: &SortieKey,
+) -> Result<Vec<NonZeroU64>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT generation FROM sorties
+             WHERE device_id = ?1 COLLATE NOCASE AND sortie_id = ?2 COLLATE NOCASE
+         UNION SELECT generation FROM retrieval_jobs
+             WHERE device_id = ?1 COLLATE NOCASE AND sortie_id = ?2 COLLATE NOCASE
+                 AND state IN {OPEN_STATES}"
+    ))?;
+    let rows = statement.query_map(params![key.device.as_str(), key.sortie.as_str()], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    let mut generations = Vec::new();
+    for row in rows {
+        let generation = u64::try_from(row?)
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| corrupt("generation"))?;
+        generations.push(generation);
+    }
+    Ok(generations)
+}
+
+/// Drops finished jobs past the newest [`KEEP_FINISHED`] and older than [`KEEP_FINISHED_MS`].
+pub(super) fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
+    tx.execute(
+        &format!(
+            "DELETE FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES} AND (updated_at_ms < ?1
+                 OR id NOT IN (SELECT id FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES}
+                     ORDER BY updated_at_ms DESC, id DESC LIMIT ?2))"
+        ),
+        params![now - KEEP_FINISHED_MS, KEEP_FINISHED],
+    )?;
+    Ok(())
+}
+
+const SELECT_JOBS: &str = "SELECT id, device_id, sortie_id, sysid, generation, origin, armed_at_ms,
+    disarmed_at_ms, end_reason, holding, files_json, total_bytes, received_bytes, state, reason,
+    created_at_ms, updated_at_ms FROM retrieval_jobs";
+
+pub(super) fn load(conn: &Connection, id: i64) -> Result<Option<Job>, StoreError> {
+    conn.query_row(&format!("{SELECT_JOBS} WHERE id = ?1"), [id], job_row)
+        .optional()?
+        .transpose()
+}
+
+pub(super) fn open_job(conn: &Connection, key: &SortieKey) -> Result<Option<Job>, StoreError> {
+    conn.query_row(
+        &format!(
+            "{SELECT_JOBS} WHERE device_id = ?1 AND sortie_id = ?2 AND state IN {OPEN_STATES}"
+        ),
+        params![key.device.as_str(), key.sortie.as_str()],
+        job_row,
+    )
+    .optional()?
+    .transpose()
+}
+
+/// Every job a person can still resume.
+pub(super) fn open_jobs(conn: &Connection) -> Result<Vec<Job>, StoreError> {
+    let mut statement = conn.prepare(&format!("{SELECT_JOBS} WHERE state IN {OPEN_STATES}"))?;
+    let rows = statement.query_map([], job_row)?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        jobs.push(row??);
+    }
+    Ok(jobs)
+}
+
+pub(super) fn select(
+    conn: &Connection,
+    sysid: Option<u8>,
+    state: Option<RetrievalState>,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Vec<Job>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "{SELECT_JOBS} WHERE (?1 IS NULL OR sysid = ?1) AND (?2 IS NULL OR state = ?2)
+             AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT ?4"
+    ))?;
+    let rows = statement.query_map(
+        params![sysid, state.map(RetrievalState::as_str), before, limit],
+        job_row,
+    )?;
+    let mut jobs = Vec::new();
+    for row in rows {
+        jobs.push(row??);
+    }
+    Ok(jobs)
+}
+
+/// A row, or the column this build cannot read.
+pub(super) fn job_row(
+    raw: &simi_store::rusqlite::Row<'_>,
+) -> simi_store::rusqlite::Result<Result<Job, StoreError>> {
+    let text = |index: usize| raw.get::<_, String>(index);
+    let read = (|| -> Result<Job, &'static str> {
+        let key = SortieKey {
+            device: DeviceId::parse(&text(1).map_err(|_| "device_id")?).ok_or("device_id")?,
+            sortie: SortieId::parse(&text(2).map_err(|_| "sortie_id")?).ok_or("sortie_id")?,
+        };
+        let count = |index: usize, column: &'static str| {
+            raw.get::<_, i64>(index)
+                .ok()
+                .and_then(|value| u64::try_from(value).ok())
+                .ok_or(column)
+        };
+        Ok(Job {
+            id: raw.get(0).map_err(|_| "id")?,
+            key,
+            sysid: raw
+                .get::<_, u8>(3)
+                .ok()
+                .and_then(Sysid::new)
+                .ok_or("sysid")?,
+            generation: NonZeroU64::new(count(4, "generation")?).ok_or("generation")?,
+            origin: RecordOrigin::parse(&text(5).map_err(|_| "origin")?).ok_or("origin")?,
+            armed_at_ms: raw.get(6).map_err(|_| "armed_at_ms")?,
+            disarmed_at_ms: raw.get(7).map_err(|_| "disarmed_at_ms")?,
+            end: EndReason::parse(&text(8).map_err(|_| "end_reason")?).ok_or("end_reason")?,
+            holding: Holding::parse(&text(9).map_err(|_| "holding")?).ok_or("holding")?,
+            files: serde_json::from_str(&text(10).map_err(|_| "files_json")?)
+                .map_err(|_| "files_json")?,
+            total_bytes: count(11, "total_bytes")?,
+            received_bytes: count(12, "received_bytes")?,
+            state: RetrievalState::parse(&text(13).map_err(|_| "state")?).ok_or("state")?,
+            reason: match raw.get::<_, Option<String>>(14).map_err(|_| "reason")? {
+                Some(reason) => Some(RetrievalReason::parse(&reason).ok_or("reason")?),
+                None => None,
+            },
+            created_at_ms: raw.get(15).map_err(|_| "created_at_ms")?,
+            updated_at_ms: raw.get(16).map_err(|_| "updated_at_ms")?,
+        })
+    })();
+    Ok(read.map_err(corrupt))
+}
+
+pub(super) fn corrupt(column: &'static str) -> StoreError {
+    StoreError::from(simi_store::rusqlite::Error::FromSqlConversionFailure(
+        0,
+        simi_store::rusqlite::types::Type::Text,
+        format!("retrieval_jobs.{column} holds a value this build does not read").into(),
+    ))
+}
+
+pub(super) fn to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}

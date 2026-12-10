@@ -82,6 +82,11 @@ pub enum RegistryError {
         declared: u8,
         requested: u8,
     },
+    /// A stored device's id differs from the requested one only in case. Windows would give both
+    /// one archive directory. Nothing changed.
+    DeviceIdCaseVariant {
+        device_id: String,
+    },
     /// Another paired device holds this sysid.
     SysidTaken {
         sysid: u8,
@@ -208,6 +213,7 @@ impl DomainError for RegistryError {
             RegistryError::SysidRequired => "sysid_required",
             RegistryError::SysidMismatch { .. } => "sysid_mismatch",
             RegistryError::SysidTaken { .. } => "sysid_taken",
+            RegistryError::DeviceIdCaseVariant { .. } => "device_id_case_variant",
             RegistryError::EnrollmentConflict { .. } => "enrollment_conflict",
             RegistryError::PayloadUnitNotFound => "payload_unit_not_found",
             RegistryError::PartNotFound => "part_not_found",
@@ -282,6 +288,7 @@ impl DomainError for RegistryError {
             | RegistryError::ClockSkew
             | RegistryError::SysidMismatch { .. }
             | RegistryError::SysidTaken { .. }
+            | RegistryError::DeviceIdCaseVariant { .. }
             | RegistryError::EnrollmentConflict { .. }
             | RegistryError::SerialTaken
             | RegistryError::PayloadUnitMounted { .. }
@@ -332,7 +339,8 @@ impl DomainError for RegistryError {
             RegistryError::SimSysidRegistered { sysid }
             | RegistryError::SimVehicle { sysid }
             | RegistryError::SimVehicleUseDetach { sysid } => put("sysid", (*sysid).into()),
-            RegistryError::SimDeviceKnown { device_id } => {
+            RegistryError::SimDeviceKnown { device_id }
+            | RegistryError::DeviceIdCaseVariant { device_id } => {
                 put("device_id", device_id.as_str().into());
             }
             RegistryError::EnrollmentConflict { fields } => put(
