@@ -7,6 +7,11 @@
 //! Where a world package covers home, home stands on its lowest layer, a DTM where it has one,
 //! since a roof or tree top under home would lower every flown altitude. A target above the
 //! ground stands on the surface, the trees and roofs included.
+//! A vehicle that takes off from a roof or another raised point then flies every altitude above
+//! home higher above sea level than planned, by the takeoff point's height over that ground. A
+//! check against a ceiling above sea level, such as an airspace's upper limit or an altitude cap,
+//! reads the planned altitudes, so the operator gives that height as [`HomeGround`]'s
+//! `above_ground_m`.
 //! A plan's sea level is EGM2008 too. The altitude a vehicle reports for its home is never used:
 //! barometric and GNSS altitudes drift by metres. When it is more than
 //! [`HOME_AMSL_TOLERANCE_M`] from the terrain's, the result carries
