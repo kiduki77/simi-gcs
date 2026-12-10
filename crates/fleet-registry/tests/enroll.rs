@@ -761,7 +761,11 @@ async fn a_sim_companion_enrolls_hidden_and_is_forgotten_without_trace() {
     assert!(server.registry.vehicles()[&sysid].visible);
     in_team(&server.registry, 250).await;
 
-    assert!(server.registry.forget_sim(ALPHA).await.unwrap());
+    let shouted = ALPHA.to_ascii_uppercase();
+    assert!(
+        server.registry.forget_sim(&shouted).await.unwrap(),
+        "another spelling of the id names the same device"
+    );
     assert!(
         team_members(&server.registry).is_empty(),
         "it left its team"

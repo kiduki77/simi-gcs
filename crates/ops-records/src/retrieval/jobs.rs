@@ -96,10 +96,10 @@ pub(super) fn plan_job(
         }
         (None, open) => {
             if let Some(old) = open {
-                let reason = if old.generation == offer.generation {
-                    RetrievalReason::SortieChanged
-                } else {
+                let reason = if offer.generation > old.generation {
                     RetrievalReason::NewerGeneration
+                } else {
+                    RetrievalReason::SortieChanged
                 };
                 tx.execute(
                     "UPDATE retrieval_jobs SET state = 'superseded', reason = ?3,

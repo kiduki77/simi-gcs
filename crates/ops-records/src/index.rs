@@ -427,7 +427,8 @@ pub fn check_files(files: &[SortieFile]) -> Result<(), PutError> {
 
 /// Indexes `sortie`, replacing what was held for its key: a new generation replaces the old one and
 /// its file list. Write it in the transaction that placed the files. A file list the archive could
-/// not hold under the sortie directory is refused before anything is written.
+/// not hold under the sortie directory is refused before anything is written. Call it only while
+/// holding the sortie's slot, so no other writer replaces the row between its read and this write.
 pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<(), PutError> {
     check_files(&sortie.files)?;
     let row = &sortie.row;

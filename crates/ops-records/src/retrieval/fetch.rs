@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Write as _};
 use std::num::NonZeroU64;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::SystemTime;
@@ -353,13 +353,21 @@ async fn until_blocked(inner: &Inner, sysid: Sysid) -> BlockReason {
 
 /// Moves each verified staged copy to its path in the generation's directory, and syncs every
 /// directory a move wrote, up to the archive root, before the commit names the files. A file the
-/// directory already held with its sha256 has no staged copy and stays.
+/// directory already held with its sha256 has no staged copy and stays. The generation's own
+/// directory chain is synced even when nothing moved, as the earlier run of a resumed job may have
+/// created it without syncing.
 pub(super) fn publish_files(
     files: &[SortieFile],
     staging: &Path,
     generation_dir: &Path,
 ) -> io::Result<()> {
-    let mut written = BTreeSet::new();
+    std::fs::create_dir_all(generation_dir)?;
+    // The generation, sortie and device directories and the archive root.
+    let mut written: BTreeSet<PathBuf> = generation_dir
+        .ancestors()
+        .take(4)
+        .map(Path::to_path_buf)
+        .collect();
     for file in files {
         let staged = staging.join(staged_name(file));
         if !staged.is_file() {
@@ -376,16 +384,6 @@ pub(super) fn publish_files(
             );
         }
         std::fs::rename(&staged, &target)?;
-    }
-    if !written.is_empty() {
-        // The sortie directory, the device directory and the archive root.
-        written.extend(
-            generation_dir
-                .ancestors()
-                .skip(1)
-                .take(3)
-                .map(Path::to_path_buf),
-        );
     }
     for dir in &written {
         sync_dir(dir)?;

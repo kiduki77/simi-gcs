@@ -1035,8 +1035,19 @@ async fn a_restart_removes_generation_files_no_index_or_open_job_names() {
 #[tokio::test]
 async fn a_device_id_spelled_in_other_case_is_the_same_archive_key() {
     let gcs = gcs(Vehicle::with(&[("m.bin", b"generation one")])).await;
+    let mut book = gcs.retrievals.subscribe();
     let (_, job) = gcs.start(None).await;
-    gcs.until_state(&job["id"], "verified").await;
+    let id = job["id"].as_i64().unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        book.wait_for(|book| {
+            book.get(&id)
+                .is_some_and(|job| job.state == RetrievalState::Verified)
+        }),
+    )
+    .await
+    .expect("the task ends")
+    .unwrap();
 
     let shouted = DeviceId::parse(&DEVICE.to_ascii_uppercase()).unwrap();
     let lowered = DeviceId::parse(&DEVICE.to_ascii_lowercase()).unwrap();
@@ -1163,6 +1174,47 @@ async fn a_newer_generation_supersedes_an_open_job() {
 }
 
 #[tokio::test]
+async fn a_generation_indexed_while_a_job_fetches_fails_the_job_and_keeps_the_index() {
+    let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    let gate = gcs.companion.pace();
+    let (_, job) = gcs.start(None).await;
+    gate.add_permits(1);
+    gcs.until(&job["id"], "the first chunk lands", |job| {
+        job["received_bytes"] == CHUNK
+    })
+    .await;
+
+    let newer = index_beside(&gcs, key(), 2).await;
+    gate.add_permits(1000);
+    let failed = gcs.until_state(&job["id"], "failed").await;
+    assert_eq!(failed["reason"], "newer_generation");
+    assert_eq!(gcs.held().await.unwrap().row.generation.get(), 2);
+    assert!(newer.is_file(), "the newer generation's file stays");
+    assert!(
+        !gcs.generation_dir(1).join("logs/fc.bin").exists(),
+        "nothing of the older generation reached the archive"
+    );
+    gcs.assert_index_matches_disk().await;
+}
+
+#[tokio::test]
+async fn a_listing_older_than_an_open_job_replaces_it_as_a_changed_sortie() {
+    let mut second = Vehicle::with(&[("logs/fc.bin", LOG)]);
+    second.generation = 2;
+    let gcs = gcs(second).await;
+    *gcs.companion.fail_at.lock().unwrap() = Some(CHUNK);
+    let (_, old) = gcs.start(None).await;
+    gcs.until_state(&old["id"], "interrupted").await;
+
+    *gcs.companion.vehicle.lock().unwrap() = Vehicle::with(&[("logs/fc.bin", LOG)]);
+    let (status, job) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    let replaced = gcs.job(&old["id"]).await;
+    assert_eq!(replaced["state"], "superseded");
+    assert_eq!(replaced["reason"], "sortie_changed");
+}
+
+#[tokio::test]
 async fn a_restart_marks_running_jobs_interrupted() {
     let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
     let gate = gcs.companion.pace();
@@ -1227,4 +1279,49 @@ async fn an_unpaired_vehicle_or_unlisted_sortie_is_not_found() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["code"], "unknown_retrieval");
     drop(gcs.dir);
+}
+
+#[tokio::test]
+async fn space_counts_partials_only_of_the_job_a_start_resumes() {
+    const HUGE: u64 = 1 << 60;
+    let mut vehicle = Vehicle::with(&[("a.bin", b"aaaaaaaa"), ("c.bin", b"cccccccc")]);
+    vehicle.listed.push(SortieFile {
+        path: "b.bin".to_owned(),
+        role: "channel".to_owned(),
+        sha256: sha_hex(b"never served"),
+        bytes: HUGE,
+    });
+    let gcs = gcs(vehicle).await;
+    *gcs.companion.fail_at.lock().unwrap() = Some(CHUNK);
+    let (_, job) = gcs.start(Some(&["a.bin", "c.bin"])).await;
+    let stopped = gcs.until_state(&job["id"], "interrupted").await;
+    assert_eq!(stopped["received_bytes"], CHUNK, "a.bin is half staged");
+
+    let (status, refused) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(
+        refused["params"]["needed_bytes"],
+        HUGE + 8 + 8 - CHUNK,
+        "a resumed job's partial counts as held"
+    );
+
+    {
+        let mut vehicle = gcs.companion.vehicle.lock().unwrap();
+        let c = vehicle
+            .listed
+            .iter_mut()
+            .find(|file| file.path == "c.bin")
+            .unwrap();
+        c.sha256 = sha_hex(b"CCCCCCCC");
+        vehicle
+            .served
+            .insert("c.bin".to_owned(), b"CCCCCCCC".to_vec());
+    }
+    let (status, refused) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(
+        refused["params"]["needed_bytes"],
+        HUGE + 8 + 8,
+        "a superseded job's partial does not count, as the start removes it"
+    );
 }

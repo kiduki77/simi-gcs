@@ -13,6 +13,7 @@ use simi_http::Actor;
 use simi_store::rusqlite::params;
 use simi_store::{Durability, StoreError};
 
+use crate::enroll::canonical_device_id;
 use crate::{DevicePairing, EnrollRequest, Enrollment, Registry, RegistryError, RegistryOrigin};
 
 impl Registry {
@@ -74,7 +75,9 @@ impl Registry {
     /// real device or vehicle is never touched. False when there was no such device.
     pub async fn forget_sim(&self, device_id: &str) -> Result<bool, RegistryError> {
         let _write = self.inner.writes.lock().await;
-        let Some(device) = self.devices().get(device_id).filter(|d| d.sim).cloned() else {
+        let Some(device) = canonical_device_id(device_id)
+            .and_then(|id| self.devices().get(&id).filter(|d| d.sim).cloned())
+        else {
             return Ok(false);
         };
         let id = device.device_id.clone();
