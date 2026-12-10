@@ -91,9 +91,10 @@ pub enum GcsHostRefusal {
     /// Digits and dots, or `0x` hex, that are not a dotted quad. The vehicle's resolver reads
     /// `2130706433`, `0x7f000001`, `127.1` and `017700000001` as 127.0.0.1 and `0` as 0.0.0.0.
     NotCanonical,
-    /// Loopback (Debian's 127.0.1.1 for the vehicle's own name among it), unspecified, or a
-    /// localhost name. Linux connects all of them to the vehicle. The vehicle's own LAN address
-    /// does too, but only the vehicle knows its addresses, so it passes here.
+    /// Loopback, unspecified, or a localhost name. Linux connects all of them to the vehicle.
+    /// Debian maps the vehicle's own hostname to 127.0.1.1, which loopback covers. The vehicle's
+    /// own LAN address reaches the vehicle too, but only the vehicle knows its addresses, so it
+    /// passes here.
     TheVehicle,
     /// An IPv6 address. The vehicle dials `udpc:{host}:{port}` with gomavlib's IPv4-only client.
     Ipv6,
@@ -103,7 +104,7 @@ pub enum GcsHostRefusal {
 }
 
 impl GcsHost {
-    pub const MAX_CHARS: usize = 253;
+    const MAX_CHARS: usize = 253;
 
     pub fn parse(host: &str) -> Result<Self, GcsHostRefusal> {
         let host = host.trim();
