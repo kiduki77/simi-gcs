@@ -56,7 +56,7 @@ use crate::listing::{CompanionListing, CompanionSortiesPort, ListingError, Offer
 use crate::release::CompanionReleasePort;
 use crate::{RecordOrigin, RecordsError, page_limit, unix_ms};
 
-mod fetch;
+pub(crate) mod fetch;
 mod jobs;
 
 use fetch::{file_len, part_name, remove_dir_if_present, run, space, staged_name};
