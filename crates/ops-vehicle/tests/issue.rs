@@ -23,6 +23,7 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
 };
 use simi_mavlink::{Firmware, Mode, mode_table};
 use support::*;
+use tokio::task::JoinHandle;
 
 const AUTO: u32 = 3;
 const LOITER: u32 = 5;
@@ -627,7 +628,7 @@ async fn a19_a_report_inside_the_window_counts_however_late_the_link_answers() {
     let pulse = pulsing(&rig, LOITER).await;
     run_for(Duration::from_millis(100)).await;
     let link = FakeControl::default();
-    link.delay(Duration::from_millis(4_200));
+    link.delay(Duration::from_millis(4_800));
     link.answer(Some(Err(SendError::NoAck)));
     let guided = issue_later(&commander(&rig, &link, None), set_mode("GUIDED"));
     run_for(Duration::from_millis(400)).await;
@@ -751,9 +752,50 @@ async fn a26_a_mode_unknown_or_stale_before_the_send_confirms_nothing() {
         rtl.await.unwrap(),
         Err(IssueError::Send(SendError::AckAmbiguous))
     );
+    // Design 111 P4: the armed bit is stale at the send. A heartbeat after it shows armed.
+    let rig = Rig::new();
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(LOITER, false));
+    rig.send(L1, 1, home(375_000_000));
+    rig.send(L1, 1, ground());
+    run_for(Duration::from_secs(4)).await;
+    let link = FakeControl::default();
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let arm = issue_later(&commander(&rig, &link, None), Command::Arm);
+    run_for(Duration::from_millis(400)).await;
+    let _pulse = rig.pulse(L1, 1, LOITER);
+    run_for(Duration::from_secs(6)).await;
+    assert_eq!(arm.await.unwrap(), Err(IssueError::Send(SendError::NoAck)));
+
+    // Design 111 P5: a PX4 takeoff with the altitude unknown, then stale, at the send.
+    for stale in [false, true] {
+        let rig = Rig::new();
+        rig.identity(1, IdentityState::Ok);
+        rig.send(L1, 1, home(375_000_000));
+        if stale {
+            rig.send(L1, 1, altitude(0.0));
+        }
+        let pulse = rig.pulse_px4(L1, 1, PX4_LOITER);
+        settle().await;
+        run_for(Duration::from_secs(if stale { 4 } else { 0 }) + Duration::from_millis(100)).await;
+        let link = FakeControl::default();
+        link.delay(LINK_DEADLINE);
+        link.answer(Some(Err(SendError::NoAck)));
+        let task = issue_later(&commander(&rig, &link, None), takeoff(15.0));
+        run_for(Duration::from_millis(400)).await;
+        pulse.set(PX4_TAKEOFF);
+        rig.send(L1, 1, altitude(0.5));
+        run_for(Duration::from_secs(6)).await;
+        assert_eq!(
+            task.await.unwrap().map(|outcome| outcome.confirmed_by),
+            NO_ACK,
+            "PX4 takeoff, altitude stale: {stale}"
+        );
+    }
 }
 
-/// The window is 3 s from the send, however long the ambiguous answer took.
+/// The window is 4.5 s from the send, however long the ambiguous answer took (amendment 111-A1).
 #[tokio::test(start_paused = true)]
 async fn a26_the_window_counts_from_the_send() {
     async fn rtl_shown(
@@ -778,12 +820,12 @@ async fn a26_the_window_counts_from_the_send() {
     link.delay(Duration::from_millis(2_900));
     link.answer(Some(Err(SendError::AckAmbiguous)));
     let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
-    run_for(Duration::from_millis(2_950)).await;
-    assert!(!rtl.is_finished(), "still waiting at 2.95 s");
+    run_for(Duration::from_millis(4_450)).await;
+    assert!(!rtl.is_finished(), "still waiting at 4.45 s");
     run_for(Duration::from_millis(100)).await;
     assert!(
         rtl.is_finished(),
-        "done at 3 s from the send, not from the answer"
+        "done at 4.5 s from the send, not from the answer"
     );
 
     assert_eq!(
@@ -797,9 +839,14 @@ async fn a26_the_window_counts_from_the_send() {
         "RTL from 5.9 s, answer at 2.9 s"
     );
     assert_eq!(
-        rtl_shown(Duration::from_millis(4_500), Duration::from_millis(3_200)).await,
+        rtl_shown(Duration::from_millis(4_400), Duration::from_millis(3_200)).await,
+        SEEN_AFTER_AMBIGUOUS,
+        "RTL from 3.9 s, answer at 4.4 s"
+    );
+    assert_eq!(
+        rtl_shown(Duration::from_millis(5_000), Duration::from_millis(4_000)).await,
         AMBIGUOUS,
-        "RTL from 3.9 s, answer at 4.5 s"
+        "RTL from 4.9 s, answer at 5.0 s"
     );
 }
 
@@ -850,6 +897,45 @@ async fn a15_an_identity_change_during_the_wait_confirms_nothing() {
     assert_eq!(
         rtl.await.unwrap(),
         Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+    // Design 111 D4: one board kept, and the links it may be routed by change during the wait.
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, GUIDED).await;
+    rig.identity(1, restricted_to_l1());
+    settle().await;
+    let link = FakeControl::default();
+    link.delay(Duration::from_secs(1));
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(400)).await;
+    rig.identity(
+        1,
+        IdentityState::Restricted {
+            kept: ops_api::BoardId::Uid(1),
+            routable: vec![L1, L2],
+        },
+    );
+    pulse.set(RTL);
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap(),
+        Err(IssueError::Send(SendError::AckAmbiguous))
+    );
+
+    // Design 111 D5: the vehicle is heard on a second link too, its identity unchanged.
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, GUIDED).await;
+    let link = FakeControl::default();
+    link.delay(Duration::from_secs(1));
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let rtl = issue_later(&commander(&rig, &link, None), Command::Rtl);
+    run_for(Duration::from_millis(400)).await;
+    pulse.set(RTL);
+    rig.send(L2, 1, heartbeat(RTL, true));
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        rtl.await.unwrap().map(|outcome| outcome.confirmed_by),
+        SEEN_AFTER_AMBIGUOUS
     );
 }
 
@@ -1213,4 +1299,706 @@ async fn a19_the_witness_starts_when_the_command_is_queued() {
             MavCmd::MAV_CMD_COMPONENT_ARM_DISARM
         ]
     );
+}
+
+// Design 111: what telemetry may confirm when the ACK is lost, and for how long it is read.
+
+const THROW: u32 = 18;
+const PX4_POSCTL: u32 = 3 << 16;
+const PX4_TAKEOFF: u32 = (4 << 16) | (2 << 24);
+const PX4_LOITER: u32 = (4 << 16) | (3 << 24);
+const PX4_MISSION: u32 = (4 << 16) | (4 << 24);
+const PX4_RTL: u32 = (4 << 16) | (5 << 24);
+const PX4_LAND: u32 = (4 << 16) | (6 << 24);
+
+/// A position report over home, `alt_m` above it.
+fn altitude(alt_m: f64) -> MavMessage {
+    MavMessage::GLOBAL_POSITION_INT(GLOBAL_POSITION_INT_DATA {
+        lat: 375_000_000,
+        lon: 1_270_000_000,
+        relative_alt: (alt_m * 1000.0).round() as i32,
+        hdg: 9_000,
+        ..GLOBAL_POSITION_INT_DATA::DEFAULT
+    })
+}
+
+fn px4_elsewhere(ack: AckGap, mode: &str) -> Result<Confirmation, IssueError> {
+    let mode = mode_table(Firmware::Px4).by_name(mode).unwrap();
+    Err(IssueError::OtherMode {
+        ack,
+        mode: Mode::Known(mode),
+    })
+}
+
+/// What the vehicle reports from some moment on.
+#[derive(Debug, Clone, Copy)]
+enum Shows {
+    Mode(u32),
+    Armed(bool),
+    Alt(f64),
+}
+
+/// What the vehicle reports after the send, each at that many milliseconds.
+type Script<'a> = &'a [(u64, Shows)];
+
+/// Vehicle 1 with its identity trusted and home known, heartbeating once a second.
+struct Vehicle {
+    pulse: Pulse,
+    beat: fn(u32, bool) -> MavMessage,
+    mode: u32,
+    armed: bool,
+}
+
+impl Vehicle {
+    /// Starts heartbeating in `mode` and reports `alt_m` once, then lets 100 ms pass.
+    async fn start(rig: &Rig, firmware: Firmware, mode: u32, armed: bool, alt_m: f64) -> Self {
+        rig.identity(1, IdentityState::Ok);
+        rig.send(L1, 1, home(375_000_000));
+        rig.send(L1, 1, altitude(alt_m));
+        let (pulse, beat): (Pulse, fn(u32, bool) -> MavMessage) = match firmware {
+            Firmware::ArduPilot => (rig.pulse(L1, 1, mode), heartbeat),
+            Firmware::Px4 => (rig.pulse_px4(L1, 1, mode), px4_heartbeat),
+        };
+        pulse.set_armed(armed);
+        settle().await;
+        run_for(Duration::from_millis(100)).await;
+        Self {
+            pulse,
+            beat,
+            mode,
+            armed,
+        }
+    }
+
+    /// The vehicle reports `shows` now, and its heartbeat keeps saying so.
+    fn show(&mut self, rig: &Rig, shows: Shows) {
+        match shows {
+            Shows::Mode(mode) => {
+                self.mode = mode;
+                self.pulse.set(mode);
+            }
+            Shows::Armed(armed) => {
+                self.armed = armed;
+                self.pulse.set_armed(armed);
+            }
+            Shows::Alt(alt_m) => {
+                rig.send(L1, 1, altitude(alt_m));
+                return;
+            }
+        }
+        rig.send(L1, 1, (self.beat)(self.mode, self.armed));
+    }
+}
+
+type Timed = (Result<Confirmation, IssueError>, Duration);
+
+/// Issues `command` now, on a task of its own that also tells how long the issue took.
+fn issue_timed(commander: &ops_vehicle::Commander, command: Command) -> JoinHandle<Timed> {
+    let commander = commander.clone();
+    tokio::spawn(async move {
+        let start = tokio::time::Instant::now();
+        let result = commander
+            .issue(sysid(1), command, CommandSource::Operator)
+            .await
+            .map(|outcome| outcome.confirmed_by);
+        (result, start.elapsed())
+    })
+}
+
+/// Lets the issue run, a fence clamp on a blocking thread included, until its command is with
+/// the link, without moving the clock.
+async fn went_out(link: &FakeControl, task: &JoinHandle<Timed>) {
+    for _ in 0..2_000 {
+        if !link.sent().is_empty() {
+            return;
+        }
+        assert!(!task.is_finished(), "refused before the send");
+        std::thread::sleep(Duration::from_millis(1));
+        settle().await;
+    }
+    panic!("the command never went out");
+}
+
+/// Issues `command` now. The link answers `answer` `answer_after` the send; each `(ms, shows)`
+/// reaches the fleet that many milliseconds after the send. Answers how the command ended and
+/// how long after the send.
+async fn scripted(
+    rig: &Rig,
+    vehicle: &mut Vehicle,
+    command: Command,
+    answer: SendError,
+    answer_after: Duration,
+    script: &[(u64, Shows)],
+) -> Timed {
+    let link = FakeControl::default();
+    link.delay(answer_after);
+    link.answer(Some(Err(answer)));
+    let task = issue_timed(&commander(rig, &link, None), command);
+    went_out(&link, &task).await;
+    let mut at = 0;
+    for &(ms, shows) in script {
+        run_for(Duration::from_millis(ms - at)).await;
+        at = ms;
+        vehicle.show(rig, shows);
+        settle().await;
+    }
+    run_for(Duration::from_secs(6)).await;
+    task.await.unwrap()
+}
+
+/// As [`scripted`], with the ACK lost: the link answers `NoAck` at its deadline.
+async fn lost(
+    rig: &Rig,
+    vehicle: &mut Vehicle,
+    command: Command,
+    script: &[(u64, Shows)],
+) -> Result<Confirmation, IssueError> {
+    scripted(
+        rig,
+        vehicle,
+        command,
+        SendError::NoAck,
+        LINK_DEADLINE,
+        script,
+    )
+    .await
+    .0
+}
+
+fn takeoff(alt_m: f64) -> Command {
+    Command::Takeoff {
+        alt_m: AltM::new(alt_m).unwrap(),
+    }
+}
+
+/// Design 111 V3. Every mode verb, on both firmwares, is confirmed by the mode it asks for: a
+/// return by any return mode, a pause by the firmware's hold mode, a continue by its mission mode.
+#[tokio::test(start_paused = true)]
+async fn a19_every_mode_verb_is_confirmed_by_the_mode_it_asks_for() {
+    for (firmware, before, command, after) in [
+        (Firmware::ArduPilot, GUIDED, Command::Rtl, SMART_RTL),
+        (Firmware::Px4, PX4_MISSION, Command::Rtl, PX4_RTL),
+        (Firmware::Px4, PX4_MISSION, Command::Pause, PX4_LOITER),
+        (Firmware::Px4, PX4_LOITER, Command::Continue, PX4_MISSION),
+        (Firmware::Px4, PX4_MISSION, Command::Land, PX4_LAND),
+        (Firmware::Px4, PX4_MISSION, set_mode("POSCTL"), PX4_POSCTL),
+    ] {
+        let label = format!("{firmware:?} {before} {command:?} {after}");
+        let rig = Rig::new();
+        let mut vehicle = Vehicle::start(&rig, firmware, before, true, 20.0).await;
+        let result = lost(&rig, &mut vehicle, command, &[(800, Shows::Mode(after))]).await;
+        assert_eq!(result, SEEN_AFTER_NO_ACK, "{label}");
+    }
+}
+
+/// Design 111 decision after review 2. An ArduCopter climb in GUIDED does not prove a takeoff
+/// command was taken: another controller's attitude target or an earlier takeoff still climbing
+/// looks the same. A lost takeoff ACK on ArduCopter keeps the link's answer, whatever the vehicle
+/// shows, and never reads as another mode.
+#[tokio::test(start_paused = true)]
+async fn a19_a_lost_arducopter_takeoff_ack_keeps_the_link_answer() {
+    let climb = [
+        (1_000, Shows::Alt(0.35)),
+        (1_500, Shows::Alt(1.0)),
+        (2_000, Shows::Alt(1.8)),
+        (2_500, Shows::Alt(2.6)),
+        (3_000, Shows::Alt(4.0)),
+    ];
+    let cases: [(&str, f64, f64, Script); 7] = [
+        ("climbs", 0.2, 15.0, &climb),
+        ("throw", 0.2, 15.0, &[(1_000, Shows::Mode(THROW))]),
+        ("failsafe land", 0.2, 15.0, &[(1_000, Shows::Mode(LAND))]),
+        (
+            "pilot climbs in loiter",
+            0.2,
+            15.0,
+            &[(800, Shows::Mode(LOITER)), (1_500, Shows::Alt(3.0))],
+        ),
+        ("low target", 0.2, 1.5, &climb),
+        (
+            "pre-arm drift",
+            -1.6,
+            15.0,
+            &[(1_000, Shows::Alt(0.0)), (2_000, Shows::Alt(0.1))],
+        ),
+        ("stays on the ground", 0.2, 15.0, &[]),
+    ];
+    for (label, before_m, alt_m, script) in cases {
+        let rig = Rig::new();
+        let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, GUIDED, true, before_m).await;
+        let (result, took) = scripted(
+            &rig,
+            &mut vehicle,
+            takeoff(alt_m),
+            SendError::NoAck,
+            LINK_DEADLINE,
+            script,
+        )
+        .await;
+        assert_eq!(result, NO_ACK, "{label}");
+        assert!(took < Duration::from_millis(3_100), "{label}: {took:?}");
+    }
+
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, GUIDED, true, 0.2).await;
+    let (result, _) = scripted(
+        &rig,
+        &mut vehicle,
+        takeoff(15.0),
+        SendError::AckAmbiguous,
+        Duration::from_millis(50),
+        &climb,
+    )
+    .await;
+    assert_eq!(result, AMBIGUOUS, "ambiguous, then a climb");
+}
+
+/// Design 111 V9 to V12, P2, P6, A7. PX4 accepts a takeoff by switching to TAKEOFF, and switches
+/// to LOITER when the takeoff ends in the air. TAKEOFF shown after the send confirms the command;
+/// a later hold report keeps it confirmed; any other later mode is reported as that mode.
+#[tokio::test(start_paused = true)]
+async fn a19_a_lost_px4_takeoff_ack_is_confirmed_by_the_takeoff_mode() {
+    let cases: [(&str, u32, f64, f64, Script, _); 8] = [
+        (
+            "takeoff mode",
+            PX4_LOITER,
+            0.0,
+            15.0,
+            &[(800, Shows::Mode(PX4_TAKEOFF))],
+            SEEN_AFTER_NO_ACK,
+        ),
+        (
+            "short takeoff ends in hold",
+            PX4_LOITER,
+            0.0,
+            1.8,
+            &[
+                (800, Shows::Mode(PX4_TAKEOFF)),
+                (2_000, Shows::Alt(1.8)),
+                (2_200, Shows::Mode(PX4_LOITER)),
+            ],
+            SEEN_AFTER_NO_ACK,
+        ),
+        (
+            "aborted into land",
+            PX4_LOITER,
+            0.0,
+            15.0,
+            &[
+                (800, Shows::Mode(PX4_TAKEOFF)),
+                (2_000, Shows::Mode(PX4_LAND)),
+            ],
+            px4_elsewhere(AckGap::NoAck, "LAND"),
+        ),
+        (
+            "ended without a climb",
+            PX4_LOITER,
+            0.0,
+            15.0,
+            &[
+                (800, Shows::Mode(PX4_TAKEOFF)),
+                (1_400, Shows::Alt(0.1)),
+                (1_500, Shows::Mode(PX4_LOITER)),
+            ],
+            SEEN_AFTER_NO_ACK,
+        ),
+        (
+            "aborted, then hold",
+            PX4_LOITER,
+            0.0,
+            15.0,
+            &[
+                (800, Shows::Mode(PX4_TAKEOFF)),
+                (1_800, Shows::Mode(PX4_LAND)),
+                (2_800, Shows::Mode(PX4_LOITER)),
+            ],
+            px4_elsewhere(AckGap::NoAck, "LOITER"),
+        ),
+        ("already taking off", PX4_TAKEOFF, 0.0, 15.0, &[], NO_ACK),
+        (
+            "in the air",
+            PX4_LOITER,
+            5.0,
+            15.0,
+            &[(800, Shows::Mode(PX4_TAKEOFF))],
+            NO_ACK,
+        ),
+        (
+            "pilot climbs in position mode",
+            PX4_POSCTL,
+            0.0,
+            15.0,
+            &[(1_000, Shows::Alt(1.0)), (2_000, Shows::Alt(3.0))],
+            NO_ACK,
+        ),
+    ];
+    for (label, before, before_m, alt_m, script, expected) in cases {
+        let rig = Rig::new();
+        let mut vehicle = Vehicle::start(&rig, Firmware::Px4, before, true, before_m).await;
+        let result = lost(&rig, &mut vehicle, takeoff(alt_m), script).await;
+        assert_eq!(result, expected, "{label}");
+    }
+
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::Px4, PX4_LOITER, true, 0.0).await;
+    let (result, _) = scripted(
+        &rig,
+        &mut vehicle,
+        takeoff(15.0),
+        SendError::AckAmbiguous,
+        Duration::from_millis(50),
+        &[(1_200, Shows::Mode(PX4_TAKEOFF))],
+    )
+    .await;
+    assert_eq!(result, SEEN_AFTER_AMBIGUOUS, "ambiguous, then TAKEOFF");
+}
+
+/// Design 111 V14, V16. mission_start, a move and a motor test have no telemetry proof: a lost ACK
+/// is the link's answer at the link's deadline, whatever the vehicle shows. ArduCopter ignores
+/// mission_start's first item, and the mission mode looks the same after a continue.
+#[tokio::test(start_paused = true)]
+async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
+    let goto = Command::Goto {
+        lat: Lat::new(37.5005).unwrap(),
+        lon: Lon::new(127.0).unwrap(),
+        alt_m: AltM::new(30.0).unwrap(),
+    };
+    let motor_test = Command::MotorTest {
+        motor: ops_vehicle::MotorNo::new(1).unwrap(),
+        throttle_pct: ops_vehicle::ThrottlePct::new(10.0).unwrap(),
+        duration: ops_vehicle::TestSecs::new(1.0).unwrap(),
+    };
+    let mission_start = Command::MissionStart {
+        first_item: ops_vehicle::ItemNo(0),
+    };
+    let cases: [(&str, Firmware, u32, bool, f64, Command, Script); 4] = [
+        (
+            "mission_start, ArduCopter AUTO",
+            Firmware::ArduPilot,
+            LOITER,
+            true,
+            20.0,
+            mission_start.clone(),
+            &[(600, Shows::Mode(AUTO))],
+        ),
+        (
+            "mission_start, PX4 MISSION",
+            Firmware::Px4,
+            PX4_LOITER,
+            true,
+            20.0,
+            mission_start,
+            &[(600, Shows::Mode(PX4_MISSION))],
+        ),
+        (
+            "goto",
+            Firmware::ArduPilot,
+            GUIDED,
+            true,
+            20.0,
+            goto,
+            &[(600, Shows::Mode(RTL)), (800, Shows::Alt(25.0))],
+        ),
+        (
+            "motor_test",
+            Firmware::ArduPilot,
+            LOITER,
+            false,
+            0.0,
+            motor_test,
+            &[(600, Shows::Armed(true))],
+        ),
+    ];
+    for (label, firmware, before, armed, alt_m, command, script) in cases {
+        let rig = Rig::new();
+        let mut vehicle = Vehicle::start(&rig, firmware, before, armed, alt_m).await;
+        let (result, took) = scripted(
+            &rig,
+            &mut vehicle,
+            command,
+            SendError::NoAck,
+            LINK_DEADLINE,
+            script,
+        )
+        .await;
+        assert_eq!(result, NO_ACK, "{label}");
+        assert!(
+            took < Duration::from_millis(3_100),
+            "{label}: answered at the link's deadline, not {took:?}"
+        );
+    }
+}
+
+/// Design 111 P9. An armed state the server knows only from the arm's ACK still anchors the
+/// disarm's witness: the next heartbeat showing disarmed confirms a lost disarm.
+#[tokio::test(start_paused = true)]
+async fn a19_a_state_known_from_an_ack_still_anchors_the_witness() {
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, false, 0.0).await;
+    let link = FakeControl::default();
+    commander(&rig, &link, None)
+        .issue(sysid(1), Command::Arm, CommandSource::Operator)
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(
+        rig.vehicle(1).armed.value(),
+        Some(&(Armed::Armed, ArmedBasis::CommandAck))
+    );
+    run_for(Duration::from_millis(300)).await;
+    let result = lost(&rig, &mut vehicle, Command::Disarm, &[]).await;
+    assert_eq!(
+        result, SEEN_AFTER_NO_ACK,
+        "the 1 Hz heartbeat shows disarmed"
+    );
+}
+
+/// Design 111 W1 to W3. The link sends its last copy 2 s after the first. A report showing that
+/// copy's effect after the link's 3 s deadline still confirms the command, up to 4.5 s after the
+/// send, both ends included.
+#[tokio::test(start_paused = true)]
+async fn a19_a_report_after_the_last_copy_still_confirms() {
+    for (ms, expected) in [
+        (3_400, SEEN_AFTER_NO_ACK),
+        (4_499, SEEN_AFTER_NO_ACK),
+        (4_501, NO_ACK),
+        (4_600, NO_ACK),
+    ] {
+        let rig = Rig::new();
+        let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, true, 20.0).await;
+        let result = lost(
+            &rig,
+            &mut vehicle,
+            set_mode("GUIDED"),
+            &[(ms, Shows::Mode(GUIDED))],
+        )
+        .await;
+        assert_eq!(result, expected, "GUIDED shown {ms} ms after the send");
+    }
+}
+
+/// Design 111 W4 to W6. An operator's command telemetry does not confirm answers when the window
+/// ends, 4.5 s from the send. One it confirms answers with the link, or at the first report after
+/// an ambiguous answer.
+#[tokio::test(start_paused = true)]
+async fn a19_an_unconfirmed_command_answers_when_the_window_ends() {
+    let between = |took: Duration, from: u64, to: u64| {
+        took > Duration::from_millis(from) && took <= Duration::from_millis(to)
+    };
+
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, true, 20.0).await;
+    let (result, took) = scripted(
+        &rig,
+        &mut vehicle,
+        set_mode("GUIDED"),
+        SendError::NoAck,
+        LINK_DEADLINE,
+        &[],
+    )
+    .await;
+    assert_eq!(result, NO_ACK, "unchanged");
+    assert!(between(took, 4_450, 4_550), "unchanged: {took:?}");
+
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, true, 20.0).await;
+    let (result, took) = scripted(
+        &rig,
+        &mut vehicle,
+        set_mode("GUIDED"),
+        SendError::NoAck,
+        LINK_DEADLINE,
+        &[(800, Shows::Mode(GUIDED))],
+    )
+    .await;
+    assert_eq!(result, SEEN_AFTER_NO_ACK, "shown early");
+    assert!(between(took, 3_000, 3_060), "shown early: {took:?}");
+
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, true, 20.0).await;
+    let (result, took) = scripted(
+        &rig,
+        &mut vehicle,
+        set_mode("GUIDED"),
+        SendError::AckAmbiguous,
+        Duration::from_millis(50),
+        &[(1_200, Shows::Mode(GUIDED))],
+    )
+    .await;
+    assert_eq!(result, SEEN_AFTER_AMBIGUOUS, "ambiguous");
+    assert!(between(took, 1_150, 1_250), "ambiguous: {took:?}");
+}
+
+/// Design 111 D8. A vehicle dropped from the fleet during the window confirms nothing, even after
+/// a report showed the requested mode: whose reports come next cannot be told.
+#[tokio::test(start_paused = true)]
+async fn a19_a_vehicle_forgotten_during_the_window_confirms_nothing() {
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, true, 20.0).await;
+    let link = FakeControl::default();
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let guided = issue_timed(&commander(&rig, &link, None), set_mode("GUIDED"));
+    settle().await;
+    run_for(Duration::from_millis(500)).await;
+    vehicle.show(&rig, Shows::Mode(GUIDED));
+    settle().await;
+    assert_eq!(
+        rig.vehicle(1).mode.value().and_then(|m| m.name()),
+        Some("GUIDED")
+    );
+    run_for(Duration::from_millis(500)).await;
+    drop(vehicle);
+    rig.links.send_modify(|views| {
+        views.remove(&sysid(1));
+    });
+    rig.fleet.forget(sysid(1)).await;
+    settle().await;
+    assert!(rig.snapshot(1).is_none(), "the fleet dropped the vehicle");
+    run_for(Duration::from_secs(5)).await;
+    assert_eq!(guided.await.unwrap().0, NO_ACK);
+}
+
+/// Design 111 A1, A2. A failsafe return or an auto-disarm after landing puts the vehicle in the
+/// requested state by itself. The answer says telemetry confirmed it, never the ACK.
+#[tokio::test(start_paused = true)]
+async fn a19_a_change_the_vehicle_made_itself_is_reported_as_telemetry() {
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, GUIDED, true, 20.0).await;
+    let result = lost(
+        &rig,
+        &mut vehicle,
+        Command::Rtl,
+        &[(1_000, Shows::Mode(RTL))],
+    )
+    .await;
+    assert_eq!(result, SEEN_AFTER_NO_ACK, "failsafe return");
+
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LAND, true, 0.3).await;
+    let result = lost(
+        &rig,
+        &mut vehicle,
+        Command::Disarm,
+        &[(1_000, Shows::Armed(false))],
+    )
+    .await;
+    assert_eq!(result, SEEN_AFTER_NO_ACK, "auto-disarm after landing");
+}
+
+/// Design 111 A5. Armed after the send, then disarmed again inside the window (an arming check
+/// tripped): the latest report is the state before the send.
+#[tokio::test(start_paused = true)]
+async fn a19_arm_then_disarm_inside_the_window_is_not_success() {
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, false, 0.0).await;
+    let result = lost(
+        &rig,
+        &mut vehicle,
+        Command::Arm,
+        &[(500, Shows::Armed(true)), (2_000, Shows::Armed(false))],
+    )
+    .await;
+    assert_eq!(result, NO_ACK);
+}
+
+/// Design 111 A9, A10. A later command that asks for the same state confirms the earlier one:
+/// the state is the whole outcome. On PX4 a set_mode TAKEOFF confirms a lost takeoff, though
+/// the vehicle climbs to its own takeoff height (documented residual T12).
+#[tokio::test(start_paused = true)]
+async fn a19_a_later_command_with_the_same_target_confirms_the_earlier_one() {
+    for (firmware, before, first, second, shown) in [
+        (
+            Firmware::ArduPilot,
+            GUIDED,
+            Command::Rtl,
+            set_mode("RTL"),
+            RTL,
+        ),
+        (
+            Firmware::Px4,
+            PX4_LOITER,
+            takeoff(15.0),
+            set_mode("TAKEOFF"),
+            PX4_TAKEOFF,
+        ),
+    ] {
+        let label = format!("{firmware:?} {first:?}");
+        let rig = Rig::new();
+        let alt_m = if firmware == Firmware::Px4 { 0.0 } else { 20.0 };
+        let mut vehicle = Vehicle::start(&rig, firmware, before, true, alt_m).await;
+        let link = FakeControl::default();
+        let commander = commander(&rig, &link, None);
+        link.delay(LINK_DEADLINE);
+        link.answer(Some(Err(SendError::NoAck)));
+        let earlier = issue_timed(&commander, first);
+        settle().await;
+        run_for(Duration::from_secs(1)).await;
+        link.delay(Duration::ZERO);
+        let later = issue_timed(&commander, second);
+        settle().await;
+        vehicle.show(&rig, Shows::Mode(shown));
+        run_for(Duration::from_secs(5)).await;
+        assert_eq!(later.await.unwrap().0, Ok(Confirmation::Ack), "{label}");
+        assert_eq!(earlier.await.unwrap().0, SEEN_AFTER_NO_ACK, "{label}");
+    }
+}
+
+/// Design 111 O9. A mode change and an arm wait for telemetry on one vehicle at once. Each reads
+/// only its own field.
+#[tokio::test(start_paused = true)]
+async fn a19_two_witnesses_on_one_vehicle_stay_apart() {
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, LOITER, false, 0.0).await;
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    link.answer(Some(Err(SendError::NoAck)));
+    let guided = issue_timed(&commander, set_mode("GUIDED"));
+    settle().await;
+    run_for(Duration::from_millis(100)).await;
+    let arm = issue_timed(&commander, Command::Arm);
+    settle().await;
+    run_for(Duration::from_millis(600)).await;
+    vehicle.show(&rig, Shows::Mode(GUIDED));
+    settle().await;
+    run_for(Duration::from_millis(300)).await;
+    vehicle.show(&rig, Shows::Armed(true));
+    run_for(Duration::from_secs(5)).await;
+    assert_eq!(link.sent().len(), 2, "both went out");
+    assert_eq!(guided.await.unwrap().0, SEEN_AFTER_NO_ACK, "set_mode");
+    assert_eq!(arm.await.unwrap().0, SEEN_AFTER_NO_ACK, "arm");
+}
+
+/// Design 111 O13, contract "Order". A lost set_mode LOITER waits for telemetry while a later
+/// set_mode GUIDED gets its ACK. The later request answers first; the earlier one answers last,
+/// with the mode the vehicle is in now.
+#[tokio::test(start_paused = true)]
+async fn a19_an_earlier_request_can_answer_after_a_later_one() {
+    let rig = Rig::new();
+    let mut vehicle = Vehicle::start(&rig, Firmware::ArduPilot, AUTO, true, 20.0).await;
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let loiter = issue_timed(&commander, set_mode("LOITER"));
+    settle().await;
+    run_for(Duration::from_millis(500)).await;
+    vehicle.show(&rig, Shows::Mode(LOITER));
+    settle().await;
+    run_for(Duration::from_millis(500)).await;
+    link.delay(Duration::from_millis(200));
+    let guided = issue_timed(&commander, set_mode("GUIDED"));
+    settle().await;
+    run_for(Duration::from_millis(500)).await;
+    vehicle.show(&rig, Shows::Mode(GUIDED));
+    settle().await;
+    assert!(guided.is_finished(), "GUIDED answered at its ACK");
+    assert!(!loiter.is_finished(), "LOITER still waits");
+    assert_eq!(guided.await.unwrap().0, Ok(Confirmation::Ack));
+    run_for(Duration::from_secs(5)).await;
+    let (result, took) = loiter.await.unwrap();
+    assert_eq!(result, elsewhere(AckGap::NoAck, "GUIDED"));
+    assert!(took > Duration::from_millis(1_200), "{took:?}");
 }

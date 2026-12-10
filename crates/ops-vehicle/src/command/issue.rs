@@ -12,9 +12,9 @@
 //!
 //! A clean ACK (IN_PROGRESS counts, A-19) is "accepted". Every other link result reaches the
 //! caller as it is: the vehicle's refusal, a later emergency command that replaced this one
-//! (`Superseded`), and every link-stage refusal. When no ACK came, or it may be another command's or another device's
-//! (`AckAmbiguous`), the vehicle's telemetry decides for a mode change, arm and disarm
-//! ([`crate::command::confirm`]).
+//! (`Superseded`), and every link-stage refusal. When no ACK came, or it may be another command's
+//! or another device's (`AckAmbiguous`), the vehicle's telemetry decides for a mode change, arm,
+//! disarm and a PX4 takeoff ([`crate::command::confirm`]).
 
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ use tokio::sync::{oneshot, watch};
 use crate::actor::{Input, now};
 use crate::command::arm_yield::{self, LogYield};
 pub use crate::command::confirm::CONFIRM_WINDOW;
-use crate::command::confirm::Witness;
+use crate::command::confirm::{VerdictWait, Witness};
 use crate::command::gimbal;
 use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Turn};
 use crate::command::types::{Clamp, Command, Reach, YawTarget};
@@ -116,8 +116,9 @@ pub enum IssueError {
     /// take-back in time. Nothing was sent. A gimbal request already ended a land_here wait.
     Busy,
     /// No clean ACK came, and telemetry after the send shows a mode that is neither the requested
-    /// one nor the one before the send, such as a failsafe RTL. The vehicle may or may not have
-    /// taken the command first.
+    /// one nor the one before the send, such as a failsafe RTL, or a PX4 takeoff that left
+    /// TAKEOFF for a mode other than its hold mode. The vehicle may or may not have taken the
+    /// command first.
     OtherMode {
         ack: AckGap,
         mode: Mode,
@@ -437,8 +438,17 @@ impl Commander {
         let Err(error) = sent else {
             return Ok(());
         };
+        // A pad order sends a failed pause again at its next judgment while the vehicle climbs
+        // toward the layer above, so waiting out the window only delays the retry. A resume
+        // waits: the vehicle holds meanwhile.
+        let wait = match (by, command) {
+            (QueuedBy::PadOrder, Command::Pause) => VerdictWait::AtAnswer,
+            _ => VerdictWait::Window,
+        };
         match (AckGap::of(error), witness) {
-            (Some(gap), Some(witness)) => Err(Unconfirmed::Witnessed(witness.verdict(gap).await)),
+            (Some(gap), Some(witness)) => {
+                Err(Unconfirmed::Witnessed(witness.verdict(gap, wait).await))
+            }
             _ => Err(Unconfirmed::Plain(error)),
         }
     }

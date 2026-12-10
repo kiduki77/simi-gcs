@@ -16,7 +16,7 @@ import queue
 import struct
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -69,11 +69,40 @@ class MissionItem:
     z: float
 
 
+@dataclass(frozen=True)
+class Timeline:
+    """Every mode and armed change the observer saw of one vehicle, oldest first, each stamped with
+    `time.monotonic()` when it was read. The first entry is the first HEARTBEAT."""
+
+    autopilot: int
+    modes: tuple[tuple[float, str], ...]
+    armed: tuple[tuple[float, bool], ...]
+
+
+def shown_since(changes: Sequence[tuple[float, Any]], shows: Collection[Any], after: float, at: float,
+                kept: Collection[Any] = ()) -> float | None:
+    """When the state in `shows` that still holds at `at` first showed, if it first showed at or after
+    `after`. A value in `kept` carries the state on once it showed but never starts it. None when the
+    state does not hold at `at`, or already held just before `after`."""
+    before = [value for t, value in changes if t < after]
+    if before and before[-1] in shows:
+        return None
+    start = None
+    for t, value in reversed([(t, value) for t, value in changes if after <= t <= at]):
+        if value in shows:
+            start = t
+        elif value not in kept:
+            break
+    return start
+
+
 @dataclass
 class _Vehicle:
     compid: int
     autopilot: int
     heartbeat: Any
+    modes: list[tuple[float, str]]
+    armed: list[tuple[float, bool]]
     gps_fix: int = 0
     position: Position | None = None
 
@@ -125,7 +154,12 @@ class Observer:
         return mavutil.mode_string_v10(self._vehicle(sysid).heartbeat)
 
     def armed(self, sysid: int) -> bool:
-        return bool(self._vehicle(sysid).heartbeat.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+        return _armed(self._vehicle(sysid).heartbeat)
+
+    def timeline(self, sysid: int) -> Timeline:
+        vehicle = self._vehicle(sysid)
+        with self._cond:
+            return Timeline(vehicle.autopilot, tuple(vehicle.modes), tuple(vehicle.armed))
 
     def wait_until(self, predicate: Callable[[], bool], timeout_s: float, what: str) -> None:
         deadline = time.monotonic() + timeout_s
@@ -222,8 +256,7 @@ class Observer:
         parts = []
         for sysid, v in sorted(self._state.vehicles.items()):
             hb = v.heartbeat
-            armed = bool(hb.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-            parts.append(f"sysid {sysid}: mode {mavutil.mode_string_v10(hb)}, armed {armed}, "
+            parts.append(f"sysid {sysid}: mode {mavutil.mode_string_v10(hb)}, armed {_armed(hb)}, "
                          f"gps fix {v.gps_fix}, position {v.position}")
         return "; ".join(parts)
 
@@ -252,23 +285,32 @@ class Observer:
             if msg is None or msg.get_type() == "BAD_DATA":
                 continue
             with self._cond:
-                _ingest(self._state, msg)
+                _ingest(self._state, msg, time.monotonic())
                 for inbox in self._state.subscribers:
                     inbox.put(msg)
                 self._cond.notify_all()
 
 
-def _ingest(state: _State, msg: Any) -> None:
+def _armed(heartbeat: Any) -> bool:
+    return bool(heartbeat.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+
+
+def _ingest(state: _State, msg: Any, now: float) -> None:
     sysid = msg.get_srcSystem()
     kind = msg.get_type()
     if kind == "HEARTBEAT":
         if msg.autopilot not in _VEHICLE_AUTOPILOTS:
             return
+        mode, armed = mavutil.mode_string_v10(msg), _armed(msg)
         vehicle = state.vehicles.get(sysid)
         if vehicle is None:
-            state.vehicles[sysid] = _Vehicle(msg.get_srcComponent(), msg.autopilot, msg)
-        else:
-            vehicle.heartbeat = msg
+            state.vehicles[sysid] = _Vehicle(msg.get_srcComponent(), msg.autopilot, msg, [(now, mode)], [(now, armed)])
+            return
+        vehicle.heartbeat = msg
+        if vehicle.modes[-1][1] != mode:
+            vehicle.modes.append((now, mode))
+        if vehicle.armed[-1][1] != armed:
+            vehicle.armed.append((now, armed))
         return
     vehicle = state.vehicles.get(sysid)
     if vehicle is None or msg.get_srcComponent() != vehicle.compid:

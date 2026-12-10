@@ -713,3 +713,114 @@ async fn a19_a_take_back_keeps_the_copies_of_a_flight_command() {
     );
     assert_eq!(link.copies(sysid(1)), [rtl], "the return keeps its copies");
 }
+
+const PX4_TAKEOFF: u32 = (4 << 16) | (2 << 24);
+const PX4_LOITER: u32 = (4 << 16) | (3 << 24);
+const PX4_MISSION: u32 = (4 << 16) | (4 << 24);
+const PX4_LAND: u32 = (4 << 16) | (6 << 24);
+/// A PX4 custom mode no table row decodes.
+const PX4_UNKNOWN: u32 = (4 << 16) | (9 << 24);
+
+fn on_the_ground() -> MavMessage {
+    MavMessage::GLOBAL_POSITION_INT(GLOBAL_POSITION_INT_DATA {
+        lat: HOME_LAT_E7,
+        lon: 1_270_000_000,
+        relative_alt: 0,
+        ..GLOBAL_POSITION_INT_DATA::DEFAULT
+    })
+}
+
+/// The status and JSON body of an answer that came within ten seconds.
+async fn answered_slowly(
+    request: tokio::task::JoinHandle<Result<axum::response::Response, std::convert::Infallible>>,
+) -> (StatusCode, serde_json::Value) {
+    let response = tokio::time::timeout(Duration::from_secs(10), request)
+        .await
+        .expect("answered within 10 s")
+        .unwrap()
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+/// Design 111 C1 to C4. A PX4 takeoff whose ACK was lost, confirmed by the TAKEOFF mode, answers
+/// 200 and says telemetry confirmed it; one the vehicle left for another mode answers that mode,
+/// a mode no table knows by its number. A mission_start is never confirmed by telemetry, nor
+/// answered with the mission mode the vehicle shows.
+#[tokio::test]
+async fn a19_a_takeoff_confirmed_by_telemetry_says_so() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let (router, store) = command_api(&dir, commander(&rig, &link, None)).await;
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    let ready = |mode: u32| {
+        rig.send(L1, 1, px4_heartbeat(mode, true));
+        rig.send(L1, 1, on_the_ground());
+    };
+    let takeoff = r#"{"verb":"takeoff","alt_m":15}"#;
+
+    ready(PX4_LOITER);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    link.delay(Duration::from_millis(300));
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let request = tokio::spawn(router.clone().oneshot(post(takeoff)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.send(L1, 1, px4_heartbeat(PX4_TAKEOFF, true));
+    let (status, body) = answered_slowly(request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({"confirmed_by": "telemetry", "adjusted": null, "log_download_paused": false})
+    );
+
+    for (then, mode) in [
+        (PX4_LAND, serde_json::json!("LAND")),
+        (PX4_UNKNOWN, serde_json::Value::Null),
+    ] {
+        ready(PX4_LOITER);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        link.answer(Some(Err(ops_api::SendError::NoAck)));
+        let request = tokio::spawn(router.clone().oneshot(post(takeoff)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        rig.send(L1, 1, px4_heartbeat(PX4_TAKEOFF, true));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        rig.send(L1, 1, px4_heartbeat(then, true));
+        let (status, body) = answered_slowly(request).await;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+        assert_eq!(body["code"], "vehicle_in_other_mode", "{body}");
+        assert_eq!(body["params"]["ack"], "ack_timeout", "{body}");
+        assert_eq!(body["params"]["mode"], mode, "{body}");
+        if then == PX4_UNKNOWN {
+            assert_eq!(body["params"]["custom_mode"], PX4_UNKNOWN, "{body}");
+        }
+    }
+
+    ready(PX4_LOITER);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let request = tokio::spawn(router.clone().oneshot(post(r#"{"verb":"mission_start"}"#)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.send(L1, 1, px4_heartbeat(PX4_MISSION, true));
+    let (status, body) = answered_slowly(request).await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["code"], "ack_timeout", "{body}");
+
+    let outcomes = audited_outcomes(&store, 4).await;
+    assert_eq!(
+        outcomes[0],
+        serde_json::json!({"confirmed_by": "telemetry", "ack": "ack_timeout"})
+    );
+    assert_eq!(
+        outcomes[1],
+        serde_json::json!({
+            "code": "vehicle_in_other_mode",
+            "params": {"ack": "ack_timeout", "mode": "LAND"}
+        })
+    );
+    assert_eq!(outcomes[3], serde_json::json!({"code": "ack_timeout"}));
+}

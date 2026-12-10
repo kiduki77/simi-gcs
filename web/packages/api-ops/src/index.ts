@@ -997,20 +997,20 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Sends one command and answers once the vehicle did: its ACK, or for a mode change, arm or
-         *     disarm whose ACK was lost or ambiguous, its telemetry. Any other end is an error, including
-         *     `ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the vehicle
-         *     may or may not have acted. The audit row records which it was. Any request to the vehicle,
-         *     even one that does not parse, first ends its land_here wait (spec A-5). A flight request, or
-         *     one that does not parse, also stops the copies of earlier commands unless it repeats the same
-         *     command, and cancels a request still waiting to go out (A-19, A-23). The same request again
-         *     while the first still waits to go out answers `request_in_flight` at once. Every
+         * Sends one command and answers once the vehicle did: its ACK, or for a mode change, arm, disarm
+         *     or PX4 takeoff whose ACK was lost or ambiguous, its telemetry. Any other end is an error,
+         *     including `ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the
+         *     vehicle may or may not have acted. The audit row records which it was. Any request to the
+         *     vehicle, even one that does not parse, first ends its land_here wait (spec A-5). A flight
+         *     request, or one that does not parse, also stops the copies of earlier commands unless it repeats
+         *     the same command, and cancels a request still waiting to go out (A-19, A-23). The same request
+         *     again while the first still waits to go out answers `request_in_flight` at once. Every
          *     `request_in_flight` names who queued the command in flight in `params.source`: `operator`,
-         *     `pad_order` or `land_here` (A-17). With 16 requests already waiting for the vehicle's turn,
-         *     or when a gimbal request cannot take the map pointing back in time, the answer is
-         *     `vehicle_busy` and nothing is sent; return, land, mode change, pause, continue and speed
-         *     change are never refused so (A-26). A request whose client goes away still runs to its end,
-         *     and its audit row records that end.
+         *     `pad_order` or `land_here` (A-17). With 16 requests already waiting for the vehicle's turn, or
+         *     when a gimbal request cannot take the map pointing back in time, the answer is `vehicle_busy`
+         *     and nothing is sent; return, land, mode change, pause, continue and speed change are never
+         *     refused so (A-26). A request whose client goes away still runs to its end, and its audit row
+         *     records that end.
          */
         post: operations["issue_command"];
         delete?: never;
