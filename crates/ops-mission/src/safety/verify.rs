@@ -83,7 +83,11 @@ pub async fn verify_safety(
         return Ok(());
     }
     let _turn = turns
-        .take(sysid, Holder::Verify, deadline.saturating_duration_since(Instant::now()))
+        .take(
+            sysid,
+            Holder::Verify,
+            deadline.saturating_duration_since(Instant::now()),
+        )
         .await
         .map_err(|_| UnverifiedCause::Busy)?;
     let applied = timeout_at(deadline, load(store, sysid))

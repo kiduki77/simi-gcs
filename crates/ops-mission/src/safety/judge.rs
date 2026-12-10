@@ -44,7 +44,8 @@ pub(crate) fn judge(
     rc_refuses: bool,
 ) -> Result<Vec<SafetyWarning>, SafetyError> {
     let mut warnings = Vec::new();
-    if let (RcState::Unavailable { param, value }, true) = (rc_state(layout.firmware, read), rc_refuses)
+    if let (RcState::Unavailable { param, value }, true) =
+        (rc_state(layout.firmware, read), rc_refuses)
     {
         return Err(SafetyError::RcFailsafeUnavailable {
             param: param_name(&param),
@@ -99,7 +100,8 @@ pub(crate) fn judge(
                 return Err(SafetyError::RtlTypeUnsupported { value: kind });
             }
             if let Some(battery) = profile.battery {
-                if let Some(source) = value("BAT1_SOURCE").filter(|source| !BAT_SOURCES.contains(source))
+                if let Some(source) =
+                    value("BAT1_SOURCE").filter(|source| !BAT_SOURCES.contains(source))
                 {
                     return Err(SafetyError::BatteryMonitorUnsuitable { monitor: source });
                 }
@@ -137,7 +139,11 @@ fn gcs_heard(layout: &Layout, read: &ReadSet) -> Result<(), i64> {
             let high = int_of(read, high.as_str()).unwrap_or(0);
             // A high end below the low end means the low sysid alone.
             let high = high.max(low);
-            if (low..=high).contains(&OURS) { Ok(()) } else { Err(low) }
+            if (low..=high).contains(&OURS) {
+                Ok(())
+            } else {
+                Err(low)
+            }
         }
     }
 }
@@ -253,15 +259,22 @@ pub(crate) fn vehicle_rtl_alt_m(layout: &Layout, read: &ReadSet) -> Option<f64> 
     Some(unit.to_metres(number(read.value(name.as_str())?)))
 }
 
-pub(crate) fn return_model(layout: &Layout, read: &ReadSet, profile: &SafetyProfile) -> ReturnModel {
+pub(crate) fn return_model(
+    layout: &Layout,
+    read: &ReadSet,
+    profile: &SafetyProfile,
+) -> ReturnModel {
     let rtl_alt_m = profile
         .rtl_alt_m
         .or_else(|| vehicle_rtl_alt_m(layout, read))
         .unwrap_or(0.0);
     match layout.firmware {
         Firmware::ArduPilot => {
-            let altitude_fence = int_of(read, "FENCE_TYPE")
-                .is_some_and(|bits| bits & i64::from(AP_FENCE_ALT_BIT) != 0);
+            // The onboard fence stage turns the fence on, so with a fence action it counts as on.
+            let enabled = profile.fence_action.is_some() || int_of(read, "FENCE_ENABLE") != Some(0);
+            let altitude_fence = enabled
+                && int_of(read, "FENCE_TYPE")
+                    .is_some_and(|bits| bits & i64::from(AP_FENCE_ALT_BIT) != 0);
             ReturnModel::ArduPilot {
                 rtl_alt_m,
                 cone_slope: real_of(read, "RTL_CONE_SLOPE"),
@@ -307,7 +320,8 @@ pub(crate) fn return_targets(
         let return_alt_m = match model {
             // The vehicle climbs to the higher of the rally altitude and RTL_ALT (R-A7).
             ReturnModel::ArduPilot { .. } => return_alt_m.max(point.alt_m),
-            ReturnModel::Px4 { .. } => return_alt_m,
+            // RTL_RETURN_ALT is above the destination (R-X7).
+            ReturnModel::Px4 { .. } => point.alt_m + return_alt_m,
         };
         candidates.push(ReturnTarget {
             kind: TargetKind::Rally { index },
@@ -357,7 +371,12 @@ pub(crate) fn comparisons(
     }
     match layout.firmware {
         Firmware::ArduPilot => {
-            premises.extend(["RTL_ALT_TYPE", "RTL_CONE_SLOPE", "RC_OPTIONS", "FENCE_ALT_MAX"]);
+            premises.extend([
+                "RTL_ALT_TYPE",
+                "RTL_CONE_SLOPE",
+                "RC_OPTIONS",
+                "FENCE_ALT_MAX",
+            ]);
             if let Some((name, _)) = &layout.rtl_alt_final {
                 premises.push(name.as_str());
             }
@@ -379,14 +398,22 @@ pub(crate) fn comparisons(
             }
         }
         Firmware::Px4 => {
-            premises.extend(["RTL_DESCEND_ALT", "RTL_CONE_ANG", "RTL_TYPE", "COM_RC_IN_MODE"]);
+            premises.extend([
+                "RTL_DESCEND_ALT",
+                "RTL_CONE_ANG",
+                "RTL_TYPE",
+                "COM_RC_IN_MODE",
+            ]);
             if profile.battery.is_some() {
                 premises.extend(["BAT_LOW_THR", "BAT_EMERGEN_THR", "BAT1_SOURCE"]);
             }
             if keep {
                 recorded.insert(param_name("NAV_DLL_ACT"), Recorded::Whole);
                 recorded.insert(param_name("COM_DL_LOSS_T"), Recorded::Whole);
-                recorded.insert(param_name("COM_DLL_EXCEPT"), Recorded::Bits(PX4_DLL_RECORDED));
+                recorded.insert(
+                    param_name("COM_DLL_EXCEPT"),
+                    Recorded::Bits(PX4_DLL_RECORDED),
+                );
             }
         }
     }

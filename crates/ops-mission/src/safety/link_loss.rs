@@ -14,10 +14,16 @@ use crate::plan::{LinkLossPrefill, MissionItem, PrefillAction};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LinkLossChoice {
-    Rtl { gcs_timeout_s: u32 },
-    Land { gcs_timeout_s: u32 },
+    Rtl {
+        gcs_timeout_s: u32,
+    },
+    Land {
+        gcs_timeout_s: u32,
+    },
     /// Keeps flying the mission; outside it, returns.
-    Continue { gcs_timeout_s: u32 },
+    Continue {
+        gcs_timeout_s: u32,
+    },
     /// No GCS link-loss failsafe. A struct variant, so an unknown field is refused.
     Off {},
     /// Leaves the vehicle's values as they are, recorded and compared.

@@ -5,11 +5,12 @@
 use std::sync::{Arc, OnceLock};
 
 use ops_api::{
-    ArmedGuard, LinkId, SafetyVerify, SigningFloors, SigningObservations, SigningTable, Sysid,
-    SystemClock, UnverifiedCause, VehicleOrigin, VehicleStates, VerifyReuse, VersionedKey,
+    ArmedGuard, LinkControl, LinkId, SafetyVerify, SigningFloors, SigningObservations,
+    SigningTable, Sysid, SystemClock, UnverifiedCause, VehicleOrigin, VehicleStates, VerifyReuse,
+    VersionedKey,
 };
-use ops_mission::safety::VehicleTurns;
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
+use ops_mission::safety::VehicleTurns;
 use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::readiness::Sources;
@@ -55,6 +56,8 @@ pub struct Ops {
     pub turns: VehicleTurns,
     /// The mission start check the commander asks, bound once the safety routes are assembled.
     pub verify: Arc<OnceLock<Arc<dyn SafetyVerify>>>,
+    /// The link safety work reads on while it holds the vehicle's turn.
+    pub safety_link: Arc<dyn LinkControl>,
 }
 
 /// What signing the links start under, read before any link opens so none runs unenforced.
@@ -125,9 +128,10 @@ impl Ops {
             vec![Arc::new(signing_alerts)],
             Arc::new(SystemClock),
         );
+        let safety = safety_links(Arc::new(manager.clone()), turns.clone());
         let readiness = ReadinessJudge::spawn(Sources {
             states: Arc::clone(&vehicles),
-            link: safety_links(Arc::new(manager.clone()), turns.clone()).readiness,
+            link: safety.readiness,
             onboard: onboard.clone(),
             fences: fences.subscribe(),
             ports: Vec::new(),
@@ -151,6 +155,7 @@ impl Ops {
             signings,
             turns,
             verify,
+            safety_link: safety.safety,
         })
     }
 }

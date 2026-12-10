@@ -34,7 +34,9 @@ use ops_api::{
 };
 use serde::{Deserialize, Serialize};
 use simi_http::{DomainError, Params};
-use simi_mavlink::{CodecError, Firmware, FirmwareVersion, ParamEncodeError, ParamType, ParamValue};
+use simi_mavlink::{
+    CodecError, Firmware, FirmwareVersion, ParamEncodeError, ParamType, ParamValue,
+};
 use utoipa::ToSchema;
 
 use crate::plan::{FenceAction, MissionItem, PlanPoint, RallyPoint, SafetyProfile};
@@ -292,10 +294,12 @@ impl Staged {
             (Some(Wanted::Value(_)), _) | (None, Some(judge::Recorded::Whole) | None) => {
                 Compared::Whole
             }
-            (Some(Wanted::Bits { mask, .. }), Some(judge::Recorded::Bits(bits))) => Compared::Bits {
-                owned: mask,
-                recorded: bits,
-            },
+            (Some(Wanted::Bits { mask, .. }), Some(judge::Recorded::Bits(bits))) => {
+                Compared::Bits {
+                    owned: mask,
+                    recorded: bits,
+                }
+            }
             (Some(Wanted::Bits { mask, .. }), _) => Compared::Bits {
                 owned: mask,
                 recorded: 0,
@@ -357,7 +361,9 @@ pub enum TargetKind {
 pub enum SafetyWarning {
     /// The mission ends where the link-loss settings ignore a lost GCS link for good. Needs the
     /// operator's acknowledgement.
-    MissionEndIgnoresLinkLoss { end_step: String },
+    MissionEndIgnoresLinkLoss {
+        end_step: String,
+    },
     NoGcsFailsafe,
     GcsFailsafeInert,
     RcReceiverFailsafeFlagIgnored,
@@ -791,7 +797,6 @@ struct Survey {
 
 /// The reads and the judgment prepare and the preview share. `rc_refuses` is false for the
 /// preview, which shows an RC failsafe that cannot fire instead of refusing.
-#[expect(clippy::too_many_arguments, reason = "prepare's inputs and the preview's switch")]
 async fn survey(
     vehicle: &dyn SafetyVehicle,
     sysid: Sysid,
@@ -937,7 +942,10 @@ pub async fn prepare_safety(
 
 /// The same reads and judgment as [`prepare_safety`], as a response. `choice` is the request's;
 /// without one the suggestion is planned.
-#[expect(clippy::too_many_arguments, reason = "the preview takes what prepare takes")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preview takes what prepare takes"
+)]
 pub async fn preview_safety(
     vehicle: &dyn SafetyVehicle,
     turns: &VehicleTurns,
@@ -949,12 +957,18 @@ pub async fn preview_safety(
     fences: &[FenceName],
 ) -> Result<SafetyPreview, SafetyError> {
     let lanes: Vec<&[MissionItem]> = mission.into_iter().collect();
-    preview_lanes(vehicle, turns, sysid, profile, choice, suggested, &lanes, fences).await
+    preview_lanes(
+        vehicle, turns, sysid, profile, choice, suggested, &lanes, fences,
+    )
+    .await
 }
 
 /// The preview of a plan whose lanes end differently: one read, the mission-end warning judged
 /// for each lane's flight order. The first lane's landings name the return targets.
-#[expect(clippy::too_many_arguments, reason = "the preview takes what prepare takes")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preview takes what prepare takes"
+)]
 pub(crate) async fn preview_lanes(
     vehicle: &dyn SafetyVehicle,
     turns: &VehicleTurns,

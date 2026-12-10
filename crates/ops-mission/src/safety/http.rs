@@ -4,10 +4,13 @@
 use std::sync::Arc;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use ops_api::{ArmedGuard, FenceName, LinkUnavailable, Sysid};
 use serde::Deserialize;
-use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
+use serde::de::DeserializeOwned;
+use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, HttpError, Role, RouteSpec, Routes};
 use simi_store::Store;
 use utoipa::ToSchema;
 
@@ -86,8 +89,9 @@ pub struct SafetyPushRequest {
 async fn preview_vehicle_safety(
     State(api): State<SafetyApi>,
     Path(sysid): Path<u8>,
-    Json(body): Json<SafetyPreviewRequest>,
+    body: Bytes,
 ) -> Result<Json<SafetyPreview>, ApiError> {
+    let body: SafetyPreviewRequest = parse(&body)?;
     let sysid = vehicle_sysid(sysid)?;
     let plan = match &body.plan {
         Some(reference) => {
@@ -107,7 +111,10 @@ async fn preview_vehicle_safety(
             source: SuggestedFrom::Builtin,
         },
     };
-    let profile = plan.as_ref().map(|plan| plan.safety.clone()).unwrap_or_default();
+    let profile = plan
+        .as_ref()
+        .map(|plan| plan.safety.clone())
+        .unwrap_or_default();
     let lanes: Vec<Vec<MissionItem>> = match &plan {
         None => Vec::new(),
         Some(plan) => flown_lanes(plan, body.lane.as_deref()),
@@ -137,8 +144,9 @@ async fn push_vehicle_safety(
     actor: Actor,
     State(api): State<SafetyApi>,
     Path(sysid): Path<u8>,
-    Json(body): Json<SafetyPushRequest>,
+    body: Bytes,
 ) -> Result<Json<SafetyApplied>, ApiError> {
+    let body: SafetyPushRequest = parse(&body)?;
     let choice = require_link_loss(body.link_loss, body.confirm_link_loss)?;
     let issues = safety_issues(&body.profile);
     if !issues.is_empty() {
@@ -173,6 +181,11 @@ async fn push_vehicle_safety(
         Ok(applied) => Ok(Json(applied?)),
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
+}
+
+/// A body that is not the request's JSON, or names a field it does not have, is 400 (D2).
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body).map_err(|_| HttpError::Status(StatusCode::BAD_REQUEST).into())
 }
 
 fn vehicle_sysid(value: u8) -> Result<Sysid, SafetyError> {

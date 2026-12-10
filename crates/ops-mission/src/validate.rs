@@ -379,7 +379,12 @@ fn push_safety_issues(safety: &SafetyProfile, issues: &mut Issues) {
     if let Some(m) = safety.rtl_alt_m
         && !(SAFETY_RTL_ALT.min..=SAFETY_RTL_ALT.max).contains(&m)
     {
-        out_of_range(SAFETY_RTL_ALT.field.to_owned(), SAFETY_RTL_ALT.min, SAFETY_RTL_ALT.max, m);
+        out_of_range(
+            SAFETY_RTL_ALT.field.to_owned(),
+            SAFETY_RTL_ALT.min,
+            SAFETY_RTL_ALT.max,
+            m,
+        );
     }
     if let Some(prefill) = safety.link_loss {
         let seconds = f64::from(prefill.gcs_timeout_s);

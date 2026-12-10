@@ -27,7 +27,10 @@ pub enum SafetyField {
 pub enum Wanted {
     Value(f64),
     /// The bits of `mask` become those of `set`; every other bit stays the vehicle's.
-    Bits { mask: u32, set: u32 },
+    Bits {
+        mask: u32,
+        set: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,15 +63,27 @@ pub fn rows(
         Firmware::ArduPilot => {
             if let Some(m) = profile.rtl_alt_m {
                 let (name, unit) = &layout.rtl_alt;
-                row(name.as_str(), Wanted::Value(unit.from_metres(m)), SafetyField::RtlAlt);
+                row(
+                    name.as_str(),
+                    Wanted::Value(unit.of_metres(m)),
+                    SafetyField::RtlAlt,
+                );
             }
             row("FS_OPTIONS", ap_options(choice), SafetyField::RcLoss);
             if let Some(seconds) = timeout {
-                row("FS_GCS_TIMEOUT", Wanted::Value(seconds), SafetyField::GcsLinkLoss);
+                row(
+                    "FS_GCS_TIMEOUT",
+                    Wanted::Value(seconds),
+                    SafetyField::GcsLinkLoss,
+                );
             }
             row("FS_THR_ENABLE", Wanted::Value(1.0), SafetyField::RcLoss);
             if let Some(action) = ap_gcs_action(choice) {
-                row("FS_GCS_ENABLE", Wanted::Value(action), SafetyField::GcsLinkLoss);
+                row(
+                    "FS_GCS_ENABLE",
+                    Wanted::Value(action),
+                    SafetyField::GcsLinkLoss,
+                );
             }
             if let Some(battery) = profile.battery {
                 let capacity = int_of(read, "BATT_CAPACITY")
@@ -80,7 +95,11 @@ pub fn rows(
                     ReserveAction::Land => 1.0,
                 };
                 row("BATT_LOW_MAH", Wanted::Value(low), SafetyField::Battery);
-                row("BATT_FS_LOW_ACT", Wanted::Value(action), SafetyField::Battery);
+                row(
+                    "BATT_FS_LOW_ACT",
+                    Wanted::Value(action),
+                    SafetyField::Battery,
+                );
             }
         }
         Firmware::Px4 => {
@@ -106,11 +125,19 @@ pub fn rows(
                 );
             }
             if let Some(seconds) = timeout {
-                row("COM_DL_LOSS_T", Wanted::Value(seconds), SafetyField::GcsLinkLoss);
+                row(
+                    "COM_DL_LOSS_T",
+                    Wanted::Value(seconds),
+                    SafetyField::GcsLinkLoss,
+                );
             }
             row("NAV_RCL_ACT", Wanted::Value(2.0), SafetyField::RcLoss);
             if let Some(action) = px4_dll_action(choice) {
-                row("NAV_DLL_ACT", Wanted::Value(action), SafetyField::GcsLinkLoss);
+                row(
+                    "NAV_DLL_ACT",
+                    Wanted::Value(action),
+                    SafetyField::GcsLinkLoss,
+                );
             }
             if let Some(battery) = profile.battery {
                 let action = match battery.action {
@@ -122,18 +149,28 @@ pub fn rows(
                     Wanted::Value(f64::from(battery.min_percent) / 100.0),
                     SafetyField::Battery,
                 );
-                row("COM_LOW_BAT_ACT", Wanted::Value(action), SafetyField::Battery);
+                row(
+                    "COM_LOW_BAT_ACT",
+                    Wanted::Value(action),
+                    SafetyField::Battery,
+                );
             }
         }
     }
-    if let Some(row) = rows.iter_mut().find(|row| row.name.as_str() == "FS_OPTIONS")
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.name.as_str() == "FS_OPTIONS")
         && choice.gcs_timeout_s().is_some()
     {
         row.fields.insert(SafetyField::GcsLinkLoss);
     }
     for row in &rows {
         if let Wanted::Value(value) = row.wanted {
-            let ty = index.types.get(&row.name).copied().ok_or_else(|| missing(&row.name))?;
+            let ty = index
+                .types
+                .get(&row.name)
+                .copied()
+                .ok_or_else(|| missing(&row.name))?;
             encodable(layout.firmware, value, ty).map_err(|reason| SafetyError::ValueInvalid {
                 name: row.name.clone(),
                 reason,
@@ -167,6 +204,7 @@ pub fn table_names(firmware: Firmware) -> &'static [&'static str] {
             "BATT_LOW_MAH",
             "BATT_FS_LOW_ACT",
             "FENCE_ACTION",
+            "FENCE_ENABLE",
             "FENCE_TYPE",
             "FENCE_ALT_MAX",
         ],
@@ -270,7 +308,7 @@ pub(crate) enum Unit {
 }
 
 impl Unit {
-    fn from_metres(self, m: f64) -> f64 {
+    fn of_metres(self, m: f64) -> f64 {
         match self {
             Unit::Centimetres => (m * 100.0).round(),
             Unit::Metres => m,
@@ -313,7 +351,8 @@ impl Layout {
             match firmware {
                 Firmware::ArduPilot => {
                     let rtl_alt = renamed(&has, "rtl_alt", "RTL_ALT_M", "RTL_ALT")?;
-                    let final_ = renamed(&has, "rtl_alt_final", "RTL_ALT_FINAL_M", "RTL_ALT_FINAL")?;
+                    let final_ =
+                        renamed(&has, "rtl_alt_final", "RTL_ALT_FINAL_M", "RTL_ALT_FINAL")?;
                     let gcs = match (has("MAV_GCS_SYSID"), has("SYSID_MYGCS")) {
                         (true, true) => {
                             return Err(SafetyError::ParamAmbiguous {
@@ -362,17 +401,24 @@ impl Layout {
                             "RC_OPTIONS",
                         ]
                     };
-                    (rtl_alt, Some(final_), Some(gcs), required, &[
-                        "RTL_CONE_SLOPE",
-                        "BATT_MONITOR",
-                        "BATT_CAPACITY",
-                        "BATT_CRT_MAH",
-                        "BATT_LOW_MAH",
-                        "BATT_FS_LOW_ACT",
-                        "FENCE_ACTION",
-                        "FENCE_TYPE",
-                        "FENCE_ALT_MAX",
-                    ] as &[&str])
+                    (
+                        rtl_alt,
+                        Some(final_),
+                        Some(gcs),
+                        required,
+                        &[
+                            "RTL_CONE_SLOPE",
+                            "BATT_MONITOR",
+                            "BATT_CAPACITY",
+                            "BATT_CRT_MAH",
+                            "BATT_LOW_MAH",
+                            "BATT_FS_LOW_ACT",
+                            "FENCE_ACTION",
+                            "FENCE_ENABLE",
+                            "FENCE_TYPE",
+                            "FENCE_ALT_MAX",
+                        ] as &[&str],
+                    )
                 }
                 Firmware::Px4 => {
                     if !has("RTL_RETURN_ALT") {
@@ -409,14 +455,20 @@ impl Layout {
                         ]
                     };
                     let rtl_alt = (param_name("RTL_RETURN_ALT"), Unit::Metres);
-                    (rtl_alt, None, None, required, &[
-                        "COM_LOW_BAT_ACT",
-                        "BAT_CRIT_THR",
-                        "BAT_LOW_THR",
-                        "BAT_EMERGEN_THR",
-                        "BAT1_SOURCE",
-                        "GF_ACTION",
-                    ] as &[&str])
+                    (
+                        rtl_alt,
+                        None,
+                        None,
+                        required,
+                        &[
+                            "COM_LOW_BAT_ACT",
+                            "BAT_CRIT_THR",
+                            "BAT_LOW_THR",
+                            "BAT_EMERGEN_THR",
+                            "BAT1_SOURCE",
+                            "GF_ACTION",
+                        ] as &[&str],
+                    )
                 }
             };
         if let Some(name) = required.iter().find(|name| !has(name)) {
@@ -487,8 +539,9 @@ fn field_of(name: &str) -> &'static str {
         "FS_THR_ENABLE" | "RC_OPTIONS" | "NAV_RCL_ACT" | "COM_RCL_EXCEPT" | "COM_RC_IN_MODE" => {
             "rc_loss"
         }
-        "FS_GCS_ENABLE" | "FS_GCS_TIMEOUT" | "NAV_DLL_ACT" | "COM_DL_LOSS_T"
-        | "COM_DLL_EXCEPT" => "gcs_link_loss",
+        "FS_GCS_ENABLE" | "FS_GCS_TIMEOUT" | "NAV_DLL_ACT" | "COM_DL_LOSS_T" | "COM_DLL_EXCEPT" => {
+            "gcs_link_loss"
+        }
         "FS_OPTIONS" => "failsafe_options",
         _ => "battery",
     }

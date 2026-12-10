@@ -143,10 +143,7 @@ impl SafetyReader for VehicleSafety {
 
 impl SafetyVehicle for VehicleSafety {
     fn param_index(&self, sysid: Sysid) -> Result<ParamIndex, IndexRefusal> {
-        let snapshot = self
-            .states
-            .snapshot(sysid)
-            .ok_or(IndexRefusal::NotLoaded)?;
+        let snapshot = self.states.snapshot(sysid).ok_or(IndexRefusal::NotLoaded)?;
         match snapshot.profile {
             Profile::Unresolved => return Err(IndexRefusal::ProfileUnresolved),
             Profile::Unsupported { mav_type } => {
@@ -154,10 +151,13 @@ impl SafetyVehicle for VehicleSafety {
             }
             Profile::Resolved { .. } => {}
         }
-        let (epoch, list) = self.params.list_now(sysid).map_err(|refusal| match refusal {
-            NoCurrentList::Fetching => IndexRefusal::ListBusy,
-            NoCurrentList::UnknownVehicle | NoCurrentList::NotLoaded => IndexRefusal::NotLoaded,
-        })?;
+        let (epoch, list) = self
+            .params
+            .list_now(sysid)
+            .map_err(|refusal| match refusal {
+                NoCurrentList::Fetching => IndexRefusal::ListBusy,
+                NoCurrentList::UnknownVehicle | NoCurrentList::NotLoaded => IndexRefusal::NotLoaded,
+            })?;
         let version = self
             .params
             .firmware_version(sysid)
@@ -334,7 +334,9 @@ fn port_error(sysid: Sysid, error: WriteError) -> PortError {
             name,
             reason: ParamEncodeError::OutOfRange,
         },
-        WriteError::Unconfirmed(name) | WriteError::Rejected { name, .. } => PortError::Unread(name),
+        WriteError::Unconfirmed(name) | WriteError::Rejected { name, .. } => {
+            PortError::Unread(name)
+        }
         // Batch-only refusals: a safety write never meets them.
         WriteError::NoChanges
         | WriteError::TooManyChanges
@@ -419,7 +421,7 @@ pub fn routes(
     writes: ParamWrites,
 ) -> Routes {
     let vehicle = Arc::new(VehicleSafety {
-        link: Arc::new(ops.manager.clone()),
+        link: Arc::clone(&ops.safety_link),
         states: Arc::clone(&ops.vehicles),
         params,
         writes,

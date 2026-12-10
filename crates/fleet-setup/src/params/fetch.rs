@@ -223,7 +223,8 @@ impl Params {
     /// The list of the epoch the fleet shows now, with that epoch. Refused while a fetch replaces
     /// it.
     pub fn list_now(&self, sysid: Sysid) -> Result<(LinkEpoch, Arc<ParamList>), NoCurrentList> {
-        self.current(sysid).map(|current| (current.epoch, current.list))
+        self.current(sysid)
+            .map(|current| (current.epoch, current.list))
     }
 
     /// The version the autopilot last reported in the epoch the fleet shows now, with that epoch.

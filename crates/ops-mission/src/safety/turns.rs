@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ops_api::Sysid;
-use tokio::sync::OwnedMutexGuard;
 use serde::Serialize;
+use tokio::sync::OwnedMutexGuard;
 use utoipa::ToSchema;
 
 /// How long a preview or push waits for the turn: longer than one readiness read (3 s at most).

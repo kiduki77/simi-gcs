@@ -36,14 +36,14 @@ pub use manager::{
     VehicleLink, VehicleLinks,
 };
 pub use mission_tx::{MISSION_RETRIES, MISSION_RETRY, MISSION_TIMEOUT};
-/// What [`LinkManager::upload_rally`] and [`LinkManager::download_rally`] carry.
-pub use simi_mavlink::RallyItem;
 pub use params::PARAM_TIMEOUT;
 pub use saved::{LinkStore, MIGRATIONS, SavedLink, SavedLinkId};
 pub use signing::{
     KEY_IN_USE, LOAD_MARGIN, MemorySigningTimestamps, RETIRED_KEY_TTL, SIGNING_PENDING,
     SIGNING_SAVE_EVERY, SharedSigning, SigningPhase, SigningTrouble,
 };
+/// What [`LinkManager::upload_rally`] and [`LinkManager::download_rally`] carry.
+pub use simi_mavlink::RallyItem;
 pub use stream::{StreamGroup, StreamRate, StreamRates};
 pub use transport::{
     Connect, Destination, EndpointConnector, EndpointTransport, Inbound, SerialPortInfo, Transport,
