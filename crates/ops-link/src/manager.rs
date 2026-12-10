@@ -238,6 +238,8 @@ enum Request {
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
+        by: QueuedBy,
+        earlier: EarlierCopies,
         reply: Reply<Result<(), SendError>>,
     },
     StopResends {
@@ -521,8 +523,8 @@ impl LinkControl for LinkManager {
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
-        _by: QueuedBy,
-        _earlier: EarlierCopies,
+        by: QueuedBy,
+        earlier: EarlierCopies,
     ) -> BoxFuture<'_, CommandAnswer> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();
@@ -530,6 +532,8 @@ impl LinkControl for LinkManager {
                 sysid,
                 component,
                 command,
+                by,
+                earlier,
                 reply,
             };
             if self.requests.send(request).await.is_err() {
@@ -993,6 +997,7 @@ where
                 if forgotten {
                     self.identities.forget(sysid);
                     self.profiles.remove(&sysid);
+                    self.commands.forget_vehicle(sysid);
                     self.publish();
                 }
                 let _ = reply.send(forgotten);
@@ -1041,21 +1046,26 @@ where
                 sysid,
                 component,
                 command,
+                by,
+                earlier,
                 reply,
             } => {
                 let result = self.command(sysid, component, command, now);
-                // Spec A-19: only a command to the autopilot can contradict a flight command.
-                if component == TargetComponent::Autopilot {
-                    let keep = result.is_err().then(|| Sent::of(&command));
-                    self.commands.stop_resends(sysid, keep);
+                // Spec A-19: an operator flight request overrides earlier copies, sent or refused.
+                if earlier == EarlierCopies::Stop {
+                    self.commands.stop_resends(sysid, Some(Sent::of(&command)));
                 }
                 match result {
                     Ok(sent) => {
+                        if component == TargetComponent::Autopilot {
+                            self.commands.contradict(sent.key, sent.sent);
+                        }
                         self.commands.insert(
                             sent.key,
                             sent.sent,
                             sent.copies,
                             sent.clean,
+                            by,
                             now,
                             reply,
                         );
@@ -1218,6 +1228,7 @@ where
             }
         }
         self.discoveries.link_removed(link);
+        self.commands.link_removed(link);
         self.link_gone(link, at);
         self.publish();
         Some(entry.handle)

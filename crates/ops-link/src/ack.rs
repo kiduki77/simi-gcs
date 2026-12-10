@@ -28,13 +28,18 @@
 //!   copy never undoes a failsafe, an RC mode switch or an RC disarm. A command sent past an
 //!   identity conflict mute has no trusted link: each link it went out on may carry its own board,
 //!   so every one of them must show its first-send state. The link manager stops every earlier
-//!   command's copies, on every key, when a later command to the vehicle's autopilot goes out or
-//!   is refused, so a copy never undoes the operator's latest command
+//!   command's copies, on every key, when a later operator flight request goes out or is refused
+//!   ([`ops_api::EarlierCopies::Stop`]), so a copy never undoes the operator's latest command
 //!   ([`CommandWaits::stop_resends`]). A repeat of the same command does not: it asks for what the
 //!   copies carry. Each copy on each link may draw its own ACK, so the command stays on its key
 //!   until every one is answered or its window ends, and a late copy's ACK cannot confirm the next
 //!   command. A router that forwards one ACK
 //!   onto two links delivers the same frame twice; it counts once.
+//! - A command whose copies a different request stopped no longer carries the operator's latest
+//!   intent, so the operator's identical repeat goes out past it when the command is on
+//!   [`REPEAT_AFTER_STOP`]. When a different autopilot command went out in between, the earlier
+//!   one stays on the key for its late ACK: that ACK no longer means what the repeat's would, so
+//!   it answers the repeat `AckAmbiguous` and telemetry decides.
 //! - While a copy is unanswered a refusal does not answer the caller: the vehicle may refuse one
 //!   copy and carry out the next. ACCEPTED or IN_PROGRESS from any copy is accepted. A refusal with
 //!   a copy still unanswered at the deadline is `AckAmbiguous`; a refusal of every copy is the
@@ -44,7 +49,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ops_api::{LinkId, ParamName, SendError, Sysid, VehicleResult};
+use ops_api::{LinkId, ParamName, QueuedBy, SendError, Sysid, VehicleResult};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     COMMAND_ACK_DATA, HEARTBEAT_DATA, MavCmd, MavMessage, MavModeFlag, MavResult,
 };
@@ -82,6 +87,18 @@ const RESENDABLE_COMMANDS: [MavCmd; 5] = [
     MavCmd::MAV_CMD_DO_SET_MODE,
     MavCmd::MAV_CMD_DO_CHANGE_SPEED,
     MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+];
+
+/// Commands whose repeat after a different request asks for the same thing again: the resendable
+/// set and DO_REPOSITION (goto, land_here, change_altitude). mission_start, takeoff, motor_test and
+/// every payload command keep single flight (spec A-17, A-19).
+const REPEAT_AFTER_STOP: [MavCmd; 6] = [
+    MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+    MavCmd::MAV_CMD_NAV_LAND,
+    MavCmd::MAV_CMD_DO_SET_MODE,
+    MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+    MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+    MavCmd::MAV_CMD_DO_REPOSITION,
 ];
 
 /// What one request waits on, other than commands. One of each may be in flight.
@@ -127,6 +144,12 @@ impl Sent {
 
     fn resendable(self) -> bool {
         RESENDABLE_COMMANDS
+            .iter()
+            .any(|command| *command as u32 == self.0.command())
+    }
+
+    fn repeats_after_stop(self) -> bool {
+        REPEAT_AFTER_STOP
             .iter()
             .any(|command| *command as u32 == self.0.command())
     }
@@ -368,6 +391,12 @@ struct Outstanding {
     resend: Option<Resend>,
     /// The ACK frames applied, by sequence number and link.
     acks: Vec<(u8, LinkId)>,
+    by: QueuedBy,
+    /// A different request stopped its copies: they no longer carry the operator's latest intent.
+    stopped: bool,
+    /// A different command to the autopilot went out after it: its ACK no longer means what a
+    /// later identical command's ACK would.
+    contradicted: bool,
 }
 
 impl Outstanding {
@@ -455,31 +484,38 @@ pub(crate) struct CommandWaits {
 }
 
 impl CommandWaits {
-    /// Whether `sent` may go out on `key` now.
+    /// Whether `sent` may go out on `key` now. A refusal names who queued the command that blocks.
     pub fn admit(&self, key: CommandKey, sent: Sent) -> Result<(), SendError> {
-        let blocked = self.keys.get(&key).is_some_and(|outstanding| {
-            outstanding.iter().any(|earlier| match earlier.stage {
-                Stage::Awaiting { .. } => earlier.sent == sent || !sent.emergency(),
+        let blocker = self.keys.get(&key).and_then(|outstanding| {
+            outstanding.iter().find(|earlier| match earlier.stage {
+                Stage::Awaiting { .. } if earlier.sent == sent => {
+                    !(earlier.stopped && sent.repeats_after_stop())
+                }
+                Stage::Awaiting { .. } => !sent.emergency(),
                 Stage::Quarantined => earlier.sent != sent && !sent.emergency(),
                 Stage::Running => false,
             })
         });
-        if blocked {
-            return Err(SendError::RequestInFlight { by: None });
+        match blocker {
+            Some(earlier) => Err(SendError::RequestInFlight {
+                by: Some(earlier.by),
+            }),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Records a command [`Self::admit`] let out as `copies`, answered cleanly only from links in
-    /// `clean`. It replaces earlier identical commands and supersedes the one waiting. A running
-    /// command stays answerable at least as long as the new one waits, so its final ACK cannot
-    /// confirm it.
+    /// `clean`. It supersedes the one waiting and replaces earlier identical commands, except one
+    /// a different autopilot command contradicted, which stays for its late ACK. A running command
+    /// stays answerable at least as long as the new one waits, so its final ACK cannot confirm it.
+    #[expect(clippy::too_many_arguments, reason = "one record, built once by the link manager")]
     pub fn insert(
         &mut self,
         key: CommandKey,
         sent: Sent,
         copies: Copies,
         clean: Vec<LinkId>,
+        by: QueuedBy,
         now: Instant,
         reply: Reply,
     ) {
@@ -495,7 +531,6 @@ impl CommandWaits {
                 before,
             });
         let outstanding = self.keys.entry(key).or_default();
-        outstanding.retain(|earlier| earlier.sent != sent);
         let until = now + ACK_TIMEOUT;
         for earlier in outstanding.iter_mut() {
             if matches!(earlier.stage, Stage::Running) {
@@ -503,6 +538,7 @@ impl CommandWaits {
             }
             earlier.end(SendError::Superseded, now);
         }
+        outstanding.retain(|earlier| earlier.sent != sent || earlier.contradicted);
         outstanding.push(Outstanding {
             sent,
             links,
@@ -515,22 +551,62 @@ impl CommandWaits {
             unanswered,
             resend,
             acks: Vec::new(),
+            by,
+            stopped: false,
+            contradicted: false,
         });
     }
 
+    /// Marks every command to the same component of the vehicle as `key` that differs from `sent`
+    /// contradicted: `sent` goes out to the autopilot after them and may change what their ACK
+    /// reports.
+    pub fn contradict(&mut self, key: CommandKey, sent: Sent) {
+        for (other, outstanding) in &mut self.keys {
+            if other.sysid == key.sysid && other.component == key.component {
+                for earlier in outstanding.iter_mut().filter(|earlier| earlier.sent != sent) {
+                    earlier.contradicted = true;
+                }
+            }
+        }
+    }
+
     /// Stops the copies of every command to `sysid` on every key, except those of a command the
-    /// same as `keep`: a later request to the vehicle overrides them, whether it goes out or is
-    /// refused, unless it asks for the same thing.
+    /// same as `keep`, and marks each one stopped, copies or not: a later request to the vehicle
+    /// overrides them, whether it goes out or is refused, unless it asks for the same thing.
     pub fn stop_resends(&mut self, sysid: Sysid, keep: Option<Sent>) {
         for (key, outstanding) in &mut self.keys {
             if key.sysid == sysid {
                 for earlier in outstanding {
                     if keep != Some(earlier.sent) {
                         earlier.resend = None;
+                        earlier.stopped = true;
                     }
                 }
             }
         }
+    }
+
+    /// Forgets a removed link: its HEARTBEATs, and its share of every command's copies, so the
+    /// boards on the remaining links still decide.
+    pub fn link_removed(&mut self, link: LinkId) {
+        self.heartbeats.0.retain(|(_, on), _| *on != link);
+        for earlier in self.keys.values_mut().flatten() {
+            let Some(resend) = earlier.resend.as_mut() else {
+                continue;
+            };
+            resend.copies.messages.retain(|(on, _)| *on != link);
+            if let Before::EachLink(states) = &mut resend.before {
+                states.retain(|(on, _)| *on != link);
+            }
+            if resend.copies.messages.is_empty() {
+                earlier.resend = None;
+            }
+        }
+    }
+
+    /// Forgets the HEARTBEATs of a vehicle no link carries any more.
+    pub fn forget_vehicle(&mut self, sysid: Sysid) {
+        self.heartbeats.0.retain(|(vehicle, _), _| *vehicle != sysid);
     }
 
     /// Records the vehicle's latest autopilot HEARTBEAT on `link`, `trusted` when the identity
@@ -772,7 +848,15 @@ mod tests {
         };
         let key = CommandKey::new(sysid(), SET_MODE, 1);
         let (reply, answer) = oneshot::channel();
-        waits.insert(key, Sent::of(command), copies, links.to_vec(), now, reply);
+        waits.insert(
+            key,
+            Sent::of(command),
+            copies,
+            links.to_vec(),
+            QueuedBy::Operator,
+            now,
+            reply,
+        );
         answer
     }
 
