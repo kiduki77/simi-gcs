@@ -10,7 +10,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ops_api::{
-    FieldGroup, LinkUnavailable, ParamFault, RejectReason, SendError, Sysid, VehicleResult,
+    FieldGroup, LinkUnavailable, ParamFault, RejectReason, SendError, Sysid, UnverifiedCause,
+    VehicleResult,
 };
 use serde::{Deserialize, Serialize};
 use simi_http::{
@@ -24,7 +25,7 @@ use crate::command::types::{
     TestSecs, ThrottlePct, TurnDeg, YawTarget,
 };
 use crate::fence::http::FenceBlockName;
-use crate::http::Position;
+use crate::http::{Position, UnverifiedKind};
 
 /// One operator command. Ranges are checked on arrival.
 #[derive(Debug, Clone, PartialEq, Deserialize, ToSchema)]
@@ -286,6 +287,16 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
         } => {
             params.insert("waiting_for".to_owned(), peer.get().into());
         }
+        RejectReason::SafetyUnverified(cause) => {
+            let kind = serde_json::to_value(UnverifiedKind::from(cause.kind()))
+                .expect("an enum serializes");
+            params.insert("cause".to_owned(), kind);
+            if let UnverifiedCause::Differs { name }
+            | UnverifiedCause::Unreadable { name: Some(name) } = cause
+            {
+                params.insert("name".to_owned(), name.as_str().into());
+            }
+        }
         _ => {}
     }
     (reject_code(reason), params)
@@ -314,7 +325,7 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::PointingUnavailable => "pointing_unavailable",
         RejectReason::InvalidParam(ParamFault::UnknownMode) => "unknown_mode",
         RejectReason::InvalidParam(ParamFault::MotorRequired) => "invalid_param",
-        RejectReason::SafetyUnverified(_) => todo!(),
+        RejectReason::SafetyUnverified(_) => "safety_unverified",
     }
 }
 
@@ -337,7 +348,7 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Rejected(reason)) => reject_code(reason),
             Self::Issue(IssueError::ArmCancelled) => "arm_cancelled",
             Self::Issue(IssueError::SequencerReleased) => "sequencer_released",
-            Self::Issue(IssueError::Superseded) => todo!(),
+            Self::Issue(IssueError::Superseded) => "command_superseded",
             Self::Issue(IssueError::Send(error)) => match error {
                 SendError::LinkUnavailable(LinkUnavailable::NoRoute) => "link_down",
                 SendError::LinkUnavailable(LinkUnavailable::IdentityConflict) => {
@@ -363,12 +374,14 @@ impl DomainError for CommandError {
         match self {
             Self::InvalidCommand | Self::InvalidParam(_) => StatusCode::BAD_REQUEST,
             Self::Issue(IssueError::UnknownVehicle) => StatusCode::NOT_FOUND,
-            Self::Issue(IssueError::Superseded) => todo!(),
             Self::Issue(IssueError::Rejected(RejectReason::InvalidParam(_))) => {
                 StatusCode::BAD_REQUEST
             }
             Self::Issue(
-                IssueError::Rejected(_) | IssueError::ArmCancelled | IssueError::SequencerReleased,
+                IssueError::Rejected(_)
+                | IssueError::ArmCancelled
+                | IssueError::SequencerReleased
+                | IssueError::Superseded,
             ) => StatusCode::CONFLICT,
             Self::Issue(IssueError::Send(error)) => match error {
                 SendError::LinkUnavailable(
