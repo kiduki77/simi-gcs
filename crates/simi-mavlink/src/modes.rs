@@ -58,6 +58,7 @@ pub struct ModeTable {
     aliases: &'static [(&'static str, &'static str)],
     hold: Option<&'static str>,
     resume: Option<&'static str>,
+    takeoff: Option<&'static str>,
 }
 
 /// A mode as decoded from a HEARTBEAT.
@@ -160,7 +161,7 @@ impl ModeTable {
     /// The mode the firmware shows while it carries out a takeoff command. `None` on ArduCopter:
     /// a GUIDED takeoff stays in GUIDED, and THROW waits for a throw.
     pub fn takeoff(&self) -> Option<&'static FlightMode> {
-        todo!("111: the firmware's takeoff mode")
+        self.takeoff.and_then(|name| self.by_name(name))
     }
 }
 
@@ -233,6 +234,7 @@ static ARDUCOPTER: ModeTable = ModeTable {
     aliases: &[("POSCTL", "LOITER"), ("MISSION", "AUTO")],
     hold: Some("BRAKE"),
     resume: Some("AUTO"),
+    takeoff: None,
 };
 
 static PX4: ModeTable = ModeTable {
@@ -254,6 +256,7 @@ static PX4: ModeTable = ModeTable {
     aliases: &[("AUTO", "MISSION")],
     hold: Some("LOITER"),
     resume: Some("AUTO"),
+    takeoff: Some("TAKEOFF"),
 };
 
 #[cfg(test)]
