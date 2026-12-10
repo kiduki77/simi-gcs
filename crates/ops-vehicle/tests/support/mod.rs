@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -113,23 +113,26 @@ impl Rig {
         self.frames.send(frame).unwrap();
     }
 
-    /// `id` heartbeats armed on `link` once a second from now on, as a real vehicle does.
+    /// `id` heartbeats on `link` once a second from now on, as a real vehicle does, armed until
+    /// told otherwise.
     pub fn pulse(&self, link: LinkId, id: u8, custom_mode: u32) -> Pulse {
         let mode = Arc::new(AtomicU32::new(custom_mode));
+        let armed = Arc::new(AtomicBool::new(true));
         let frames = self.frames.clone();
         let task = tokio::spawn({
             let mode = Arc::clone(&mode);
+            let armed = Arc::clone(&armed);
             async move {
                 let mut ticks = tokio::time::interval(Duration::from_secs(1));
                 loop {
                     ticks.tick().await;
-                    let beat = heartbeat(mode.load(Ordering::SeqCst), true);
+                    let beat = heartbeat(mode.load(Ordering::SeqCst), armed.load(Ordering::SeqCst));
                     // The fleet may already be gone at the end of a test.
                     let _ = frames.send(frame(link, id, 1, beat));
                 }
             }
         });
-        Pulse { mode, task }
+        Pulse { mode, armed, task }
     }
 
     pub fn snapshot(&self, id: u8) -> Option<Arc<VehicleSnapshot>> {
@@ -158,6 +161,7 @@ pub fn frame(link: LinkId, id: u8, component: u8, message: MavMessage) -> Mavlin
 /// A running 1 Hz heartbeat. Dropping it silences the vehicle.
 pub struct Pulse {
     mode: Arc<AtomicU32>,
+    armed: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -165,6 +169,11 @@ impl Pulse {
     /// The next heartbeat reports `custom_mode`.
     pub fn set(&self, custom_mode: u32) {
         self.mode.store(custom_mode, Ordering::SeqCst);
+    }
+
+    /// The next heartbeat reports `armed`.
+    pub fn set_armed(&self, armed: bool) {
+        self.armed.store(armed, Ordering::SeqCst);
     }
 }
 

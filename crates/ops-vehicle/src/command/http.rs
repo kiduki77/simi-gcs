@@ -16,9 +16,12 @@ use serde::{Deserialize, Serialize};
 use simi_http::{
     ApiError, AssistantClass, Audit, Auth, DomainError, EventKind, Params, Role, RouteSpec, Routes,
 };
+use simi_mavlink::Mode;
 use utoipa::ToSchema;
 
-use crate::command::issue::{CommandOutcome, CommandSource, Commander, Confirmation, IssueError};
+use crate::command::issue::{
+    AckGap, CommandOutcome, CommandSource, Commander, Confirmation, IssueError,
+};
 use crate::command::types::{
     AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
     TestSecs, ThrottlePct, TurnDeg, YawTarget,
@@ -210,9 +213,9 @@ pub struct CommandAccepted {
 pub enum ConfirmedBy {
     /// The vehicle's ACK for this command.
     Ack,
-    /// The ACK could have been another command's, and the vehicle's telemetry after the send
-    /// showed the mode the command asked for.
-    ModeObserved,
+    /// No ACK came, or it could have been another command's, and the vehicle's telemetry after
+    /// the send showed the mode or armed state the command asked for, changed from before it.
+    Telemetry,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -227,7 +230,7 @@ impl From<CommandOutcome> for CommandAccepted {
         Self {
             confirmed_by: match outcome.confirmed_by {
                 Confirmation::Ack => ConfirmedBy::Ack,
-                Confirmation::ModeObserved => ConfirmedBy::ModeObserved,
+                Confirmation::Telemetry { .. } => ConfirmedBy::Telemetry,
             },
             adjusted: outcome.adjusted.map(|clamp| Adjustment {
                 requested: Position::from(clamp.requested),
@@ -327,6 +330,14 @@ fn vehicle_result(result: VehicleResult) -> &'static str {
     }
 }
 
+/// The error code the link's result alone would have given.
+fn ack_gap(gap: AckGap) -> &'static str {
+    match gap {
+        AckGap::NoAck => "ack_timeout",
+        AckGap::Ambiguous => "ack_ambiguous",
+    }
+}
+
 impl DomainError for CommandError {
     fn code(&self) -> &'static str {
         match self {
@@ -354,6 +365,7 @@ impl DomainError for CommandError {
                 SendError::Superseded => "superseded",
                 SendError::AckAmbiguous => "ack_ambiguous",
             },
+            Self::Issue(IssueError::OtherMode { .. }) => "vehicle_in_other_mode",
         }
     }
 
@@ -378,6 +390,7 @@ impl DomainError for CommandError {
                 // Sent, and the vehicle may or may not have acted.
                 SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
             },
+            Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
         }
     }
 
@@ -390,6 +403,13 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Rejected(reason)) => return reject(reason).1,
             Self::Issue(IssueError::Send(SendError::VehicleRejected(result))) => {
                 params.insert("result".to_owned(), vehicle_result(*result).into());
+            }
+            Self::Issue(IssueError::OtherMode { ack, mode }) => {
+                params.insert("ack".to_owned(), ack_gap(*ack).into());
+                params.insert("mode".to_owned(), mode.name().into());
+                if let Mode::Unknown { custom_mode } = mode {
+                    params.insert("custom_mode".to_owned(), (*custom_mode).into());
+                }
             }
             _ => {}
         }
@@ -549,14 +569,14 @@ mod tests {
     #[test]
     fn a_telemetry_confirmation_says_so() {
         let accepted = CommandAccepted::from(CommandOutcome {
-            confirmed_by: Confirmation::ModeObserved,
+            confirmed_by: Confirmation::Telemetry { ack: AckGap::NoAck },
             adjusted: None,
             log_download_paused: false,
         });
         assert_eq!(
             serde_json::to_value(accepted).unwrap(),
             serde_json::json!({
-                "confirmed_by": "mode_observed",
+                "confirmed_by": "telemetry",
                 "adjusted": null,
                 "log_download_paused": false,
             })

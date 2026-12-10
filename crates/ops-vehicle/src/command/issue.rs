@@ -50,9 +50,35 @@ pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 pub enum Confirmation {
     /// The vehicle's own ACK, tied to this command.
     Ack,
-    /// The ACK was ambiguous, and telemetry after the send showed the vehicle change into the
-    /// requested mode.
-    ModeObserved,
+    /// No clean ACK came, and telemetry after the send showed the vehicle change into the
+    /// requested mode or armed state.
+    Telemetry { ack: AckGap },
+}
+
+/// Why the link had no clean ACK for a command that went out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AckGap {
+    /// No ACK came before the deadline: the command or its ACK was lost.
+    NoAck,
+    /// The ACK may have been another command's or another device's.
+    Ambiguous,
+}
+
+impl AckGap {
+    fn of(error: SendError) -> Option<Self> {
+        match error {
+            SendError::NoAck => Some(Self::NoAck),
+            SendError::AckAmbiguous => Some(Self::Ambiguous),
+            _ => None,
+        }
+    }
+
+    pub fn error(self) -> SendError {
+        match self {
+            Self::NoAck => SendError::NoAck,
+            Self::Ambiguous => SendError::AckAmbiguous,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +101,13 @@ pub enum IssueError {
     SequencerReleased,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
     Send(SendError),
+    /// No clean ACK came, and telemetry after the send shows a mode that is neither the requested
+    /// one nor the one before the send, such as a failsafe RTL. The vehicle may or may not have
+    /// taken the command first.
+    OtherMode {
+        ack: AckGap,
+        mode: Mode,
+    },
 }
 
 impl From<RejectReason> for IssueError {
@@ -207,7 +240,9 @@ impl Commander {
             }
             Err(SendError::AckAmbiguous) => match candidate {
                 Some(candidate) if self.mode_seen(sysid, &candidate).await => {
-                    Confirmation::ModeObserved
+                    Confirmation::Telemetry {
+                        ack: AckGap::Ambiguous,
+                    }
                 }
                 _ => return Err(IssueError::Send(SendError::AckAmbiguous)),
             },

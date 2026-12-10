@@ -112,3 +112,92 @@ async fn a05_unparsed_request_during_the_ack_cancels_land_here() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(lands(&link), 0);
 }
+
+const LOITER: u32 = 5;
+
+/// The `outcome` the audit row of each command request carries, in order.
+async fn audited_outcomes(store: &Store, count: usize) -> Vec<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = store
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT params_json FROM audit_events WHERE result != 'result_unknown'
+                     ORDER BY id",
+                )?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, simi_store::StoreError>(rows)
+            })
+            .await
+            .unwrap();
+        if rows.len() == count {
+            return rows
+                .iter()
+                .map(|row| {
+                    serde_json::from_str::<serde_json::Value>(row).unwrap()["outcome"].clone()
+                })
+                .collect();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "audit rows never closed: {rows:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// An incident review tells a command the vehicle's ACK confirmed from one its telemetry did,
+/// and sees why one failed.
+#[tokio::test]
+async fn a19_the_audit_row_says_how_the_command_was_confirmed() {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
+        .nest("/api/ops/v1", ops_vehicle::command::http::routes(commander))
+        .into_parts();
+    let set_mode = |mode: &str| {
+        Request::post("/api/ops/v1/vehicles/1/commands")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"verb":"set_mode","mode":"{mode}"}}"#
+            )))
+            .unwrap()
+    };
+
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(LOITER, true));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let response = router.clone().oneshot(set_mode("GUIDED")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    link.delay(Duration::from_millis(300));
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let lost = tokio::spawn(router.clone().oneshot(set_mode("LOITER")));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.send(L1, 1, heartbeat(LOITER, true));
+    let response = lost.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    link.answer(Some(Err(ops_api::SendError::NoAck)));
+    let response = router.oneshot(set_mode("GUIDED")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+
+    assert_eq!(
+        audited_outcomes(&store, 3).await,
+        [
+            serde_json::json!({"confirmed_by": "ack"}),
+            serde_json::json!({"confirmed_by": "telemetry", "ack": "ack_timeout"}),
+            serde_json::json!({"code": "ack_timeout"}),
+        ]
+    );
+}
