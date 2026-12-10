@@ -21,6 +21,7 @@ time = "0.3.55"
 tokio = { version = "1.54.1", default-features = false, features = ["sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
+unicode-normalization = "0.1.26"
 utoipa = "6.0.0"
 
 [dev-dependencies]

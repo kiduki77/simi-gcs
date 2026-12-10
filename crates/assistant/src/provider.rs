@@ -54,10 +54,11 @@ macro_rules! vehicle_rule {
     () => {
         "Name a vehicle only as {{vehicle:N}}, where N is the sysid of a vehicle this GCS has: \
          one the vehicle list or the screen shows. The operator reads it as \"N번 기체\", so \
-         write the particle for 기체 after it (는, 가, 를, 와, 로). Keep it apart from digits \
-         and letters: \"KARI-7 {{vehicle:3}}\", never \"1{{vehicle:3}}\" or \
-         \"{{vehicle:3}}0%\". Never write a vehicle number as plain text, such as \"3번 기체\", \
-         \"기체 3\", \"3호기\" or \"vehicle 3\": plain numbers are checked as values."
+         write the particle for 기체 after it (는, 가, 를, 와, 로). Put a space, a line start or \
+         an opening mark such as \"(\" before it, and no digit right after it: \
+         \"KARI-7 {{vehicle:3}}\", \"현재 {{vehicle:3}}는\", never \"1{{vehicle:3}}\", \
+         \"현재{{vehicle:3}}\" or \"{{vehicle:3}}0%\". Never write a vehicle number as plain \
+         text, such as \"3번 기체\", \"3호기\" or \"vehicle 3\": the reply is withheld."
     };
 }
 
@@ -74,7 +75,8 @@ pub const INSTRUCTIONS: &str = concat!(
     "field name carries. A number no row holds, including one the operator typed, is withheld. ",
     "Never spell a number as a word, such as \"세 번\", \"하나\", \"twice\" or \"three\".\n",
     "- Write the length of a list you read right next to the list's noun: \"기체 2대\", ",
-    "\"임무 3개\".\n- Write only dates and times that a row holds.",
+    "\"임무 3개\".\n- Write only dates and times that a row holds.\n",
+    "- Write plain characters: no invisible, direction or combining characters.",
 );
 
 /// One turn as a provider sees it.

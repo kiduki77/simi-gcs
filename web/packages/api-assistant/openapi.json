@@ -273,6 +273,43 @@
               "reason"
             ],
             "type": "object"
+          },
+          {
+            "description": "Characters that change how the text reads without showing as themselves: direction\ncontrols and combining marks, as `U+202E`.",
+            "properties": {
+              "characters": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reason": {
+                "enum": [
+                  "hidden_characters"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "characters",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Plain text in the form only a token may produce: \"3번 기체\", \"3호기\", \"vehicle 3\".",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "plain_vehicle_name"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
           }
         ]
       },

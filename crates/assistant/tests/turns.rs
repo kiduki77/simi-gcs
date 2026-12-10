@@ -399,7 +399,7 @@ async fn facts_and_guesses_must_name_rows_that_hold_them() {
         json!([
             { "part": "fact", "problem": { "reason": "value_mismatch" } },
             { "part": "fact", "problem": { "reason": "not_in_evidence" } },
-            { "part": "guess", "problem": { "reason": "unknown_numbers", "numbers": ["3"] } },
+            { "part": "guess", "problem": { "reason": "plain_vehicle_name" } },
             { "part": "guess", "problem": { "reason": "unknown_source" } },
             { "part": "next_check", "problem": { "reason": "unknown_identifiers", "identifiers": ["KARI-12"] } },
         ])
@@ -633,7 +633,7 @@ async fn the_screen_route_is_never_evidence_for_a_number() {
     let server = server().await;
     server.enable(true, false).await;
     server.claude.answers(
-        json!({ "reply": "44번 기체입니다.", "facts": [], "guesses": [], "next_checks": [] }),
+        json!({ "reply": "기체 44입니다.", "facts": [], "guesses": [], "next_checks": [] }),
     );
 
     let (status, reply) = server

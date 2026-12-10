@@ -747,6 +747,14 @@ async fn numbers_the_operator_typed_are_not_evidence() {
         ("3번 기체 상태", "세 번째 기체는 정상입니다."),
         ("3번 기체 상태", "vehicle three is fine."),
     ];
+    let vehicle_forms = [
+        "3호기는 3번 모드입니다.",
+        "3번 기체는 정상입니다.",
+        "3호기는 정상입니다.",
+        "vehicle 3 is fine.",
+        "5번 기체입니다.",
+        "vehicle three is fine.",
+    ];
     for read_vehicle in [false, true] {
         for (question, answer) in cases {
             let calls = if read_vehicle {
@@ -765,8 +773,13 @@ async fn numbers_the_operator_typed_are_not_evidence() {
                 Value::Null,
                 "{question} / {answer} (vehicle read: {read_vehicle}): {reply}"
             );
+            let reason = if vehicle_forms.contains(&answer) {
+                "plain_vehicle_name"
+            } else {
+                "unknown_numbers"
+            };
             assert_eq!(
-                reply["withheld"]["reason"], "unknown_numbers",
+                reply["withheld"]["reason"], reason,
                 "{question} / {answer}: {reply}"
             );
         }

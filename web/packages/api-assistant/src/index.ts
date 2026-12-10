@@ -177,6 +177,13 @@ export interface components {
             /** @enum {string} */
             reason: "unknown_vehicles";
             vehicles: string[];
+        } | {
+            characters: string[];
+            /** @enum {string} */
+            reason: "hidden_characters";
+        } | {
+            /** @enum {string} */
+            reason: "plain_vehicle_name";
         };
         /** @description One row the answer may cite: a source id and the fields read under it. */
         EvidenceRow: {
