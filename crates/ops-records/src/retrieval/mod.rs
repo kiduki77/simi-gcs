@@ -58,6 +58,8 @@ use crate::{RecordOrigin, RecordsError, page_limit, unix_ms};
 
 pub(crate) mod fetch;
 mod jobs;
+#[cfg(test)]
+mod late_end_tests;
 
 use fetch::{file_len, part_name, remove_dir_if_present, run, space, staged_name};
 use jobs::{load, open_job, open_jobs, plan_job, prune, resumes, select};
@@ -329,6 +331,14 @@ struct Inner {
     book: watch::Sender<RetrievalBook>,
     slots: Mutex<Slots>,
     tokens: AtomicU64,
+    /// The slot token of each running job's latest attempt. A job's slot frees with the write that
+    /// stores its end, before the task publishes that end, so a start can resume the job in
+    /// between. Its token stops the old end from covering the resumed attempt. Locked only inside a
+    /// book update.
+    attempts: Mutex<HashMap<i64, u64>>,
+    /// Test only: holds the next job task between its end write and its end publish.
+    #[cfg(test)]
+    end_hold: Mutex<Option<late_end_tests::EndHold>>,
 }
 
 /// Every held sortie slot. No code holds its lock across `tokio::spawn`, an abort, a guard drop or
@@ -618,6 +628,9 @@ impl Retrievals {
                 book: watch::channel(RetrievalBook::new()).0,
                 slots: Mutex::new(Slots::default()),
                 tokens: AtomicU64::new(1),
+                attempts: Mutex::new(HashMap::new()),
+                #[cfg(test)]
+                end_hold: Mutex::new(None),
             }),
         })
     }
@@ -1052,13 +1065,13 @@ impl Retrievals {
 
     /// Starts the job's task, which owns the sortie's slot from here on. The task frees the slot
     /// with the write that stores how the job ended, so a client that reads the end can start
-    /// again.
+    /// again. It publishes that end only while no later attempt of the job has published.
     fn spawn(&self, job: Job, mut guard: SlotGuard) -> RetrievalJob {
         let (id, view) = (job.id, job.view());
-        guard.job = Some(id);
-        self.inner.name_job(&guard.key, guard.token, id);
-        self.inner.publish(view.clone());
         let (key, token) = (guard.key.clone(), guard.token);
+        guard.job = Some(id);
+        self.inner.name_job(&key, token, id);
+        self.inner.publish_attempt(view.clone(), token);
         let inner = Arc::clone(&self.inner);
         let task = tokio::spawn(async move {
             let cancelled = Arc::clone(&guard.cancelled);
@@ -1068,7 +1081,13 @@ impl Retrievals {
                 Some(view) => view,
                 None => inner.unsaved_end(fallback).await,
             };
-            inner.publish(view);
+            #[cfg(test)]
+            let published = inner.hold_end().await;
+            inner.publish_end(view, token);
+            #[cfg(test)]
+            if let Some(published) = published {
+                let _ = published.send(());
+            }
         });
         self.inner.attach(&key, token, task);
         view
@@ -1184,6 +1203,19 @@ impl Inner {
         view
     }
 
+    /// Test only: waits while a test holds this end publish, and hands back where to say it ran.
+    #[cfg(test)]
+    async fn hold_end(&self) -> Option<tokio::sync::oneshot::Sender<()>> {
+        let hold = self
+            .end_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        let _ = hold.reached.send(());
+        let _ = hold.release.await;
+        Some(hold.published)
+    }
+
     fn held_keys(&self) -> HashSet<SortieKey> {
         self.lock_slots().map.keys().cloned().collect()
     }
@@ -1207,20 +1239,34 @@ impl Inner {
     }
 
     fn publish(&self, view: RetrievalJob) {
+        self.book.send_modify(|book| keep(book, view));
+    }
+
+    /// Publishes a job's attempt under its slot token as the job's latest.
+    fn publish_attempt(&self, view: RetrievalJob, token: u64) {
         self.book.send_modify(|book| {
-            book.insert(view.id, view);
-            let finished: Vec<i64> = book
-                .values()
-                .filter(|job| !job.state.is_open())
-                .map(|job| job.id)
-                .collect();
-            for id in finished
-                .iter()
-                .take(finished.len().saturating_sub(BOOK_FINISHED))
-            {
-                book.remove(id);
-            }
+            self.lock_attempts().insert(view.id, token);
+            keep(book, view);
         });
+    }
+
+    /// Publishes the end of the attempt with `token`, unless a later attempt of the job published.
+    fn publish_end(&self, view: RetrievalJob, token: u64) {
+        self.book.send_if_modified(|book| {
+            {
+                let mut attempts = self.lock_attempts();
+                if attempts.get(&view.id) != Some(&token) {
+                    return false;
+                }
+                attempts.remove(&view.id);
+            }
+            keep(book, view);
+            true
+        });
+    }
+
+    fn lock_attempts(&self) -> std::sync::MutexGuard<'_, HashMap<i64, u64>> {
+        self.attempts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn progress(&self, id: i64, received: u64) {
@@ -1229,6 +1275,22 @@ impl Inner {
                 job.received_bytes = received;
             }
         });
+    }
+}
+
+/// Puts `view` in the book, which keeps the last [`BOOK_FINISHED`] finished jobs.
+fn keep(book: &mut RetrievalBook, view: RetrievalJob) {
+    book.insert(view.id, view);
+    let finished: Vec<i64> = book
+        .values()
+        .filter(|job| !job.state.is_open())
+        .map(|job| job.id)
+        .collect();
+    for id in finished
+        .iter()
+        .take(finished.len().saturating_sub(BOOK_FINISHED))
+    {
+        book.remove(id);
     }
 }
 

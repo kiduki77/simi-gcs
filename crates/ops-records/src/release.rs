@@ -876,7 +876,7 @@ fn precondition(
     if offer.generation < generation {
         return Err(RecordsError::ReleaseGenerationStale {
             held: generation.get(),
-            requested: generation.get(),
+            requested: offer.generation.get(),
         });
     }
     if offer.state == OfferState::Closed {
