@@ -1,7 +1,12 @@
+use std::num::NonZeroU64;
+use std::path::Path;
+
 use serde_json::{Value, json};
 use simi_wire::sortie::{
     ListingError, MAX_FILE_BYTES, MAX_LISTING_BYTES, MAX_LISTING_FILES, MAX_LISTING_SORTIES,
-    MAX_METADATA_BYTES, SortieFilePath, SortieListing, SortieState, parse_listing, read_listing,
+    MAX_METADATA_BYTES, ReleaseAnswer, ReleaseAnswerError, ReleaseReason, SortieFilePath, SortieId,
+    SortieListing, SortieState, YIELD_PATH, YieldAnswer, YieldAnswerInvalid, parse_listing,
+    parse_release_answer, parse_yield_answer, read_listing, release_path,
 };
 
 const SHA: &str = "c1f1a2fcbfcd352f0990b3a9b4d9815b9c234fe322232d0093bb90dcd9debf35";
@@ -437,4 +442,199 @@ fn listing_counts_are_capped() {
         parse_listing(&listing(&two)),
         Err(ListingError::TooManyFiles { len }) if len == 2 * half
     ));
+}
+
+fn contract() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors/contract-vectors.json");
+    serde_json::from_slice(&std::fs::read(path).expect("contract-vectors.json")).expect("json")
+}
+
+fn generation(n: u64) -> NonZeroU64 {
+    NonZeroU64::new(n).unwrap()
+}
+
+/// A vector case `{status, body}` read as a release answer.
+fn release_answer(case: &Value) -> Result<ReleaseAnswer, ReleaseAnswerError> {
+    let status = u16::try_from(case["status"].as_u64().unwrap()).unwrap();
+    parse_release_answer(status, &serde_json::to_vec(&case["body"]).unwrap())
+}
+
+/// The agent's `SortieReleased` 200, with the generation under the vectors' `tombstone_key`.
+fn released(key: &str, already: bool, reason: &str) -> Value {
+    let mut body = json!({
+        "sortie_id": ID,
+        "freed_bytes": 1_048_620,
+        "tombstone": format!("released/{ID}.json"),
+        "already_released": already,
+        "release_reason": reason,
+        "released_at_ns": if already { json!(1_759_300_900_000_000_000_u64) } else { Value::Null },
+    });
+    body[key] = json!(3);
+    body
+}
+
+fn answer_to(status: u16, body: &Value) -> Result<ReleaseAnswer, ReleaseAnswerError> {
+    parse_release_answer(status, &serde_json::to_vec(body).unwrap())
+}
+
+#[test]
+fn release_answers_read_as_the_vectors_say() {
+    let contract = contract();
+    let sortie = &contract["sortie"];
+    let release = &sortie["release"];
+
+    let query = release["query"].as_str().unwrap();
+    for (id, n) in [
+        (ID, 1),
+        (ID, 3),
+        ("0192f5a4-1111-7abc-8def-0123456789ab", 7),
+    ] {
+        let parsed: SortieId = id.parse().unwrap();
+        assert_eq!(
+            release_path(&parsed, generation(n)),
+            format!("/api/v1/sorties/{id}?{query}={n}"),
+            "the generation always goes, the first one included"
+        );
+    }
+
+    let mismatch = &release["mismatch"];
+    let held = mismatch["body"]["detail"]["generation"].as_u64().unwrap();
+    assert_ne!(Some(held), mismatch["requested"].as_u64());
+    assert_eq!(
+        release_answer(mismatch),
+        Ok(ReleaseAnswer::GenerationMismatch {
+            generation: generation(held)
+        }),
+        "a mismatch names the generation the vehicle holds"
+    );
+    assert_eq!(
+        release_answer(&release["log_pending"]),
+        Ok(ReleaseAnswer::LogPending)
+    );
+
+    let key = release["tombstone_key"].as_str().unwrap();
+    for reason in sortie["release_reasons"].as_array().unwrap() {
+        let reason = reason.as_str().unwrap();
+        let expected = match reason {
+            "released_by_gcs" => ReleaseReason::ReleasedByGcs,
+            "disk_floor" => ReleaseReason::DiskFloor,
+            "unknown" => ReleaseReason::Unknown,
+            other => panic!("the drone names release reason {other}, which the GCS does not read"),
+        };
+        for already in [false, true] {
+            assert_eq!(
+                answer_to(200, &released(key, already, reason)),
+                Ok(ReleaseAnswer::Released {
+                    sortie_id: ID.to_owned(),
+                    generation: Some(generation(3)),
+                    already,
+                    reason: expected,
+                }),
+                "{reason}, already_released {already}"
+            );
+        }
+    }
+
+    let mut unversioned = released(key, true, "disk_floor");
+    unversioned.as_object_mut().unwrap().remove(key);
+    assert_eq!(
+        answer_to(200, &unversioned),
+        Ok(ReleaseAnswer::Released {
+            sortie_id: ID.to_owned(),
+            generation: None,
+            already: true,
+            reason: ReleaseReason::DiskFloor,
+        }),
+        "a tombstone without a generation names none"
+    );
+
+    assert_eq!(
+        answer_to(404, &json!({"detail": {"code": "sortie_not_found"}})),
+        Ok(ReleaseAnswer::NotFound)
+    );
+
+    let mut no_tombstone = released(key, false, "released_by_gcs");
+    no_tombstone.as_object_mut().unwrap().remove("tombstone");
+    let mut no_id = released(key, false, "released_by_gcs");
+    no_id.as_object_mut().unwrap().remove("sortie_id");
+    for body in [no_tombstone, no_id, json!([]), json!("released")] {
+        assert_eq!(
+            answer_to(200, &body),
+            Err(ReleaseAnswerError::Invalid),
+            "a 200 without a sortie and its tombstone is no release receipt: {body}"
+        );
+    }
+    assert_eq!(
+        parse_release_answer(200, b"not json"),
+        Err(ReleaseAnswerError::Invalid)
+    );
+
+    for (status, body) in [
+        (404, json!({"detail": "Not Found"})),
+        (
+            409,
+            json!({"detail": {"code": "workload_busy", "error": "workload_busy"}}),
+        ),
+        (500, json!({})),
+        (503, json!({"detail": {"code": "nonce_pressure"}})),
+    ] {
+        assert_eq!(
+            answer_to(status, &body),
+            Err(ReleaseAnswerError::Status(status)),
+            "an answer the contract does not name for a release: {status} {body}"
+        );
+    }
+}
+
+#[test]
+fn yield_answers_read_as_the_vectors_say() {
+    let contract = contract();
+    let vectors = &contract["sortie"]["log_pull_yield"];
+    assert_eq!(vectors["method"], "POST");
+    assert_eq!(vectors["path"], YIELD_PATH);
+
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let response = &case["response"];
+        let expected = YieldAnswer {
+            answered: response["answered"].as_bool().unwrap(),
+            was_pulling: response["was_pulling"].as_bool().unwrap(),
+            sortie_id: response["sortie_id"].as_str().map(str::to_owned),
+            attempts: response["attempts"]
+                .as_u64()
+                .map(|attempts| u32::try_from(attempts).unwrap()),
+        };
+        assert_eq!(
+            parse_yield_answer(&serde_json::to_vec(response).unwrap()),
+            Ok(expected),
+            "{}",
+            case["why"]
+        );
+    }
+    assert_eq!(
+        parse_yield_answer(&serde_json::to_vec(&cases[0]["response"]).unwrap()),
+        Ok(YieldAnswer {
+            answered: true,
+            was_pulling: true,
+            sortie_id: Some("6f0c2a4e-8d1b-4c3a-9e2f-0a1b2c3d4e5f".to_owned()),
+            attempts: Some(0),
+        }),
+        "a stopped pull names its sortie and its attempts"
+    );
+
+    for body in [
+        json!({"answered": true}),
+        json!({"was_pulling": false}),
+        json!({"answered": "yes", "was_pulling": false}),
+        json!({"answered": true, "was_pulling": 0}),
+        json!([true, false]),
+    ] {
+        assert_eq!(
+            parse_yield_answer(&serde_json::to_vec(&body).unwrap()),
+            Err(YieldAnswerInvalid),
+            "{body}"
+        );
+    }
+    assert_eq!(parse_yield_answer(b"not json"), Err(YieldAnswerInvalid));
 }

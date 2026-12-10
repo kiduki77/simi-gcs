@@ -118,6 +118,27 @@ impl AgentClient {
             .await
     }
 
+    /// A signed `DELETE` whose answer may take up to `header_timeout` to begin, not [`TIMEOUT`].
+    /// The body shares that bound.
+    pub async fn delete_within(
+        &self,
+        _path_and_query: &str,
+        _header_timeout: Duration,
+    ) -> Result<VerifiedBody, AgentError> {
+        todo!("G6-03 delete_within")
+    }
+
+    /// A signed JSON `POST` that gives up after `header_timeout`, connection included, not
+    /// [`TIMEOUT`]. The body shares that bound.
+    pub async fn post_within(
+        &self,
+        _path_and_query: &str,
+        _body: Vec<u8>,
+        _header_timeout: Duration,
+    ) -> Result<VerifiedBody, AgentError> {
+        todo!("G6-03 post_within")
+    }
+
     /// A signed `GET` for a file the agent streams from its disk and does not sign
     /// (`dxsky_agent/response_signing.py` `UNSIGNED_PATHS`). The answer is trusted by the pin alone,
     /// and its body is handed out as it arrives. [`TIMEOUT`] bounds the exchange up to the headers.

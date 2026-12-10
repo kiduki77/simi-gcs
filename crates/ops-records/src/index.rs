@@ -477,6 +477,17 @@ pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<
     Ok(())
 }
 
+/// Sets the sortie's `archive_state`, only where the row still holds `generation`. Call it while
+/// holding the sortie's slot.
+pub fn mark_archive(
+    _tx: &Transaction<'_>,
+    _key: &SortieKey,
+    _generation: NonZeroU64,
+    _state: ArchiveState,
+) -> Result<(), StoreError> {
+    todo!("G6-03 mark_archive")
+}
+
 /// The bytes of every held file, summed.
 pub fn held_bytes(conn: &Connection) -> Result<u64, StoreError> {
     let total: i64 = conn.query_row(

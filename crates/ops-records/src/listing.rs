@@ -18,10 +18,14 @@ use simi_http::BoxFuture;
 use simi_store::Store;
 use utoipa::ToSchema;
 
+use crate::auto::LandingBook;
+use crate::auto::LandingRetrieval;
 use crate::index::{
     self, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, SortieFile, SortieId,
 };
+use crate::release::SortieReleaseState;
 use crate::{RecordsError, unix_ms};
+use tokio::sync::watch;
 
 /// The companion's sortie listing, as the assembly reads it from the paired agent.
 pub trait CompanionSortiesPort: Send + Sync + 'static {
@@ -119,6 +123,8 @@ pub enum DownloadState {
     Partial,
     /// The vehicle lists a newer generation than the one held.
     NewerGenerationAvailable,
+    /// This GCS released the vehicle's copy; only the archive holds it.
+    Released,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -134,6 +140,8 @@ pub struct VehicleSorties {
     /// The vehicle's sorties in its order, then those only the GCS still holds, by id.
     pub sorties: Vec<VehicleSortie>,
     pub rejected: Vec<RejectedOffer>,
+    /// Why the last landing's sortie was not auto-retrieved. `null` when nothing is missing.
+    pub landing_retrieval: Option<LandingRetrieval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -155,6 +163,9 @@ pub struct VehicleSortie {
     pub held_files: Vec<String>,
     /// Listed files the GCS does not hold with the same sha256.
     pub changed_files: Vec<String>,
+    /// Over the release rows of the held generation: `released` if any is, else `unknown` if any
+    /// is, else the latest row's state. `null` with no row.
+    pub release_state: Option<SortieReleaseState>,
 }
 
 /// The listing route's state: the index, the companion port, and the last listing read from each
@@ -164,15 +175,22 @@ pub struct Sorties {
     store: Store,
     port: Arc<dyn CompanionSortiesPort>,
     seen: Arc<Mutex<HashMap<DeviceId, (i64, OfferedSorties)>>>,
+    #[expect(dead_code, reason = "G6-03 reads landing_retrieval from it")]
+    landing: watch::Receiver<LandingBook>,
 }
 
 impl Sorties {
     /// `store` must have `ops_records::MIGRATIONS` applied.
-    pub fn new(store: Store, port: Arc<dyn CompanionSortiesPort>) -> Self {
+    pub fn new(
+        store: Store,
+        port: Arc<dyn CompanionSortiesPort>,
+        landing: watch::Receiver<LandingBook>,
+    ) -> Self {
         Self {
             store,
             port,
             seen: Arc::default(),
+            landing,
         }
     }
 
@@ -205,6 +223,7 @@ impl Sorties {
             checked_at_ms,
             sorties: merge(offered.as_ref(), held),
             rejected: offered.map(|offered| offered.rejected).unwrap_or_default(),
+            landing_retrieval: None,
         })
     }
 }
@@ -260,6 +279,7 @@ fn on_vehicle(offer: &OfferedSortie, held: Option<&IndexedSortie>) -> VehicleSor
         files: offer.files.clone(),
         held_files: held_paths(held),
         changed_files,
+        release_state: None,
     }
 }
 
@@ -279,6 +299,7 @@ fn held_only(held: IndexedSortie, listing_known: bool) -> VehicleSortie {
         held_files: held_paths(Some(&held)),
         changed_files: Vec::new(),
         files: held.files,
+        release_state: None,
     }
 }
 

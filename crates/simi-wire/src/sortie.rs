@@ -594,6 +594,77 @@ fn file(entry: &RawValue, sortie_id: &SortieId) -> Result<SortieFile, ListingErr
     })
 }
 
+/// `DELETE /api/v1/sorties/{id}?generation={generation}`. The generation always goes: without it the
+/// agent releases whatever generation it holds then.
+pub fn release_path(_id: &SortieId, _generation: NonZeroU64) -> String {
+    todo!("G6-03 release path")
+}
+
+/// What the agent answered to a release, when it is one of the answers the contract names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReleaseAnswer {
+    /// 200: the sortie is released. `already` when the agent answered from the tombstone of an
+    /// earlier release. `sortie_id` is the one the answer names, for the caller to compare.
+    Released {
+        sortie_id: String,
+        generation: Option<NonZeroU64>,
+        already: bool,
+        reason: ReleaseReason,
+    },
+    /// 409 `generation_mismatch`: the agent holds this generation and deleted nothing.
+    GenerationMismatch { generation: NonZeroU64 },
+    /// 409 `sortie_log_pending`: the vehicle still pulls the FC log into it; nothing deleted.
+    LogPending,
+    /// 404 `sortie_not_found`: neither the sortie nor a tombstone of it.
+    NotFound,
+}
+
+/// The tombstone's `release_reason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseReason {
+    ReleasedByGcs,
+    DiskFloor,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseAnswerError {
+    /// A 200 that names no sortie or no tombstone, or does not parse.
+    Invalid,
+    /// Any status or refusal the contract does not name for a release.
+    Status(u16),
+}
+
+/// Reads a release answer the agent signed.
+pub fn parse_release_answer(
+    _status: u16,
+    _body: &[u8],
+) -> Result<ReleaseAnswer, ReleaseAnswerError> {
+    todo!("G6-03 release answer")
+}
+
+/// `POST`, no body. Asks the companion to stop a running FC log pull before an ArduPilot arm.
+pub const YIELD_PATH: &str = "/api/v1/flight-log/yield";
+
+/// The agent's 200 to [`YIELD_PATH`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YieldAnswer {
+    /// Whether the recorder answered within the agent's wait. False: the request stays filed and
+    /// may be honoured late.
+    pub answered: bool,
+    pub was_pulling: bool,
+    pub sortie_id: Option<String>,
+    pub attempts: Option<u32>,
+}
+
+/// A 200 without `answered` and `was_pulling` as booleans, or not JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct YieldAnswerInvalid;
+
+pub fn parse_yield_answer(_body: &[u8]) -> Result<YieldAnswer, YieldAnswerInvalid> {
+    todo!("G6-03 yield answer")
+}
+
 /// Every file gets its own archive file on Windows: no two paths equal without case, and no path is
 /// both a file and a directory (`a` and `a/b`).
 fn check_archive_names(files: &[SortieFile]) -> Result<(), ListingError> {

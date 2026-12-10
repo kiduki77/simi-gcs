@@ -5,17 +5,21 @@
 //! chunks into lines, and writes both to the store in batches. Whatever it could not keep, because
 //! a sender fell behind or its queue was full, becomes an event of its own.
 
+pub mod auto;
 pub mod cache;
 mod events;
 pub mod index;
 pub mod listing;
 mod message_log;
+pub mod release;
 pub mod retrieval;
+pub mod yield_port;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use simi_http::EventKind as AuditKind;
 use simi_http::{ApiError, AssistantClass, Audit, Auth, DomainError, Role, RouteSpec, Routes};
 use simi_store::{Store, StoreError};
 
@@ -33,7 +37,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0002_message_log",
         "0003_event_origin",
         "0004_sortie_index",
-        "0005_retrieval_jobs"
+        "0005_retrieval_jobs",
+        "0006_auto_release"
     ]
 );
 
@@ -85,6 +90,75 @@ pub fn retrieval_routes(retrievals: Retrievals) -> Routes {
         .with_state(retrievals)
 }
 
+/// `POST /sorties/{device_id}/{sortie_id}/release`, to nest under `/api/ops/v1`. Admins only: it
+/// deletes the vehicle's copy.
+pub fn release_routes(retrievals: Retrievals) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(release::release_sortie),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("audited in the intent transaction, with the sysid"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(retrievals)
+}
+
+/// `POST /vehicles/{sysid}/flight-log/yield`, to nest under `/api/ops/v1`.
+pub fn yield_routes(port: std::sync::Arc<dyn yield_port::FlightLogYieldPort>) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(yield_port::flight_log_yield),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::Audited(AuditKind::flight_command("records.flight_log_yield")),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(port)
+}
+
+/// What a release found wrong with the archive copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyProblem {
+    ArchiveState,
+    Missing,
+    Size,
+    Hash,
+    Unsyncable,
+}
+
+impl VerifyProblem {
+    fn as_str(self) -> &'static str {
+        match self {
+            VerifyProblem::ArchiveState => "archive_state",
+            VerifyProblem::Missing => "missing",
+            VerifyProblem::Size => "size",
+            VerifyProblem::Hash => "hash",
+            VerifyProblem::Unsyncable => "unsyncable",
+        }
+    }
+}
+
+/// Why a companion's yield answer was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YieldFailure {
+    Invalid,
+    Status,
+    ResponseForged,
+}
+
+impl YieldFailure {
+    fn as_str(self) -> &'static str {
+        match self {
+            YieldFailure::Invalid => "invalid",
+            YieldFailure::Status => "status",
+            YieldFailure::ResponseForged => "response_forged",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum RecordsError {
     /// The sysid is outside 1..=250.
@@ -116,6 +190,39 @@ pub enum RecordsError {
     RetrievalFinished,
     InvalidQuery,
     Storage,
+    /// The archive holds no sortie under the key, or the key does not parse.
+    SortieNotHeld,
+    ReleaseInProgress,
+    ReleaseGenerationStale {
+        held: u64,
+        requested: u64,
+    },
+    SortiePartiallyDownloaded,
+    SortieNotVerified {
+        path: Option<String>,
+        problem: VerifyProblem,
+    },
+    ReleaseRefusedNewerGeneration {
+        held: u64,
+        vehicle: u64,
+    },
+    SortieLogPending,
+    /// The index row changed between the hash and the release intent.
+    SortieChanged,
+    SortieReleasedElsewhere {
+        vehicle_generation: Option<u64>,
+    },
+    ReleaseUnknown {
+        release_id: i64,
+        reason: release::SortieReleaseReason,
+    },
+    ReleaseNotApplied {
+        release_id: i64,
+    },
+    CompanionYieldUnsupported,
+    CompanionYieldFailed {
+        reason: YieldFailure,
+    },
 }
 
 impl DomainError for RecordsError {
@@ -136,6 +243,21 @@ impl DomainError for RecordsError {
             RecordsError::RetrievalFinished => "retrieval_finished",
             RecordsError::InvalidQuery => "invalid_query",
             RecordsError::Storage => "internal_error",
+            RecordsError::SortieNotHeld => "sortie_not_held",
+            RecordsError::ReleaseInProgress => "release_in_progress",
+            RecordsError::ReleaseGenerationStale { .. } => "release_generation_stale",
+            RecordsError::SortiePartiallyDownloaded => "sortie_partially_downloaded",
+            RecordsError::SortieNotVerified { .. } => "sortie_not_verified",
+            RecordsError::ReleaseRefusedNewerGeneration { .. } => {
+                "release_refused_newer_generation"
+            }
+            RecordsError::SortieLogPending => "sortie_log_pending",
+            RecordsError::SortieChanged => "sortie_changed",
+            RecordsError::SortieReleasedElsewhere { .. } => "sortie_released_elsewhere",
+            RecordsError::ReleaseUnknown { .. } => "release_unknown",
+            RecordsError::ReleaseNotApplied { .. } => "release_not_applied",
+            RecordsError::CompanionYieldUnsupported => "companion_yield_unsupported",
+            RecordsError::CompanionYieldFailed { .. } => "companion_yield_failed",
         }
     }
 
@@ -144,7 +266,8 @@ impl DomainError for RecordsError {
             RecordsError::UnknownVehicle
             | RecordsError::DeviceNotPaired
             | RecordsError::SortieNotOnVehicle
-            | RecordsError::UnknownRetrieval => StatusCode::NOT_FOUND,
+            | RecordsError::UnknownRetrieval
+            | RecordsError::SortieNotHeld => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
             | RecordsError::InvalidQuery => StatusCode::BAD_REQUEST,
@@ -152,8 +275,20 @@ impl DomainError for RecordsError {
             | RecordsError::RetrievalInProgress
             | RecordsError::GenerationRegressed { .. }
             | RecordsError::StorageInsufficient { .. }
-            | RecordsError::RetrievalFinished => StatusCode::CONFLICT,
-            RecordsError::CompanionListingFailed => StatusCode::BAD_GATEWAY,
+            | RecordsError::RetrievalFinished
+            | RecordsError::ReleaseInProgress
+            | RecordsError::ReleaseGenerationStale { .. }
+            | RecordsError::SortiePartiallyDownloaded
+            | RecordsError::SortieNotVerified { .. }
+            | RecordsError::ReleaseRefusedNewerGeneration { .. }
+            | RecordsError::SortieLogPending
+            | RecordsError::SortieChanged
+            | RecordsError::SortieReleasedElsewhere { .. } => StatusCode::CONFLICT,
+            RecordsError::CompanionListingFailed
+            | RecordsError::ReleaseUnknown { .. }
+            | RecordsError::ReleaseNotApplied { .. }
+            | RecordsError::CompanionYieldUnsupported
+            | RecordsError::CompanionYieldFailed { .. } => StatusCode::BAD_GATEWAY,
             RecordsError::CompanionUnreachable => StatusCode::SERVICE_UNAVAILABLE,
             RecordsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -169,6 +304,28 @@ impl DomainError for RecordsError {
             }
             RecordsError::GenerationRegressed { held, offered } => {
                 serde_json::json!({ "held_generation": held, "offered_generation": offered })
+            }
+            RecordsError::ReleaseGenerationStale { held, requested } => {
+                serde_json::json!({ "held_generation": held, "requested_generation": requested })
+            }
+            RecordsError::SortieNotVerified { path, problem } => match path {
+                Some(path) => serde_json::json!({ "path": path, "problem": problem.as_str() }),
+                None => serde_json::json!({ "problem": problem.as_str() }),
+            },
+            RecordsError::ReleaseRefusedNewerGeneration { held, vehicle } => {
+                serde_json::json!({ "held_generation": held, "vehicle_generation": vehicle })
+            }
+            RecordsError::SortieReleasedElsewhere {
+                vehicle_generation: Some(generation),
+            } => serde_json::json!({ "vehicle_generation": generation }),
+            RecordsError::ReleaseUnknown { release_id, reason } => {
+                serde_json::json!({ "release_id": release_id, "reason": reason })
+            }
+            RecordsError::ReleaseNotApplied { release_id } => {
+                serde_json::json!({ "release_id": release_id })
+            }
+            RecordsError::CompanionYieldFailed { reason } => {
+                serde_json::json!({ "reason": reason.as_str() })
             }
             _ => return simi_http::Params::new(),
         };

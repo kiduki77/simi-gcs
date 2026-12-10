@@ -14,7 +14,7 @@ use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::readiness::Sources;
 use ops_vehicle::{
     AlertKind, AlertPort, Alerts, Commander, Condition, Delivery, FenceRegistry, Fleet, LinkView,
-    LinkViews, ReadinessJudge, Thresholds, VehicleEvent, VehicleEventKind,
+    LinkViews, LogYield, ReadinessJudge, Thresholds, VehicleEvent, VehicleEventKind,
 };
 use simi_http::BoxFuture;
 use simi_store::Store;
@@ -199,6 +199,15 @@ async fn forward_events(fleet: Fleet, recorder: Recorder) {
             },
             kind,
         });
+    }
+}
+
+/// The A-23 arm hook, bound once the fleet agent exists. The commander is built before it.
+pub struct LateLogYield(pub Arc<OnceLock<Arc<dyn LogYield>>>);
+
+impl LogYield for LateLogYield {
+    fn pause_log_download(&self, _sysid: Sysid) -> BoxFuture<'_, bool> {
+        todo!("G6-03 late log yield")
     }
 }
 

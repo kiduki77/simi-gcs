@@ -591,7 +591,7 @@ fn all_vehicles_scope_reports_each_blocked_vehicle_in_sysid_order() {
 fn site_policies_follow_plan_table() {
     let unique: BTreeSet<_> = GuardSite::ALL.iter().collect();
     assert_eq!(unique.len(), GuardSite::ALL.len());
-    assert_eq!(GuardSite::ALL.len(), 34);
+    assert_eq!(GuardSite::ALL.len(), 35);
 
     for &site in GuardSite::ALL {
         let expected = match site {

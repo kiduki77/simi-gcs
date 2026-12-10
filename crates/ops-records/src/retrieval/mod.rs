@@ -48,6 +48,7 @@ use crate::index::{
     SortieIndexRow, SortieKey,
 };
 use crate::listing::{CompanionListing, CompanionSortiesPort, ListingError, OfferedSortie};
+use crate::release::CompanionReleasePort;
 use crate::{RecordOrigin, RecordsError, page_limit, unix_ms};
 
 mod fetch;
@@ -184,10 +185,15 @@ pub enum RetrievalReason {
     Stale,
     LinkLost,
     NewerGeneration,
+    /// The job's task ended without writing its state: it panicked, its last write failed, or
+    /// its start was dropped. A start resumes it.
+    TaskFailed,
+    /// A listing that read no longer offers the sortie of this landing job.
+    NotOnVehicle,
 }
 
 impl RetrievalReason {
-    const ALL: [RetrievalReason; 14] = [
+    const ALL: [RetrievalReason; 16] = [
         RetrievalReason::GcsRestarted,
         RetrievalReason::CompanionUnreachable,
         RetrievalReason::ResponseForged,
@@ -202,6 +208,8 @@ impl RetrievalReason {
         RetrievalReason::Stale,
         RetrievalReason::LinkLost,
         RetrievalReason::NewerGeneration,
+        RetrievalReason::TaskFailed,
+        RetrievalReason::NotOnVehicle,
     ];
 
     fn as_str(self) -> &'static str {
@@ -220,6 +228,8 @@ impl RetrievalReason {
             RetrievalReason::Stale => "stale",
             RetrievalReason::LinkLost => "link_lost",
             RetrievalReason::NewerGeneration => "newer_generation",
+            RetrievalReason::TaskFailed => "task_failed",
+            RetrievalReason::NotOnVehicle => "not_on_vehicle",
         }
     }
 
@@ -237,10 +247,20 @@ impl RetrievalReason {
     }
 }
 
+/// Who started a job. A person's start, widen or resume makes it `manual` for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalTrigger {
+    Manual,
+    /// The auto watcher, after a landing.
+    Landing,
+}
+
 /// A retrieval job as the routes and the stream show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct RetrievalJob {
     pub id: i64,
+    pub trigger: RetrievalTrigger,
     pub sysid: u8,
     pub device_id: String,
     pub sortie_id: String,
@@ -270,6 +290,8 @@ pub struct RetrievalParts {
     pub vehicles: Arc<dyn VehicleStates>,
     pub listings: Arc<dyn CompanionSortiesPort>,
     pub files: Arc<dyn CompanionFilesPort>,
+    /// The companion's release call.
+    pub releases: Arc<dyn CompanionReleasePort>,
     /// Called after a sortie is indexed, as to wake the cache filler.
     pub on_indexed: Arc<dyn Fn() + Send + Sync>,
     /// [`CHUNK_BYTES`], or smaller in tests.
@@ -298,6 +320,33 @@ struct Running {
     task: Option<JoinHandle<()>>,
 }
 
+/// What holds a sortie's slot.
+#[expect(dead_code, reason = "G6-03 slot handoff")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotHolder {
+    Retrieval,
+    Release,
+}
+
+/// Why [`Inner::reserve`] refused. `Held(Retrieval)` answers `retrieval_in_progress`,
+/// `Held(Release)` `release_in_progress`, `Closed` `internal_error`.
+#[expect(dead_code, reason = "G6-03 slot handoff")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    Held(SlotHolder),
+    /// [`Retrievals::stop`] ran.
+    Closed,
+}
+
+/// A sortie's slot, held from `reserve` until it drops. It frees only the entry with its token.
+#[expect(dead_code, reason = "G6-03 slot handoff")]
+struct SlotGuard {
+    inner: Arc<Inner>,
+    key: SortieKey,
+    token: u64,
+    job: Option<i64>,
+}
+
 /// A job as stored.
 #[derive(Debug, Clone)]
 struct Job {
@@ -323,6 +372,7 @@ impl Job {
     fn view(&self) -> RetrievalJob {
         RetrievalJob {
             id: self.id,
+            trigger: RetrievalTrigger::Manual,
             sysid: self.sysid.get(),
             device_id: self.key.device.to_string(),
             sortie_id: self.key.sortie.to_string(),
@@ -480,7 +530,7 @@ impl Retrievals {
             .ok_or(RecordsError::SortieNotOnVehicle)?;
         let chosen = chosen_files(&offer, request.files.as_deref())?;
         let key = SortieKey { device, sortie };
-        let cancelled = self.inner.reserve(&key)?;
+        let cancelled = self.inner.take_slot(&key)?;
         let started = self
             .write_start(actor, sysid, key.clone(), offer, chosen)
             .await;
@@ -752,7 +802,7 @@ impl Retrievals {
 impl Inner {
     /// Takes the sortie's slot, or refuses while another start or task holds it or the slot of a
     /// sortie that shares its directory.
-    fn reserve(&self, key: &SortieKey) -> Result<Arc<AtomicI64>, RecordsError> {
+    fn take_slot(&self, key: &SortieKey) -> Result<Arc<AtomicI64>, RecordsError> {
         let mut running = self.lock_running();
         if running.keys().any(|held| held.shares_directory(key)) {
             return Err(RecordsError::RetrievalInProgress);
@@ -767,6 +817,30 @@ impl Inner {
             },
         );
         Ok(cancelled)
+    }
+
+    /// Takes the sortie's slot for `holder` under a fresh token, or refuses while a sortie that
+    /// shares its directory is held, or after [`Retrievals::stop`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "G6-03 slot handoff"))]
+    fn reserve(
+        self: &Arc<Self>,
+        _key: &SortieKey,
+        _holder: SlotHolder,
+    ) -> Result<SlotGuard, Refused> {
+        todo!("G6-03 reserve")
+    }
+
+    /// Attaches a spawned task's handle to the slot entry with `token`. It never inserts: with no
+    /// such entry the task already freed its slot, or `stop()` drained it and the task is aborted.
+    #[cfg_attr(not(test), expect(dead_code, reason = "G6-03 slot handoff"))]
+    fn attach(&self, _key: &SortieKey, _token: u64, _task: JoinHandle<()>) {
+        todo!("G6-03 attach")
+    }
+
+    /// How many sortie slots are held.
+    #[cfg(test)]
+    fn slot_entries(&self) -> usize {
+        self.lock_running().len()
     }
 
     fn lock_running(&self) -> std::sync::MutexGuard<'_, HashMap<SortieKey, Running>> {
@@ -1007,4 +1081,105 @@ pub(crate) async fn archive_usage(
     State(retrievals): State<Retrievals>,
 ) -> Result<Json<ArchiveUsage>, RecordsError> {
     Ok(Json(retrievals.usage().await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use ops_api::{FleetSnapshot, SystemClock};
+
+    use super::*;
+    use crate::release::{ReleaseAnswer, ReleaseCallError};
+
+    /// Every port, answering nothing useful: the slot handoff never reaches them.
+    struct Unused;
+
+    impl CompanionSortiesPort for Unused {
+        fn list(&self, _: Sysid) -> BoxFuture<'_, CompanionListing> {
+            Box::pin(async { CompanionListing::NotPaired })
+        }
+    }
+
+    impl CompanionFilesPort for Unused {
+        fn fetch(&self, _: Sysid, _: ChunkRequest) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
+            Box::pin(async { Err(ChunkError::Unreachable) })
+        }
+    }
+
+    impl CompanionReleasePort for Unused {
+        fn paired_sysid(&self, _: &DeviceId) -> Option<Sysid> {
+            None
+        }
+
+        fn release(
+            &self,
+            _: Sysid,
+            _: &DeviceId,
+            _: &SortieId,
+            _: NonZeroU64,
+        ) -> BoxFuture<'_, Result<ReleaseAnswer, ReleaseCallError>> {
+            Box::pin(async { Err(ReleaseCallError::NotPaired) })
+        }
+    }
+
+    impl VehicleStates for Unused {
+        fn snapshot(&self, _: Sysid) -> Option<Arc<ops_api::VehicleSnapshot>> {
+            None
+        }
+
+        fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+            watch::channel(FleetSnapshot::default()).1
+        }
+    }
+
+    async fn retrievals(dir: &Path) -> Retrievals {
+        let store = Store::open(&dir.join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, crate::MIGRATIONS])
+            .await
+            .unwrap();
+        Retrievals::open(RetrievalParts {
+            store,
+            archive: Archive::new(dir.join("sorties")),
+            guard: ArmedGuard::new(Arc::new(Unused), Arc::new(SystemClock)),
+            vehicles: Arc::new(Unused),
+            listings: Arc::new(Unused),
+            files: Arc::new(Unused),
+            releases: Arc::new(Unused),
+            on_indexed: Arc::new(|| {}),
+            chunk_bytes: CHUNK_BYTES,
+        })
+        .await
+        .unwrap()
+    }
+
+    /// On a multi-thread runtime a job with nothing left to fetch can end, and drop its guard,
+    /// before `spawn` attaches its handle. Dropping the guard before the attach step is that order.
+    #[tokio::test]
+    async fn a_task_that_ends_before_its_handle_is_attached_leaves_no_slot() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let retrievals = retrievals(dir.path()).await;
+        let inner = &retrievals.inner;
+        let key = SortieKey {
+            device: DeviceId::parse("dx-0123456789ABCDEF").unwrap(),
+            sortie: SortieId::parse("3-20261208T101500Z").unwrap(),
+        };
+
+        let guard = inner
+            .reserve(&key, SlotHolder::Retrieval)
+            .expect("a free sortie's slot is reserved");
+        let token = guard.token;
+        drop(guard);
+        let ended = tokio::spawn(async {});
+        inner.attach(&key, token, ended);
+
+        assert_eq!(
+            inner.slot_entries(),
+            0,
+            "the attach step found no entry with its token and inserted none"
+        );
+        assert!(
+            inner.reserve(&key, SlotHolder::Retrieval).is_ok(),
+            "the sortie's slot is free for the next start"
+        );
+    }
 }

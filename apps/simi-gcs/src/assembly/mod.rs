@@ -133,6 +133,7 @@ pub fn assemble(
             registry: registry.clone(),
             agent: agent.clone(),
         }),
+        tokio::sync::watch::channel(ops_records::auto::LandingBook::new()).1,
     );
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());

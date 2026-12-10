@@ -2,6 +2,7 @@
 //! `ops-records` reaches through its ports, over the paired agent's signed client and put in the
 //! index's terms.
 
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,14 +13,18 @@ use fleet_agent::sorties::{
 use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Registry;
 use ops_api::Sysid;
+use ops_records::auto::AutoRetrieval;
 use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
     OfferedSortie, OfferedSorties, RejectedOffer,
 };
+use ops_records::release::{CompanionReleasePort, ReleaseAnswer, ReleaseCallError};
 use ops_records::retrieval::{
     CHUNK_BYTES, ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
 };
+use ops_records::yield_port::{FlightLogYieldPort, YieldAnswer, YieldError};
+use ops_vehicle::LogYield;
 use simi_http::BoxFuture;
 use simi_store::{Store, StoreError};
 
@@ -64,11 +69,60 @@ pub async fn retrievals(
         guard: ops.guard.clone(),
         vehicles: Arc::clone(&ops.vehicles),
         listings: port.clone(),
-        files: port,
+        files: port.clone(),
+        releases: port,
         on_indexed,
         chunk_bytes: CHUNK_BYTES,
     })
     .await
+}
+
+/// The records tasks that outlive a request, stopped together at shutdown.
+pub struct RecordsTasks {
+    pub auto: AutoRetrieval,
+    pub retrievals: Retrievals,
+}
+
+impl RecordsTasks {
+    /// Stops the auto watcher first, so no landing start races the retrievals' drain, then the
+    /// retrieval and release tasks.
+    pub async fn stop(&self) {
+        todo!("G6-03 records shutdown")
+    }
+}
+
+/// The paired companion's FC log pull yield, for the yield route and the A-23 arm wait alike.
+pub struct CompanionYield {
+    pub registry: Registry,
+    pub agent: FleetAgent,
+}
+
+impl FlightLogYieldPort for CompanionYield {
+    fn yield_log_pull(&self, _sysid: Sysid) -> BoxFuture<'_, Result<YieldAnswer, YieldError>> {
+        todo!("G6-03 companion yield")
+    }
+}
+
+impl LogYield for CompanionYield {
+    fn pause_log_download(&self, _sysid: Sysid) -> BoxFuture<'_, bool> {
+        todo!("G6-03 arm hook")
+    }
+}
+
+impl CompanionReleasePort for AgentSorties {
+    fn paired_sysid(&self, _device: &DeviceId) -> Option<Sysid> {
+        todo!("G6-03 paired_sysid")
+    }
+
+    fn release(
+        &self,
+        _sysid: Sysid,
+        _device: &DeviceId,
+        _sortie: &SortieId,
+        _generation: NonZeroU64,
+    ) -> BoxFuture<'_, Result<ReleaseAnswer, ReleaseCallError>> {
+        todo!("G6-03 release")
+    }
 }
 
 impl CompanionFilesPort for AgentSorties {
@@ -217,10 +271,37 @@ fn rejection(rejected: &RejectedSortie) -> RejectedOffer {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::net::SocketAddr;
+    use std::sync::{Mutex, OnceLock};
+
+    use axum::body::Body;
+    use axum::http::{HeaderMap, Request, StatusCode};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use fleet_agent::sorties::parse_listing;
-    use serde_json::json;
+    use futures_util::FutureExt as _;
+    use ops_api::{
+        Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
+        IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, SystemClock,
+        VehicleOrigin, VehicleSnapshot, VehicleStates,
+    };
+    use ops_records::auto::{ArmedSignal, AutoParts};
+    use rustls::SignatureScheme;
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
+    use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, Role};
+    use simi_identity::GcsIdentity;
+    use simi_store::Durability;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::sync::{Notify, mpsc, watch};
+    use tower::ServiceExt as _;
 
     use super::*;
+    use crate::assembly::agents::RegistryAgents;
+    use crate::assembly::ops::LateLogYield;
 
     fn listing(body: &serde_json::Value) -> SortieListing {
         parse_listing(body.to_string().as_bytes()).unwrap()
@@ -295,6 +376,499 @@ mod tests {
                 std::io::ErrorKind::TimedOut.into()
             ))),
             ListingError::Unreachable
+        );
+    }
+
+    const SYSID: u8 = 3;
+    const PULLED: &str = "6f0c2a4e-8d1b-4c3a-9e2f-0a1b2c3d4e5f";
+
+    fn sysid() -> Sysid {
+        Sysid::new(SYSID).unwrap()
+    }
+
+    /// A drone agent on 127.0.0.1 that answers each request with the next of its answers, the last
+    /// one again once they run out, signed with its own key as `dxsky_agent.response_signing`
+    /// signs.
+    struct Drone {
+        address: SocketAddr,
+        public_key: String,
+        device_id: String,
+        received: Arc<Mutex<Vec<(String, String)>>>,
+        _dir: TempDir,
+    }
+
+    impl Drone {
+        async fn serve(answers: Vec<(u16, Value)>) -> Drone {
+            let seed = [7u8; 32];
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("drone.key");
+            std::fs::write(&path, format!("{}\n", URL_SAFE_NO_PAD.encode(seed))).unwrap();
+            let (identity, _) = GcsIdentity::load_or_create(&path).unwrap();
+            let public_key = identity.public_key().to_owned();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let device_id = PairedAgent::parse(&address.to_string(), &public_key)
+                .unwrap()
+                .device
+                .device_id()
+                .to_owned();
+            // PKCS#8 v1 of an Ed25519 seed: the fixed header, then the 32 seed bytes.
+            let mut pkcs8 = vec![
+                0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+                0x04, 0x20,
+            ];
+            pkcs8.extend_from_slice(&seed);
+            let key =
+                rustls::crypto::aws_lc_rs::sign::any_eddsa_type(&PrivatePkcs8KeyDer::from(pkcs8))
+                    .unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(identity.tls_server_config()));
+            let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let (log, signer_id) = (Arc::clone(&received), device_id.clone());
+            tokio::spawn(async move {
+                loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let (acceptor, answers, log, key, signer_id) = (
+                        acceptor.clone(),
+                        Arc::clone(&answers),
+                        Arc::clone(&log),
+                        Arc::clone(&key),
+                        signer_id.clone(),
+                    );
+                    tokio::spawn(async move {
+                        let Ok(mut stream) = acceptor.accept(socket).await else {
+                            return;
+                        };
+                        let Some((method, target, signature)) = read_request(&mut stream).await
+                        else {
+                            return;
+                        };
+                        let (status, body) = {
+                            let mut answers = answers.lock().unwrap();
+                            if answers.len() > 1 {
+                                answers.pop_front().unwrap()
+                            } else {
+                                answers.front().cloned().unwrap()
+                            }
+                        };
+                        let body = body.to_string().into_bytes();
+                        let message = [
+                            "dxsky-resp-v2",
+                            &signer_id,
+                            &signature,
+                            &status.to_string(),
+                            &hex::encode(Sha256::digest(&body)),
+                        ]
+                        .join("\n");
+                        let signer = key.choose_scheme(&[SignatureScheme::ED25519]).unwrap();
+                        let signed =
+                            URL_SAFE_NO_PAD.encode(signer.sign(message.as_bytes()).unwrap());
+                        log.lock().unwrap().push((method, target));
+                        let head = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-DXSky-Device-Signature: {signed}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            });
+            Drone {
+                address,
+                public_key,
+                device_id,
+                received,
+                _dir: dir,
+            }
+        }
+
+        fn received(&self) -> Vec<(String, String)> {
+            self.received.lock().unwrap().clone()
+        }
+    }
+
+    /// Method, target and the GCS's request signature of one HTTP/1.1 request.
+    async fn read_request(
+        stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    ) -> Option<(String, String, String)> {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                break end + 4;
+            }
+            let read = stream.read(&mut chunk).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        };
+        let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+        let header = |name: &str| {
+            head.split("\r\n").skip(1).find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.trim()
+                    .eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_owned())
+            })
+        };
+        let length: usize = header("content-length").map_or(0, |value| value.parse().unwrap());
+        while buffer.len() < head_end + length {
+            let read = stream.read(&mut chunk).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        }
+        let mut line = head.split("\r\n").next()?.split(' ');
+        let (method, target) = (line.next()?.to_owned(), line.next()?.to_owned());
+        Some((
+            method,
+            target,
+            header("x-dxsky-signature").unwrap_or_default(),
+        ))
+    }
+
+    /// The yield type over a registry where `drone`, if any, is paired as sysid 3.
+    async fn companion(drone: Option<&Drone>) -> (CompanionYield, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, fleet_registry::MIGRATIONS])
+            .await
+            .unwrap();
+        if let Some(drone) = drone {
+            let sql = format!(
+                "INSERT INTO devices (device_id, public_key, address, sysid, encryption_key, \
+                 encryption_key_epoch, paired_at) VALUES ('{}', '{}', '{}', {SYSID}, 'x', 0, 1)",
+                drone.device_id, drone.public_key, drone.address
+            );
+            store
+                .write(Durability::Normal, move |tx| {
+                    tx.execute_batch(&sql).map_err(StoreError::from)
+                })
+                .await
+                .unwrap();
+        }
+        let registry = Registry::open(store).await.unwrap();
+        let agent = FleetAgent::open(
+            &dir.path().join("gcs-identity.key"),
+            Arc::new(RegistryAgents(registry.clone())),
+        )
+        .unwrap();
+        (CompanionYield { registry, agent }, dir)
+    }
+
+    fn pull(answered: bool, was_pulling: bool) -> Value {
+        if was_pulling {
+            json!({"answered": answered, "was_pulling": true, "sortie_id": PULLED, "attempts": 0})
+        } else {
+            json!({"answered": answered, "was_pulling": false, "sortie_id": null, "attempts": null})
+        }
+    }
+
+    #[tokio::test]
+    async fn the_arm_hook_is_true_only_for_a_paused_pull() {
+        let answers = vec![
+            (200, pull(true, true), true),
+            (200, pull(true, false), false),
+            (200, pull(false, false), false),
+            (200, pull(false, true), false),
+            (200, json!({"answered": true}), false),
+            (404, json!({"detail": "Not Found"}), false),
+            (503, json!({"detail": {"code": "nonce_pressure"}}), false),
+        ];
+        let drone = Drone::serve(answers.iter().map(|(s, b, _)| (*s, b.clone())).collect()).await;
+        let (companion, _dir) = companion(Some(&drone)).await;
+        for (status, body, paused) in &answers {
+            assert_eq!(
+                companion.pause_log_download(sysid()).await,
+                *paused,
+                "companion answered {status} {body}"
+            );
+        }
+        assert_eq!(
+            drone.received().len(),
+            answers.len(),
+            "every arm asked the companion"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_arm_hook_answers_at_once_without_a_companion() {
+        let (companion, _dir) = companion(None).await;
+        assert_eq!(
+            companion.pause_log_download(sysid()).now_or_never(),
+            Some(false),
+            "no paired companion: false on the first poll, no network"
+        );
+        assert_eq!(
+            companion.yield_log_pull(sysid()).now_or_never(),
+            Some(Err(YieldError::NotPaired)),
+            "the yield route's port says why"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_route_and_the_arm_hook_share_one_companion_call() {
+        let drone = Drone::serve(vec![(200, pull(true, true))]).await;
+        let (companion, _dir) = companion(Some(&drone)).await;
+        assert_eq!(
+            companion.yield_log_pull(sysid()).await,
+            Ok(YieldAnswer {
+                answered: true,
+                was_pulling: true,
+                sortie_id: Some(PULLED.to_owned()),
+                attempts: Some(0),
+            })
+        );
+        assert!(companion.pause_log_download(sysid()).await);
+        let call = ("POST".to_owned(), "/api/v1/flight-log/yield".to_owned());
+        assert_eq!(
+            drone.received(),
+            vec![call.clone(), call],
+            "the route and the arm hook send the one companion call"
+        );
+    }
+
+    /// A bound hook that says the pull paused, and records whom it asked.
+    struct Paused(Arc<Mutex<Vec<Sysid>>>);
+
+    impl LogYield for Paused {
+        fn pause_log_download(&self, sysid: Sysid) -> BoxFuture<'_, bool> {
+            self.0.lock().unwrap().push(sysid);
+            Box::pin(async { true })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_arm_hook_answers_false_until_bound() {
+        let cell: Arc<OnceLock<Arc<dyn LogYield>>> = Arc::default();
+        let late = LateLogYield(Arc::clone(&cell));
+        assert_eq!(
+            late.pause_log_download(sysid()).now_or_never(),
+            Some(false),
+            "an arm before the binding is answered at once"
+        );
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let bound: Arc<dyn LogYield> = Arc::new(Paused(Arc::clone(&asked)));
+        assert!(cell.set(bound).is_ok());
+        assert!(
+            late.pause_log_download(sysid()).await,
+            "once bound, the companion's answer"
+        );
+        assert_eq!(*asked.lock().unwrap(), vec![sysid()]);
+    }
+
+    struct Operator;
+
+    impl Authenticator for Operator {
+        fn identify<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+        ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+            Box::pin(async {
+                Ok(Some(Actor::User {
+                    id: 1,
+                    username: "operator".to_owned(),
+                    role: Role::Operator,
+                }))
+            })
+        }
+
+        fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// Vehicle 3 on the ground on a live link.
+    struct Fleet(watch::Sender<FleetSnapshot>);
+
+    impl Fleet {
+        fn on_the_ground() -> Arc<Fleet> {
+            let now = Stamp::now();
+            let link = LinkState::Alive {
+                route: RouteSummary {
+                    link: LinkId::new(1),
+                    autopilot_component: 1,
+                    priority: Priority(10),
+                    signed: false,
+                },
+                last_heartbeat: now,
+            };
+            let snapshot = VehicleSnapshot {
+                armed: Fresh::observed((Armed::Disarmed, ArmedBasis::Telemetry), now),
+                ..VehicleSnapshot::unobserved(
+                    sysid(),
+                    VehicleOrigin::Real,
+                    link,
+                    IdentityState::Ok,
+                    Availabilities::from_fn(|_| Availability::Allowed),
+                    now,
+                )
+            };
+            let fleet = BTreeMap::from([(sysid(), Arc::new(snapshot))]);
+            Arc::new(Fleet(watch::channel(Arc::new(fleet)).0))
+        }
+    }
+
+    impl VehicleStates for Fleet {
+        fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+            self.0.borrow().get(&sysid).cloned()
+        }
+
+        fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+            self.0.subscribe()
+        }
+    }
+
+    const DEVICE: &str = "dx-0123456789ABCDEF";
+    const SORTIE: &str = "3-20261208T101500Z";
+
+    /// A companion whose file reads never answer. When a read is dropped it records whether the
+    /// watcher's signal channel was already closed then.
+    struct HeldCompanion {
+        fetching: Notify,
+        signals: mpsc::Sender<ArmedSignal>,
+        watcher_stopped_at_abort: Mutex<Option<bool>>,
+    }
+
+    struct AbortProbe<'a>(&'a HeldCompanion);
+
+    impl Drop for AbortProbe<'_> {
+        fn drop(&mut self) {
+            *self.0.watcher_stopped_at_abort.lock().unwrap() = Some(self.0.signals.is_closed());
+        }
+    }
+
+    impl CompanionSortiesPort for HeldCompanion {
+        fn list(&self, _: Sysid) -> BoxFuture<'_, CompanionListing> {
+            Box::pin(async {
+                let file = index::SortieFile {
+                    path: "channels/position.jsonl".to_owned(),
+                    role: "channel".to_owned(),
+                    sha256: "ab".repeat(32),
+                    bytes: 64,
+                };
+                CompanionListing::Paired {
+                    device: DeviceId::parse(DEVICE).unwrap(),
+                    listing: Ok(OfferedSorties {
+                        sorties: vec![OfferedSortie {
+                            sortie: SortieId::parse(SORTIE).unwrap(),
+                            generation: NonZeroU64::MIN,
+                            state: OfferState::Complete,
+                            end: EndReason::Disarm,
+                            armed_at_ms: None,
+                            disarmed_at_ms: None,
+                            files: vec![file],
+                        }],
+                        rejected: Vec::new(),
+                    }),
+                }
+            })
+        }
+    }
+
+    impl CompanionFilesPort for HeldCompanion {
+        fn fetch(&self, _: Sysid, _: ChunkRequest) -> BoxFuture<'_, Result<Vec<u8>, ChunkError>> {
+            Box::pin(async move {
+                let _probe = AbortProbe(self);
+                self.fetching.notify_one();
+                std::future::pending().await
+            })
+        }
+    }
+
+    impl CompanionReleasePort for HeldCompanion {
+        fn paired_sysid(&self, _: &DeviceId) -> Option<Sysid> {
+            None
+        }
+
+        fn release(
+            &self,
+            _: Sysid,
+            _: &DeviceId,
+            _: &SortieId,
+            _: NonZeroU64,
+        ) -> BoxFuture<'_, Result<ReleaseAnswer, ReleaseCallError>> {
+            Box::pin(async { Err(ReleaseCallError::NotPaired) })
+        }
+    }
+
+    struct Unpaired;
+
+    impl CompanionSortiesPort for Unpaired {
+        fn list(&self, _: Sysid) -> BoxFuture<'_, CompanionListing> {
+            Box::pin(async { CompanionListing::NotPaired })
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_the_watcher_before_the_retrievals() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, ops_records::MIGRATIONS])
+            .await
+            .unwrap();
+        let fleet = Fleet::on_the_ground();
+        let (signals, receiver) = mpsc::channel(256);
+        let companion = Arc::new(HeldCompanion {
+            fetching: Notify::new(),
+            signals: signals.clone(),
+            watcher_stopped_at_abort: Mutex::new(None),
+        });
+        let retrievals = Retrievals::open(RetrievalParts {
+            store: store.clone(),
+            archive: Archive::new(dir.path().join(ARCHIVE_DIR)),
+            guard: ArmedGuard::new(fleet.clone(), Arc::new(SystemClock)),
+            vehicles: fleet.clone(),
+            listings: companion.clone(),
+            files: companion.clone(),
+            releases: companion.clone(),
+            on_indexed: Arc::new(|| {}),
+            chunk_bytes: CHUNK_BYTES,
+        })
+        .await
+        .unwrap();
+        let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
+            .nest(
+                "/api/ops/v1",
+                ops_records::retrieval_routes(retrievals.clone()),
+            )
+            .into_parts();
+        let started = router
+            .oneshot(
+                Request::post("/api/ops/v1/vehicles/3/retrievals")
+                    .header("host", "localhost")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"sortie_id": SORTIE}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            started.status(),
+            StatusCode::ACCEPTED,
+            "a manual job starts"
+        );
+        companion.fetching.notified().await;
+
+        let auto = AutoRetrieval::spawn(AutoParts {
+            retrievals: retrievals.clone(),
+            vehicles: fleet.clone(),
+            guard: ArmedGuard::new(fleet, Arc::new(SystemClock)),
+            listings: Arc::new(Unpaired),
+            signals: receiver,
+        });
+        RecordsTasks { auto, retrievals }.stop().await;
+
+        assert!(signals.is_closed(), "the watcher stopped");
+        assert_eq!(
+            *companion.watcher_stopped_at_abort.lock().unwrap(),
+            Some(true),
+            "the running job was aborted, and only after the watcher had stopped"
         );
     }
 }
