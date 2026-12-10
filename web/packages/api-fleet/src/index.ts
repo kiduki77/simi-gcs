@@ -451,6 +451,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/transfer/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["transfer_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles": {
         parameters: {
             query?: never;
@@ -2111,6 +2127,12 @@ export interface components {
             /** Format: int64 */
             verified: number;
         };
+        SimHostStatus: {
+            base_url?: string | null;
+            host: string;
+            /** @description A sim companion on that PC can reach the listener. */
+            reachable: boolean;
+        };
         SiteAssignment: {
             site_profile?: components["schemas"]["SiteProfileId"] | null;
         };
@@ -2284,6 +2306,36 @@ export interface components {
          * @enum {string}
          */
         TestedFrom: "gcs";
+        TransferBindFailure: {
+            address: string;
+            error: string;
+        };
+        /** @enum {string} */
+        TransferListenerState: "ok" | "degraded" | "off";
+        /**
+         * @description `GET /api/fleet/v1/transfer/status`. The AI deploy screen and the OTA
+         *     preflight both read it.
+         */
+        TransferStatus: {
+            /** Format: int32 */
+            active_downloads: number;
+            advertised_host?: string | null;
+            /** @description Addresses listening now, as `ip:port`. */
+            bound: string[];
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the last bind attempt.
+             */
+            checked_at?: number | null;
+            failed: components["schemas"]["TransferBindFailure"][];
+            /**
+             * Format: int32
+             * @description The port vehicles are told, once listening.
+             */
+            port?: number | null;
+            sim_hosts: components["schemas"]["SimHostStatus"][];
+            state: components["schemas"]["TransferListenerState"];
+        };
         /** @enum {string} */
         Tristate: "unknown" | "yes" | "no";
         /** @enum {string} */
@@ -3983,6 +4035,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    transfer_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferStatus"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {
