@@ -95,6 +95,10 @@ pub(super) async fn run(
             })
             .await;
         match stored {
+            Ok(true) if !state.is_open() => {
+                let staged = staging.clone();
+                let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staged)).await;
+            }
             Ok(true) => {}
             Ok(false) => return stopped_by_cancel(inner, job.id, staging).await,
             Err(error) => {
@@ -298,7 +302,7 @@ pub(super) async fn fetch_file(
         // A vehicle that arms mid-chunk stops the chunk, not only the next one.
         let chunk = tokio::select! {
             chunk = inner.parts.files.fetch(job.sysid, request) => {
-                chunk.map_err(|error| (Stop::of_chunk(error), offset))?
+                chunk.map_err(|error| (Stop::of_chunk(error, job.trigger), offset))?
             }
             reason = until_blocked(inner, job.sysid) => return Err(paused(reason)),
         };

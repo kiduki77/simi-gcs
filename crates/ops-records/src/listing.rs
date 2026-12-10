@@ -15,7 +15,7 @@ use axum::extract::{Path, State};
 use ops_api::Sysid;
 use serde::Serialize;
 use simi_http::BoxFuture;
-use simi_store::Store;
+use simi_store::{Store, StoreError};
 use utoipa::ToSchema;
 
 use crate::auto::LandingBook;
@@ -23,7 +23,7 @@ use crate::auto::LandingRetrieval;
 use crate::index::{
     self, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, SortieFile, SortieId,
 };
-use crate::release::SortieReleaseState;
+use crate::release::{SortieReleaseState, release_states};
 use crate::{RecordsError, unix_ms};
 use tokio::sync::watch;
 
@@ -175,7 +175,6 @@ pub struct Sorties {
     store: Store,
     port: Arc<dyn CompanionSortiesPort>,
     seen: Arc<Mutex<HashMap<DeviceId, (i64, OfferedSorties)>>>,
-    #[expect(dead_code, reason = "G6-03 reads landing_retrieval from it")]
     landing: watch::Receiver<LandingBook>,
 }
 
@@ -210,20 +209,36 @@ impl Sorties {
             seen.get(&device).cloned()
         };
         let index_device = device.clone();
-        let held = self
+        let (held, releases) = self
             .store
-            .read(move |conn| index::of_device(conn, &index_device))
+            .read(move |conn| {
+                Ok::<_, StoreError>((
+                    index::of_device(conn, &index_device)?,
+                    release_states(conn, &index_device)?,
+                ))
+            })
             .await?;
         let (checked_at_ms, offered) = seen.unzip();
+        let mut sorties = merge(offered.as_ref(), held);
+        for sortie in &mut sorties {
+            let held = SortieId::parse(&sortie.sortie_id)
+                .zip(sortie.held_generation.and_then(NonZeroU64::new));
+            sortie.release_state = held.and_then(|held| releases.get(&held).copied());
+            if sortie.on_vehicle != Some(true)
+                && sortie.release_state == Some(SortieReleaseState::Released)
+            {
+                sortie.download_state = DownloadState::Released;
+            }
+        }
         Ok(VehicleSorties {
             sysid: sysid.get(),
             device_id: device.to_string(),
             reachable: error.is_none(),
             error,
             checked_at_ms,
-            sorties: merge(offered.as_ref(), held),
+            sorties,
             rejected: offered.map(|offered| offered.rejected).unwrap_or_default(),
-            landing_retrieval: None,
+            landing_retrieval: self.landing.borrow().get(&sysid).copied(),
         })
     }
 }

@@ -480,12 +480,22 @@ pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<
 /// Sets the sortie's `archive_state`, only where the row still holds `generation`. Call it while
 /// holding the sortie's slot.
 pub fn mark_archive(
-    _tx: &Transaction<'_>,
-    _key: &SortieKey,
-    _generation: NonZeroU64,
-    _state: ArchiveState,
+    tx: &Transaction<'_>,
+    key: &SortieKey,
+    generation: NonZeroU64,
+    state: ArchiveState,
 ) -> Result<(), StoreError> {
-    todo!("G6-03 mark_archive")
+    tx.execute(
+        "UPDATE sorties SET archive_state = ?4
+             WHERE device_id = ?1 AND sortie_id = ?2 AND generation = ?3",
+        params![
+            key.device.as_str(),
+            key.sortie.as_str(),
+            generation_column(generation)?,
+            state.as_str(),
+        ],
+    )?;
+    Ok(())
 }
 
 /// The bytes of every held file, summed.

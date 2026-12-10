@@ -1,6 +1,7 @@
 //! Releasing a sortie's originals on the companion (spec REC-20), at the appendix B site
 //! `SortieRelease` under the `Maintenance` policy.
 
+use std::collections::HashMap;
 use std::num::NonZeroU64;
 
 use axum::Json;
@@ -8,6 +9,8 @@ use axum::extract::{Path, State};
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
 use simi_http::{Actor, BoxFuture};
+use simi_store::StoreError;
+use simi_store::rusqlite::Connection;
 use utoipa::ToSchema;
 
 use crate::RecordsError;
@@ -72,6 +75,95 @@ pub enum SortieReleaseState {
     Released,
     Unknown,
     Refused,
+}
+
+impl SortieReleaseState {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            SortieReleaseState::Pending => "pending",
+            SortieReleaseState::Released => "released",
+            SortieReleaseState::Unknown => "unknown",
+            SortieReleaseState::Refused => "refused",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        [
+            SortieReleaseState::Pending,
+            SortieReleaseState::Released,
+            SortieReleaseState::Unknown,
+            SortieReleaseState::Refused,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == text)
+    }
+}
+
+/// How the release attempts of one generation of a sortie add up.
+#[derive(Debug, Default, Clone, Copy)]
+struct Attempts {
+    released: bool,
+    unknown: bool,
+    latest: Option<SortieReleaseState>,
+}
+
+impl Attempts {
+    fn add(&mut self, state: SortieReleaseState) {
+        self.released |= state == SortieReleaseState::Released;
+        self.unknown |= state == SortieReleaseState::Unknown;
+        self.latest = Some(state);
+    }
+
+    /// `released` if any attempt is, else `unknown` if any is, else the latest attempt's state.
+    fn state(self) -> Option<SortieReleaseState> {
+        if self.released {
+            Some(SortieReleaseState::Released)
+        } else if self.unknown {
+            Some(SortieReleaseState::Unknown)
+        } else {
+            self.latest
+        }
+    }
+}
+
+/// The release state of each `(sortie, generation)` of the device that has a release row.
+pub(crate) fn release_states(
+    conn: &Connection,
+    device: &DeviceId,
+) -> Result<HashMap<(SortieId, NonZeroU64), SortieReleaseState>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT sortie_id, generation, state FROM sortie_releases WHERE device_id = ?1
+             ORDER BY id",
+    )?;
+    let rows = statement.query_map([device.as_str()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut attempts: HashMap<(SortieId, NonZeroU64), Attempts> = HashMap::new();
+    for row in rows {
+        let (sortie, generation, state) = row?;
+        let read =
+            SortieId::parse(&sortie).zip(u64::try_from(generation).ok().and_then(NonZeroU64::new));
+        let (Some(key), Some(state)) = (read, SortieReleaseState::parse(&state)) else {
+            return Err(corrupt());
+        };
+        attempts.entry(key).or_default().add(state);
+    }
+    Ok(attempts
+        .into_iter()
+        .filter_map(|(key, attempts)| Some((key, attempts.state()?)))
+        .collect())
+}
+
+fn corrupt() -> StoreError {
+    StoreError::from(simi_store::rusqlite::Error::FromSqlConversionFailure(
+        0,
+        simi_store::rusqlite::types::Type::Text,
+        "sortie_releases holds a value this build does not read".into(),
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -10,7 +10,7 @@ use serde::Serialize;
 use simi_http::BoxFuture;
 use utoipa::ToSchema;
 
-use crate::RecordsError;
+use crate::{RecordsError, YieldFailure};
 
 /// The companion's log pull yield, as the assembly reaches it.
 pub trait FlightLogYieldPort: Send + Sync + 'static {
@@ -60,8 +60,31 @@ pub struct FlightLogYield {
         (status = 503, description = "companion_unreachable"),
     ))]
 pub(crate) async fn flight_log_yield(
-    State(_port): State<Arc<dyn FlightLogYieldPort>>,
-    Path(_sysid): Path<u8>,
+    State(port): State<Arc<dyn FlightLogYieldPort>>,
+    Path(sysid): Path<u8>,
 ) -> Result<Json<FlightLogYield>, RecordsError> {
-    todo!("G6-03 flight log yield")
+    let sysid = Sysid::new(sysid).ok_or(RecordsError::UnknownVehicle)?;
+    let answer = port
+        .yield_log_pull(sysid)
+        .await
+        .map_err(|error| match error {
+            YieldError::NotPaired => RecordsError::DeviceNotPaired,
+            YieldError::Unreachable => RecordsError::CompanionUnreachable,
+            YieldError::Unsupported => RecordsError::CompanionYieldUnsupported,
+            YieldError::Invalid => RecordsError::CompanionYieldFailed {
+                reason: YieldFailure::Invalid,
+            },
+            YieldError::Status(_) => RecordsError::CompanionYieldFailed {
+                reason: YieldFailure::Status,
+            },
+            YieldError::ResponseForged => RecordsError::CompanionYieldFailed {
+                reason: YieldFailure::ResponseForged,
+            },
+        })?;
+    Ok(Json(FlightLogYield {
+        answered: answer.answered,
+        was_pulling: answer.was_pulling,
+        sortie_id: answer.sortie_id,
+        attempts: answer.attempts,
+    }))
 }
