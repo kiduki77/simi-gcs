@@ -3,7 +3,10 @@
 //! when appendix B refuses it, when the agent does not offer what the order names, or when the
 //! agent cannot be asked. The step asks the agent to run the order as a job and follows the job
 //! until it ends. The words of the order are the agent's own: the GCS checks them against what
-//! the agent offers and never keeps a list of its own.
+//! the agent offers before it asks. The one place the GCS reads them itself is the link warning,
+//! where it names the one service it knows leaves the link alone (`ntrip`). An unknown word
+//! therefore counts as one that may cut the link, so a new agent capability errs toward a
+//! reconfirm rather than toward a silent disconnect.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -30,10 +33,10 @@ pub struct ProvisioningOrder {
 }
 
 impl ProvisioningOrder {
-    /// A vpn profile reroutes the vehicle's traffic and a `link` restart drops the MAVLink link.
-    /// Either can leave the vehicle unable to reach the GCS.
+    /// Any profile brings its connection up with `nmcli connection up`, which can move the route
+    /// the GCS link uses, and any restart but `ntrip` may drop the MAVLink link.
     fn may_disconnect(&self) -> bool {
-        self.profile_refs.contains_key("vpn") || self.services.iter().any(|s| s == "link")
+        !self.profile_refs.is_empty() || self.services.iter().any(|s| s != "ntrip")
     }
 }
 
