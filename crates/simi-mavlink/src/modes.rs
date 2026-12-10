@@ -156,6 +156,12 @@ impl ModeTable {
     pub fn resume(&self) -> Option<SettableMode> {
         self.resume.and_then(|name| self.settable(name))
     }
+
+    /// The mode the firmware shows while it carries out a takeoff command. `None` on ArduCopter:
+    /// a GUIDED takeoff stays in GUIDED, and THROW waits for a throw.
+    pub fn takeoff(&self) -> Option<&'static FlightMode> {
+        todo!("111: the firmware's takeoff mode")
+    }
 }
 
 /// Simi flies multirotors only, so a firmware has one table.
@@ -299,6 +305,12 @@ mod tests {
         assert_eq!(name(ARDUCOPTER.resume()), Some("AUTO"));
         assert_eq!(name(PX4.hold()), Some("LOITER"));
         assert_eq!(name(PX4.resume()), Some("MISSION"));
+    }
+
+    #[test]
+    fn takeoff_mode_follows_firmware() {
+        assert_eq!(ARDUCOPTER.takeoff().map(FlightMode::name), None);
+        assert_eq!(PX4.takeoff().map(FlightMode::name), Some("TAKEOFF"));
     }
 
     #[test]

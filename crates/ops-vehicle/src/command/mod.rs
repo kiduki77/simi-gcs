@@ -3,6 +3,8 @@
 pub mod arm_yield;
 pub mod availability;
 mod confirm;
+#[cfg(test)]
+mod confirm_tests;
 mod gimbal;
 pub mod http;
 pub mod issue;

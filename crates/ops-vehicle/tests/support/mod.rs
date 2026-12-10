@@ -116,6 +116,21 @@ impl Rig {
     /// `id` heartbeats on `link` once a second from now on, as a real vehicle does, armed until
     /// told otherwise.
     pub fn pulse(&self, link: LinkId, id: u8, custom_mode: u32) -> Pulse {
+        self.pulse_of(link, id, custom_mode, heartbeat)
+    }
+
+    /// As [`Rig::pulse`], from a PX4 autopilot.
+    pub fn pulse_px4(&self, link: LinkId, id: u8, custom_mode: u32) -> Pulse {
+        self.pulse_of(link, id, custom_mode, px4_heartbeat)
+    }
+
+    fn pulse_of(
+        &self,
+        link: LinkId,
+        id: u8,
+        custom_mode: u32,
+        heartbeat: fn(u32, bool) -> MavMessage,
+    ) -> Pulse {
         let mode = Arc::new(AtomicU32::new(custom_mode));
         let armed = Arc::new(AtomicBool::new(true));
         let frames = self.frames.clone();

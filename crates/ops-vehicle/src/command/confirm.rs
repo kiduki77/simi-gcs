@@ -23,6 +23,11 @@ use crate::fresh::fresh_value;
 /// How long after the send a report may confirm a command. The link's ACK deadline is as long.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
+/// Whether a report stamped `at` may confirm a command sent at `sent_at`. Both ends count.
+pub(super) fn in_window(sent_at: Instant, at: Instant) -> bool {
+    at >= sent_at && at <= sent_at + CONFIRM_WINDOW
+}
+
 /// What a command asks the vehicle to become.
 #[derive(Debug, Clone, Copy)]
 enum Change {
@@ -182,7 +187,7 @@ impl Witness {
 
     /// What `vehicle`'s latest report shows, if it came inside the window.
     fn shown_by(&self, vehicle: &VehicleSnapshot) -> Option<Shown> {
-        let in_window = |at: Instant| at >= self.sent_at && at <= self.sent_at + CONFIRM_WINDOW;
+        let in_window = |at: Instant| in_window(self.sent_at, at);
         match self.change {
             Change::Mode { target, before } => {
                 let mode = *vehicle.mode.value()?;

@@ -1139,3 +1139,112 @@ async fn a_panic_under_the_turn_releases_it() {
         ]
     );
 }
+
+const LOITER: u32 = 5;
+const RTL: u32 = 6;
+/// The link starts its ACK deadline when it sends, a moment after the issuer reads the clock.
+const LINK_DEADLINE: Duration = Duration::from_millis(3_010);
+
+/// Design 111 O1, spec A-26. A lost set_mode waits for telemetry after the link gave up on its ACK.
+/// The operator's return meanwhile goes out at once: no verdict holds the vehicle's turn. The
+/// set_mode then answers with the mode the vehicle went to.
+#[tokio::test(start_paused = true)]
+async fn a26_an_emergency_command_never_waits_for_an_earlier_verdict() {
+    let rig = Rig::new();
+    let pulse = flying(&rig, 1);
+    settle().await;
+    let link = FakeControl::default();
+    let commander = support::commander(&rig, &link, None);
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let loiter = issue(
+        &commander,
+        1,
+        Command::SetMode {
+            mode: ops_vehicle::ModeName::new("LOITER").unwrap(),
+        },
+    );
+    assert!(sent_soon(&link, 1).await);
+    run_for(Duration::from_millis(3_500)).await;
+    assert!(
+        !loiter.is_finished(),
+        "the set_mode still reads telemetry 3.5 s after the send"
+    );
+
+    link.delay(Duration::ZERO);
+    let start = tokio::time::Instant::now();
+    assert!(operator(&commander, 1, Command::Rtl).await.is_ok());
+    assert_eq!(start.elapsed(), Duration::ZERO, "the rtl waited");
+    assert_eq!(
+        verbs(&link, 1),
+        [
+            MavCmd::MAV_CMD_DO_SET_MODE,
+            MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH
+        ]
+    );
+    pulse.set(RTL);
+    rig.send(L1, 1, heartbeat(RTL, true));
+    run_for(Duration::from_secs(2)).await;
+    let rtl = simi_mavlink::mode_table(simi_mavlink::Firmware::ArduPilot)
+        .by_name("RTL")
+        .unwrap();
+    assert_eq!(
+        loiter.await.unwrap().map(|outcome| outcome.confirmed_by),
+        Err(IssueError::OtherMode {
+            ack: ops_vehicle::AckGap::NoAck,
+            mode: simi_mavlink::Mode::Known(rtl),
+        })
+    );
+}
+
+/// Design 111 O3, spec A-19. A return was overtaken by a set_mode GUIDED, and the operator sends
+/// the return again. The late ACK of the first return makes the repeat's answer ambiguous. Only
+/// RTL shown inside the repeat's own 4.5 s window confirms it.
+#[tokio::test(start_paused = true)]
+async fn a19_an_overtaken_repeat_is_confirmed_only_by_its_own_mode() {
+    for (rtl_after, expected) in [
+        (
+            Duration::from_millis(3_900),
+            Ok(ops_vehicle::Confirmation::Telemetry {
+                ack: ops_vehicle::AckGap::Ambiguous,
+            }),
+        ),
+        (
+            Duration::from_millis(4_900),
+            Err(IssueError::Send(SendError::AckAmbiguous)),
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.identity(1, IdentityState::Ok);
+        let pulse = rig.pulse(L1, 1, LOITER);
+        rig.send(L1, 1, home(HOME_LAT_E7));
+        rig.send(L1, 1, report(HOME_LAT_E7, 20.0));
+        settle().await;
+        let link = FakeControl::default();
+        let commander = support::commander(&rig, &link, None);
+        link.answer(None);
+        let _first = issue(&commander, 1, Command::Rtl);
+        assert!(sent_soon(&link, 1).await);
+        let guided = Command::SetMode {
+            mode: ops_vehicle::ModeName::new("GUIDED").unwrap(),
+        };
+        assert!(operator(&commander, 1, guided).await.is_ok());
+        pulse.set(GUIDED);
+        rig.send(L1, 1, heartbeat(GUIDED, true));
+        settle().await;
+
+        link.delay(Duration::from_secs(1));
+        link.answer(Some(Err(SendError::AckAmbiguous)));
+        let repeat = issue(&commander, 1, Command::Rtl);
+        assert!(sent_soon(&link, 3).await);
+        run_for(rtl_after).await;
+        pulse.set(RTL);
+        rig.send(L1, 1, heartbeat(RTL, true));
+        run_for(Duration::from_secs(3)).await;
+        assert_eq!(
+            repeat.await.unwrap().map(|outcome| outcome.confirmed_by),
+            expected,
+            "RTL shown {rtl_after:?} after the repeat"
+        );
+    }
+}
