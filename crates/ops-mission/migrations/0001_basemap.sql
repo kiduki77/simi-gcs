@@ -40,10 +40,11 @@ CREATE TABLE gcs_regions (
     layers TEXT NOT NULL,
     min_zoom INTEGER NOT NULL,
     max_zoom INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('downloading', 'complete', 'partial')),
+    status TEXT NOT NULL CHECK (status IN ('downloading', 'complete', 'partial', 'empty')),
     -- Tiles outside V-World's service area, such as open sea.
     missing INTEGER NOT NULL DEFAULT 0,
-    -- Tiles still failing after retries. Any of them makes the region partial.
+    -- Tiles still failing after retries. Any of them makes the region partial. A region whose
+    -- tiles are all missing is empty.
     failed INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL,
     created_at INTEGER NOT NULL,

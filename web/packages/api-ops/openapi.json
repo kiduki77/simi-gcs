@@ -485,7 +485,8 @@
         "enum": [
           "downloading",
           "complete",
-          "partial"
+          "partial",
+          "empty"
         ],
         "type": "string"
       },
@@ -1752,7 +1753,7 @@
                 "$ref": "#/components/schemas/FetchError"
               },
               {
-                "description": "A failure every later tile would share. What arrived is kept.",
+                "description": "A failure every later tile would share, or a long run of tiles failing in a row, which\nnames the last one's failure. What arrived is kept.",
                 "properties": {
                   "outcome": {
                     "enum": [
@@ -1767,7 +1768,7 @@
                 "type": "object"
               }
             ],
-            "description": "A failure every later tile would share. What arrived is kept."
+            "description": "A failure every later tile would share, or a long run of tiles failing in a row, which\nnames the last one's failure. What arrived is kept."
           },
           {
             "description": "Tiles could not be written. What was written is kept.",
