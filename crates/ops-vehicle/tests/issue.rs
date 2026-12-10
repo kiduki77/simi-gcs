@@ -11,16 +11,17 @@ use std::time::Duration;
 
 use ops_api::link::BoxFuture;
 use ops_api::{
-    Armed, ArmedBasis, ComponentAddress, GimbalPointing, IdentityState, RejectReason, SendError,
-    Sysid, TargetComponent, TargetIntel, VehicleResult,
+    Armed, ArmedBasis, ComponentAddress, GimbalPointing, IdentityState, QueuedBy, RejectReason,
+    SendError, Sysid, TargetComponent, TargetIntel, VehicleResult,
 };
 use ops_vehicle::{
-    AltM, CONFIRM_WINDOW, Command, CommandSource, Confirmation, GimbalPitch, GimbalYaw, IssueError,
-    LOG_YIELD_WAIT, Lat, LogYield, Lon, Mps,
+    AckGap, AltM, CONFIRM_WINDOW, Command, CommandSource, Confirmation, GimbalPitch, GimbalYaw,
+    IssueError, LOG_YIELD_WAIT, Lat, LogYield, Lon, Mps,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage,
 };
+use simi_mavlink::{Firmware, Mode, mode_table};
 use support::*;
 
 const AUTO: u32 = 3;
@@ -327,7 +328,7 @@ async fn a23_ardupilot_arm_waits_log_yield_2s_then_revalidates() {
         .await
         .unwrap();
     advance(LOG_YIELD_WAIT).await;
-    assert_eq!(arming.await.unwrap(), Err(IssueError::ArmCancelled));
+    assert_eq!(arming.await.unwrap(), Err(IssueError::Overtaken));
     let sent = link.messages();
     assert_eq!(
         long_command(sent.last().unwrap()).0,
@@ -440,6 +441,9 @@ fn set_mode(name: &str) -> Command {
 }
 
 const AMBIGUOUS: Result<Confirmation, IssueError> = Err(IssueError::Send(SendError::AckAmbiguous));
+const SEEN_AFTER_AMBIGUOUS: Result<Confirmation, IssueError> = Ok(Confirmation::Telemetry {
+    ack: AckGap::Ambiguous,
+});
 
 /// Issues `command` with an ambiguous ACK from a vehicle heartbeating in `before`, which switches
 /// to `after` 400 ms after the send, and answers how the command ended.
@@ -465,29 +469,30 @@ async fn ambiguous_then(
 #[tokio::test(start_paused = true)]
 async fn a26_only_a_change_into_the_requested_mode_confirms() {
     for (before, command, after, expected) in [
-        (GUIDED, Command::Rtl, RTL, Ok(Confirmation::ModeObserved)),
-        (GUIDED, Command::Land, LAND, Ok(Confirmation::ModeObserved)),
-        (GUIDED, Command::Land, RTL, AMBIGUOUS),
+        (GUIDED, Command::Rtl, RTL, SEEN_AFTER_AMBIGUOUS),
+        (GUIDED, Command::Land, LAND, SEEN_AFTER_AMBIGUOUS),
+        (
+            GUIDED,
+            Command::Land,
+            RTL,
+            elsewhere(AckGap::Ambiguous, "RTL"),
+        ),
+        (GUIDED, Command::Pause, BRAKE, SEEN_AFTER_AMBIGUOUS),
         (
             GUIDED,
             Command::Pause,
-            BRAKE,
-            Ok(Confirmation::ModeObserved),
+            LOITER,
+            elsewhere(AckGap::Ambiguous, "LOITER"),
         ),
-        (GUIDED, Command::Pause, LOITER, AMBIGUOUS),
-        (
-            BRAKE,
-            Command::Continue,
-            AUTO,
-            Ok(Confirmation::ModeObserved),
-        ),
+        (BRAKE, Command::Continue, AUTO, SEEN_AFTER_AMBIGUOUS),
+        (GUIDED, set_mode("LOITER"), LOITER, SEEN_AFTER_AMBIGUOUS),
         (
             GUIDED,
             set_mode("LOITER"),
-            LOITER,
-            Ok(Confirmation::ModeObserved),
+            RTL,
+            elsewhere(AckGap::Ambiguous, "RTL"),
         ),
-        (GUIDED, set_mode("LOITER"), RTL, AMBIGUOUS),
+        (GUIDED, set_mode("LOITER"), GUIDED, AMBIGUOUS),
         // Already there before the send.
         (RTL, Command::Rtl, RTL, AMBIGUOUS),
         (SMART_RTL, Command::Rtl, SMART_RTL, AMBIGUOUS),
@@ -510,6 +515,189 @@ async fn a26_only_a_change_into_the_requested_mode_confirms() {
             "{label}"
         );
     }
+}
+
+const SEEN_AFTER_NO_ACK: Result<Confirmation, IssueError> =
+    Ok(Confirmation::Telemetry { ack: AckGap::NoAck });
+const NO_ACK: Result<Confirmation, IssueError> = Err(IssueError::Send(SendError::NoAck));
+
+/// The link starts its ACK deadline when it sends, a moment after the issuer reads the clock.
+const LINK_DEADLINE: Duration = Duration::from_millis(3_010);
+
+/// Telemetry shows `mode`, neither the requested mode nor the one before the send.
+fn elsewhere(ack: AckGap, mode: &str) -> Result<Confirmation, IssueError> {
+    let mode = mode_table(Firmware::ArduPilot).by_name(mode).unwrap();
+    Err(IssueError::OtherMode {
+        ack,
+        mode: Mode::Known(mode),
+    })
+}
+
+/// Issues `command` to `rig`'s vehicle 100 ms from now. The link never gets the ACK and answers
+/// `NoAck` at its deadline. `change` tells the pulse what to show 400 ms after the send.
+async fn ack_lost(
+    rig: &Rig,
+    pulse: &Pulse,
+    command: Command,
+    change: impl FnOnce(&Pulse),
+) -> Result<Confirmation, IssueError> {
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let task = issue_later(&commander(rig, &link, None), command);
+    run_for(Duration::from_millis(400)).await;
+    change(pulse);
+    run_for(LINK_DEADLINE + Duration::from_secs(1)).await;
+    task.await.unwrap().map(|outcome| outcome.confirmed_by)
+}
+
+/// An ArduCopter on the ground in LOITER with home known, its identity trusted, heartbeating
+/// once a second with `armed`.
+async fn standing(rig: &Rig, armed: bool) -> Pulse {
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, home(375_000_000));
+    rig.send(L1, 1, ground());
+    let pulse = rig.pulse(L1, 1, LOITER);
+    pulse.set_armed(armed);
+    settle().await;
+    pulse
+}
+
+/// Spec A-19. The vehicle carried out the command and only its ACK was lost, as mavp2p dropped
+/// it under load in CI. The mode the vehicle changed into after the send confirms it; the mode it
+/// was already in proves nothing.
+#[tokio::test(start_paused = true)]
+async fn a19_a_lost_ack_is_confirmed_by_the_mode_change_telemetry_shows() {
+    for (before, command, after, expected) in [
+        (LOITER, set_mode("GUIDED"), GUIDED, SEEN_AFTER_NO_ACK),
+        (GUIDED, Command::Rtl, RTL, SEEN_AFTER_NO_ACK),
+        (GUIDED, Command::Pause, BRAKE, SEEN_AFTER_NO_ACK),
+        (LOITER, set_mode("GUIDED"), LOITER, NO_ACK),
+        // Already there before the send.
+        (GUIDED, set_mode("GUIDED"), GUIDED, NO_ACK),
+        (RTL, Command::Rtl, RTL, NO_ACK),
+        // A failsafe took the vehicle elsewhere.
+        (
+            LOITER,
+            set_mode("GUIDED"),
+            RTL,
+            elsewhere(AckGap::NoAck, "RTL"),
+        ),
+    ] {
+        let label = format!("{before} {command:?} {after}");
+        let rig = Rig::new();
+        let pulse = pulsing(&rig, before).await;
+        let result = ack_lost(&rig, &pulse, command, |pulse| pulse.set(after)).await;
+        assert_eq!(result, expected, "{label}");
+    }
+}
+
+/// GUIDED showed after the send, then a failsafe RTL inside the window. The vehicle is not where
+/// the operator asked, so the command is not reported done.
+#[tokio::test(start_paused = true)]
+async fn a19_a_failsafe_after_the_change_is_not_success() {
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, LOITER).await;
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let guided = issue_later(&commander(&rig, &link, None), set_mode("GUIDED"));
+    run_for(Duration::from_millis(400)).await;
+    pulse.set(GUIDED);
+    run_for(Duration::from_secs(1)).await;
+    assert_eq!(
+        rig.vehicle(1).mode.value().and_then(|m| m.name()),
+        Some("GUIDED")
+    );
+    pulse.set(RTL);
+    run_for(Duration::from_secs(3)).await;
+    assert_eq!(
+        guided.await.unwrap().map(|outcome| outcome.confirmed_by),
+        elsewhere(AckGap::NoAck, "RTL")
+    );
+}
+
+/// The link may answer after the window. A report inside the window still counts, even when a
+/// newer one outside it reached the snapshot first.
+#[tokio::test(start_paused = true)]
+async fn a19_a_report_inside_the_window_counts_however_late_the_link_answers() {
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, LOITER).await;
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.delay(Duration::from_millis(4_200));
+    link.answer(Some(Err(SendError::NoAck)));
+    let guided = issue_later(&commander(&rig, &link, None), set_mode("GUIDED"));
+    run_for(Duration::from_millis(400)).await;
+    pulse.set(GUIDED);
+    run_for(Duration::from_secs(5)).await;
+    assert_eq!(
+        guided.await.unwrap().map(|outcome| outcome.confirmed_by),
+        SEEN_AFTER_NO_ACK
+    );
+}
+
+/// The link was lost and came back during the wait: the GUIDED report may be another board's.
+#[tokio::test(start_paused = true)]
+async fn a19_a_new_link_epoch_during_the_wait_confirms_nothing() {
+    let rig = Rig::new();
+    let pulse = pulsing(&rig, LOITER).await;
+    let epoch = rig.vehicle(1).link_epoch;
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.delay(LINK_DEADLINE);
+    link.answer(Some(Err(SendError::NoAck)));
+    let guided = issue_later(&commander(&rig, &link, None), set_mode("GUIDED"));
+    run_for(Duration::from_millis(200)).await;
+    rig.lost(1);
+    run_for(Duration::from_millis(200)).await;
+    rig.identity(1, IdentityState::Ok);
+    pulse.set(GUIDED);
+    run_for(LINK_DEADLINE).await;
+    assert_ne!(rig.vehicle(1).link_epoch, epoch);
+    assert_eq!(
+        guided.await.unwrap().map(|outcome| outcome.confirmed_by),
+        NO_ACK
+    );
+}
+
+/// Spec A-19 for arm and disarm: the armed bit changing after the send confirms a lost or
+/// ambiguous ACK; an unchanged bit does not.
+#[tokio::test(start_paused = true)]
+async fn a19_arm_and_disarm_are_confirmed_by_the_armed_bit() {
+    for (armed, command, after, expected) in [
+        (false, Command::Arm, true, SEEN_AFTER_NO_ACK),
+        (false, Command::Arm, false, NO_ACK),
+        (true, Command::Disarm, false, SEEN_AFTER_NO_ACK),
+        (true, Command::Disarm, true, NO_ACK),
+    ] {
+        let label = format!("{armed} {command:?} {after}");
+        let rig = Rig::new();
+        let pulse = standing(&rig, armed).await;
+        let result = ack_lost(&rig, &pulse, command, |pulse| pulse.set_armed(after)).await;
+        assert_eq!(result, expected, "{label}");
+    }
+}
+
+/// A late ACK of an earlier arm copy makes the disarm's ACK ambiguous. The vehicle disarming
+/// after the send confirms it.
+#[tokio::test(start_paused = true)]
+async fn a19_an_ambiguous_disarm_is_confirmed_by_the_armed_bit() {
+    let rig = Rig::new();
+    let pulse = standing(&rig, true).await;
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.answer(Some(Err(SendError::AckAmbiguous)));
+    let disarm = issue_later(&commander(&rig, &link, None), Command::Disarm);
+    run_for(Duration::from_millis(400)).await;
+    pulse.set_armed(false);
+    run_for(CONFIRM_WINDOW).await;
+    assert_eq!(
+        disarm.await.unwrap().map(|outcome| outcome.confirmed_by),
+        SEEN_AFTER_AMBIGUOUS
+    );
 }
 
 /// Paused in BRAKE, the operator pauses again and the ACK is ambiguous: it may be the late ACK of
@@ -600,7 +788,7 @@ async fn a26_the_window_counts_from_the_send() {
 
     assert_eq!(
         rtl_shown(Duration::from_millis(2_900), Duration::from_millis(1_500)).await,
-        Ok(Confirmation::ModeObserved),
+        SEEN_AFTER_AMBIGUOUS,
         "RTL from 1.9 s, answer at 2.9 s"
     );
     assert_eq!(
@@ -803,7 +991,9 @@ async fn link_results_reach_the_caller_as_they_are() {
     for error in [
         SendError::NoAck,
         SendError::Superseded,
-        SendError::RequestInFlight,
+        SendError::RequestInFlight {
+            by: Some(QueuedBy::Operator),
+        },
         SendError::VehicleRejected(VehicleResult::Denied),
     ] {
         link.answer(Some(Err(error)));
@@ -940,4 +1130,87 @@ async fn a06_a_command_is_judged_by_the_registry_as_it_stands() {
     };
     assert_eq!(goto.y, (clamp.applied.lon_deg * 1e7).round() as i32);
     assert!(clamp.applied.lon_deg < 127.0012, "95 m east, not 880 m");
+}
+
+/// Spec A-19. A goto waits for its fence clamp on a blocking thread before it goes out. A return
+/// the operator sends meanwhile goes first, and the goto never follows it onto the wire: it would
+/// take the vehicle out of RTL.
+#[tokio::test(start_paused = true)]
+async fn a19_a_request_overtaken_while_it_waits_never_goes_out() {
+    let rig = Rig::new();
+    flying(&rig);
+    settle().await;
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let goto = tokio::spawn({
+        let commander = commander.clone();
+        async move {
+            let goto = Command::Goto {
+                lat: Lat::new(37.51).unwrap(),
+                lon: Lon::new(127.01).unwrap(),
+                alt_m: AltM::new(30.0).unwrap(),
+            };
+            commander
+                .issue(sysid(1), goto, CommandSource::Operator)
+                .await
+        }
+    });
+    tokio::task::yield_now().await;
+    commander
+        .issue(sysid(1), Command::Rtl, CommandSource::Operator)
+        .await
+        .unwrap();
+    assert_eq!(goto.await.unwrap(), Err(IssueError::Overtaken));
+    let sent = link.messages();
+    assert_eq!(sent.len(), 1, "only the return went out: {sent:?}");
+    assert_eq!(
+        long_command(&sent[0]).0,
+        MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH
+    );
+}
+
+/// Spec A-19. The telemetry witness starts when the command is queued, not when it was asked
+/// for. An arm waits for its turn behind a photo after the log download paused; meanwhile the
+/// pilot arms by RC. That report came before the arm went out, so it confirms nothing.
+#[tokio::test(start_paused = true)]
+async fn a19_the_witness_starts_when_the_command_is_queued() {
+    let rig = Rig::new();
+    on_ground(&rig);
+    settle().await;
+    let link = FakeControl::default();
+    let quick = Companion::new(Some(Duration::from_millis(300)));
+    let commander = commander(&rig, &link, Some(quick));
+    link.answer(Some(Ok(())));
+    link.answer(Some(Err(SendError::NoAck)));
+    let arming = issue_later(&commander, Command::Arm);
+    settle().await;
+
+    let turn = link.hold_queue(sysid(1));
+    let photo = issue_later(&commander, Command::Capture);
+    settle().await;
+    assert!(turn.reached(), "the photo holds the vehicle's turn");
+    advance(Duration::from_millis(300)).await;
+    advance(Duration::from_millis(500)).await;
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    settle().await;
+    advance(Duration::from_millis(200)).await;
+    turn.release();
+    settle().await;
+
+    photo.await.unwrap().unwrap();
+    assert_eq!(
+        arming.await.unwrap(),
+        Err(IssueError::Send(SendError::NoAck)),
+        "armed before the arm was queued: telemetry cannot tell"
+    );
+    assert_eq!(
+        link.sent()
+            .iter()
+            .map(|sent| sent.command.command())
+            .collect::<Vec<_>>(),
+        [
+            MavCmd::MAV_CMD_IMAGE_START_CAPTURE,
+            MavCmd::MAV_CMD_COMPONENT_ARM_DISARM
+        ]
+    );
 }

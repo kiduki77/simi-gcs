@@ -1,11 +1,9 @@
 //! Spec A-23. ArduPilot refuses to arm while the companion computer downloads its flight logs
 //! ("PreArm: Downloading logs"), so an arm first asks the companion to pause the download and
-//! waits up to [`LOG_YIELD_WAIT`]. The arm goes out whatever the answer. A command that reaches
-//! the same vehicle meanwhile cancels the arm, and the arm is validated again on the state after
-//! the wait. PX4 arms while logs download and is never asked.
+//! waits up to [`LOG_YIELD_WAIT`]. The arm goes out whatever the answer. A flight command, or a
+//! request that does not parse, that reaches the same vehicle meanwhile cancels the arm
+//! ([`crate::command::latest`]), and the arm is validated again on the state after the wait. PX4 arms while logs download and is never asked.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ops_api::link::BoxFuture;
@@ -37,32 +35,4 @@ pub(crate) async fn pause(hook: &dyn LogYield, sysid: Sysid) -> bool {
     tokio::time::timeout(LOG_YIELD_WAIT, hook.pause_log_download(sysid))
         .await
         .unwrap_or(false)
-}
-
-/// The newest command per vehicle. An arm that waited is still the newest only if nothing came
-/// after it.
-#[derive(Debug, Default)]
-pub(crate) struct Latest(Mutex<HashMap<Sysid, u64>>);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Ticket {
-    sysid: Sysid,
-    number: u64,
-}
-
-impl Latest {
-    pub fn take(&self, sysid: Sysid) -> Ticket {
-        let mut latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let number = latest.entry(sysid).or_default();
-        *number += 1;
-        Ticket {
-            sysid,
-            number: *number,
-        }
-    }
-
-    pub fn is_newest(&self, ticket: Ticket) -> bool {
-        let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        latest.get(&ticket.sysid) == Some(&ticket.number)
-    }
 }
