@@ -456,7 +456,7 @@ impl FakeProvisioning {
                     ("lte_apn", "field-lte"),
                     ("vpn", "field-vpn"),
                 ]
-                    .contains(&(kind.as_str(), reference.as_str()))
+                .contains(&(kind.as_str(), reference.as_str()))
             })
             .map(|(kind, _)| kind.clone())
             .or_else(|| {

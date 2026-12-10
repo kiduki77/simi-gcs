@@ -738,7 +738,10 @@ mod tests {
             Ok(GcsHost::Ip(Ipv4Addr::new(10, 8, 0, 1)))
         );
         let longest = "a".repeat(253);
-        assert_eq!(GcsHost::parse(&longest).map(|host| host.to_string()), Ok(longest));
+        assert_eq!(
+            GcsHost::parse(&longest).map(|host| host.to_string()),
+            Ok(longest)
+        );
     }
 
     #[test]

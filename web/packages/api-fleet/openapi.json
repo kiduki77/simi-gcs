@@ -5586,6 +5586,9 @@
           "gcs_host_required",
           "gcs_host_loopback",
           "gcs_host_not_canonical",
+          "gcs_host_malformed",
+          "gcs_host_ipv6",
+          "gcs_host_not_unicast",
           "gcs_host_link_local"
         ],
         "type": "string"

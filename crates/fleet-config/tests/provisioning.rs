@@ -277,7 +277,7 @@ async fn a_link_cutting_order_requires_reconfirm() {
         let run = gcs.ended(&run).await;
         assert_eq!(outcomes(&run), [(1, "succeeded".to_owned())], "{run}");
     }
-    let confirmed: Vec<Value> = gcs
+    let confirmed: Value = gcs
         .audit_params("fleet.run.start")
         .await
         .iter()
@@ -285,7 +285,7 @@ async fn a_link_cutting_order_requires_reconfirm() {
         .collect();
     assert_eq!(
         confirmed,
-        [json!(false), json!(true), json!(true), json!(true), json!(true), json!(true)],
+        json!([false, true, true, true, true, true]),
         "the audit row records the reconfirm"
     );
 }
