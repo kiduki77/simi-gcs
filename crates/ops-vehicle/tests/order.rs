@@ -224,76 +224,120 @@ async fn pad_pause_due(rig: &Rig) {
     settle().await;
 }
 
+/// The runtime of `#[tokio::test(start_paused = true)]` with a single blocking thread, so a test
+/// that takes that thread keeps a fence clamp waiting until it lets go.
+fn one_blocking_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+/// The runtime's only blocking thread, held until [`BlockingThread::free`].
+struct BlockingThread {
+    free: std::sync::mpsc::Sender<()>,
+    held: JoinHandle<()>,
+}
+
+impl BlockingThread {
+    /// Returns once the thread is taken.
+    fn take() -> Self {
+        let (taken, on_taken) = std::sync::mpsc::channel();
+        let (free, on_free) = std::sync::mpsc::channel();
+        let held = tokio::task::spawn_blocking(move || {
+            taken.send(()).unwrap();
+            let _ = on_free.recv();
+        });
+        on_taken.recv().unwrap();
+        Self { free, held }
+    }
+
+    async fn free(self) {
+        drop(self.free);
+        self.held.await.unwrap();
+    }
+}
+
 /// Spec A-17, A-19. The operator presses the same button twice while the first request still
 /// waits to go out (the log download pause, a fence clamp). The repeat answers
 /// `request_in_flight` at once and takes nothing from the first request, which goes out as
 /// decided, or ends with its own reason.
-#[tokio::test(start_paused = true)]
-async fn order_an_identical_repeat_of_a_waiting_request_never_overtakes_it() {
-    // An ArduPilot arm waits for the companion's log download.
-    let rig = Rig::new();
-    on_ground(&rig);
-    settle().await;
-    let link = FakeControl::default();
-    let commander = support::commander(&rig, &link, Some(Arc::new(SilentCompanion)));
-    let first = issue(&commander, 1, Command::Arm);
-    settle().await;
-    let start = tokio::time::Instant::now();
-    assert_eq!(
-        operator(&commander, 1, Command::Arm).await,
-        Err(IssueError::Repeat)
-    );
-    assert_eq!(
-        start.elapsed(),
-        Duration::ZERO,
-        "the repeat is answered at once"
-    );
-    advance(LOG_YIELD_WAIT).await;
-    assert!(
-        first.await.unwrap().is_ok(),
-        "the first arm goes out after the wait"
-    );
-    assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_COMPONENT_ARM_DISARM]);
+#[test]
+fn order_an_identical_repeat_of_a_waiting_request_never_overtakes_it() {
+    one_blocking_thread().block_on(async {
+        // An ArduPilot arm waits for the companion's log download.
+        let rig = Rig::new();
+        on_ground(&rig);
+        settle().await;
+        let link = FakeControl::default();
+        let commander = support::commander(&rig, &link, Some(Arc::new(SilentCompanion)));
+        let first = issue(&commander, 1, Command::Arm);
+        settle().await;
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            operator(&commander, 1, Command::Arm).await,
+            Err(IssueError::Repeat)
+        );
+        assert_eq!(
+            start.elapsed(),
+            Duration::ZERO,
+            "the repeat is answered at once"
+        );
+        advance(LOG_YIELD_WAIT).await;
+        assert!(
+            first.await.unwrap().is_ok(),
+            "the first arm goes out after the wait"
+        );
+        assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_COMPONENT_ARM_DISARM]);
 
-    // A goto waits for its fence clamp.
-    let rig = Rig::new();
-    let _pulse = flying(&rig, 1);
-    settle().await;
-    let link = FakeControl::default();
-    let commander = support::commander(&rig, &link, None);
-    let arrival = link.hold_stop(sysid(1));
-    let first = issue(&commander, 1, goto());
-    settle().await;
-    assert!(arrival.reached());
-    let repeat = issue(&commander, 1, goto());
-    settle().await;
-    arrival.release();
-    assert!(sent_soon(&link, 1).await, "the first goto went out");
-    assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
-    assert!(first.await.unwrap().is_ok());
-    assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_DO_REPOSITION]);
+        // A goto waits for its fence clamp.
+        let rig = Rig::new();
+        let _pulse = flying(&rig, 1);
+        settle().await;
+        let link = FakeControl::default();
+        let commander = support::commander(&rig, &link, None);
+        let arrival = link.hold_stop(sysid(1));
+        let first = issue(&commander, 1, goto());
+        settle().await;
+        assert!(arrival.reached());
+        let repeat = issue(&commander, 1, goto());
+        settle().await;
+        arrival.release();
+        assert!(sent_soon(&link, 1).await, "the first goto went out");
+        assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
+        assert!(first.await.unwrap().is_ok());
+        assert_eq!(verbs(&link, 1), [MavCmd::MAV_CMD_DO_REPOSITION]);
 
-    // The goto then fails its own validation: the fence registry was lost during the wait.
-    let rig = Rig::new();
-    let _pulse = flying(&rig, 1);
-    settle().await;
-    let link = FakeControl::default();
-    let commander = fenced_commander(&rig, &link);
-    let arrival = link.hold_stop(sysid(1));
-    let first = issue(&commander, 1, goto());
-    settle().await;
-    assert!(arrival.reached());
-    let repeat = issue(&commander, 1, goto());
-    settle().await;
-    rig.fences.send_replace(Fences::NotLoaded);
-    arrival.release();
-    settle().await;
-    assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
-    assert_eq!(
-        first.await.unwrap(),
-        Err(IssueError::Rejected(RejectReason::GeofenceUnknown))
-    );
-    assert!(link.sent().is_empty(), "nothing went out");
+        // The goto then fails its own validation: the fence registry was lost during the wait.
+        let rig = Rig::new();
+        let _pulse = flying(&rig, 1);
+        settle().await;
+        let link = FakeControl::default();
+        let commander = fenced_commander(&rig, &link);
+        let arrival = link.hold_stop(sysid(1));
+        let first = issue(&commander, 1, goto());
+        settle().await;
+        assert!(arrival.reached());
+        let repeat = issue(&commander, 1, goto());
+        settle().await;
+        rig.fences.send_replace(Fences::NotLoaded);
+        let clamp = BlockingThread::take();
+        arrival.release();
+        settle().await;
+        assert_eq!(repeat.await.unwrap(), Err(IssueError::Repeat));
+        assert!(
+            !first.is_finished(),
+            "the first goto still waits for its clamp"
+        );
+        clamp.free().await;
+        assert_eq!(
+            first.await.unwrap(),
+            Err(IssueError::Rejected(RejectReason::GeofenceUnknown))
+        );
+        assert!(link.sent().is_empty(), "nothing went out");
+    });
 }
 
 /// After a goto overtaken by a different request, the same goto again is a new request: it takes
