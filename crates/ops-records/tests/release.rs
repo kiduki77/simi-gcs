@@ -2888,7 +2888,6 @@ async fn a_pending_release_becomes_unknown_after_a_restart() {
         [(1, "unknown", Some("gcs_restarted"), 1)]
     );
 
-    gcs.listings.next(offering(1, &files));
     let answer = gcs.release(1).await;
     assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
     assert_eq!(
