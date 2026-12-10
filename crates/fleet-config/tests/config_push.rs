@@ -1285,3 +1285,220 @@ async fn an_unpaired_or_silent_vehicle_has_no_preview() {
         (StatusCode::NOT_FOUND, Some("device_not_paired"))
     );
 }
+
+/// The connection wizard's link fields are the vehicle's own: a preview that names them shows
+/// them as changes, the push that confirms it must name them too, and once applied the vehicle
+/// keeps them without the GCS sending them again. This is the plan's end condition for G5-14:
+/// the wizard preview, pushed, changes the link.
+#[tokio::test]
+async fn wizard_link_fields_reach_the_vehicle_through_the_push() {
+    let gcs = gcs().await;
+    let link = json!({ "network_kind": "vpn", "gcs_mode": "manual", "gcs_host": "10.8.0.1" });
+    let (status, preview) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": link })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["state"], "never_pushed", "{preview}");
+    assert_eq!(
+        preview["changes"],
+        json!([
+            { "path": "gcs.host", "actual": "127.0.0.1", "desired": "10.8.0.1" },
+            { "path": "network.kind", "actual": "lan", "desired": "vpn" }
+        ])
+    );
+
+    let (status, refused) = gcs.push(ADMIN, &preview["token"]).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a push without the link is another document: {refused}"
+    );
+    assert!(gcs.agent.with(|state| state.received.is_empty()));
+    let (status, job) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/push",
+            Some(json!({ "token": preview["token"], "link": link, "confirm_link_change": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+    let received = gcs.agent.with(|state| state.received.clone());
+    assert_eq!(received[0].document["gcs"]["host"], "10.8.0.1");
+    assert_eq!(received[0].document["network"]["kind"], "vpn");
+
+    let after = gcs.preview(ADMIN).await;
+    assert_eq!(
+        after["state"], "in_sync",
+        "the vehicle keeps its link: {after}"
+    );
+}
+
+#[tokio::test]
+async fn a_link_the_vehicle_config_rejects_has_no_desired_document() {
+    let gcs = gcs().await;
+    let (status, preview) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": { "gcs_host": "bad host!" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["state"], "no_desired", "{preview}");
+    assert!(preview["token"].is_null());
+
+    let (status, _) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": { "gcs_port": 1 } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// A wrong `gcs.*` or `network.kind` cuts the GCS off, and appendix B then refuses every push
+/// that could undo it. The preview says so, and the push must confirm it in so many words.
+#[tokio::test]
+async fn link_change_requires_reconfirm() {
+    let gcs = gcs().await;
+    let link = json!({ "network_kind": "vpn", "gcs_mode": "manual", "gcs_host": "10.8.0.1" });
+    let (status, preview) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/preview",
+            Some(json!({ "link": link })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["warnings"],
+        json!(["link_change_may_disconnect"]),
+        "{preview}"
+    );
+
+    for confirm in [None, Some(false)] {
+        let mut body = json!({ "token": preview["token"], "link": link });
+        if let Some(confirm) = confirm {
+            body["confirm_link_change"] = json!(confirm);
+        }
+        let (status, refused) = gcs
+            .call(ADMIN, "POST", "/vehicles/1/config/push", Some(body))
+            .await;
+        assert_eq!(
+            (status, refused["code"].as_str()),
+            (StatusCode::CONFLICT, Some("link_change_unconfirmed")),
+            "{refused}"
+        );
+    }
+    assert!(gcs.agent.with(|state| state.received.is_empty()));
+
+    let (status, job) = gcs
+        .call(
+            ADMIN,
+            "POST",
+            "/vehicles/1/config/push",
+            Some(json!({ "token": preview["token"], "link": link, "confirm_link_change": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(gcs.settled_job().await["state"], "applied");
+
+    let after = gcs.preview(ADMIN).await;
+    assert_eq!(
+        after["warnings"],
+        json!([]),
+        "nothing of the link changes now"
+    );
+}
+
+/// The config preview takes `link` from any caller, not only the wizard, so it refuses an
+/// address that is the vehicle itself.
+#[tokio::test]
+async fn loopback_gcs_host_refused() {
+    let gcs = gcs().await;
+    for host in [
+        "127.0.0.1",
+        "127.0.0.1.",
+        "localhost",
+        "LOCALHOST.",
+        "drone.localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "::1",
+        "[::1]",
+        "::ffff:127.0.0.1",
+        "0.0.0.0",
+        "::",
+        // The resolver on the vehicle reads these as 127.0.0.1 or 0.0.0.0.
+        "2130706433",
+        "0x7f000001",
+        "127.1",
+        "017700000001",
+        "127.0.0.01",
+        "0",
+        "localhost6",
+        // The vehicle dials IPv4 only, to one host, from a config line it renders.
+        "fe80::1",
+        "[2001:db8::1]",
+        "255.255.255.255",
+        "224.0.0.1",
+        "0.1.2.3",
+        "",
+        ".",
+        "gcs 1",
+        "gcs\0",
+        "\u{ff11}\u{ff10}.8.0.1",
+        "fe80::1%eth0",
+    ] {
+        let (status, preview) = gcs
+            .call(
+                ADMIN,
+                "POST",
+                "/vehicles/1/config/preview",
+                Some(json!({ "link": { "gcs_mode": "manual", "gcs_host": host } })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["state"], "no_desired", "{host}: {preview}");
+        assert_eq!(preview["field"], "gcs.host", "{host}: {preview}");
+        assert!(preview["token"].is_null());
+    }
+}
+
+/// The vehicle gets the address in the form the GCS checked, not as it was typed.
+#[tokio::test]
+async fn the_gcs_host_reaches_the_vehicle_in_canonical_form() {
+    let gcs = gcs().await;
+    for (host, canonical) in [
+        ("10.8.0.1.", "10.8.0.1"),
+        ("[::ffff:10.8.0.1]", "10.8.0.1"),
+        (" GCS-1.vpn. ", "gcs-1.vpn"),
+    ] {
+        let (status, preview) = gcs
+            .call(
+                ADMIN,
+                "POST",
+                "/vehicles/1/config/preview",
+                Some(json!({ "link": { "gcs_mode": "manual", "gcs_host": host } })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(
+            preview["changes"][0],
+            json!({ "path": "gcs.host", "actual": "127.0.0.1", "desired": canonical }),
+            "{host:?}: {preview}"
+        );
+    }
+}

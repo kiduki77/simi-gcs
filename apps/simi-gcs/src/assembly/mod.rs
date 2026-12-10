@@ -190,6 +190,7 @@ pub fn assemble(
         .nest(FLEET_API, runs.routes())
         .nest(FLEET_API, signings.routes())
         .nest(FLEET_API, agent.fleet_routes())
+        .nest(FLEET_API, agent.provisioning_routes(ops.guard.clone()))
         .nest(FLEET_API, params.routes())
         .nest(FLEET_API, param_writes.routes())
         .nest(OPS_API, links::routes(ops))

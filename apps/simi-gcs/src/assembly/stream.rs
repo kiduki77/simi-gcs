@@ -1201,6 +1201,11 @@ mod tests {
             configs.clone(),
             profiles.clone(),
             signings.clone(),
+            Arc::new(crate::assembly::agents::AgentProvisioners {
+                registry: registry.clone(),
+                agent: agent.clone(),
+            }),
+            fleet_config::ProvisioningTiming::default(),
         )
         .await
         .unwrap();

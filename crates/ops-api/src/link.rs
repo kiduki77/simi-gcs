@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::{NonZeroU8, NonZeroU16};
 use std::pin::Pin;
 
@@ -69,6 +69,109 @@ impl Host {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// An address a vehicle is told to dial to reach the GCS (`gcs.host`), in the form the vehicle is
+/// sent: trimmed, without a trailing dot or brackets, a name in lowercase. `Display` writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GcsHost {
+    /// An IPv4 address, with an IPv4-mapped IPv6 address read as the IPv4 one.
+    Ip(Ipv4Addr),
+    Name(String),
+}
+
+/// Why a vehicle told to dial a host would never reach the GCS again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcsHostRefusal {
+    /// Empty, over 253 characters, an empty label, or a character the vehicle config refuses in
+    /// a host: only ASCII letters, digits, `.`, `_` and `-` in a name, and `:` and `[ ]` only
+    /// around an IP.
+    Malformed,
+    /// Digits and dots, or `0x` hex, that are not a dotted quad. The vehicle's resolver reads
+    /// `2130706433`, `0x7f000001`, `127.1` and `017700000001` as 127.0.0.1 and `0` as 0.0.0.0.
+    NotCanonical,
+    /// Loopback, unspecified, or a localhost name. Linux connects all of them to the vehicle.
+    /// Debian maps the vehicle's own hostname to 127.0.1.1, which loopback covers. The vehicle's
+    /// own LAN address reaches the vehicle too, but only the vehicle knows its addresses, so it
+    /// passes here.
+    TheVehicle,
+    /// An IPv6 address. The vehicle dials `udpc:{host}:{port}` with gomavlib's IPv4-only client.
+    Ipv6,
+    /// Broadcast, multicast, or `0.0.0.0/8`: no one host answers there. A subnet's broadcast
+    /// address passes, because the vehicle's netmask is not known here.
+    NotUnicast,
+}
+
+impl GcsHost {
+    const MAX_CHARS: usize = 253;
+
+    pub fn parse(host: &str) -> Result<Self, GcsHostRefusal> {
+        let host = host.trim();
+        let host = host.strip_suffix('.').unwrap_or(host);
+        let host_chars = |c: char| c.is_ascii_alphanumeric() || "._:[]-".contains(c);
+        if host.is_empty() || host.len() > Self::MAX_CHARS || !host.chars().all(host_chars) {
+            return Err(GcsHostRefusal::Malformed);
+        }
+        let bracketed = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+        if let Ok(ip) = bracketed.unwrap_or(host).parse::<IpAddr>() {
+            return Self::ip(ip.to_canonical());
+        }
+        let empty_label = host.split('.').any(str::is_empty);
+        if bracketed.is_some() || host.contains([':', '[', ']']) || empty_label {
+            return Err(GcsHostRefusal::Malformed);
+        }
+        if host.split('.').all(numeric_label) {
+            return Err(GcsHostRefusal::NotCanonical);
+        }
+        let name = host.to_ascii_lowercase();
+        let local = matches!(
+            name.as_str(),
+            "localhost"
+                | "localhost.localdomain"
+                | "localhost6"
+                | "localhost6.localdomain6"
+                | "ip6-localhost"
+                | "ip6-loopback"
+        ) || name.ends_with(".localhost");
+        if local {
+            return Err(GcsHostRefusal::TheVehicle);
+        }
+        Ok(Self::Name(name))
+    }
+
+    fn ip(ip: IpAddr) -> Result<Self, GcsHostRefusal> {
+        if ip.is_loopback() || ip.is_unspecified() {
+            return Err(GcsHostRefusal::TheVehicle);
+        }
+        let IpAddr::V4(ip) = ip else {
+            return Err(GcsHostRefusal::Ipv6);
+        };
+        if ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] == 0 {
+            return Err(GcsHostRefusal::NotUnicast);
+        }
+        Ok(Self::Ip(ip))
+    }
+}
+
+impl std::fmt::Display for GcsHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ip(ip) => ip.fmt(f),
+            Self::Name(name) => f.write_str(name),
+        }
+    }
+}
+
+/// A label `inet_aton` reads as a number: decimal, octal, or `0x` hex.
+fn numeric_label(label: &str) -> bool {
+    let hex = label
+        .get(..2)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("0x"))
+        .map(|_| &label[2..]);
+    match hex {
+        Some(digits) => digits.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => label.bytes().all(|b| b.is_ascii_digit()),
     }
 }
 
@@ -529,6 +632,118 @@ pub trait LinkControl: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gcs_host_refuses_what_the_vehicle_cannot_dial() {
+        let too_long = "a".repeat(254);
+        let refused: [(GcsHostRefusal, &[&str]); 5] = [
+            (
+                GcsHostRefusal::TheVehicle,
+                &[
+                    "127.0.0.1",
+                    "127.8.9.10",
+                    "127.0.1.1",
+                    "127.0.0.1.",
+                    " localhost ",
+                    "LocalHost.",
+                    "drone.localhost",
+                    "localhost.localdomain",
+                    "localhost6",
+                    "localhost6.localdomain6",
+                    "ip6-localhost",
+                    "IP6-Loopback",
+                    "::1",
+                    "[::1]",
+                    "::ffff:127.0.0.1",
+                    "0.0.0.0",
+                    "::",
+                ],
+            ),
+            (
+                GcsHostRefusal::NotCanonical,
+                &[
+                    "2130706433",
+                    "0x7f000001",
+                    "0X7F.1",
+                    "127.1",
+                    "017700000001",
+                    "127.0.0.01",
+                    "0",
+                    "0.",
+                    "0x",
+                    "1.2.3.4.5",
+                ],
+            ),
+            (
+                GcsHostRefusal::Malformed,
+                &[
+                    "",
+                    " ",
+                    ".",
+                    "..",
+                    "gcs\0",
+                    "gcs 1",
+                    "\u{ff11}\u{ff10}.8.0.1",
+                    "g\u{ff43}s",
+                    "fe80::1%eth0",
+                    "[fe80::1%eth0]",
+                    "[gcs-1.vpn]",
+                    "gcs-1:14550",
+                    "[10.8.0.1",
+                    &too_long,
+                ],
+            ),
+            (
+                GcsHostRefusal::Ipv6,
+                &["fe80::1", "[fe80::1]", "2001:db8::1", "[2001:db8::1]."],
+            ),
+            (
+                GcsHostRefusal::NotUnicast,
+                &[
+                    "255.255.255.255",
+                    "224.0.0.1",
+                    "239.255.255.250",
+                    "0.1.2.3",
+                    "::ffff:224.0.0.1",
+                ],
+            ),
+        ];
+        for (refusal, hosts) in refused {
+            for host in hosts {
+                assert_eq!(GcsHost::parse(host), Err(refusal), "{host:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn gcs_host_keeps_the_form_the_vehicle_dials() {
+        for (host, canonical) in [
+            ("10.8.0.1", "10.8.0.1"),
+            ("10.8.0.1.", "10.8.0.1"),
+            (" 10.8.0.1 ", "10.8.0.1"),
+            ("[10.8.0.1]", "10.8.0.1"),
+            ("::ffff:10.8.0.1", "10.8.0.1"),
+            ("[::ffff:10.8.0.1]", "10.8.0.1"),
+            ("169.254.10.1", "169.254.10.1"),
+            ("GCS-1.vpn.", "gcs-1.vpn"),
+            ("cafe", "cafe"),
+            ("1e100.net", "1e100.net"),
+            ("localhost.example", "localhost.example"),
+            ("my_gcs", "my_gcs"),
+        ] {
+            let parsed = GcsHost::parse(host).map(|host| host.to_string());
+            assert_eq!(parsed.as_deref(), Ok(canonical), "{host:?}");
+        }
+        assert_eq!(
+            GcsHost::parse("::ffff:10.8.0.1"),
+            Ok(GcsHost::Ip(Ipv4Addr::new(10, 8, 0, 1)))
+        );
+        let longest = "a".repeat(253);
+        assert_eq!(
+            GcsHost::parse(&longest).map(|host| host.to_string()),
+            Ok(longest)
+        );
+    }
 
     #[test]
     fn endpoint_parts_reject_malformed_values() {

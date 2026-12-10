@@ -26,6 +26,7 @@ use utoipa::ToSchema;
 use crate::approval::actor_name;
 use crate::error::RunError;
 use crate::fan_out::{FanOut, PushTarget};
+use crate::provisioning::{Provisioners, Provisioning, ProvisioningOrder, ProvisioningTiming};
 use crate::push::{now_ms, random_hex};
 use crate::signing::{Delivery, SigningAction, SigningTarget};
 use crate::{Profiles, RtkProfileId, SiteProfileId, VehicleConfigs, VehicleSignings};
@@ -59,12 +60,15 @@ pub enum RunKind {
     },
     /// Changes one vehicle's MAVLink signing (FLT-23).
     VehicleSigning { action: SigningAction, sysid: u8 },
+    /// Brings up companion profiles and restarts services on one vehicle (FLT-26).
+    CompanionProvisioning { sysid: u8, order: ProvisioningOrder },
 }
 
 /// What a run does to each vehicle.
 enum Work<'a> {
     Push(PushTarget<'a>),
     Signing(SigningAction, SigningTarget<'a>),
+    Provisioning(u8, &'a ProvisioningOrder),
 }
 
 impl RunKind {
@@ -79,6 +83,7 @@ impl RunKind {
             RunKind::VehicleSigning { action, sysid } => {
                 Work::Signing(*action, SigningTarget::Vehicle(*sysid))
             }
+            RunKind::CompanionProvisioning { sysid, order } => Work::Provisioning(*sysid, order),
         }
     }
 }
@@ -100,6 +105,10 @@ pub struct Target {
     /// `acknowledge_plaintext_key` (spec A-16).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_plaintext_ack: bool,
+    /// The step may cut the link the GCS reaches the vehicle over, and only an on-site fix
+    /// would bring it back: starting the run needs `confirm_link_change`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link_change_may_disconnect: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -141,6 +150,12 @@ pub enum Exclusion {
     /// Its autopilot has not moved to the key a rotation gave it yet.
     RotationInProgress,
     NotEnforced,
+    /// The agent's answer did not prove the paired key.
+    AgentUnverified,
+    /// The agent refused the order.
+    AgentRefused,
+    /// The agent does not offer a profile or service the order names.
+    CapabilityMissing,
 }
 
 /// What a preview found.
@@ -164,6 +179,9 @@ pub struct StartRun {
     /// Each vehicle the preview marks `needs_plaintext_ack` must be listed. Audited.
     #[serde(default)]
     pub acknowledge_plaintext_key: Vec<u8>,
+    /// Required `true` when the preview marks a vehicle `link_change_may_disconnect`.
+    #[serde(default)]
+    pub confirm_link_change: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -233,7 +251,8 @@ pub struct RunStep {
     pub sysid: u8,
     #[serde(flatten)]
     pub outcome: StepOutcome,
-    /// The config job the step started, streamed as `Fleet(ConfigJob)`.
+    /// The config job the step started, streamed as `Fleet(ConfigJob)`, or the agent's
+    /// provisioning job.
     pub job_id: Option<String>,
     pub updated_at: i64,
 }
@@ -292,6 +311,7 @@ struct Inner {
     store: Store,
     fan_out: FanOut,
     signings: VehicleSignings,
+    provisioning: Provisioning,
     plans: Mutex<BTreeMap<String, Plan>>,
     active: Mutex<Option<Active>>,
     latest: watch::Sender<Option<Run>>,
@@ -305,14 +325,22 @@ impl Runs {
         configs: VehicleConfigs,
         profiles: Profiles,
         signings: VehicleSignings,
+        provisioners: Arc<dyn Provisioners>,
+        provisioning: ProvisioningTiming,
     ) -> Result<Runs, RunError> {
         interrupt_unfinished(&store).await?;
         let latest = load_runs(&store, 1).await?.into_iter().next();
+        let guard = configs.guard().clone();
         Ok(Runs {
             inner: Arc::new(Inner {
                 store,
                 fan_out: FanOut::new(configs, profiles),
                 signings,
+                provisioning: Provisioning {
+                    agents: provisioners,
+                    guard,
+                    timing: provisioning,
+                },
                 plans: Mutex::new(BTreeMap::new()),
                 active: Mutex::new(None),
                 latest: watch::Sender::new(latest),
@@ -375,10 +403,10 @@ impl Runs {
         let sysids =
             |steps: &[Planned]| -> Vec<u8> { steps.iter().map(|s| s.sysid.get()).collect() };
         // A push step carries its preview token to the push, which fails that vehicle alone when
-        // its document moved. A signing step has nothing to carry it, so a moved stage or key
-        // delivery stops the whole start here.
+        // its document moved. A signing or provisioning step has nothing to carry it, so a moved
+        // stage, key delivery, or planned agent change stops the whole start here.
         let changed: Vec<u8> = match kind.work() {
-            Work::Signing(..) => seen
+            Work::Signing(..) | Work::Provisioning(..) => seen
                 .iter()
                 .filter(|before| {
                     fresh
@@ -399,6 +427,12 @@ impl Runs {
         }
         if seen.is_empty() {
             return Err(RunError::NothingToRun);
+        }
+        let cuts_link = targets
+            .iter()
+            .any(|target| target.link_change_may_disconnect);
+        if cuts_link && !request.confirm_link_change {
+            return Err(RunError::LinkChangeUnconfirmed);
         }
         let unacknowledged: Vec<u8> = targets
             .iter()
@@ -450,7 +484,14 @@ impl Runs {
                 })
                 .collect(),
         };
-        insert_run(&self.inner.store, actor, &run, &acknowledged).await?;
+        insert_run(
+            &self.inner.store,
+            actor,
+            &run,
+            &acknowledged,
+            request.confirm_link_change,
+        )
+        .await?;
         self.inner.latest.send_replace(Some(run.clone()));
         let runner = self.clone();
         let actor = actor.clone();
@@ -522,6 +563,11 @@ impl Runs {
         let surveyed = match kind.work() {
             Work::Push(target) => self.inner.fan_out.survey(target).await?,
             Work::Signing(action, target) => self.inner.signings.survey(action, target).await?,
+            Work::Provisioning(sysid, order) => {
+                let sysid = Sysid::new(sysid).ok_or(RunError::InvalidSysid)?;
+                let name = self.inner.fan_out.vehicle_name(sysid).await;
+                self.inner.provisioning.survey(sysid, order, name).await
+            }
         };
         if surveyed.len() > MAX_STEPS {
             return Err(RunError::Internal);
@@ -566,6 +612,7 @@ impl Runs {
                         .step(actor, action, planned, acknowledged);
                     (step.await, None)
                 }
+                Work::Provisioning(_, order) => self.inner.provisioning.step(planned, order).await,
             };
             let succeeded = outcome == StepOutcome::Succeeded;
             self.settle_step(&mut run, index, outcome, job_id).await;
@@ -667,6 +714,7 @@ async fn insert_run(
     actor: &Actor,
     run: &Run,
     acknowledged: &[u8],
+    confirm_link_change: bool,
 ) -> Result<(), RunError> {
     let saved = run.clone();
     let actor = actor.clone();
@@ -714,6 +762,7 @@ async fn insert_run(
                     "kind": saved.kind,
                     "sysids": saved.sysids(),
                     "acknowledge_plaintext_key": acknowledged,
+                    "confirm_link_change": confirm_link_change,
                 }),
             )?;
             Ok::<_, RunError>(())

@@ -3118,6 +3118,30 @@
         ],
         "type": "object"
       },
+      "ProvisioningOrder": {
+        "additionalProperties": false,
+        "description": "What a provisioning run asks one companion for.",
+        "properties": {
+          "profile_refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "A profile capability the agent offers (`wifi_profile`, `lte_apn`, `vpn`) to the\nreference of one of its profiles. References name profiles; secrets stay on the vehicle.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "services": {
+            "description": "Services the agent offers to restart (`link`, `ntrip`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ReadinessList": {
         "description": "Every vehicle's readiness, by sysid.",
         "properties": {
@@ -3302,6 +3326,31 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "Brings up companion profiles and restarts services on one vehicle (FLT-26).",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "companion_provisioning"
+                ],
+                "type": "string"
+              },
+              "order": {
+                "$ref": "#/components/schemas/ProvisioningOrder"
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "sysid",
+              "order",
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -3323,7 +3372,7 @@
           {
             "properties": {
               "job_id": {
-                "description": "The config job the step started, streamed as `Fleet(ConfigJob)`.",
+                "description": "The config job the step started, streamed as `Fleet(ConfigJob)`, or the agent's\nprovisioning job.",
                 "type": [
                   "string",
                   "null"

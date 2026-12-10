@@ -900,6 +900,18 @@ export interface components {
             position: components["schemas"]["Position"];
             source: components["schemas"]["SourceKind"];
         };
+        /** @description What a provisioning run asks one companion for. */
+        ProvisioningOrder: {
+            /**
+             * @description A profile capability the agent offers (`wifi_profile`, `lte_apn`, `vpn`) to the
+             *     reference of one of its profiles. References name profiles; secrets stay on the vehicle.
+             */
+            profile_refs?: {
+                [key: string]: string;
+            };
+            /** @description Services the agent offers to restart (`link`, `ntrip`). */
+            services?: string[];
+        };
         /** @description Every vehicle's readiness, by sysid. */
         ReadinessList: {
             vehicles: components["schemas"]["ReadinessView"][];
@@ -946,11 +958,20 @@ export interface components {
             kind: "vehicle_signing";
             /** Format: int32 */
             sysid: number;
+        } | {
+            /** @enum {string} */
+            kind: "companion_provisioning";
+            order: components["schemas"]["ProvisioningOrder"];
+            /** Format: int32 */
+            sysid: number;
         };
         /** @enum {string} */
         RunState: "running" | "succeeded" | "failed" | "stopped" | "interrupted";
         RunStep: components["schemas"]["StepOutcome"] & {
-            /** @description The config job the step started, streamed as `Fleet(ConfigJob)`. */
+            /**
+             * @description The config job the step started, streamed as `Fleet(ConfigJob)`, or the agent's
+             *     provisioning job.
+             */
             job_id?: string | null;
             /** Format: int32 */
             sysid: number;
