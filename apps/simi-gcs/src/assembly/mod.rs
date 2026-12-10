@@ -64,6 +64,8 @@ pub struct Domains<'a> {
     pub assistant: &'a ::assistant::Assistant,
     pub catalog: &'a Catalog,
     pub models: &'a fleet_models::FleetModels,
+    /// The transfer listener vehicles download deploy files from.
+    pub transfer: &'a fleet_deploy::Transfer,
     pub profiles: &'a fleet_config::Profiles,
     /// Vehicle companion config previews, approvals, and pushes.
     pub configs: &'a fleet_config::VehicleConfigs,
@@ -99,6 +101,7 @@ pub fn assemble(
         assistant,
         catalog,
         models,
+        transfer,
         profiles,
         configs,
         runs,
@@ -169,6 +172,7 @@ pub fn assemble(
             ),
         )
         .nest(FLEET_API, models.routes())
+        .nest(FLEET_API, transfer.routes())
         .nest(FLEET_API, registry.routes())
         .nest(
             FLEET_API,
