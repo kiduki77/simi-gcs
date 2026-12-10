@@ -1,15 +1,21 @@
-//! The survey planners (spec MIS-09, MIS-10): back-and-forth lines over a polygon, the photo points
-//! along them, and the same survey split between vehicles. Ported from the old GCS
-//! (`area_survey_planner.py`, `camera_spacing.py`, `survey_profiles.py`, `area_partition.py`,
-//! `survey_photo_coverage.py`) and compared with its output (`parity/fixtures/survey/`).
+//! The survey planners (spec MIS-09, MIS-10, MIS-41): back-and-forth lines over a polygon, the
+//! photo points along them, the same survey split between vehicles, and passes along a corridor.
+//! Ported from the old GCS (`area_survey_planner.py`, `corridor_survey_planner.py`,
+//! `camera_spacing.py`, `survey_profiles.py`, `area_partition.py`, `survey_photo_coverage.py`) and
+//! compared with its output (`parity/fixtures/survey/`, `parity/fixtures/corridor/`).
 //!
 //! Geometry runs on the UTM-K plane of [`simi_geo`]. Altitudes are above home
 //! ([`AltitudeFrame::Relative`]), as the old planner made them.
 
 mod area;
+mod corridor;
+mod offset;
 mod split;
 
 pub use area::{PlannedSurvey, SweepSegment, plan_area, plan_area_survey, plan_survey, sweep};
+pub use corridor::{
+    CorridorFrame, CorridorSurvey, PlannedCorridor, plan_corridor, plan_corridor_survey,
+};
 pub use split::{SplitShape, SurveyShare, split_survey};
 
 use serde::{Deserialize, Serialize};
@@ -90,13 +96,13 @@ pub struct Footprint {
     pub along_m: f64,
 }
 
-/// One stretch of a sweep line, flown from `from` to `to`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+/// One stretch of a line, flown from its first point to its last: two points of an area sweep,
+/// or a corridor pass with a point at each corner.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct LineSegment {
-    /// The sweep line, from 1. A concave area cuts one line into several segments.
+    /// The line, from 1. A concave area cuts one sweep line into several segments.
     pub line: u32,
-    pub from: PlanPoint,
-    pub to: PlanPoint,
+    pub points: Vec<PlanPoint>,
 }
 
 /// A planned survey: its segments in flight order and where the photos fall.
@@ -117,11 +123,11 @@ pub struct SurveyLines {
 }
 
 impl SurveyLines {
-    /// The waypoints the vehicle flies: every segment's ends.
+    /// The waypoints the vehicle flies: every segment's points.
     pub fn waypoints(&self) -> Vec<PlanPoint> {
         self.segments
             .iter()
-            .flat_map(|segment| [segment.from, segment.to])
+            .flat_map(|segment| segment.points.iter().copied())
             .collect()
     }
 }
