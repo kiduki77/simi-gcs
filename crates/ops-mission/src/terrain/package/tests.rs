@@ -1155,9 +1155,10 @@ fn a_raster_replaced_after_import_builds_its_pyramid_again() {
     );
 }
 
-/// 16 tiles of 256 posts 10 cm apart, flat 50 m but for the 12 by 12 tiles in the middle, which
-/// are void (`lake`) or have a void post every 16 posts both ways (`speckled`), so every block
-/// there is uncovered and either has no height or must be looked inside down to posts.
+/// `tiles` by `tiles` tiles of 256 posts 10 cm apart, flat 50 m but for the middle ones, all but
+/// a fourteenth of the tiles on each side, which are void (`lake`) or have a void post every 16
+/// posts both ways (`speckled`), so every block there is uncovered and either has no height or
+/// must be looked inside down to posts.
 fn void_lake(dir: &Path, label: &str, tiles: u32) -> Layers {
     let flat = vec![50.0f32; (TILE * TILE) as usize];
     let void = vec![-32768.0f32; (TILE * TILE) as usize];
