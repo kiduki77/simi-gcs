@@ -32,19 +32,16 @@ fn landing_resumes(state: RetrievalState, reason: Option<RetrievalReason>) -> bo
         RetrievalState::Running => true,
         // The arm that paused it is over.
         RetrievalState::PausedArmed => true,
-        RetrievalState::Interrupted => match reason {
-            Some(R::GcsRestarted | R::CompanionUnreachable) => true,
-            _ => false,
-        },
-        RetrievalState::Failed => match reason {
-            // A full disk may have room now, a status error may pass, a truncated answer is asked
-            // again, and the listing just proved the device is paired to the listed sysid.
-            Some(
-                R::ArchiveWriteFailed | R::CompanionFailed | R::ChunkInvalid | R::DeviceChanged,
-            ) => true,
-            // The vehicle served other bytes than it listed, or another device answered.
-            _ => false,
-        },
+        RetrievalState::Interrupted => {
+            matches!(reason, Some(R::GcsRestarted | R::CompanionUnreachable))
+        }
+        // A full disk may have room now, a status error may pass, a truncated answer is asked
+        // again, and the listing just proved the device is paired to the listed sysid. A hash
+        // mismatch or another device's answer waits for a person.
+        RetrievalState::Failed => matches!(
+            reason,
+            Some(R::ArchiveWriteFailed | R::CompanionFailed | R::ChunkInvalid | R::DeviceChanged)
+        ),
         RetrievalState::Verified | RetrievalState::Cancelled | RetrievalState::Superseded => false,
     }
 }
