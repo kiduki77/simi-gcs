@@ -1566,9 +1566,11 @@ name = "ops-records"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "fs4",
  "ops-api",
  "serde",
  "serde_json",
+ "sha2",
  "simi-http",
  "simi-store",
  "tempfile",

@@ -137,7 +137,7 @@ async fn index(store: &Store, sorties: Vec<IndexedSortie>) {
             for sortie in &sorties {
                 index::put(tx, sortie, 0)?;
             }
-            Ok::<_, StoreError>(())
+            Ok::<_, index::PutError>(())
         })
         .await
         .unwrap();
@@ -465,7 +465,9 @@ async fn archived() -> Archived {
     let store = store(dir.path()).await;
     let archive = Archive::new(dir.path().join("sorties"));
     for (sortie, lines) in [(A, "{\"lat\":1}\n{\"lat\":2}\n"), (B, "{\"lat\":3}\n")] {
-        let channels = archive.sortie_dir(&key(sortie)).join("channels");
+        let channels = archive
+            .generation_dir(&key(sortie), NonZeroU64::new(1).unwrap())
+            .join("channels");
         std::fs::create_dir_all(&channels).unwrap();
         std::fs::write(channels.join("position.jsonl"), lines).unwrap();
     }
@@ -508,6 +510,7 @@ impl Archived {
             index: self.store.clone(),
             archive: self.archive.clone(),
             guard: ArmedGuard::new(self.fleet.clone(), Arc::new(SystemClock)),
+            registered: Arc::new(Vec::new),
             steps,
         }
     }
@@ -589,7 +592,11 @@ async fn a_new_generation_is_derived_again_and_a_missing_file_is_retried() {
     let filler = archived.filler(1).await;
     filler.fill().await.unwrap();
 
-    let dir = archived.archive.sortie_dir(&key(A)).join("channels");
+    let dir = archived
+        .archive
+        .generation_dir(&key(A), NonZeroU64::new(2).unwrap())
+        .join("channels");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("position.jsonl"), "{\"lat\":9}\n").unwrap();
     index(
         &archived.store,
@@ -604,7 +611,7 @@ async fn a_new_generation_is_derived_again_and_a_missing_file_is_retried() {
     std::fs::remove_file(
         archived
             .archive
-            .sortie_dir(&key(B))
+            .generation_dir(&key(B), NonZeroU64::new(1).unwrap())
             .join("channels/position.jsonl"),
     )
     .unwrap();
@@ -720,7 +727,10 @@ async fn the_running_filler_fills_when_woken() {
     .await
     .expect("the first pass runs at start");
 
-    let channels = archived.archive.sortie_dir(&key(C)).join("channels");
+    let channels = archived
+        .archive
+        .generation_dir(&key(C), NonZeroU64::new(1).unwrap())
+        .join("channels");
     std::fs::create_dir_all(&channels).unwrap();
     std::fs::write(channels.join("position.jsonl"), "{\"lat\":5}\n").unwrap();
     index(
@@ -742,4 +752,93 @@ async fn the_running_filler_fills_when_woken() {
     .await
     .expect("a wake runs a pass before the rescan");
     task.stop().await;
+}
+
+#[tokio::test]
+async fn a_registered_vehicle_not_yet_heard_defers_the_fill() {
+    let archived = archived().await;
+    let mut filler = archived.filler(1).await;
+    filler.registered = Arc::new(|| vec![Sysid::new(7).unwrap()]);
+    assert_eq!(
+        filler.fill().await.unwrap(),
+        Fill::Deferred(vec![Blocker {
+            sysid: Sysid::new(7).unwrap(),
+            reason: BlockReason::ArmedUnknown,
+        }]),
+        "an empty fleet is not a landed one while a registered vehicle is unheard"
+    );
+
+    archived.fleet.put(&[(7, Armed::Disarmed)]);
+    assert_eq!(
+        filler.fill().await.unwrap(),
+        Fill::Done {
+            derived: 2,
+            failed: 0
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_corrupt_cache_is_made_again() {
+    let archived = archived().await;
+    std::fs::write(archived.cache_path(), b"not a sqlite database, only noise").unwrap();
+    let filler = archived.filler(1).await;
+    assert_eq!(
+        filler.fill().await.unwrap(),
+        Fill::Done {
+            derived: 2,
+            failed: 0
+        },
+        "the cache opened empty and filled from the archive"
+    );
+    assert_eq!(cached_lines(&filler.cache).await.len(), 3);
+}
+
+#[tokio::test]
+async fn put_refuses_a_file_list_the_archive_cannot_hold() {
+    let dir = TempDir::new().unwrap();
+    let store = store(dir.path()).await;
+    for files in [
+        vec![file("../escape.jsonl", 'a')],
+        vec![file("/rooted.jsonl", 'a')],
+        vec![file("a/./b.jsonl", 'a')],
+        vec![file("c:/drive.jsonl", 'a')],
+        vec![file("dir\\name.jsonl", 'a')],
+        vec![file("nul.jsonl", 'a')],
+        vec![file("PROGRA~1/x", 'a')],
+        vec![file("trailing. ", 'a')],
+        vec![file("Photo.jpg", 'a'), file("photo.JPG", 'b')],
+        vec![file("οδός.txt", 'a'), file("οδόσ.txt", 'b')],
+        vec![file("track", 'a'), file("track/position.jsonl", 'b')],
+        vec![SortieFile {
+            sha256: "AB".repeat(32),
+            ..file("upper.jsonl", 'a')
+        }],
+    ] {
+        let sortie = held(A, 1, Holding::All, files.clone());
+        let refused = store
+            .write(Durability::Normal, move |tx| index::put(tx, &sortie, 0))
+            .await;
+        assert!(
+            matches!(refused, Err(index::PutError::InvalidFile(_))),
+            "{files:?} refused, got {refused:?}"
+        );
+    }
+    assert!(
+        store.read(index::rows).await.unwrap().is_empty(),
+        "nothing was written"
+    );
+    index(
+        &store,
+        vec![held(
+            A,
+            1,
+            Holding::All,
+            vec![
+                file("channels/position.jsonl", 'a'),
+                file("photo 1.jpg", 'b'),
+            ],
+        )],
+    )
+    .await;
 }

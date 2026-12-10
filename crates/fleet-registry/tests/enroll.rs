@@ -600,6 +600,51 @@ async fn enrollment_refusals() {
 }
 
 #[tokio::test]
+async fn a_device_id_has_one_spelling() {
+    let server = server().await;
+    server.drones.set(ALPHA, claimed("a", 1, Some(1)));
+    let lower = ALPHA.to_ascii_lowercase();
+    let (status, body) = server.enroll(request(&lower, None, Some("알파"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["device"]["device_id"], ALPHA,
+        "stored in the drone's spelling"
+    );
+    let (status, body) = server
+        .enroll(request(&ALPHA.to_ascii_uppercase(), None, Some("알파")))
+        .await;
+    assert_eq!(
+        (status, body["claimed"].as_bool()),
+        (StatusCode::OK, Some(false)),
+        "another spelling is the same device: {body}"
+    );
+    assert_eq!(
+        server.registry.devices().keys().collect::<Vec<_>>(),
+        [ALPHA]
+    );
+
+    let legacy = lower.clone();
+    server
+        .store
+        .write(simi_store::Durability::Normal, move |tx| {
+            tx.execute("UPDATE devices SET device_id = ?1", [legacy])?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    let server = server.reopened().await;
+    let (status, body) = server.enroll(request(ALPHA, None, Some("알파"))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "device_id_case_variant");
+    assert_eq!(body["params"]["device_id"], lower.as_str());
+    assert_eq!(
+        server.registry.devices().keys().collect::<Vec<_>>(),
+        [&lower],
+        "the refusal stored nothing"
+    );
+}
+
+#[tokio::test]
 async fn hidden_candidates_are_kept_across_restarts() {
     let server = server().await;
     let mut hidden = server.registry.subscribe_hidden_candidates();
@@ -716,7 +761,11 @@ async fn a_sim_companion_enrolls_hidden_and_is_forgotten_without_trace() {
     assert!(server.registry.vehicles()[&sysid].visible);
     in_team(&server.registry, 250).await;
 
-    assert!(server.registry.forget_sim(ALPHA).await.unwrap());
+    let shouted = ALPHA.to_ascii_uppercase();
+    assert!(
+        server.registry.forget_sim(&shouted).await.unwrap(),
+        "another spelling of the id names the same device"
+    );
     assert!(
         team_members(&server.registry).is_empty(),
         "it left its team"

@@ -76,6 +76,7 @@ pub struct SortieOffer {
     /// The manifest's own version. A vehicle upgraded mid-life lists sorties of both versions.
     pub schema_version: u64,
     /// Rises with every manifest write that changes `files`. A release names the generation it verified.
+    /// At most `i64::MAX`, the most an SQLite integer holds on either side.
     pub generation: NonZeroU64,
     pub sysid: Option<u8>,
     pub armed_at: Option<Stamp>,
@@ -189,9 +190,19 @@ impl SortieFilePath {
         &self.0
     }
 
-    /// Windows compares names without case.
+    /// The name as Windows compares it: each character upper-cased when that gives one character,
+    /// as NTFS's upcase table does, so `ς` and `σ` are one name.
     fn fold(&self) -> String {
-        self.0.to_lowercase()
+        self.0
+            .chars()
+            .map(|c| {
+                let mut upper = c.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(one), None) => one,
+                    _ => c,
+                }
+            })
+            .collect()
     }
 }
 
@@ -531,6 +542,9 @@ fn offer(item: &RawValue) -> Result<SortieOffer, ListingError> {
         None => FIRST_GENERATION,
         Some(generation) => required::<NonZeroU64>(Some(generation), "generation")?,
     };
+    if i64::try_from(generation.get()).is_err() {
+        return Err(ListingError::Invalid("generation"));
+    }
     let sysid = lenient::<u8>(raw.sysid);
     if let (Some(sysid), Some(named)) = (sysid, sortie_id.legacy_sysid())
         && u16::from(sysid) != named
