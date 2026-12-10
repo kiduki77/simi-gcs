@@ -13,8 +13,10 @@
 //! is never covered and counts its posts outside the extent in its highest, so it is never lower
 //! than the covered posts in it.
 //!
-//! A pyramid is built at import and kept next to its raster as `<sha256>.pyramid`. A file that is
-//! missing or was built from other inputs is built again when terrain loads.
+//! A pyramid is built at import and kept next to its raster as `<sha256>.pyramid`, ending in a
+//! SHA-256 of everything before it. Its key names what it was built from, the raster's sha256
+//! included. A file that is missing, damaged, or built from other inputs is built again when
+//! terrain loads, never trusted. It is written to `.pyramid-part`, synced, then renamed.
 //!
 //! With it goes an index of where each level 0 block lies against the extent: inside, outside,
 //! or crossed by its edge. A crossed block keeps the extent edges that cross it and, for each of
@@ -22,19 +24,23 @@
 //! tested against those few edges alone, never all of the extent's up to 1000. The index is built
 //! again on every load, which reads no post.
 
+use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use sha2::Digest;
 use simi_geo::raster::{GeoRaster, Georef, RasterError};
 use simi_geo::{LonLat, ValidPolygon};
 use world_api::Sha256;
 
-use std::collections::HashMap;
-
 use super::package::{EXTENT_EDGE_DEG, PLAUSIBLE_AMSL_M, clip, covers, crosses, edge, on_edge};
 
+/// The extension of a pyramid file being written. One a crash left is removed at start.
+pub const PART_EXTENSION: &str = "pyramid-part";
 /// Posts a side of a level 0 block.
 pub const BLOCK_POSTS: u32 = 32;
-const MAGIC: &[u8; 8] = b"SIMIPYR1";
+const MAGIC: &[u8; 8] = b"SIMIPYR2";
+const CHECKSUM_LEN: usize = 32;
 /// Changes when what a block holds changes, so kept pyramids are built again.
 const RULES: u32 = 1;
 
@@ -162,13 +168,15 @@ impl Pyramid {
     }
 
     /// The kept pyramid of the raster at `path`, or a new one, kept for next time.
+    /// `raster_sha256` is the sha256 of the raster file's bytes, as the package manifest names it.
     pub fn load_or_build(
         path: &Path,
         raster: &GeoRaster,
+        raster_sha256: &Sha256,
         extent: &ValidPolygon,
     ) -> Result<Pyramid, RasterError> {
         let kept = kept_path(path);
-        let key = key(raster, extent);
+        let key = key(raster, raster_sha256, extent);
         if let Some(levels) = std::fs::read(&kept)
             .ok()
             .and_then(|bytes| decode(&bytes, &key, raster))
@@ -257,6 +265,8 @@ fn encode(levels: &[Level], key: &str) -> Vec<u8> {
             out.push(block.flags);
         }
     }
+    let checksum = sha2::Sha256::digest(&out);
+    out.extend_from_slice(&checksum);
     out
 }
 
@@ -413,11 +423,10 @@ fn kept_path(raster: &Path) -> PathBuf {
     raster.with_extension("pyramid")
 }
 
-/// What a pyramid is built from: the rules, the raster's shape and place, and the extent. The
-/// raster's posts are its file name's sha256.
-fn key(raster: &GeoRaster, extent: &ValidPolygon) -> String {
+/// What a pyramid is built from: the rules, the raster's bytes, shape and place, and the extent.
+fn key(raster: &GeoRaster, raster_sha256: &Sha256, extent: &ValidPolygon) -> String {
     let inputs = format!(
-        "{RULES} {BLOCK_POSTS} {} {} {:?} {:?}",
+        "{RULES} {BLOCK_POSTS} {raster_sha256} {} {} {:?} {:?}",
         raster.width(),
         raster.height(),
         raster.georef(),
@@ -427,7 +436,11 @@ fn key(raster: &GeoRaster, extent: &ValidPolygon) -> String {
 }
 
 fn decode(bytes: &[u8], key: &str, raster: &GeoRaster) -> Option<Vec<Level>> {
-    let rest = bytes.strip_prefix(MAGIC)?.strip_prefix(key.as_bytes())?;
+    let (body, checksum) = bytes.split_at_checked(bytes.len().checked_sub(CHECKSUM_LEN)?)?;
+    if sha2::Sha256::digest(body).as_slice() != checksum {
+        return None;
+    }
+    let rest = body.strip_prefix(MAGIC)?.strip_prefix(key.as_bytes())?;
     let mut shape = Vec::new();
     let (mut cols, mut rows) = (
         raster.width().div_ceil(BLOCK_POSTS),
@@ -471,7 +484,10 @@ fn decode(bytes: &[u8], key: &str, raster: &GeoRaster) -> Option<Vec<Level>> {
 
 /// Writes `bytes` to `path` whole or not at all.
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let part = path.with_extension("pyramid-part");
-    std::fs::write(&part, bytes)?;
+    let part = path.with_extension(PART_EXTENSION);
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&part, path)
 }

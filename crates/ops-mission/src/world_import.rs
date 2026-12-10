@@ -620,7 +620,7 @@ fn stage(
         let path = staging.join(sha256.to_string());
         let opened = GeoRaster::open(&path).and_then(|raster| {
             if raster.nodata().is_some() {
-                Pyramid::load_or_build(&path, &raster, &extent).map(Some)
+                Pyramid::load_or_build(&path, &raster, sha256, &extent).map(Some)
             } else {
                 Ok(None)
             }
@@ -670,7 +670,7 @@ fn terrain_layers(dir: &Path, rows: &[Row]) -> Vec<PackageLayer> {
         for (sha256, surface) in accepted.terrain {
             let path = dir.join(&row.id).join(sha256.to_string());
             let opened = GeoRaster::open(&path).and_then(|raster| {
-                let pyramid = Pyramid::load_or_build(&path, &raster, &extent)?;
+                let pyramid = Pyramid::load_or_build(&path, &raster, &sha256, &extent)?;
                 Ok((raster, pyramid))
             });
             match opened {

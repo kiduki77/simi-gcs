@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use simi_geo::raster::{ChunkCache, GeoRaster};
 use simi_geo::{LonLat, ValidPolygon};
+use world_api::Sha256;
 
 use super::super::WALK_BUDGET;
 use super::super::pyramid::{BLOCK_POSTS, Pyramid};
@@ -132,6 +133,10 @@ fn zigzag_extent(
     ValidPolygon::from_ring(ring).unwrap()
 }
 
+fn sha256_of(path: &Path) -> Sha256 {
+    Sha256::of(&std::fs::read(path).unwrap())
+}
+
 fn layer(
     dir: &Path,
     name: &str,
@@ -142,7 +147,7 @@ fn layer(
     let path = dir.join(name);
     std::fs::write(&path, tiff).unwrap();
     let raster = GeoRaster::open(&path).unwrap();
-    let pyramid = Pyramid::load_or_build(&path, &raster, &extent).unwrap();
+    let pyramid = Pyramid::load_or_build(&path, &raster, &Sha256::of(tiff), &extent).unwrap();
     PackageLayer {
         package: name.to_owned(),
         surface,
@@ -352,8 +357,10 @@ fn a_kept_pyramid_is_read_back_and_one_built_from_other_inputs_is_built_again() 
     let built = small(dir.path(), "dsm", 50.0, Some((60, 44)));
     let path = dir.path().join("dsm");
     let kept = dir.path().join("dsm.pyramid");
-    let read =
-        |extent: &ValidPolygon| Pyramid::load_or_build(&path, &built.raster, extent).unwrap();
+    let sha256 = sha256_of(&path);
+    let read = |extent: &ValidPolygon| {
+        Pyramid::load_or_build(&path, &built.raster, &sha256, extent).unwrap()
+    };
     assert_eq!(read(&built.extent), built.pyramid);
 
     std::fs::write(&kept, b"SIMIPYR1 cut short").unwrap();
@@ -372,6 +379,73 @@ fn a_kept_pyramid_is_read_back_and_one_built_from_other_inputs_is_built_again() 
     let other = read(&half);
     assert_ne!(other, built.pyramid);
     assert_eq!(other, Pyramid::build(&built.raster, &half).unwrap());
+}
+
+/// Reads the pyramid kept next to `dir/name` back into a layer over the same raster.
+fn reload(dir: &Path, name: &str, like: &PackageLayer) -> PackageLayer {
+    let path = dir.join(name);
+    let raster = GeoRaster::open(&path).unwrap();
+    let pyramid = Pyramid::load_or_build(&path, &raster, &sha256_of(&path), &like.extent).unwrap();
+    PackageLayer {
+        package: name.to_owned(),
+        surface: like.surface,
+        raster,
+        extent: like.extent.clone(),
+        pyramid,
+    }
+}
+
+#[test]
+fn a_damaged_kept_pyramid_is_built_again_and_never_trusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = small(dir.path(), "dsm", 50.0, None);
+    let kept = dir.path().join("dsm.pyramid");
+    let honest = std::fs::read(&kept).unwrap();
+    let step_lat = 1.0 / 111_320.0;
+    let leg = [(at((40.5, 40.5), step_lat), at((90.5, 40.5), step_lat))];
+    let blocks = WalkBudget { leg: 10, path: 10 };
+    let cache = ChunkCache::new(1 << 20);
+
+    // Magic, then the key's 64 hex digits, then 5 bytes a block, then the checksum.
+    let mut lowered = honest.clone();
+    let body = 8 + 64..honest.len() - 32;
+    for block in lowered[body].chunks_exact_mut(5) {
+        block[..4].copy_from_slice(&1.0f32.to_le_bytes());
+    }
+    for damaged in [lowered, vec![0; honest.len()]] {
+        std::fs::write(&kept, &damaged).unwrap();
+        let read = reload(dir.path(), "dsm", &built);
+        assert_eq!(read.pyramid, built.pyramid);
+        assert_eq!(
+            Layers(vec![read]).ceilings(&cache, &leg, blocks),
+            [PackageCeiling::Whole((50.0, TerrainSource::WorldPackageDsm))]
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), honest);
+    }
+}
+
+#[test]
+fn a_pyramid_kept_for_another_raster_of_the_same_shape_is_built_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let _lower = small(dir.path(), "lower", 50.0, None);
+    let higher = small(dir.path(), "higher", 60.0, None);
+    std::fs::copy(
+        dir.path().join("lower.pyramid"),
+        dir.path().join("higher.pyramid"),
+    )
+    .unwrap();
+    let read = reload(dir.path(), "higher", &higher);
+    assert_eq!(read.pyramid, higher.pyramid);
+    let step_lat = 1.0 / 111_320.0;
+    let leg = [(at((40.5, 40.5), step_lat), at((90.5, 40.5), step_lat))];
+    assert_eq!(
+        Layers(vec![read]).ceilings(
+            &ChunkCache::new(1 << 20),
+            &leg,
+            WalkBudget { leg: 10, path: 10 }
+        ),
+        [PackageCeiling::Whole((60.0, TerrainSource::WorldPackageDsm))]
+    );
 }
 
 #[test]
@@ -403,5 +477,95 @@ fn the_extent_index_agrees_with_the_polygon_test_at_every_post() {
             }
         }
         assert!(inside > 1000 && outside > 1000, "{inside} {outside}");
+    }
+}
+
+/// The fine DSM's raster again, read as `surface`.
+fn reopen(fine: &Fine, surface: TerrainSurface) -> PackageLayer {
+    let path = fine._dir.path().join("dsm");
+    let raster = GeoRaster::open(&path).unwrap();
+    let extent = fine.layers.0[0].extent.clone();
+    let pyramid = Pyramid::load_or_build(&path, &raster, &sha256_of(&path), &extent).unwrap();
+    PackageLayer {
+        package: format!("{surface:?}"),
+        surface,
+        raster,
+        extent,
+        pyramid,
+    }
+}
+
+/// A survey of 250 lines 5.6 m apart over the fine DSM, its lines ending `inside` posts inside
+/// the extent's edge, which zigzags between 20 and 25 posts from the raster's.
+fn survey_near_the_edge(inside: f64) -> Vec<(LonLat, LonLat)> {
+    let side = f64::from(TILE * TILES);
+    let (west, east) = (25.0 + inside, side - 25.0 - inside);
+    let points: Vec<LonLat> = (0..250u32)
+        .flat_map(|line| {
+            let row = 100.0 + f64::from(line) * 56.0;
+            let ends = if line % 2 == 0 { [west, east] } else { [east, west] };
+            ends.map(|col| at((col, row), STEP_LAT))
+        })
+        .collect();
+    points.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+fn fall_backs(ceilings: &[PackageCeiling]) -> usize {
+    ceilings
+        .iter()
+        .filter(|c| matches!(c, PackageCeiling::WithGlo30(_)))
+        .count()
+}
+
+#[test]
+fn a_dense_survey_ending_a_metre_inside_the_extent_never_falls_back_to_glo30() {
+    let fine = fine();
+    let behind = Layers(vec![
+        reopen(fine, TerrainSurface::Dsm),
+        reopen(fine, TerrainSurface::Dtm),
+    ]);
+    let legs = survey_near_the_edge(10.0);
+    assert_eq!(legs.len(), 499);
+    for layers in [&fine.layers, &behind] {
+        let ceilings = layers.ceilings(&fine.cache, &legs, WALK_BUDGET);
+        assert_eq!(fall_backs(&ceilings), 0);
+        for ceiling in ceilings {
+            assert!(ceiling_amsl_m(ceiling) >= 50.0);
+        }
+    }
+}
+
+/// Prints how many legs of [`survey_near_the_edge`] fall back to GLO-30 and how long their
+/// ceilings take, five runs each. Run in release with `--ignored --nocapture`.
+#[test]
+#[ignore = "measurement"]
+fn survey_near_the_extent_edge_table() {
+    let fine = fine();
+    let behind = Layers(vec![
+        reopen(fine, TerrainSurface::Dsm),
+        reopen(fine, TerrainSurface::Dtm),
+    ]);
+    for inside in [10.0, 30.0, 60.0, 100.0] {
+        let legs = survey_near_the_edge(inside);
+        for (name, layers) in [("DSM", &fine.layers), ("DSM+DTM", &behind)] {
+            let mut times = Vec::new();
+            let mut falls = Vec::new();
+            for _ in 0..5 {
+                let started = Instant::now();
+                let ceilings = layers.ceilings(&fine.cache, &legs, WALK_BUDGET);
+                times.push(started.elapsed());
+                falls.push(fall_backs(&ceilings));
+            }
+            times.sort();
+            eprintln!(
+                "| {:.1} m | {name} | {} | {:?} | {:?} | {:?}..{:?} |",
+                inside / 10.0,
+                legs.len(),
+                falls,
+                times[2],
+                times[0],
+                times[4]
+            );
+        }
     }
 }
