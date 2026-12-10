@@ -7,6 +7,7 @@
 //! and once the vehicle is connected again the book fetches it by itself, once per epoch.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -136,9 +137,12 @@ impl FetchFailure {
     }
 }
 
-/// One fetched list. Writes (G5-16) encode by `ty`, so the list is what they check a name against.
+/// One fetched list. Writes encode by `ty`, so the list is what they check a name against.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamList {
+    /// Names this list among every list fetched since the server started. A write names the list
+    /// its value was chosen from.
+    pub revision: u64,
     pub firmware: Firmware,
     /// AUTOPILOT_VERSION as of the end of the fetch.
     pub version: Option<FirmwareVersion>,
@@ -215,6 +219,74 @@ impl Params {
     pub fn fetch(&self, sysid: Sysid) -> Result<(), FetchRefusal> {
         start(&self.inner, sysid, Trigger::Admin)
     }
+
+    pub(crate) fn link(&self) -> &Arc<dyn LinkControl> {
+        &self.inner.link
+    }
+
+    pub(crate) fn states(&self) -> &Arc<dyn VehicleStates> {
+        &self.inner.states
+    }
+
+    /// The vehicle's list, when it belongs to the epoch the fleet shows now and no fetch is
+    /// replacing it.
+    pub(crate) fn current(&self, sysid: Sysid) -> Result<Current, NoCurrentList> {
+        let vehicle = self
+            .inner
+            .states
+            .snapshot(sysid)
+            .ok_or(NoCurrentList::UnknownVehicle)?;
+        let book = self.inner.book.borrow();
+        let entry = book
+            .vehicles
+            .get(&sysid)
+            .filter(|entry| entry.epoch == vehicle.link_epoch)
+            .ok_or(NoCurrentList::NotLoaded)?;
+        if matches!(entry.fetch, FetchState::Fetching { .. }) {
+            return Err(NoCurrentList::Fetching);
+        }
+        let list = entry.list.clone().ok_or(NoCurrentList::NotLoaded)?;
+        Ok(Current {
+            epoch: entry.epoch,
+            list,
+        })
+    }
+
+    /// Puts a value read from the vehicle into its list, when the list is still `epoch`'s. Only
+    /// that item changes.
+    pub(crate) fn note_value(&self, sysid: Sysid, epoch: LinkEpoch, reading: &ParamReading) {
+        self.inner.book.send_if_modified(|book| {
+            let Some(entry) = book.vehicles.get_mut(&sysid) else {
+                return false;
+            };
+            if entry.epoch != epoch {
+                return false;
+            }
+            let Some(list) = entry.list.as_mut() else {
+                return false;
+            };
+            let Some(param) = Arc::make_mut(list).params.get_mut(&reading.name) else {
+                return false;
+            };
+            let changed = param.value != reading.value || param.ty != reading.ty;
+            param.value = reading.value;
+            param.ty = reading.ty;
+            changed
+        });
+    }
+}
+
+/// A vehicle's list in the epoch it was fetched in, which is the fleet's epoch now.
+pub(crate) struct Current {
+    pub epoch: LinkEpoch,
+    pub list: Arc<ParamList>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoCurrentList {
+    UnknownVehicle,
+    NotLoaded,
+    Fetching,
 }
 
 /// The vehicle's firmware, when a fetch can start now.
@@ -387,7 +459,9 @@ fn list(
             (reading.name, param)
         })
         .collect();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     ParamList {
+        revision: NEXT.fetch_add(1, Ordering::Relaxed),
         firmware,
         version,
         fetched_at,

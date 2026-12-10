@@ -666,24 +666,28 @@ async fn fetch_layer(
 }
 
 fn region_name(name: &str) -> Result<String, SpatialError> {
-    let name = name.trim();
-    let reason = if name.is_empty() {
-        "empty"
-    } else if name.chars().count() > MAX_REGION_NAME_CHARS {
-        "too_long"
-    } else if name.chars().any(char::is_control) {
-        "control_characters"
-    } else {
-        return Ok(name.to_owned());
-    };
-    Err(SpatialError::InvalidRegion {
+    trimmed_name(name).map_err(|reason| SpatialError::InvalidRegion {
         field: "name",
         reason,
     })
 }
 
+/// `name` trimmed, or why it cannot name a region: `empty`, `too_long` or `control_characters`.
+pub(crate) fn trimmed_name(name: &str) -> Result<String, &'static str> {
+    let name = name.trim();
+    if name.is_empty() {
+        Err("empty")
+    } else if name.chars().count() > MAX_REGION_NAME_CHARS {
+        Err("too_long")
+    } else if name.chars().any(char::is_control) {
+        Err("control_characters")
+    } else {
+        Ok(name.to_owned())
+    }
+}
+
 /// `None` when the clock reads before 1970.
-fn now_ms() -> Option<i64> {
+pub(crate) fn now_ms() -> Option<i64> {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(since.as_millis()).ok()
 }
