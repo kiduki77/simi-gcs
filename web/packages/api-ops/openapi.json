@@ -1,6 +1,15 @@
 {
   "components": {
     "schemas": {
+      "AckWarning": {
+        "description": "A warning the upload request acknowledges in `ack_warnings`.",
+        "enum": [
+          "mission_end_ignores_link_loss",
+          "rtl_fence_not_judged",
+          "rtl_hover_forever"
+        ],
+        "type": "string"
+      },
       "AcknowledgeAlert": {
         "additionalProperties": false,
         "properties": {
@@ -197,6 +206,24 @@
           "terrain"
         ],
         "type": "string"
+      },
+      "AppliedBuild": {
+        "description": "`flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent.",
+        "properties": {
+          "custom_version": {
+            "type": "string"
+          },
+          "sw_version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sw_version",
+          "custom_version"
+        ],
+        "type": "object"
       },
       "AppliedFence": {
         "properties": {
@@ -8033,6 +8060,10 @@
           "firmware": {
             "$ref": "#/components/schemas/FirmwareName"
           },
+          "firmware_build": {
+            "$ref": "#/components/schemas/AppliedBuild",
+            "description": "The build from the AUTOPILOT_VERSION frame prepare read (R20)."
+          },
           "firmware_version": {
             "description": "`\"4.6.3\"`. A push never runs without the version.",
             "type": "string"
@@ -8076,6 +8107,7 @@
         "required": [
           "firmware",
           "firmware_version",
+          "firmware_build",
           "link_epoch",
           "params",
           "link_loss",
@@ -8227,6 +8259,13 @@
       "SafetyPushRequest": {
         "additionalProperties": false,
         "properties": {
+          "ack_warnings": {
+            "description": "The warnings the operator acknowledged, as the mission upload takes them (M7, M8).",
+            "items": {
+              "$ref": "#/components/schemas/AckWarning"
+            },
+            "type": "array"
+          },
           "confirm_link_loss": {
             "oneOf": [
               {
@@ -8332,6 +8371,45 @@
               }
             },
             "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A fence that can turn on may cut a return this check does not judge (H1 to H5). Needs the\noperator's acknowledgement.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "rtl_fence_not_judged"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A return hovers instead of landing until a battery failsafe lands it (M1 to M8). Needs the\noperator's acknowledgement.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "rtl_hover_forever"
+                ],
+                "type": "string"
+              },
+              "param": {
+                "type": "string"
+              },
+              "value": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "param",
+              "value",
               "code"
             ],
             "type": "object"

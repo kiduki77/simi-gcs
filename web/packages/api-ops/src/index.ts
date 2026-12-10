@@ -1336,6 +1336,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description A warning the upload request acknowledges in `ack_warnings`.
+         * @enum {string}
+         */
+        AckWarning: "mission_end_ignores_link_loss" | "rtl_fence_not_judged" | "rtl_hover_forever";
         AcknowledgeAlert: {
             code: components["schemas"]["AlertCode"];
         };
@@ -1392,6 +1397,12 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        /** @description `flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent. */
+        AppliedBuild: {
+            custom_version: string;
+            /** Format: int32 */
+            sw_version: number;
+        };
         AppliedFence: {
             action: components["schemas"]["FenceAction"];
             names: string[];
@@ -3762,6 +3773,8 @@ export interface components {
         SafetyApplied: {
             fence?: components["schemas"]["AppliedFence"] | null;
             firmware: components["schemas"]["FirmwareName"];
+            /** @description The build from the AUTOPILOT_VERSION frame prepare read (R20). */
+            firmware_build: components["schemas"]["AppliedBuild"];
             /** @description `"4.6.3"`. A push never runs without the version. */
             firmware_version: string;
             /**
@@ -3819,6 +3832,8 @@ export interface components {
             rtl_alt_m?: number | null;
         };
         SafetyPushRequest: {
+            /** @description The warnings the operator acknowledged, as the mission upload takes them (M7, M8). */
+            ack_warnings?: components["schemas"]["AckWarning"][];
             confirm_link_loss?: components["schemas"]["ConfirmLinkLoss"] | null;
             link_loss: components["schemas"]["LinkLossChoice"] | null;
             profile: components["schemas"]["SafetyProfile"];
@@ -3839,6 +3854,15 @@ export interface components {
         } | {
             /** @enum {string} */
             code: "mission_on_vehicle";
+        } | {
+            /** @enum {string} */
+            code: "rtl_fence_not_judged";
+        } | {
+            /** @enum {string} */
+            code: "rtl_hover_forever";
+            param: string;
+            /** Format: double */
+            value: number;
         };
         SearchHit: {
             /** @description The road address of a place, or the parcel address of an address. */
