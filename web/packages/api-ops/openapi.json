@@ -6725,7 +6725,8 @@
           "airspace_advisory",
           "airspace_unverified",
           "rtl_below_terrain",
-          "too_many_rally_points"
+          "too_many_rally_points",
+          "rally_alt_not_whole"
         ],
         "type": "string"
       },
