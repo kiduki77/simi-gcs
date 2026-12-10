@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use simi_geo::{LonLat, Utmk, from_utmk, in_area, to_utmk};
 use utoipa::ToSchema;
 
-use crate::plan::{AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PlanPoint, StepRef};
+use crate::plan::{AltitudeFrame, MissionItem, MissionPlan, PlanPoint, StepRef};
 use crate::validate::{MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode};
 
 pub const DEFAULT_HORIZONTAL_MINIMUM_M: f64 = 30.0;
@@ -211,10 +211,8 @@ fn leg_points(
             | MissionItem::LoiterToAlt {
                 at: Some(p), alt, ..
             } => (vec![*p], *alt),
-            MissionItem::Intent {
-                intent: MissionIntent::Survey(survey),
-            } => match survey.current_path() {
-                Some(path) => (path.to_vec(), survey.geometry.alt),
+            MissionItem::Intent { intent } => match intent.current_path() {
+                Some(path) => (path.to_vec(), intent.alt()),
                 None => {
                     issues.push(issue(
                         PlanIssueCode::SurveyNotPlanned,

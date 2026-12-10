@@ -103,6 +103,14 @@ pub enum PlanIssueCode {
     SurveyTooLarge,
     /// No sweep line crosses the area: the spacing is wider than the area.
     SurveyZeroCoverage,
+    /// The corridor's centreline is not a line the planner can use. `params.reason` names the
+    /// rule (`too_few_points`, `out_of_range`, `too_short`, `self_intersecting`).
+    CorridorCenterlineInvalid,
+    /// The pass `params.offset_m` from the centreline cannot be built: it falls apart in pieces
+    /// (`split`), crosses itself (`self_intersecting`), leaves the corridor (`escape`), or does
+    /// not reach both ends of the line (`partial`). A narrower corridor or a gentler line is
+    /// needed.
+    CorridorOffsetCollapsed,
     /// The survey would take about `params.count` photos, over `params.max`.
     SurveyTooManyPhotos,
     /// The target GSD needs altitude `params.alt_m`, outside `params.min`..=`params.max`.
@@ -362,6 +370,31 @@ const ALT: Range = range("alt", 1.0, 500.0);
 /// centimetre, from below the Dead Sea shore to far above any multirotor.
 const ALT_AMSL: Range = range("alt", -1_000.0, 50_000.0);
 
+/// A corridor has no ceiling of its own: the flight ceiling is the mission safety profile's
+/// (G4-22). Above home or the ground it only keeps the value a number the wire's f32 carries.
+const ALT_CORRIDOR: Range = range("alt", 1.0, 50_000.0);
+
+fn corridor_alt_range(alt: &PlanAltitude) -> (Range, f64) {
+    match alt.frame {
+        AltitudeFrame::Relative | AltitudeFrame::Terrain => (ALT_CORRIDOR, alt.m),
+        AltitudeFrame::Amsl => (ALT_AMSL, alt.m),
+    }
+}
+
+/// The corridor altitude bounds [`validate`] applies, for the planner to refuse the same values.
+pub(crate) fn check_corridor_alt(alt: &PlanAltitude) -> Result<(), PlanIssue> {
+    let (bounds, value) = corridor_alt_range(alt);
+    if (bounds.min..=bounds.max).contains(&value) {
+        return Ok(());
+    }
+    Err(PlanIssue::new(
+        PlanIssueCode::ValueOutOfRange,
+        None,
+        None,
+        json!({ "field": bounds.field, "min": bounds.min, "max": bounds.max, "value": value }),
+    ))
+}
+
 fn alt_range(alt: &PlanAltitude) -> (Range, f64) {
     match alt.frame {
         AltitudeFrame::Relative | AltitudeFrame::Terrain => (ALT, alt.m),
@@ -423,6 +456,9 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
         MissionItem::Intent {
             intent: MissionIntent::Survey(survey),
         } => vec![alt_range(&survey.geometry.alt)],
+        MissionItem::Intent {
+            intent: MissionIntent::Corridor(corridor),
+        } => vec![corridor_alt_range(&corridor.geometry.alt)],
         MissionItem::Land | MissionItem::Rtl | MissionItem::ClearRoi => Vec::new(),
     }
 }
@@ -507,18 +543,15 @@ fn lane_issues(
                 issues.at(PlanIssueCode::LandNeedsPosition, at, json!({}));
             }
             MissionItem::Jump { target, .. } => jump_issues(&order, index, target, end, issues),
-            MissionItem::Intent {
-                intent: MissionIntent::Survey(survey),
-            } => {
-                if survey.current_path().is_none() {
-                    issues.at(PlanIssueCode::SurveyNotPlanned, at, json!({}));
-                } else if survey
-                    .current_path()
-                    .is_some_and(|path| !path.iter().all(|p| valid_point(*p)))
-                {
-                    issues.at(PlanIssueCode::InvalidPosition, at, json!({}));
+            MissionItem::Intent { intent } => {
+                match intent.current_path() {
+                    None => issues.at(PlanIssueCode::SurveyNotPlanned, at, json!({})),
+                    Some(path) if !path.iter().all(|p| valid_point(*p)) => {
+                        issues.at(PlanIssueCode::InvalidPosition, at, json!({}));
+                    }
+                    Some(_) => {}
                 }
-                if let PhotoTrigger::Distance { m } = survey.capture.photo
+                if let PhotoTrigger::Distance { m } = intent.capture().photo
                     && m <= 0.0
                 {
                     issues.at(PlanIssueCode::SurveyPhotoDistance, at, json!({}));
@@ -638,9 +671,7 @@ fn fence_issues(
     for (step, plan_step) in order {
         let points: Vec<(Option<usize>, PlanPoint)> = match &plan_step.item {
             MissionItem::Takeoff { .. } => launch.map(|p| (None, p)).into_iter().collect(),
-            MissionItem::Intent {
-                intent: MissionIntent::Survey(survey),
-            } => survey
+            MissionItem::Intent { intent } => intent
                 .current_path()
                 .unwrap_or_default()
                 .iter()

@@ -7,7 +7,7 @@
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
 //! - [`validate`]: every issue of a plan, as data.
 //! - [`support`]: which mission commands each firmware accepts.
-//! - [`survey`]: the area and split survey planners.
+//! - [`survey`]: the area, split and corridor survey planners.
 //! - [`separation`]: how close the legs of plans come.
 //! - [`library`]: saved plans and their revisions.
 //! - [`file`] and [`qgc`]: mission files, Simi JSON v1 and QGroundControl `.plan`.

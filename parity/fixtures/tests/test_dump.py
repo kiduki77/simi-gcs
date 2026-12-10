@@ -16,6 +16,7 @@ DUMPS = {
     "mission_plan.py": ("plan_expand.json", "plan_validate.json"),
     "qgc_plan.py": ("qgc_plan.json",),
     "survey.py": ("area.json", "split.json", "separation.json"),
+    "corridor.py": ("corridor.json",),
     "accounts.py": ("scrypt.json",),
     "drone_release.py": ("drone_release.json",),
     "telemetry.py": ("merge.json",),
