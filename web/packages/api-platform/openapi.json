@@ -1252,6 +1252,42 @@
         ],
         "type": "string"
       },
+      "VideoCheck": {
+        "properties": {
+          "address": {
+            "description": "`host:port`.",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/VideoCheckOutcome"
+          },
+          "target": {
+            "$ref": "#/components/schemas/VideoCheckTarget"
+          }
+        },
+        "required": [
+          "target",
+          "address",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "VideoCheckOutcome": {
+        "enum": [
+          "ok",
+          "unreachable",
+          "address_not_allowed"
+        ],
+        "type": "string"
+      },
+      "VideoCheckTarget": {
+        "enum": [
+          "api",
+          "whep",
+          "rtsp"
+        ],
+        "type": "string"
+      },
       "VideoSettings": {
         "additionalProperties": false,
         "description": "Read whenever the video server is set up, never copied at start, so a saved change applies\nwithout a restart.",
@@ -1270,6 +1306,35 @@
         "required": [
           "enabled"
         ],
+        "type": "object"
+      },
+      "VideoTest": {
+        "properties": {
+          "checks": {
+            "description": "`api`, `whep`, `rtsp`, in that order.",
+            "items": {
+              "$ref": "#/components/schemas/VideoCheck"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks"
+        ],
+        "type": "object"
+      },
+      "VideoTestRequest": {
+        "additionalProperties": false,
+        "description": "The address to test, as the video settings would hold it.",
+        "properties": {
+          "advertise_address": {
+            "description": "`null` is this PC's loopback.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "VworldKeyView": {
@@ -2682,6 +2747,58 @@
           }
         ],
         "summary": "Every check of the GCS host, one row each. Only reads."
+      }
+    },
+    "/api/platform/v1/video/test": {
+      "post": {
+        "operationId": "video_test",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoTest"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Tests the video server at the given address. Saving the settings applies them at once, so a\npassing test matches what the GCS then runs."
       }
     },
     "/api/platform/v1/vworld-key": {

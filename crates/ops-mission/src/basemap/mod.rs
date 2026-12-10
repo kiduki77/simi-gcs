@@ -8,10 +8,14 @@
 //! - A download keeps a named region: a box, its layers, zooms [`MIN_ZOOM`] to a chosen
 //!   maximum. One download runs at a time. Its progress is the app stream's `ops`
 //!   `basemap_download`. Cancelled or stopped, the region keeps the tiles that arrived and is
-//!   `partial`.
+//!   `partial`. Cancelling stops at once, also while a tile waits to be asked again.
 //! - A tile outside V-World's service area (a 404, or its `200` XML exception report) counts as
-//!   `missing`. A 5xx or 429 is asked again with backoff, honouring `Retry-After`; a tile still
-//!   failing then counts as `failed`, and any failed tile leaves the region `partial`.
+//!   `missing`. A 5xx, a 429 or a network error (timeout, reset, a body cut short) is asked
+//!   again with backoff, honouring `Retry-After`; a tile still failing then counts as `failed`,
+//!   and any failed tile leaves the region `partial`. A body that is not a whole PNG or JPEG
+//!   also counts as `failed`. After [`MAX_CONSECUTIVE_FAILED`] failed tiles in a row the
+//!   download ends, so a long outage is not crawled through.
+//! - A region whose tiles are all `missing` is `empty`, never `complete`.
 //! - A tile lives while any region holds it, so deleting one of two overlapping regions keeps
 //!   what the other uses.
 
@@ -21,11 +25,13 @@ mod store;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 use simi_store::{Store, StoreError};
 use tokio::sync::{Mutex, watch};
@@ -60,6 +66,8 @@ const FIRST_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
 /// After this many 5xx or 429 answers in a row, online tiles wait [`OFFLINE_RETRY_MS`].
 const ONLINE_SERVER_ERRORS: u32 = 3;
+/// A download ends after this many failed tiles in a row.
+const MAX_CONSECUTIVE_FAILED: u32 = 20;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
@@ -171,11 +179,14 @@ pub fn tiles_for(bbox: Bbox, max_zoom: u8) -> Vec<TileId> {
 pub enum BasemapRegionStatus {
     /// Its download is running.
     Downloading,
-    /// Every tile is kept or lies outside V-World's service area.
+    /// Every tile is kept or lies outside V-World's service area, and at least one is kept.
     Complete,
     /// Cancelled, failed, a tile still failing after retries, or stopped with the process. The
     /// tiles that arrived are kept.
     Partial,
+    /// V-World had no tile for any of the region, so nothing is kept. A wrong V-World address
+    /// or a box off the service area, which the operator must see rather than read as done.
+    Empty,
 }
 
 impl BasemapRegionStatus {
@@ -184,6 +195,7 @@ impl BasemapRegionStatus {
             BasemapRegionStatus::Downloading => "downloading",
             BasemapRegionStatus::Complete => "complete",
             BasemapRegionStatus::Partial => "partial",
+            BasemapRegionStatus::Empty => "empty",
         }
     }
 
@@ -192,6 +204,7 @@ impl BasemapRegionStatus {
             "downloading" => Some(BasemapRegionStatus::Downloading),
             "complete" => Some(BasemapRegionStatus::Complete),
             "partial" => Some(BasemapRegionStatus::Partial),
+            "empty" => Some(BasemapRegionStatus::Empty),
             _ => None,
         }
     }
@@ -274,7 +287,8 @@ pub enum DownloadOutcome {
     /// Every tile was asked for. `failed` says whether some still failed.
     Done,
     Cancelled,
-    /// A failure every later tile would share. What arrived is kept.
+    /// A failure every later tile would share, or a long run of tiles failing in a row, which
+    /// names the last one's failure. What arrived is kept.
     Failed {
         #[serde(flatten)]
         error: FetchError,
@@ -369,7 +383,8 @@ impl From<StoreError> for BasemapError {
 
 struct Running {
     id: i64,
-    cancel: Arc<AtomicBool>,
+    /// Set to `true` to stop the download. Never set back.
+    cancel: watch::Sender<bool>,
 }
 
 struct Inner {
@@ -417,7 +432,7 @@ impl Basemap {
     /// Stops the running download where it is and closes the file.
     pub async fn close(&self) -> Result<(), StoreError> {
         if let Some(running) = self.inner.running.lock().await.as_ref() {
-            running.cancel.store(true, Ordering::Relaxed);
+            running.cancel.send_replace(true);
         }
         self.inner.tiles.store().clone().close().await
     }
@@ -449,7 +464,10 @@ impl Basemap {
             .ok_or(BasemapError::TileNotFound)?;
         let fetched = fetch_tile(&self.inner.client, &key, layer, id, ONLINE_TIMEOUT).await;
         let wait_ms = match &fetched {
-            Err(TileError::EndsJob(FetchError::Unreachable)) => Some(OFFLINE_RETRY_MS),
+            Err(TileError::Retry {
+                error: FetchError::Unreachable,
+                ..
+            }) => Some(OFFLINE_RETRY_MS),
             Err(TileError::Retry { retry_after, .. }) => {
                 let errors = self
                     .inner
@@ -532,15 +550,12 @@ impl Basemap {
             ended: None,
         };
         self.inner.progress.send_replace(Some(download.clone()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        *running = Some(Running {
-            id,
-            cancel: Arc::clone(&cancel),
-        });
+        let (cancel, cancelled) = watch::channel(false);
+        *running = Some(Running { id, cancel });
         let inner = Arc::clone(&self.inner);
         let job = download.clone();
         tokio::spawn(async move {
-            run_download(&inner, job, todo, &cancel).await;
+            run_download(&inner, job, todo, cancelled).await;
             let mut running = inner.running.lock().await;
             if running.as_ref().is_some_and(|r| r.id == id) {
                 *running = None;
@@ -555,7 +570,7 @@ impl Basemap {
         if let Some(running) = self.inner.running.lock().await.as_ref()
             && running.id == id
         {
-            running.cancel.store(true, Ordering::Relaxed);
+            running.cancel.send_replace(true);
             return Ok(());
         }
         if self.inner.tiles.region_exists(id).await? {
@@ -647,34 +662,48 @@ async fn run_download(
     inner: &Inner,
     mut download: BasemapDownload,
     todo: Vec<(TileLayer, TileId)>,
-    cancel: &AtomicBool,
+    cancel: watch::Receiver<bool>,
 ) {
     let mut fetches = futures_util::stream::iter(todo)
-        .map(|(layer, id)| async move {
-            if cancel.load(Ordering::Relaxed) {
-                return (layer, id, None);
+        .map(|(layer, id)| {
+            let cancel = cancel.clone();
+            async move {
+                if is_cancelled(&cancel) {
+                    return (layer, id, None);
+                }
+                let fetched = match inner.host.key().await {
+                    None => Some(Err(TileError::EndsJob(FetchError::NoKey))),
+                    Some(key) => fetch_with_retries(&inner.client, &key, layer, id, cancel).await,
+                };
+                (layer, id, fetched)
             }
-            let fetched = match inner.host.key().await {
-                None => Err(TileError::EndsJob(FetchError::NoKey)),
-                Some(key) => fetch_with_retries(&inner.client, &key, layer, id, cancel).await,
-            };
-            (layer, id, Some(fetched))
         })
         .buffered(FETCHES_IN_FLIGHT);
     let mut batch = Vec::with_capacity(BATCH);
     let mut outcome = DownloadOutcome::Done;
+    let mut failed_in_a_row = 0;
     while let Some((layer, id, fetched)) = fetches.next().await {
         match fetched {
             None => outcome = DownloadOutcome::Cancelled,
-            Some(Ok((_, bytes))) => batch.push((layer, id, bytes)),
+            Some(Ok((_, bytes))) => {
+                batch.push((layer, id, bytes));
+                failed_in_a_row = 0;
+            }
             Some(Err(TileError::EndsJob(error))) => outcome = DownloadOutcome::Failed { error },
-            Some(Err(TileError::OutsideArea)) => download.missing += 1,
+            Some(Err(TileError::OutsideArea)) => {
+                download.missing += 1;
+                failed_in_a_row = 0;
+            }
             Some(Err(TileError::Retry { error, .. } | TileError::Failed(error))) => {
                 tracing::warn!(?error, layer = layer.id(), z = id.z, "basemap tile failed");
                 download.failed += 1;
+                failed_in_a_row += 1;
+                if failed_in_a_row == MAX_CONSECUTIVE_FAILED {
+                    outcome = DownloadOutcome::Failed { error };
+                }
             }
         }
-        if outcome != DownloadOutcome::Done || cancel.load(Ordering::Relaxed) {
+        if outcome != DownloadOutcome::Done || is_cancelled(&cancel) {
             break;
         }
         if batch.len() == BATCH {
@@ -686,16 +715,17 @@ async fn run_download(
         }
     }
     drop(fetches);
-    if outcome == DownloadOutcome::Done && cancel.load(Ordering::Relaxed) {
+    if outcome == DownloadOutcome::Done && is_cancelled(&cancel) {
         outcome = DownloadOutcome::Cancelled;
     }
     if !save(inner, &mut download, &mut batch).await {
         outcome = DownloadOutcome::NotSaved;
     }
-    let status = if outcome == DownloadOutcome::Done && download.failed == 0 {
-        BasemapRegionStatus::Complete
-    } else {
-        BasemapRegionStatus::Partial
+    let status = match outcome {
+        DownloadOutcome::Done if download.failed > 0 => BasemapRegionStatus::Partial,
+        DownloadOutcome::Done if download.missing == download.total => BasemapRegionStatus::Empty,
+        DownloadOutcome::Done => BasemapRegionStatus::Complete,
+        _ => BasemapRegionStatus::Partial,
     };
     let at = now_ms().unwrap_or(0);
     if let Err(error) = inner
@@ -735,19 +765,23 @@ async fn save(
     }
 }
 
+fn is_cancelled(cancel: &watch::Receiver<bool>) -> bool {
+    *cancel.borrow()
+}
+
 /// Why one tile did not arrive.
 #[derive(Debug, PartialEq)]
 enum TileError {
     /// Outside V-World's service area: a 404, or its `200` XML exception report.
     OutsideArea,
-    /// A 5xx or 429, which may pass when asked again.
+    /// A 5xx, a 429 or a network error, which may pass when asked again.
     Retry {
         error: FetchError,
         retry_after: Option<Duration>,
     },
     /// This tile failed and asking again would not help.
     Failed(FetchError),
-    /// Every later tile would fail the same way.
+    /// No key, or V-World refused it: every later tile would fail the same way.
     EndsJob(FetchError),
 }
 
@@ -757,40 +791,72 @@ impl From<Failed> for TileError {
             FetchError::HttpStatus { status: 404 } => TileError::OutsideArea,
             FetchError::HttpStatus {
                 status: 429 | 500..=599,
-            } => TileError::Retry { error, retry_after },
+            }
+            | FetchError::Unreachable => TileError::Retry { error, retry_after },
             error if error.ends_job() => TileError::EndsJob(error),
             error => TileError::Failed(error),
         }
     }
 }
 
-/// [`fetch_tile`], asking again after a 5xx or 429 until [`RETRIES`] run out or `cancel` is
-/// set. A tile still refused then is [`TileError::Failed`].
+/// [`fetch_tile`], asking again after a 5xx, a 429 or a network error until [`RETRIES`] run
+/// out. A tile still failing then is [`TileError::Failed`]. `None` once `cancel` is set, even
+/// while a request or the wait before the next one is running.
 async fn fetch_with_retries(
     client: &VworldClient,
     key: &ApiKey,
     layer: TileLayer,
     id: TileId,
-    cancel: &AtomicBool,
-) -> Result<(&'static str, Vec<u8>), TileError> {
+    cancel: watch::Receiver<bool>,
+) -> Option<Result<(&'static str, Vec<u8>), TileError>> {
     let mut backoff = FIRST_BACKOFF;
     let mut retries = 0;
     loop {
-        match fetch_tile(client, key, layer, id, DOWNLOAD_TIMEOUT).await {
-            Err(TileError::Retry { error, retry_after }) => {
-                if retries == RETRIES || cancel.load(Ordering::Relaxed) {
-                    return Err(TileError::Failed(error));
-                }
-                tokio::time::sleep(retry_after.unwrap_or(backoff).min(MAX_RETRY_WAIT)).await;
-                backoff *= 2;
-                retries += 1;
-            }
-            other => return other,
+        if is_cancelled(&cancel) {
+            return None;
         }
+        let fetched = unless_cancelled(
+            &cancel,
+            fetch_tile(client, key, layer, id, DOWNLOAD_TIMEOUT),
+        )
+        .await?;
+        let Err(TileError::Retry { error, retry_after }) = fetched else {
+            return Some(fetched);
+        };
+        if retries == RETRIES {
+            return Some(Err(TileError::Failed(error)));
+        }
+        unless_cancelled(
+            &cancel,
+            tokio::time::sleep(retry_wait(retry_after, backoff)),
+        )
+        .await?;
+        backoff *= 2;
+        retries += 1;
     }
 }
 
-/// One WMTS tile. Only a PNG or JPEG body is a tile.
+/// `work`'s output, or `None` as soon as `cancel` is set.
+async fn unless_cancelled<T>(
+    cancel: &watch::Receiver<bool>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut stop = cancel.clone();
+    let stopped = pin!(async {
+        let _ = stop.wait_for(|set| *set).await;
+    });
+    match select(pin!(work), stopped).await {
+        Either::Left((done, _)) => Some(done),
+        Either::Right(_) => None,
+    }
+}
+
+/// What a refusal asked for, else `backoff`, never more than [`MAX_RETRY_WAIT`].
+fn retry_wait(retry_after: Option<Duration>, backoff: Duration) -> Duration {
+    retry_after.unwrap_or(backoff).min(MAX_RETRY_WAIT)
+}
+
+/// One WMTS tile. Only a whole PNG or JPEG body is a tile.
 async fn fetch_tile(
     client: &VworldClient,
     key: &ApiKey,
@@ -831,14 +897,26 @@ fn is_outside_area_report(body: &[u8]) -> bool {
             || text.contains("exceptionCode='FileNotFound'"))
 }
 
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// The empty `IEND` chunk with its CRC, which ends every PNG file.
+const PNG_END: &[u8] = b"\0\0\0\0IEND\xaeB`\x82";
+const JPEG_START: &[u8] = &[0xff, 0xd8, 0xff];
+const JPEG_END: &[u8] = &[0xff, 0xd9];
+
+/// The type of a whole PNG or JPEG file. A body cut short, or one that only starts like an
+/// image, is `None`. Zero padding after a JPEG's end marker is allowed.
 fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
-    } else {
-        None
+    if bytes.starts_with(PNG_SIGNATURE)
+        && bytes.len() > PNG_SIGNATURE.len() + PNG_END.len()
+        && bytes.ends_with(PNG_END)
+    {
+        return Some("image/png");
     }
+    let unpadded = bytes
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |last| last + 1);
+    (bytes.starts_with(JPEG_START) && bytes[..unpadded].ends_with(JPEG_END)).then_some("image/jpeg")
 }
 
 #[cfg(test)]

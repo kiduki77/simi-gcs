@@ -1,10 +1,13 @@
 //! `POST /api/fleet/v1/rtk-profiles/{id}/test`: the caster test joins an RTK profile from
-//! `fleet-config` with the NTRIP client in `fleet-setup`, which do not depend on each other.
+//! `fleet-config` with the NTRIP client in `fleet-setup`, which do not depend on each other. And
+//! `POST /api/fleet/v1/vehicles/{sysid}/connection-wizard/preview`, the wizard in `fleet-setup`.
 
 use axum::Json;
 use axum::extract::{Path, State};
 use fleet_config::{ProfileError, Profiles, RtkProfileId};
+use fleet_setup::connection_wizard::{self, WizardAnswers, WizardPreview};
 use fleet_setup::ntrip::{self, Caster, Limits, NtripTest};
+use ops_api::Sysid;
 use simi_http::{AssistantClass, Audit, Auth, EventKind, Role, RouteSpec, Routes};
 
 pub fn routes(profiles: &Profiles) -> Routes {
@@ -17,7 +20,29 @@ pub fn routes(profiles: &Profiles) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(connection_wizard_preview),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("read only: a plan computed from the answers"),
+                assistant: AssistantClass::Proposal,
+            },
+        )
         .with_state(profiles.clone())
+}
+
+/// The connection setup plan the answers imply, without secrets and without asking the vehicle.
+/// Its `link` goes into `POST /vehicles/{sysid}/config/preview` and the push that confirms it;
+/// its `provisioning` names what to ask of the companion's provisioning.
+#[utoipa::path(post, path = "/vehicles/{sysid}/connection-wizard/preview",
+    params(("sysid" = u8, Path, minimum = 1, maximum = 250)),
+    request_body = WizardAnswers, responses((status = 200, body = WizardPreview)))]
+async fn connection_wizard_preview(
+    Path(sysid): Path<u8>,
+    Json(answers): Json<WizardAnswers>,
+) -> Result<Json<WizardPreview>, ProfileError> {
+    let sysid = Sysid::new(sysid).ok_or(ProfileError::InvalidSysid)?;
+    Ok(Json(connection_wizard::preview(sysid.get(), &answers)))
 }
 
 /// Connects from the GCS to the profile's caster with its stored account and waits for the
@@ -38,4 +63,44 @@ async fn test_rtk_profile(
         password: password.as_ref().map(simi_secrets::Secret::expose),
     };
     Ok(Json(ntrip::test(&caster, &Limits::DEFAULT).await))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use fleet_config::LinkSettings;
+    use fleet_setup::connection_wizard::{WizardAnswers, preview};
+
+    /// The wizard's `link` is what the config preview takes, for every link the bank can produce.
+    #[test]
+    fn the_wizard_link_is_a_config_preview_link() {
+        let cases = [
+            ("wifi", "same_lan", "Some(Lan)", "Some(Discovered)"),
+            ("ethernet", "same_lan", "Some(Ethernet)", "Some(Discovered)"),
+            ("lte", "relay", "Some(Lte)", "Some(Manual)"),
+            ("mixed", "vpn", "Some(Vpn)", "Some(Manual)"),
+            ("radio", "unknown", "None", "None"),
+        ];
+        for (bearer, topology, kind, mode) in cases {
+            let answers = WizardAnswers {
+                answers: BTreeMap::from([
+                    ("bearer".to_owned(), bearer.to_owned()),
+                    ("topology".to_owned(), topology.to_owned()),
+                ]),
+                gcs_host: Some("10.8.0.1".to_owned()),
+            };
+            let link = serde_json::to_value(preview(1, &answers).link).unwrap();
+            let link: LinkSettings = serde_json::from_value(link).unwrap();
+            let shown = (
+                format!("{:?}", link.network_kind),
+                format!("{:?}", link.gcs_mode),
+            );
+            assert_eq!(
+                shown,
+                (kind.to_owned(), mode.to_owned()),
+                "{bearer} {topology}"
+            );
+        }
+    }
 }

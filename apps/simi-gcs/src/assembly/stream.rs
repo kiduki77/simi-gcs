@@ -11,8 +11,9 @@
 //! snapshot (spec OPS-01). Each vehicle's latest config push job (spec FLT-21) goes out as
 //! `fleet` `config_job`, and the newest run over many vehicles (spec FLT-20) as `fleet` `run`,
 //! once on connect and again whenever it moves. The newest V-World layer fetch job (spec MIS-36)
-//! goes out as `ops` `spatial_fetch` the same way, and the newest basemap download (spec MIS-31)
-//! as `ops` `basemap_download`.
+//! goes out as `ops` `spatial_fetch` the same way, the newest basemap download (spec MIS-31) as
+//! `ops` `basemap_download`, and the video stream list (spec OPS-21) as `ops` `video_streams`,
+//! which MediaMTX's supervisor changes only when a stream did.
 //! Each vehicle's parameter fetch (spec FLT-28) goes out as `ops` `param_fetch` whenever it
 //! moves, and every vehicle's once on connect.
 
@@ -40,6 +41,7 @@ use ops_vehicle::fence::http::FenceRegistryView;
 use ops_vehicle::http::{Moment, Reader, Vehicle};
 use ops_vehicle::readiness::ReadinessBook;
 use ops_vehicle::readiness::http::ReadinessView;
+use ops_video::VideoStreams;
 use serde::Serialize;
 use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
 use tokio::sync::watch;
@@ -68,6 +70,8 @@ pub enum GcsStreamMessage {
 pub enum OpsMessage {
     /// The newest V-World layer fetch job, after it moved.
     SpatialFetch(SpatialFetch),
+    /// Every vehicle video stream, after one changed.
+    VideoStreams(VideoStreams),
     /// The newest basemap download, after it moved.
     BasemapDownload(BasemapDownload),
     /// One vehicle's parameter fetch, after it moved.
@@ -151,6 +155,7 @@ struct Frames {
     config_jobs: watch::Receiver<ConfigJobs>,
     runs: watch::Receiver<Option<Run>>,
     spatial: watch::Receiver<Option<SpatialFetch>>,
+    video: watch::Receiver<VideoStreams>,
     basemap: watch::Receiver<Option<BasemapDownload>>,
     param_fetches: watch::Receiver<params::Book>,
 }
@@ -164,6 +169,7 @@ pub struct Feeds {
     pub config_jobs: watch::Receiver<ConfigJobs>,
     pub runs: watch::Receiver<Option<Run>>,
     pub spatial: watch::Receiver<Option<SpatialFetch>>,
+    pub video: watch::Receiver<VideoStreams>,
     pub basemap: watch::Receiver<Option<BasemapDownload>>,
     pub param_fetches: watch::Receiver<params::Book>,
 }
@@ -193,6 +199,7 @@ pub fn routes(
         config_jobs: feeds.config_jobs,
         runs: feeds.runs,
         spatial: feeds.spatial,
+        video: feeds.video,
         basemap: feeds.basemap,
         param_fetches: feeds.param_fetches,
     };
@@ -433,6 +440,21 @@ fn spatial_messages(
     })
 }
 
+/// The video stream list on connect and after each change.
+fn video_messages(
+    mut streams: watch::Receiver<VideoStreams>,
+) -> impl Stream<Item = Message> + Unpin {
+    streams.mark_changed();
+    Box::pin(stream::unfold(streams, |mut streams| async move {
+        streams.changed().await.ok()?;
+        let message = GcsStreamMessage::Ops(OpsMessage::VideoStreams(
+            streams.borrow_and_update().clone(),
+        ));
+        let text = serde_json::to_string(&message).expect("a stream message serializes");
+        Some((Message::Text(text.into()), streams))
+    }))
+}
+
 /// The newest basemap download on connect and after each move.
 fn basemap_messages(
     downloads: watch::Receiver<Option<BasemapDownload>>,
@@ -499,6 +521,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         mut config_jobs,
         runs,
         spatial,
+        video,
         basemap,
         mut param_fetches,
     } = frames;
@@ -552,7 +575,10 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                                     spatial_messages(spatial),
                                     stream::select(
                                         basemap_messages(basemap),
-                                        param_fetch_messages(param_fetches),
+                                        stream::select(
+                                            param_fetch_messages(param_fetches),
+                                            video_messages(video),
+                                        ),
                                     ),
                                 ),
                             ),
@@ -709,6 +735,8 @@ pub(crate) mod tests {
         std::mem::forget(runs_tx);
         let (spatial_tx, spatial) = watch::channel(None);
         std::mem::forget(spatial_tx);
+        let (video_tx, video) = watch::channel(VideoStreams::off());
+        std::mem::forget(video_tx);
         let (basemap_tx, basemap) = watch::channel(None);
         std::mem::forget(basemap_tx);
         let (fetches_tx, param_fetches) = watch::channel(params::Book::default());
@@ -722,6 +750,7 @@ pub(crate) mod tests {
             config_jobs,
             runs,
             spatial,
+            video,
             basemap,
             param_fetches,
         }
@@ -731,11 +760,11 @@ pub(crate) mod tests {
         watch::Sender::new(RegisteredVehicles::default()).subscribe()
     }
 
-    /// The next message past any candidate list.
+    /// The next message past any candidate list and video stream list.
     async fn next_any(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Utf8Bytes {
         loop {
             match connection.next().await {
-                Some(Message::Text(text)) if parse(&text)["type"] == "fleet" => {}
+                Some(Message::Text(text)) if is_background(&parse(&text)) => {}
                 Some(Message::Text(text)) => return text,
                 other => panic!("expected a text frame, got {other:?}"),
             }
@@ -764,6 +793,26 @@ pub(crate) mod tests {
 
     fn parse(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    fn is_background(message: &Value) -> bool {
+        message["type"] == "fleet"
+            || (message["type"] == "ops" && message["data"]["type"] == "video_streams")
+    }
+
+    /// The next video stream list.
+    async fn next_video(connection: &mut (impl Stream<Item = Message> + Unpin)) -> Value {
+        loop {
+            match connection.next().await {
+                Some(Message::Text(text)) => {
+                    let message = parse(&text);
+                    if message["type"] == "ops" && message["data"]["type"] == "video_streams" {
+                        return message["data"]["data"].clone();
+                    }
+                }
+                other => panic!("expected a text frame, got {other:?}"),
+            }
+        }
     }
     fn device(device_id: &str, sysid: u8, released: bool) -> fleet_registry::Device {
         fleet_registry::Device {
@@ -994,6 +1043,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_video_stream_list_goes_out_as_ops_on_connect_and_each_change() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let (streams, streams_rx) = watch::channel(VideoStreams::off());
+        let mut connection = connection(Frames {
+            video: streams_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_video(&mut connection).await;
+        assert_eq!(first["server"], "off");
+        assert_eq!(first["streams"], serde_json::json!([]));
+
+        streams.send_replace(VideoStreams {
+            server: ops_video::ServerState::Ready,
+            problem: None,
+            streams: vec![ops_video::VideoStream {
+                sysid: 3,
+                whep_url: "http://127.0.0.1:8889/vehicle-3/whep".to_owned(),
+                publishing: true,
+                codec: Some("H264".to_owned()),
+                width: Some(1280),
+                height: Some(720),
+            }],
+        });
+        let changed = next_video(&mut connection).await;
+        assert_eq!(changed["server"], "ready");
+        assert_eq!(changed["streams"][0]["sysid"], 3);
+        assert_eq!(
+            changed["streams"][0]["whep_url"],
+            "http://127.0.0.1:8889/vehicle-3/whep"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_basemap_download_goes_out_as_ops_on_connect_and_each_move() {
         let fleet = fleet_of([]);
         let frames = spawn_frames(
@@ -1094,6 +1182,7 @@ pub(crate) mod tests {
                 ::assistant::MIGRATIONS,
                 catalog::MIGRATIONS,
                 fleet_config::MIGRATIONS,
+                fleet_deploy::MIGRATIONS,
                 fleet_models::MIGRATIONS,
                 fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
@@ -1209,6 +1298,11 @@ pub(crate) mod tests {
             configs.clone(),
             profiles.clone(),
             signings.clone(),
+            Arc::new(crate::assembly::agents::AgentProvisioners {
+                registry: registry.clone(),
+                agent: agent.clone(),
+            }),
+            fleet_config::ProvisioningTiming::default(),
         )
         .await
         .unwrap();
@@ -1219,6 +1313,14 @@ pub(crate) mod tests {
                 assistant: &assistant,
                 catalog: &Catalog::new(store.clone()),
                 models: &models,
+                transfer: &fleet_deploy::Transfer::new(
+                    store.clone(),
+                    Arc::new(ops_api::SystemClock),
+                    fleet_deploy::TransferConfig {
+                        binds: Vec::new(),
+                        advertised: None,
+                    },
+                ),
                 profiles: &profiles,
                 configs: &configs,
                 runs: &runs,
@@ -1240,6 +1342,14 @@ pub(crate) mod tests {
                         crate::assembly::platform::settings::Settings::new(store.clone()),
                         ops_mission::terrain::GLO30_BASE_URL,
                     ),
+                ),
+                video: &crate::assembly::video::start(
+                    dir.path(),
+                    &crate::config::GcsConfig::default(),
+                    crate::assembly::platform::settings::Settings::new(store.clone()),
+                    registry.clone(),
+                    &accounts,
+                    ops.recorder.clone(),
                 ),
                 basemap: &crate::assembly::basemap::open(
                     dir.path(),

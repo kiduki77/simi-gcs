@@ -123,13 +123,23 @@ pub enum BoxFetch {
     Cancelled,
 }
 
+/// A `Retry-After` of whole seconds, saturating at [`u64::MAX`] when the number is too large
+/// for it. A sign, a fraction, an HTTP date or any other text is not read.
+pub(crate) fn parse_retry_after(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(Duration::from_secs(text.parse().unwrap_or(u64::MAX)))
+}
+
 /// One `200 OK` answer.
 pub(crate) struct Answer {
     pub body: Bytes,
 }
 
-/// A failed GET. `retry_after` is the delay a refusal asked for in seconds; an HTTP date is
-/// not read.
+/// A failed GET. `retry_after` is the delay a refusal asked for in seconds, see
+/// [`parse_retry_after`].
 #[derive(Debug)]
 pub(crate) struct Failed {
     pub error: FetchError,
@@ -267,8 +277,7 @@ impl VworldClient {
                         .headers()
                         .get(RETRY_AFTER)
                         .and_then(|value| value.to_str().ok())
-                        .and_then(|text| text.trim().parse().ok())
-                        .map(Duration::from_secs);
+                        .and_then(parse_retry_after);
                     return Err(Failed {
                         error: FetchError::HttpStatus {
                             status: status.as_u16(),

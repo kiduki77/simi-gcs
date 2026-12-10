@@ -109,6 +109,17 @@
       "ApproveRequest": {
         "additionalProperties": false,
         "properties": {
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkSettings",
+                "description": "The `link` of the preview being approved."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "token": {
             "type": "string"
           }
@@ -244,6 +255,37 @@
           "actual",
           "desired"
         ],
+        "type": "object"
+      },
+      "CompanionOffer": {
+        "description": "What the agent offers, from its capabilities.",
+        "properties": {
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_refs": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Each profile capability and the references of the profiles the vehicle holds for it.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "ConfigJob": {
@@ -416,6 +458,24 @@
           }
         ],
         "description": "What a push would do, read from the agent now."
+      },
+      "ConfigPreviewRequest": {
+        "additionalProperties": false,
+        "description": "What a preview composes beyond what the GCS owns. Absent is the same as empty.",
+        "properties": {
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkSettings",
+                "description": "Link fields to change, as the connection wizard proposed them."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
       },
       "ConfigState": {
         "description": "Where a vehicle's config stands against what the GCS wants.",
@@ -622,12 +682,13 @@
         "type": "object"
       },
       "ConfigWarning": {
-        "description": "A part of the owned config the composition left as the vehicle has it.",
+        "description": "What the caller should know before a push: a part of the owned config the composition left\nas the vehicle has it, or a change that can cut the GCS off.",
         "enum": [
           "video_camera_missing",
           "video_camera_local",
           "video_record_unsupported",
-          "rtk_caster_missing"
+          "rtk_caster_missing",
+          "link_change_may_disconnect"
         ],
         "type": "string"
       },
@@ -993,7 +1054,10 @@
           "already_enforced",
           "stage_not_ready",
           "rotation_in_progress",
-          "not_enforced"
+          "not_enforced",
+          "agent_unverified",
+          "agent_refused",
+          "capability_missing"
         ],
         "type": "string"
       },
@@ -1252,6 +1316,33 @@
           "epoch",
           "at"
         ],
+        "type": "object"
+      },
+      "LinkSettings": {
+        "additionalProperties": false,
+        "description": "Link fields of the vehicle's own config to change in one push (spec FLT-25). The fields stay\nthe vehicle's: the GCS does not keep them, so the next preview without them leaves the values\nthe push set. `None` leaves a field as the vehicle has it.",
+        "properties": {
+          "gcs_host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gcs_mode": {
+            "description": "`discovered`, or `manual` with `gcs_host`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_kind": {
+            "description": "`lan`, `lte`, `ethernet` or `vpn`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "LinkTransport": {
@@ -3223,11 +3314,141 @@
           }
         ]
       },
+      "ProvisioningChange": {
+        "description": "One change the agent plans.",
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "`service` or `network`.",
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "capability",
+          "reference",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "ProvisioningOrder": {
+        "additionalProperties": false,
+        "description": "What a provisioning run asks one companion for.",
+        "properties": {
+          "profile_refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "A profile capability the agent offers (`wifi_profile`, `lte_apn`, `vpn`) to the\nreference of one of its profiles. References name profiles; secrets stay on the vehicle.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "services": {
+            "description": "Services the agent offers to restart (`link`, `ntrip`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ProvisioningPreview": {
+        "description": "The agent's dry run of a request, beside what it offers.",
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ProvisioningChange"
+            },
+            "type": "array"
+          },
+          "errors": {
+            "description": "The agent's reasons it is not ready.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "offered": {
+            "$ref": "#/components/schemas/CompanionOffer"
+          },
+          "ready": {
+            "description": "The agent can run the request as it stands.",
+            "type": "boolean"
+          },
+          "reboot_required": {
+            "type": "boolean"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "offered",
+          "ready",
+          "changes",
+          "errors",
+          "reboot_required"
+        ],
+        "type": "object"
+      },
+      "ProvisioningRequest": {
+        "additionalProperties": false,
+        "description": "What to bring up on one companion, in the agent's words.",
+        "properties": {
+          "profile_refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "A profile capability the agent offers to one of the profile references it lists for it.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "services": {
+            "description": "Services the agent offers to restart.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "PushRequest": {
         "additionalProperties": false,
         "properties": {
+          "confirm_link_change": {
+            "description": "Required `true` when the preview warns `link_change_may_disconnect`: the caller has seen\nthat a wrong link cuts the GCS off and only an on-site fix undoes it.",
+            "type": "boolean"
+          },
           "dry_run": {
             "type": "boolean"
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkSettings",
+                "description": "The `link` of the preview being confirmed."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "token": {
             "description": "The token of the preview being confirmed.",
@@ -3748,6 +3969,31 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "Brings up companion profiles and restarts services on one vehicle (FLT-26).",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "companion_provisioning"
+                ],
+                "type": "string"
+              },
+              "order": {
+                "$ref": "#/components/schemas/ProvisioningOrder"
+              },
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "sysid",
+              "order",
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -3818,7 +4064,7 @@
           {
             "properties": {
               "job_id": {
-                "description": "The config job the step started, streamed as `Fleet(ConfigJob)`.",
+                "description": "The config job the step started, streamed as `Fleet(ConfigJob)`, or the agent's\nprovisioning job.",
                 "type": [
                   "string",
                   "null"
@@ -4053,6 +4299,28 @@
         ],
         "type": "object"
       },
+      "SimHostStatus": {
+        "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "reachable": {
+            "description": "A sim companion on that PC can reach the listener.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "reachable"
+        ],
+        "type": "object"
+      },
       "SiteAssignment": {
         "additionalProperties": false,
         "properties": {
@@ -4257,6 +4525,10 @@
             },
             "type": "array"
           },
+          "confirm_link_change": {
+            "description": "Required `true` when the preview marks a vehicle `link_change_may_disconnect`.",
+            "type": "boolean"
+          },
           "plan_id": {
             "type": "string"
           }
@@ -4434,6 +4706,10 @@
                     "type": "null"
                   }
                 ]
+              },
+              "link_change_may_disconnect": {
+                "description": "The step may cut the link the GCS reaches the vehicle over, and only an on-site fix\nwould bring it back: starting the run needs `confirm_link_change`.",
+                "type": "boolean"
               },
               "name": {
                 "description": "The registered name, `None` when no device is paired as the sysid.",
@@ -4628,6 +4904,92 @@
           "gcs"
         ],
         "type": "string"
+      },
+      "TransferBindFailure": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "error"
+        ],
+        "type": "object"
+      },
+      "TransferListenerState": {
+        "enum": [
+          "ok",
+          "degraded",
+          "off"
+        ],
+        "type": "string"
+      },
+      "TransferStatus": {
+        "description": "`GET /api/fleet/v1/transfer/status`. The AI deploy screen and the OTA\npreflight both read it.",
+        "properties": {
+          "active_downloads": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "advertised_host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bound": {
+            "description": "Addresses listening now, as `ip:port`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "checked_at": {
+            "description": "Unix milliseconds of the last bind attempt.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/TransferBindFailure"
+            },
+            "type": "array"
+          },
+          "port": {
+            "description": "The port vehicles are told, once listening.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sim_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/SimHostStatus"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TransferListenerState"
+          }
+        },
+        "required": [
+          "state",
+          "bound",
+          "failed",
+          "active_downloads",
+          "sim_hosts"
+        ],
+        "type": "object"
       },
       "Tristate": {
         "enum": [
@@ -5016,6 +5378,328 @@
             "type": "object"
           }
         ]
+      },
+      "WizardAnswers": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Question key to the chosen option.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "gcs_host": {
+            "description": "The address the vehicle dials when it cannot find the GCS by its beacon (VPN or relay).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "WizardEndpoint": {
+        "description": "The GCS link endpoint kind the vehicle is reached through.",
+        "enum": [
+          "serial",
+          "udp_listener",
+          "tcp_client"
+        ],
+        "type": "string"
+      },
+      "WizardGcsMode": {
+        "description": "`gcs.mode` as the vehicle config names it.",
+        "enum": [
+          "discovered",
+          "manual"
+        ],
+        "type": "string"
+      },
+      "WizardLink": {
+        "description": "The link fields of the vehicle's config. `None` leaves the vehicle's value.",
+        "properties": {
+          "gcs_host": {
+            "description": "Set with `gcs_mode` `manual` only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gcs_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WizardGcsMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WizardNetworkKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "WizardNetworkKind": {
+        "description": "`network.kind` as the vehicle config names it.",
+        "enum": [
+          "lan",
+          "lte",
+          "ethernet",
+          "vpn"
+        ],
+        "type": "string"
+      },
+      "WizardPreview": {
+        "properties": {
+          "bank_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "complete": {
+            "description": "Every shown question has a valid answer.",
+            "type": "boolean"
+          },
+          "fc_parameter_candidates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "invalid_answers": {
+            "description": "Answered keys that are not shown or whose option is not one of theirs, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "link": {
+            "$ref": "#/components/schemas/WizardLink",
+            "description": "The vehicle config link fields the answers imply. Send them with the config preview."
+          },
+          "provisioning": {
+            "$ref": "#/components/schemas/WizardProvisioning",
+            "description": "What to ask the companion for. Its offered profiles and services decide which exist."
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/WizardQuestion"
+            },
+            "type": "array"
+          },
+          "recommended_endpoint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WizardEndpoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/WizardSectionProgress"
+            },
+            "type": "array"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/WizardStep"
+            },
+            "type": "array"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unanswered": {
+            "description": "Shown questions without an answer, in bank order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "visible_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/WizardWarning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sysid",
+          "bank_count",
+          "visible_count",
+          "complete",
+          "unanswered",
+          "invalid_answers",
+          "sections",
+          "questions",
+          "steps",
+          "warnings",
+          "fc_parameter_candidates",
+          "link",
+          "provisioning"
+        ],
+        "type": "object"
+      },
+      "WizardProvisioning": {
+        "properties": {
+          "profiles": {
+            "description": "Profile capabilities to bring up, in the agent's words.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "services": {
+            "description": "Services to restart, in the agent's words.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profiles",
+          "services"
+        ],
+        "type": "object"
+      },
+      "WizardQuestion": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "section": {
+            "$ref": "#/components/schemas/WizardSection"
+          }
+        },
+        "required": [
+          "key",
+          "section",
+          "options"
+        ],
+        "type": "object"
+      },
+      "WizardSection": {
+        "enum": [
+          "start",
+          "aircraft",
+          "network",
+          "companion",
+          "ros2",
+          "rtk"
+        ],
+        "type": "string"
+      },
+      "WizardSectionProgress": {
+        "properties": {
+          "answered": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "$ref": "#/components/schemas/WizardSection"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "answered",
+          "total"
+        ],
+        "type": "object"
+      },
+      "WizardStep": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/WizardStepKey"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/WizardStepKind"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "type": "object"
+      },
+      "WizardStepKey": {
+        "enum": [
+          "usb_bootstrap",
+          "endpoint_serial",
+          "endpoint_udp_listener",
+          "endpoint_tcp_client",
+          "install_mavros",
+          "configure_px4_uxrce",
+          "configure_ardupilot_dds",
+          "start_xrce_agent",
+          "verify_ros_topics",
+          "connect_rtk_base",
+          "configure_ntrip",
+          "forward_gps_rtcm_data",
+          "verify_rtk_fix",
+          "verify_heartbeat"
+        ],
+        "type": "string"
+      },
+      "WizardStepKind": {
+        "enum": [
+          "automatic",
+          "companion",
+          "fc",
+          "rtk",
+          "verify"
+        ],
+        "type": "string"
+      },
+      "WizardWarning": {
+        "enum": [
+          "recovery_link_missing",
+          "lte_cgnat",
+          "lte_needs_overlay",
+          "autopilot_required_for_dds",
+          "companion_required",
+          "dds_discovery_over_wan",
+          "rtk_companion_missing",
+          "gcs_host_required",
+          "gcs_host_loopback",
+          "gcs_host_not_canonical",
+          "gcs_host_malformed",
+          "gcs_host_ipv6",
+          "gcs_host_not_unicast",
+          "gcs_host_link_local"
+        ],
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -6916,6 +7600,47 @@
         "summary": "Replaces a team's name, color and members in one transaction. A vehicle in another team\nmoves to this one; a vehicle left out leaves it."
       }
     },
+    "/api/fleet/v1/transfer/status": {
+      "get": {
+        "operationId": "transfer_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/fleet/v1/vehicles": {
       "get": {
         "operationId": "list_vehicles",
@@ -7221,6 +7946,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -7257,7 +7992,7 @@
             "session": []
           }
         ],
-        "summary": "Reads the vehicle's config from its agent and shows what a push would change: the diff, the\nsecrets it would deliver, the services it restarts, whether appendix B allows it now, and\nwhether the caller needs an admin's approval. The `token` confirms this preview in the push."
+        "summary": "Reads the vehicle's config from its agent and shows what a push would change: the diff, the\nsecrets it would deliver, the services it restarts, whether appendix B allows it now, and\nwhether the caller needs an admin's approval. The `token` confirms this preview in the push.\nThe body is optional. Its `link`, from the connection wizard, goes back with the push."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/config/push": {
@@ -7322,6 +8057,71 @@
           }
         ],
         "summary": "Pushes the previewed document. Refused with 409 `preview_stale` when anything changed since\nthe preview, 403 `config_approval_required` for an operator without an admin's approval, and\n409 `vehicle_armed` when the vehicle is armed or its state unknown and the push changes paths\noutside `ai.` and `payload.camera.`. The job streams as `Fleet(ConfigJob)` until it is\n`applied`, `not_applied`, or `unknown`."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/connection-wizard/preview": {
+      "post": {
+        "operationId": "connection_wizard_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WizardAnswers"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WizardPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The connection setup plan the answers imply, without secrets and without asking the vehicle.\nIts `link` goes into `POST /vehicles/{sysid}/config/preview` and the push that confirms it;\nits `provisioning` names what to ask of the companion's provisioning."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/design": {
@@ -8094,6 +8894,71 @@
           }
         ],
         "summary": "Starts a full fetch. Answers at once. Progress and the end go out on the app stream as `ops`\n`param_fetch`, and the list is then at `GET /vehicles/{sysid}/params`."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/provisioning/preview": {
+      "post": {
+        "operationId": "provisioning_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProvisioningRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvisioningPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What the vehicle's companion offers to bring up, and its dry run of the request: the changes\nit plans and whether it needs a reboot. Refused like the run itself while the vehicle is armed\nor its armed state is not known: 409 `vehicle_armed`, or `telemetry_stale` with the reason.\n409 `capability_missing` names a profile or service the agent does not offer."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/site-profile": {
