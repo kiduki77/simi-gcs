@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
-use crate::facts::{FactCard, FactSource};
-use crate::provider::RawAnswer;
+use crate::facts::{self, FactCard, FactSource};
+use crate::prose;
+use crate::provider::{RawAnswer, RawFact};
 
 /// One row the answer may cite: a source id and the fields read under it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -77,10 +78,113 @@ pub struct CheckedAnswer {
     pub dropped: Vec<DroppedPart>,
 }
 
-/// Cards for the cited addresses, and prose that passes the prose rule.
+/// Cards shown per reply, and per guess.
+const MAX_CARDS: usize = 24;
+/// Distinct addresses read per part. Addresses that resolve to nothing count too, so a long
+/// list of made-up addresses costs bounded work.
+const MAX_ADDRESSES: usize = 48;
+
+/// Cards for the cited addresses, and prose that passes the prose rule. A withheld reply keeps
+/// its cards.
 pub(crate) fn check(raw: RawAnswer, source: &FactSource) -> CheckedAnswer {
-    let _ = (raw, source);
-    todo!("G7-02 cards: check an answer")
+    let mut dropped = Vec::new();
+    let (facts, problems) = cards(&raw.facts, source);
+    dropped.extend(problems.into_iter().map(|problem| DroppedPart {
+        part: AnswerPart::Fact,
+        problem,
+    }));
+    let mut guesses = Vec::new();
+    for guess in raw.guesses {
+        if guess.text.trim().is_empty() {
+            continue;
+        }
+        match guessed(&guess.text, &guess.facts, source) {
+            Ok(guess) => guesses.push(guess),
+            Err(problem) => dropped.push(DroppedPart {
+                part: AnswerPart::Guess,
+                problem,
+            }),
+        }
+    }
+    let mut next_checks = Vec::new();
+    for text in raw
+        .next_checks
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+    {
+        match prose::shown(text, source.fleet) {
+            Ok(text) => next_checks.push(text),
+            Err(problem) => dropped.push(DroppedPart {
+                part: AnswerPart::NextCheck,
+                problem,
+            }),
+        }
+    }
+    let (reply, withheld) = match raw.reply.filter(|reply| !reply.trim().is_empty()) {
+        Some(reply) => match prose::shown(&reply, source.fleet) {
+            Ok(shown) => (Some(shown), None),
+            Err(problem) => {
+                tracing::info!(?problem, "assistant reply withheld");
+                (None, Some(problem))
+            }
+        },
+        None => (None, None),
+    };
+    CheckedAnswer {
+        reply,
+        withheld,
+        facts,
+        guesses,
+        next_checks,
+        dropped,
+    }
+}
+
+/// The cards of one part's addresses, first-cited order, once each, and why the others gave
+/// none. Past [`MAX_ADDRESSES`] distinct addresses or [`MAX_CARDS`] cards, one `too_many_facts`.
+fn cards(addresses: &[RawFact], source: &FactSource) -> (Vec<FactCard>, Vec<EvidenceProblem>) {
+    let mut read: Vec<&RawFact> = Vec::new();
+    let mut cards: Vec<FactCard> = Vec::new();
+    let mut problems = Vec::new();
+    let mut too_many = false;
+    for address in addresses {
+        if read.contains(&address) {
+            continue;
+        }
+        if read.len() == MAX_ADDRESSES {
+            too_many = true;
+            break;
+        }
+        read.push(address);
+        match facts::resolve(source, address) {
+            Ok(card) if cards.contains(&card) => {}
+            Ok(_) if cards.len() == MAX_CARDS => too_many = true,
+            Ok(card) => cards.push(card),
+            Err(problem) => problems.push(problem),
+        }
+    }
+    if too_many {
+        problems.push(EvidenceProblem::TooManyFacts);
+    }
+    (cards, problems)
+}
+
+/// A guess with its cards: 1 to [`MAX_CARDS`] addresses that all resolve, and text that passes
+/// the prose rule.
+fn guessed(
+    text: &str,
+    addresses: &[RawFact],
+    source: &FactSource,
+) -> Result<EvidenceGuess, EvidenceProblem> {
+    let (facts, problems) = cards(addresses, source);
+    if let Some(problem) = problems.into_iter().next_back() {
+        return Err(problem);
+    }
+    if facts.is_empty() {
+        return Err(EvidenceProblem::UnknownFact);
+    }
+    let text = prose::shown(text, source.fleet)?;
+    Ok(EvidenceGuess { text, facts })
 }
 
 #[cfg(test)]

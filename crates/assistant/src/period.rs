@@ -1,7 +1,7 @@
 //! The turn's own evidence rows: the local time, the dates of any period the question names, and
-//! the screen the question came from. The server resolves "지난주" to dates here, so a reply may
-//! name those dates and still pass the evidence check unchanged. A period row holds no number:
-//! its length comes from the operator's words ("최근 3일"), so it grounds no "3번".
+//! the screen the question came from. The server resolves "지난주" to dates here, so a reply
+//! shows those dates as cards cited from the period row, never in its prose. The words that
+//! asked for the period (`asked`) and the screen row are the operator's, so they are not facts.
 
 use std::sync::LazyLock;
 

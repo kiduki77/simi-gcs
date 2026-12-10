@@ -17,7 +17,7 @@ sha2 = "0.11"
 simi-http = { path = "../simi-http" }
 simi-secrets = { path = "../simi-secrets" }
 simi-store = { path = "../simi-store" }
-time = "0.3.55"
+time = { version = "0.3.55", features = ["parsing"] }
 tokio = { version = "1.54.1", default-features = false, features = ["sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"

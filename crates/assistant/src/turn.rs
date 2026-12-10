@@ -367,7 +367,20 @@ pub(crate) fn remembered(reply: Option<&str>, facts: &[FactCard]) -> Option<Mess
     if reply.is_none() && facts.is_empty() {
         return None;
     }
-    todo!("G7-02 cards: remember the reply and the shown cards")
+    let cards = facts.iter().map(FactCard::remembered);
+    let text = reply
+        .map(str::to_owned)
+        .into_iter()
+        .chain(cards)
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    Some(Message {
+        speaker: Speaker::Assistant,
+        text: text.chars().take(MAX_REMEMBERED_CHARS).collect(),
+    })
 }
 
 pub(crate) fn new_id() -> String {

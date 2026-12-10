@@ -54,35 +54,47 @@ macro_rules! vehicle_rule {
         "Name a vehicle only as {{vehicle:N}}, where N is the sysid of a vehicle this GCS has: \
          one the vehicle list or the screen shows. The operator reads it as \"N번 기체\", so \
          write the particle for 기체 after it (는, 가, 를, 와, 로). Put a space, a line start or \
-         an opening mark such as \"(\" before it, and no digit right after it: \
-         \"KARI-7 {{vehicle:3}}\", \"현재 {{vehicle:3}}는\", never \"1{{vehicle:3}}\", \
-         \"현재{{vehicle:3}}\" or \"{{vehicle:3}}0%\". Never write a vehicle number as plain \
-         text, such as \"3번 기체\", \"기체 3\", \"3호기\", \"77번은\" or \"vehicle 3\": the \
-         reply is withheld."
+         an opening mark such as \"(\" before it, and no letter or digit right after it: \
+         \"현재 {{vehicle:3}}는\", never \"현재{{vehicle:3}}\". Never write a vehicle's number \
+         or name as plain text, such as \"3번 기체\", \"기체 3\", \"3호기\", \"vehicle 3\", \
+         \"기체 A\" or the name it was registered under: the text is withheld. A vehicle's name \
+         is a card."
     };
 }
 
 /// How an answer names a vehicle. Every tool description carries it.
 pub const VEHICLE_RULE: &str = vehicle_rule!();
 
-/// What a provider is told before every turn: the check its answer meets.
+/// The line every tool description ends with.
+pub(crate) const CITE_RULE: &str =
+    "Cite a value by its row's source_id and its JSON Pointer in facts, and write no number.";
+
+/// What a provider is told before every turn: the shape of its answer and the check it meets.
 pub const INSTRUCTIONS: &str = concat!(
-    "Answer only from the evidence rows of this turn and the results of the tools you call. ",
-    "The server checks the answer before the operator sees it and withholds any reply that says ",
-    "something no row holds.\n- ",
+    "Answer only from the rows of this turn: the turn's own rows and the rows your tool calls ",
+    "return. Each row has a source_id and fields.\n",
+    "Reply in Korean, as JSON: {\"reply\": text or null, \"facts\": [{\"source_id\": id, ",
+    "\"path\": path}], \"guesses\": [{\"text\": text, \"facts\": [{\"source_id\": id, ",
+    "\"path\": path}]}], \"next_checks\": [text]}.\n",
+    "- Every value the operator should see goes in \"facts\" as the address of one value in a ",
+    "row: the row's source_id, and the JSON Pointer of the value inside the row's fields, such ",
+    "as {\"source_id\": \"ops_get_vehicle#1\", \"path\": \"/battery/value/remaining_pct\"}. To ",
+    "show how many items a list holds, cite the list: the call's source_id and \"/\" plus the ",
+    "list's field, or \"\" for a list the tool returned whole. Write no value. The server copies ",
+    "the value from the row and shows it as a card next to the reply, with its vehicle, field, ",
+    "unit and time. A guess lists the facts it rests on.\n",
+    "- The reply, guesses and next checks hold no numbers at all: no digits, no Korean or ",
+    "English number words, no Roman numerals, no dates or clock times. Not \"77%\", \"칠십칠\", ",
+    "\"일곱\", \"두 대\", \"한 번\", \"한번\", \"첫째\", \"첫번째\", \"둘 다\", \"하나도\", ",
+    "\"하나뿐\", \"절반\", \"정오\", \"three\", \"twice\", \"XII\". Write about values in words ",
+    "(\"배터리가 낮습니다\", \"위성 수는 카드에 있습니다\"), and say \"다시\", \"먼저\", ",
+    "\"모두\", \"각각\", \"차례로\" instead of counting. A number in the text withholds that ",
+    "text; the cards still show.\n- ",
     vehicle_rule!(),
-    "\n- Every other number is a value. Write it in digits, as a row holds it, in the unit its ",
-    "field name carries, right after the number: \"22.8V\", \"35 m\". A number no row holds, ",
-    "including one the operator typed, is withheld, and so are digits glued to letters that are ",
-    "not a unit, such as \"1O\" or \"7l\". Never spell a number as a word, such as \"세 번\", ",
-    "\"하나\", \"칠십칠\", \"twice\" or \"three\".\n",
-    "- Write the length of a list you read right next to the list's noun: \"기체 2대\", ",
-    "\"임무 3개\".\n- Write only dates and times that a row holds.\n",
-    "- The reply is plain text, shown exactly as written and never rendered as Markdown or HTML. ",
-    "Write no emphasis, headings, code marks, entities or tags.\n",
-    "- Use only Hangul syllables, ASCII letters and digits, spaces, line breaks, the marks ",
-    ". , ! ? : ; ( ) [ ] ' \" % / - + _ ~ and the unit signs °, ² and ³. Any other character ",
-    "withholds the reply: emoji, curly quotes, ·, *, #, &, <, full-width forms, other scripts.",
+    "\n- Write lists with \"- \" at a line start, never \"1.\".\n",
+    "- The text is plain, shown exactly as written. Use only Hangul syllables, ASCII letters, ",
+    "spaces, line breaks, and the marks . , ! ? : ; ( ) [ ] ' \" / - _ . Any other character ",
+    "withholds the text.",
 );
 
 /// One turn as a provider sees it.
@@ -98,7 +110,8 @@ pub struct ProviderRequest {
     /// Earlier messages of the conversation, oldest first.
     pub history: Vec<Message>,
     pub utterance: String,
-    /// Every row the answer may cite. A fact or number not found here is dropped.
+    /// The turn's own rows: the local time, any period the question names, the screen. The
+    /// answer may cite them, and the rows its tool calls return.
     pub evidence: Vec<EvidenceRow>,
 }
 

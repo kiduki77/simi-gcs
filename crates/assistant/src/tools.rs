@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use utoipa::openapi::OpenApi;
 
 use crate::evidence::EvidenceRow;
-use crate::provider::VEHICLE_RULE;
+use crate::provider::{CITE_RULE, VEHICLE_RULE};
 
 /// Tool calls one turn may make.
 pub const MAX_CALLS_PER_TURN: usize = 8;
@@ -193,9 +193,15 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
         .collect::<Vec<_>>()
         .join("\n");
     let description = if summary.is_empty() {
-        format!("{} {}\n{VEHICLE_RULE}", route.method, route.path)
+        format!(
+            "{} {}\n{VEHICLE_RULE}\n{CITE_RULE}",
+            route.method, route.path
+        )
     } else {
-        format!("{summary}\n{} {}\n{VEHICLE_RULE}", route.method, route.path)
+        format!(
+            "{summary}\n{} {}\n{VEHICLE_RULE}\n{CITE_RULE}",
+            route.method, route.path
+        )
     };
     let role = match route.auth {
         Auth::Session(role) => Some(role),

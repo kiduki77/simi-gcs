@@ -41,12 +41,18 @@ const FIELD_SUFFIXES: &[(&str, FactUnit)] = &[
     ("_a", FactUnit::Amps),
 ];
 
-/// The unit a field's name carries, as in `alt_m` or `battery_pct`.
+/// The unit a field's name carries, as in `alt_m` or `battery_pct`. A whole key is a unit only
+/// when it is a suffix word of two or more letters, as `deg` in `heading.value.deg`: `v` or `a`
+/// alone says nothing.
 pub fn of_field(name: &str) -> Option<FactUnit> {
     let name = name.to_ascii_lowercase();
     FIELD_SUFFIXES
         .iter()
-        .find(|(suffix, _)| name.ends_with(suffix))
+        .find(|(suffix, _)| {
+            let word = &suffix[1..];
+            name.ends_with(suffix)
+                || name == word && word.len() >= 2 && word.bytes().all(|b| b.is_ascii_alphabetic())
+        })
         .map(|&(_, unit)| unit)
 }
 
