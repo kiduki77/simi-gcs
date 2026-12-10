@@ -38,7 +38,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0003_event_origin",
         "0004_sortie_index",
         "0005_retrieval_jobs",
-        "0006_auto_release"
+        "0006_auto_release",
+        "0007_retrieval_job_ids"
     ]
 );
 

@@ -6,7 +6,8 @@
 //! every view that stands over earlier ones takes a fresh epoch, and an attempt's own writes land
 //! only while the job is still under the epoch the attempt started with. A finished job never
 //! opens again in the store, so nothing but the stored end of the attempt that holds it writes
-//! over a finished entry.
+//! over a finished entry. That rests on job ids never being given twice, which migration `0007`
+//! makes a schema guarantee. A pruned job's id never comes back as a new job.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

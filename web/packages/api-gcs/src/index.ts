@@ -955,7 +955,10 @@ export interface components {
             file_count: number;
             /** Format: int64 */
             generation: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Never given to another job, also after this one is pruned.
+             */
             id: number;
             reason?: components["schemas"]["RetrievalReason"] | null;
             /**
