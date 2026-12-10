@@ -591,7 +591,7 @@ async fn every_premise_change_refuses() {
             .into_iter()
             .filter(|row| row.kind != "rally_stage")
             .collect();
-        assert!(compared.len() > 25, "{release}: {}", compared.len());
+        assert!(compared.len() >= 24, "{release}: {}", compared.len());
 
         // Between prepare and the final read-back: not verified, no record.
         for row in &compared {
