@@ -1319,7 +1319,7 @@ export interface components {
             tiles: number;
         };
         /** @enum {string} */
-        BasemapRegionStatus: "downloading" | "complete" | "partial";
+        BasemapRegionStatus: "downloading" | "complete" | "partial" | "empty";
         BasemapRegions: {
             /**
              * Format: int64
