@@ -259,6 +259,18 @@ pub(crate) fn vehicle_rtl_alt_m(layout: &Layout, read: &ReadSet) -> Option<f64> 
     Some(unit.to_metres(number(read.value(name.as_str())?)))
 }
 
+/// ArduCopter's `FENCE_MARGIN` default: the return stays this far under `FENCE_ALT_MAX`.
+const AP_FENCE_MARGIN_M: f64 = 2.0;
+
+/// The fence is off and cannot turn itself on: `FENCE_ENABLE` 0, `FENCE_AUTOENABLE` 0 or not
+/// listed (before 4.6), and no onboard fence stage, which turns it on. Only then does ArduPilot
+/// return above `FENCE_ALT_MAX`.
+fn fence_stays_off(read: &ReadSet, profile: &SafetyProfile) -> bool {
+    profile.fence_action.is_none()
+        && int_of(read, "FENCE_ENABLE") == Some(0)
+        && int_of(read, "FENCE_AUTOENABLE").unwrap_or(0) == 0
+}
+
 pub(crate) fn return_model(
     layout: &Layout,
     read: &ReadSet,
@@ -270,15 +282,16 @@ pub(crate) fn return_model(
         .unwrap_or(0.0);
     match layout.firmware {
         Firmware::ArduPilot => {
-            // The onboard fence stage turns the fence on, so with a fence action it counts as on.
-            let enabled = profile.fence_action.is_some() || int_of(read, "FENCE_ENABLE") != Some(0);
-            let altitude_fence = enabled
+            let altitude_fence = !fence_stays_off(read, profile)
                 && int_of(read, "FENCE_TYPE")
                     .is_some_and(|bits| bits & i64::from(AP_FENCE_ALT_BIT) != 0);
+            let margin = real_of(read, "FENCE_MARGIN").unwrap_or(AP_FENCE_MARGIN_M);
             ReturnModel::ArduPilot {
                 rtl_alt_m,
                 cone_slope: real_of(read, "RTL_CONE_SLOPE"),
-                fence_alt_max_m: real_of(read, "FENCE_ALT_MAX").filter(|_| altitude_fence),
+                fence_alt_max_m: real_of(read, "FENCE_ALT_MAX")
+                    .filter(|_| altitude_fence)
+                    .map(|max| max - margin),
             }
         }
         Firmware::Px4 => ReturnModel::Px4 {
@@ -376,7 +389,14 @@ pub(crate) fn comparisons(
                 "RTL_CONE_SLOPE",
                 "RC_OPTIONS",
                 "FENCE_ALT_MAX",
+                "FENCE_AUTOENABLE",
+                "FENCE_MARGIN",
             ]);
+            // The onboard fence stage writes FENCE_ENABLE itself; the model then counts the fence
+            // as on whatever it held.
+            if profile.fence_action.is_none() {
+                premises.push("FENCE_ENABLE");
+            }
             if let Some((name, _)) = &layout.rtl_alt_final {
                 premises.push(name.as_str());
             }

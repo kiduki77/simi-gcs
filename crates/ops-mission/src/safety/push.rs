@@ -18,7 +18,7 @@ use utoipa::ToSchema;
 use super::{
     AckWarning, ConfirmLinkLoss, CurrentLinkLoss, EffectiveSafety, FenceFault, FirmwareName,
     LinkLossChoice, OperatorChoice, ParamWrite, PassCache, PortError, RallyFault, RawParam,
-    RowOutcome, SafetyError, SafetyField, SafetyPlan, SafetyVehicle, SafetyWarning, Staged,
+    RowOutcome, SafetyError, SafetyField, SafetyPlan, SafetyVehicle, SafetyWarning, Staged, judge,
     read_names, version_text,
 };
 use crate::plan::{FenceAction, RallyPoint};
@@ -171,6 +171,21 @@ pub(crate) fn same(a: ParamValue, b: ParamValue) -> bool {
         (ParamValue::Int(a), ParamValue::Int(b)) => a == b,
         (ParamValue::Real(a), ParamValue::Real(b)) => a.to_bits() == b.to_bits(),
         _ => false,
+    }
+}
+
+/// `landed` with the bits recorded for `name` as prepare judged them: the read-back holds the
+/// owned bits to what the write left and the recorded bits to the judgment.
+fn with_judged_record(staged: &Staged, name: &ParamName, landed: ParamValue) -> ParamValue {
+    let Some(judge::Recorded::Bits(bits)) = staged.recorded.get(name) else {
+        return landed;
+    };
+    match (landed, staged.judged.value(name.as_str())) {
+        (ParamValue::Int(landed), Some(ParamValue::Int(judged))) => {
+            let bits = i64::from(*bits);
+            ParamValue::Int((landed & !bits) | (judged & bits))
+        }
+        _ => landed,
     }
 }
 
@@ -605,7 +620,32 @@ impl<'a> Push<'a> {
                 RowOutcome::NotAttempted => {}
             }
         }
+        if stopped.is_none() {
+            stopped = self.recorded_changed();
+        }
         stopped.map_or(Ok(()), Err)
+    }
+
+    /// A written row whose recorded bits the vehicle no longer held as prepare judged them when
+    /// the parameter stage read it fresh. The judgment, and the warnings shown for it, no longer
+    /// hold, so the operator prepares again.
+    fn recorded_changed(&self) -> Option<SafetyError> {
+        self.rows.iter().find_map(|row| {
+            let name = &row.write.name;
+            let judged = self.staged.judged.value(name.as_str())?;
+            let compared = match self.staged.recorded.get(name)? {
+                judge::Recorded::Whole => Compared::Whole,
+                judge::Recorded::Bits(bits) => Compared::Bits {
+                    owned: 0,
+                    recorded: *bits,
+                },
+            };
+            (!compared.matches(judged, row.previous)).then(|| SafetyError::NotVerified {
+                item: name.as_str().to_owned(),
+                wanted: ExactValue::of(judged),
+                read: Some(ExactValue::of(row.landed.unwrap_or(row.previous))),
+            })
+        })
     }
 
     /// Every name, the rally points and the fence read again and compared: written names with
@@ -618,9 +658,10 @@ impl<'a> Push<'a> {
             .iter()
             .map(|row| {
                 let compared = staged.compared(Some(&row.write), &row.write.name);
+                let landed = row.landed.unwrap_or(row.wanted);
                 (
                     row.write.name.clone(),
-                    row.landed.unwrap_or(row.wanted),
+                    with_judged_record(staged, &row.write.name, landed),
                     compared,
                 )
             })

@@ -205,8 +205,10 @@ pub fn table_names(firmware: Firmware) -> &'static [&'static str] {
             "BATT_FS_LOW_ACT",
             "FENCE_ACTION",
             "FENCE_ENABLE",
+            "FENCE_AUTOENABLE",
             "FENCE_TYPE",
             "FENCE_ALT_MAX",
+            "FENCE_MARGIN",
         ],
         Firmware::Px4 => &[
             "RTL_RETURN_ALT",
@@ -415,8 +417,10 @@ impl Layout {
                             "BATT_FS_LOW_ACT",
                             "FENCE_ACTION",
                             "FENCE_ENABLE",
+                            "FENCE_AUTOENABLE",
                             "FENCE_TYPE",
                             "FENCE_ALT_MAX",
+                            "FENCE_MARGIN",
                         ] as &[&str],
                     )
                 }

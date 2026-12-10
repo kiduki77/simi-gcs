@@ -137,6 +137,9 @@ pub enum PlanIssueCode {
     RtlBelowTerrain,
     /// `params.count` rally points, over `params.max`.
     TooManyRallyPoints,
+    /// The rally altitude `params.value` at `params.field` is not a whole number of metres.
+    /// ArduPilot stores rally altitudes in whole metres, so every plan takes whole metres only.
+    RallyAltNotWhole,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.
@@ -415,6 +418,17 @@ fn push_safety_issues(safety: &SafetyProfile, issues: &mut Issues) {
                 0.0,
                 RALLY_ALT_MAX_M,
                 point.alt_m,
+            );
+        }
+    }
+    for (index, point) in safety.rally.iter().enumerate() {
+        let in_range = point.alt_m > 0.0 && point.alt_m <= RALLY_ALT_MAX_M;
+        if in_range && point.alt_m.fract() != 0.0 {
+            issues.push(
+                PlanIssueCode::RallyAltNotWhole,
+                None,
+                None,
+                json!({ "field": format!("safety.rally[{index}].alt_m"), "value": point.alt_m }),
             );
         }
     }
