@@ -4,6 +4,9 @@
 //! function, so a terrain-following survey photographs from the same height above every point.
 //!
 //! **Datum.** The ground under home and under every item comes from [`Terrain`] (GLO-30, EGM2008).
+//! Where a world package covers home, home stands on its lowest layer, a DTM where it has one,
+//! since a roof or tree top under home would lower every flown altitude. A target above the
+//! ground stands on the surface, the trees and roofs included.
 //! A plan's sea level is EGM2008 too. The altitude a vehicle reports for its home is never used:
 //! barometric and GNSS altitudes drift by metres. When it is more than
 //! [`HOME_AMSL_TOLERANCE_M`] from the terrain's, the result carries
@@ -149,7 +152,8 @@ pub async fn home_ground(
     source: HomeSource,
 ) -> Result<HomeGround, PlanIssue> {
     check_home(position, above_ground_m)?;
-    match read_ground(terrain, &[lonlat(position)]).await.remove(0) {
+    let ground = terrain.standing_ground(&[lonlat(position)]).await;
+    match grounds(ground, 1).remove(0) {
         Ok(ground_amsl_m) => Ok(HomeGround {
             position,
             ground_amsl_m,
@@ -718,11 +722,16 @@ fn assemble(
     }
 }
 
+/// The surface under targets above the ground: over trees, above the trees.
 async fn read_ground(terrain: &Terrain, points: &[LonLat]) -> Vec<Result<f64, Value>> {
     if points.is_empty() {
         return Vec::new();
     }
-    match terrain.elevations(points).await {
+    grounds(terrain.elevations(points).await, points.len())
+}
+
+fn grounds(read: Result<Vec<Elevation>, TerrainRefusal>, count: usize) -> Vec<Result<f64, Value>> {
+    match read {
         Ok(elevations) => elevations
             .into_iter()
             .map(|elevation| match elevation {
@@ -730,7 +739,7 @@ async fn read_ground(terrain: &Terrain, points: &[LonLat]) -> Vec<Result<f64, Va
                 Elevation::Unknown { reason } => Err(json!(reason)),
             })
             .collect(),
-        Err(refusal) => vec![Err(refusal_reason(refusal)); points.len()],
+        Err(refusal) => vec![Err(refusal_reason(refusal)); count],
     }
 }
 

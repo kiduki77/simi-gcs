@@ -30,10 +30,16 @@
 //! within one block of the leg. A block not looked inside leaves the leg partly covered, so
 //! GLO-30 and the older layers answer there too.
 //!
-//! Point heights (`/elevations`, home, heights above the ground, the drawn samples) come from the
-//! newest layer that covers the point, DSM before DTM in a package. They are not raised to the
-//! highest source as the ceiling is. Home is the datum every altitude is flown above, so a home
-//! ground set too high lowers every flown altitude by as much. Clearance is the ceiling's job.
+//! Point heights are not raised to the highest source as the ceiling is. Clearance is the
+//! ceiling's job. Which layer a point takes depends on what the height is for.
+//! - Home ground takes the lowest layer that covers the point ([`PointRule::Lowest`]), so a DTM
+//!   where the package has one. Home is the datum every altitude is flown above, so a home ground
+//!   set on a roof or a tree top lowers every flown altitude by as much. One set too low only
+//!   raises them.
+//! - `/elevations`, the surface grid, the drawn samples and targets above the ground take the
+//!   newest layer, DSM before DTM in a package ([`PointRule::Surface`]). A target above the
+//!   ground over trees is then above the trees, which is the safe side, and the ceiling still
+//!   judges the stretch to it.
 
 use std::ops::RangeInclusive;
 
@@ -70,6 +76,16 @@ pub struct WalkBudget {
     pub path: usize,
 }
 
+/// Which layer's height a point takes where several cover it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointRule {
+    /// The newest layer, DSM before DTM in a package: the surface flown over.
+    Surface,
+    /// The lowest layer: the ground a vehicle stands on, the bare earth of a DTM rather than a
+    /// DSM's roof or tree top.
+    Lowest,
+}
+
 /// Layers in the order they are read.
 #[derive(Debug, Default)]
 pub struct Layers(pub Vec<PackageLayer>);
@@ -99,13 +115,16 @@ impl Layers {
         self.0.is_empty()
     }
 
-    pub fn point(&self, cache: &ChunkCache, p: LonLat) -> Option<Elevation> {
-        self.0.iter().find_map(|layer| {
-            layer.point(cache, p).map(|amsl_m| Elevation::Known {
-                amsl_m,
-                source: layer.source(),
-            })
-        })
+    pub fn point(&self, cache: &ChunkCache, p: LonLat, rule: PointRule) -> Option<Elevation> {
+        let mut heights = self
+            .0
+            .iter()
+            .filter_map(|layer| Some((layer.point(cache, p)?, layer.source())));
+        let (amsl_m, source) = match rule {
+            PointRule::Surface => heights.next(),
+            PointRule::Lowest => heights.min_by(|a, b| a.0.total_cmp(&b.0)),
+        }?;
+        Some(Elevation::Known { amsl_m, source })
     }
 
     /// Each leg's ceiling, as far as the package layers know it.

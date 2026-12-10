@@ -14,8 +14,9 @@
 //! trees and roofs is the safe one. Where no package covers a point, GLO-30 answers. A leg's
 //! ceiling, in place too, is never lower than any source that covers part of it, and a package
 //! DTM, which is bare earth, never undercuts GLO-30's surface. A point's height is the newest
-//! layer's, because home is the datum every altitude is flown above. A long leg over a fine
-//! package is bounded with the layer's max pyramid, within one walk budget for the whole path.
+//! layer's, except home's, which is the lowest layer's: home is the datum every altitude is flown
+//! above, and a roof under it would lower them all. A long leg over a fine package is bounded
+//! with the layer's max pyramid, within one walk budget for the whole path.
 //! See [`package`] and [`pyramid`].
 //!
 //! **Heights.** GLO-30 is a surface model (DSM): it includes trees and buildings. Its heights are
@@ -60,7 +61,7 @@ use crate::plan::PlanPoint;
 
 pub use glo30::{GLO30_ATTRIBUTION, GLO30_BASE_URL, glo30_tile_name};
 pub use package::PackageLayer;
-use package::{PackageCeiling, WalkBudget};
+use package::{PackageCeiling, PointRule, WalkBudget};
 pub use pyramid::Pyramid;
 
 /// Shown for heights from a world package. Each package lists its sources in its licenses.
@@ -314,17 +315,33 @@ impl Terrain {
         M_PER_DEG_LAT / f64::from(self.inner.tiles.posts_per_degree())
     }
 
-    /// One elevation per point, in order.
+    /// One elevation per point, in order: the surface flown over, the newest package layer where
+    /// packages cover it.
     pub async fn elevations(&self, points: &[LonLat]) -> Result<Vec<Elevation>, TerrainRefusal> {
-        self.points(points.to_vec()).await
+        self.points(points.to_vec(), PointRule::Surface).await
     }
 
-    async fn points(&self, points: Vec<LonLat>) -> Result<Vec<Elevation>, TerrainRefusal> {
+    /// One elevation per point, in order: the ground a vehicle stands on, the lowest package
+    /// layer where packages cover it. For home.
+    pub async fn standing_ground(
+        &self,
+        points: &[LonLat],
+    ) -> Result<Vec<Elevation>, TerrainRefusal> {
+        self.points(points.to_vec(), PointRule::Lowest).await
+    }
+
+    async fn points(
+        &self,
+        points: Vec<LonLat>,
+        rule: PointRule,
+    ) -> Result<Vec<Elevation>, TerrainRefusal> {
         let ppd = self.inner.tiles.posts_per_degree();
         let (points, known) = self
             .read_packages(move |layers, cache| {
-                let known: Vec<Option<Elevation>> =
-                    points.iter().map(|&p| layers.point(cache, p)).collect();
+                let known: Vec<Option<Elevation>> = points
+                    .iter()
+                    .map(|&p| layers.point(cache, p, rule))
+                    .collect();
                 (points, known)
             })
             .await;
@@ -391,8 +408,10 @@ impl Terrain {
             .read_packages(move |layers, cache| {
                 let ends: Vec<(LonLat, LonLat)> = legs.iter().map(sample::Leg::ends).collect();
                 let ceilings = layers.ceilings(cache, &ends, WALK_BUDGET);
-                let stations: Vec<Option<Elevation>> =
-                    stations.iter().map(|&p| layers.point(cache, p)).collect();
+                let stations: Vec<Option<Elevation>> = stations
+                    .iter()
+                    .map(|&p| layers.point(cache, p, PointRule::Surface))
+                    .collect();
                 (legs, ceilings, stations)
             })
             .await;
@@ -423,7 +442,9 @@ impl Terrain {
         let mid_lat = (bounds.south + bounds.north) / 2.0;
         let spacing_m = M_PER_DEG_LAT / f64::from(ppd) * mid_lat.to_radians().cos();
         let grid = Grid::new(bounds, spacing_m, max_cells);
-        let elevations = self.points(grid.points().collect()).await?;
+        let elevations = self
+            .points(grid.points().collect(), PointRule::Surface)
+            .await?;
         Ok(GridHeights { grid, elevations })
     }
 

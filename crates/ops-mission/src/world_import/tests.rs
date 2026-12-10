@@ -630,6 +630,54 @@ async fn an_in_place_leg_reads_every_package_that_covers_it() {
     );
 }
 
+/// The fixture with a DSM `dsm` added beside its DTM `dtm`.
+fn with_dtm_and_dsm(dtm: Vec<u8>, dsm: Vec<u8>) -> (Value, Vec<Vec<u8>>) {
+    let (mut manifest, mut blobs) = with_dtm(dtm);
+    let mut artifact = manifest["artifacts"][0].clone();
+    let sha256 = Sha256::of(&dsm);
+    artifact["id"] = json!("dsm");
+    artifact["kind"] = json!({ "type": "dsm" });
+    artifact["sha256"] = json!(sha256.to_string());
+    artifact["size"] = json!(dsm.len());
+    artifact["storage"]["path"] = json!(sha256.blob_path());
+    manifest["artifacts"].as_array_mut().unwrap().push(artifact);
+    blobs.push(dsm);
+    (manifest, blobs)
+}
+
+#[tokio::test]
+async fn home_stands_on_the_lowest_layer_and_the_surface_is_the_dsm() {
+    let home = crate::plan::PlanPoint {
+        lat_deg: ON_DTM.lat,
+        lon_deg: ON_DTM.lon,
+    };
+    let roof = slope().map(|row| row.map(|h| h + 20.0));
+    let below = slope().map(|row| row.map(|h| h - 1.0));
+    for (dsm, ground, surface) in [
+        (roof, (51.5, PackageDtm), (71.5, PackageDsm)),
+        (below, (50.5, PackageDsm), (50.5, PackageDsm)),
+    ] {
+        let fixture = Fixture::new().await;
+        let (manifest, blobs) =
+            with_dtm_and_dsm(dtm(slope(), Some("-32768")), dtm(dsm, Some("-32768")));
+        fixture.import(&archive(&manifest, &blobs)).await.unwrap();
+        assert_height(fixture.height(ON_DTM).await, surface);
+        let standing = crate::terrain_follow::home_ground(
+            &fixture.terrain,
+            home,
+            0.0,
+            crate::terrain_follow::HomeSource::PlannedTakeoff,
+        )
+        .await
+        .unwrap();
+        assert!((standing.ground_amsl_m - ground.0).abs() < 1e-6);
+        assert_height(
+            fixture.terrain.standing_ground(&[ON_DTM]).await.unwrap()[0],
+            ground,
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_dsm_over_the_whole_leg_is_the_ceiling_without_glo30() {
     let south_east = LonLat {
