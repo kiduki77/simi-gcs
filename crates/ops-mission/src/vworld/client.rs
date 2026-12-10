@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::http::header::RETRY_AFTER;
 use axum::http::{Request, StatusCode};
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -36,6 +37,10 @@ pub struct ApiKey(String);
 impl ApiKey {
     pub fn new(key: String) -> ApiKey {
         ApiKey(key)
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
     }
 }
 
@@ -118,6 +123,28 @@ pub enum BoxFetch {
     Cancelled,
 }
 
+/// One `200 OK` answer.
+pub(crate) struct Answer {
+    pub body: Bytes,
+}
+
+/// A failed GET. `retry_after` is the delay a refusal asked for in seconds; an HTTP date is
+/// not read.
+#[derive(Debug)]
+pub(crate) struct Failed {
+    pub error: FetchError,
+    pub retry_after: Option<Duration>,
+}
+
+impl From<FetchError> for Failed {
+    fn from(error: FetchError) -> Self {
+        Failed {
+            error,
+            retry_after: None,
+        }
+    }
+}
+
 type Client =
     hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
@@ -185,41 +212,83 @@ impl VworldClient {
         .map(|(name, value)| format!("{name}={}", encode(value)))
         .collect::<Vec<_>>()
         .join("&");
-        let request = Request::get(format!("{}/req/data?{query}", self.base))
+        let answer = self
+            .get(
+                &format!("/req/data?{query}"),
+                REQUEST_TIMEOUT,
+                MAX_PAGE_BYTES,
+                layer,
+            )
+            .await?;
+        parse_page(&answer.body)
+    }
+
+    /// One GET of `path_and_query` under the base, at most `max_bytes` long and done within
+    /// `timeout`. `what` names the request in log lines, which never carry the URL.
+    pub(crate) async fn get(
+        &self,
+        path_and_query: &str,
+        timeout: Duration,
+        max_bytes: usize,
+        what: &str,
+    ) -> Result<Answer, FetchError> {
+        self.get_or_wait(path_and_query, timeout, max_bytes, what)
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// [`Self::get`], keeping the `Retry-After` seconds of a refusal that sent one.
+    pub(crate) async fn get_or_wait(
+        &self,
+        path_and_query: &str,
+        timeout: Duration,
+        max_bytes: usize,
+        what: &str,
+    ) -> Result<Answer, Failed> {
+        let request = Request::get(format!("{}{path_and_query}", self.base))
             .body(Empty::new())
-            .map_err(|_| FetchError::Malformed)?;
-        let body = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            .map_err(|_| Failed::from(FetchError::Malformed))?;
+        tokio::time::timeout(timeout, async {
             let response = self.http.request(request).await.map_err(|error| {
                 tracing::warn!(
                     connect = error.is_connect(),
-                    layer,
-                    "a V-World page did not arrive"
+                    what,
+                    "a V-World answer did not arrive"
                 );
                 FetchError::Unreachable
             })?;
             match response.status() {
                 StatusCode::OK => {}
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    return Err(FetchError::KeyRejected);
+                    return Err(FetchError::KeyRejected.into());
                 }
                 status => {
-                    return Err(FetchError::HttpStatus {
-                        status: status.as_u16(),
+                    let retry_after = response
+                        .headers()
+                        .get(RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|text| text.trim().parse().ok())
+                        .map(Duration::from_secs);
+                    return Err(Failed {
+                        error: FetchError::HttpStatus {
+                            status: status.as_u16(),
+                        },
+                        retry_after,
                     });
                 }
             }
-            Limited::new(response.into_body(), MAX_PAGE_BYTES)
+            let body = Limited::new(response.into_body(), max_bytes)
                 .collect()
                 .await
                 .map(http_body_util::Collected::to_bytes)
-                .map_err(|_| FetchError::Unreachable)
+                .map_err(|_| FetchError::Unreachable)?;
+            Ok(Answer { body })
         })
         .await
         .map_err(|_| {
-            tracing::warn!(layer, "a V-World page timed out");
-            FetchError::Unreachable
-        })??;
-        parse_page(&body)
+            tracing::warn!(what, "a V-World answer timed out");
+            Failed::from(FetchError::Unreachable)
+        })?
     }
 
     /// Every feature of `layer` in `bbox` into `into`, keyed by feature ID. Pages on until the
@@ -415,7 +484,7 @@ fn coordinates_bbox(coordinates: &Value) -> Option<Bbox> {
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters.
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {

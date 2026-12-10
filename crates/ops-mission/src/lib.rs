@@ -5,7 +5,7 @@
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
 //! - [`validate`]: every issue of a plan, as data.
 //! - [`support`]: which mission commands each firmware accepts.
-//! - [`survey`]: the area and split survey planners.
+//! - [`survey`]: the area, split and corridor survey planners.
 //! - [`separation`]: how close the legs of plans come.
 //! - [`library`]: saved plans and their revisions.
 //! - [`file`] and [`qgc`]: mission files, Simi JSON v1 and QGroundControl `.plan`.
@@ -15,9 +15,12 @@
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
 //! - [`terrain_follow`]: altitudes above sea level or the ground made relative to home, with
 //!   points added where the ground rises.
+//! - [`basemap`]: background map tiles kept for offline use and place search, under
+//!   `/api/ops/v1/basemap`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
 //!   `/api/ops/v1/spatial`.
 
+pub mod basemap;
 pub mod expand;
 pub mod file;
 pub mod http;

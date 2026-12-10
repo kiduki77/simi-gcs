@@ -41,6 +41,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/basemap/downloads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keeps a new region and starts downloading its tiles, zoom 6 up to `max_zoom`. Tiles another
+         *     region already keeps are not fetched again. Progress is the app stream's `ops`
+         *     `basemap_download`.
+         */
+        post: operations["start_basemap_download"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/downloads/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Stops a download after the tiles in flight. Its region keeps what arrived and becomes
+         *     `partial`. A download that already ended has nothing to stop.
+         */
+        delete: operations["cancel_basemap_download"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/regions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The kept regions with their tiles and size, and the file's size and limit. */
+        get: operations["list_basemap_regions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/regions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forgets a region. Tiles another region holds stay. */
+        delete: operations["delete_basemap_region"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Places and road addresses from V-World search. Needs the internet and the map key. */
+        get: operations["search_places"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/basemap/{layer}/{z}/{x}/{y}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One map tile, kept on this PC or, when V-World answers within 3 s, from V-World. The
+         *     `x-simi-tile-source` header says which. 404 when neither has it, so a missing tile is never
+         *     drawn as empty sea.
+         */
+        get: operations["basemap_tile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/events": {
         parameters: {
             query?: never;
@@ -256,6 +369,23 @@ export interface paths {
         put?: never;
         /** Plans an area survey: its lines, photo points, and the plan step that flies them. */
         post: operations["survey_area"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/corridor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plans a corridor survey: its passes, photo points, and the plan step that flies them. */
+        post: operations["survey_corridor"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1070,6 +1200,108 @@ export interface components {
             ground_amsl_m: number;
             position: components["schemas"]["PlanPoint"];
         };
+        /** @description The newest download, as the app stream's `ops` `basemap_download` sends it. */
+        BasemapDownload: {
+            /**
+             * Format: int64
+             * @description Kept already when the download started.
+             */
+            already_kept: number;
+            ended?: components["schemas"]["DownloadEnd"] | null;
+            /**
+             * Format: int64
+             * @description Asked for, and still failing after retries.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Fetched and kept by this download.
+             */
+            fetched: number;
+            /**
+             * Format: int64
+             * @description The region it keeps; `DELETE /basemap/downloads/{id}` cancels it.
+             */
+            id: number;
+            layers: components["schemas"]["TileLayer"][];
+            /**
+             * Format: int64
+             * @description Asked for, and outside V-World's service area.
+             */
+            missing: number;
+            name: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            /**
+             * Format: int64
+             * @description Tiles wanted over every layer.
+             */
+            total: number;
+        };
+        BasemapRegion: {
+            bbox: components["schemas"]["Bbox"];
+            /**
+             * Format: int64
+             * @description Their size in bytes.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            created_by: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `None` while downloading.
+             */
+            ended_at?: number | null;
+            /**
+             * Format: int64
+             * @description Tiles still failing after retries. Downloading the region again asks for them.
+             */
+            failed: number;
+            /** Format: int64 */
+            id: number;
+            layers: components["schemas"]["TileLayer"][];
+            /** Format: int32 */
+            max_zoom: number;
+            /** Format: int32 */
+            min_zoom: number;
+            /**
+             * Format: int64
+             * @description Tiles outside V-World's service area, such as open sea.
+             */
+            missing: number;
+            name: string;
+            status: components["schemas"]["BasemapRegionStatus"];
+            /**
+             * Format: int64
+             * @description Tiles this region holds, some shared with other regions.
+             */
+            tiles: number;
+        };
+        /** @enum {string} */
+        BasemapRegionStatus: "downloading" | "complete" | "partial";
+        BasemapRegions: {
+            /**
+             * Format: int64
+             * @description The file's size, with its write-ahead log.
+             */
+            file_bytes: number;
+            /**
+             * Format: int64
+             * @description No download starts at or above this size.
+             */
+            max_bytes: number;
+            /** @description The file on this PC. */
+            path: string;
+            /** @description Oldest first. */
+            regions: components["schemas"]["BasemapRegion"][];
+        };
         /** @description A lon/lat box in EPSG:4326 degrees. */
         Bbox: {
             /** Format: double */
@@ -1355,6 +1587,56 @@ export interface components {
         };
         /** @enum {string} */
         ConfirmedBy: "ack" | "mode_observed";
+        /**
+         * @description How the corridor's altitude is measured: above home, or above the ground under each waypoint,
+         *     which terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.
+         * @enum {string}
+         */
+        CorridorFrame: "relative" | "terrain";
+        CorridorGeometry: {
+            alt: components["schemas"]["PlanAltitude"];
+            /** @description The line as drawn, from its start. */
+            centerline: components["schemas"]["PlanPoint"][];
+            /** Format: double */
+            line_spacing_m: number;
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line.
+             */
+            width_m: number;
+        };
+        /** @description A corridor survey: passes parallel to `geometry.centerline`, flown back and forth. */
+        CorridorIntent: {
+            capture: components["schemas"]["SurveyCapture"];
+            geometry: components["schemas"]["CorridorGeometry"];
+            path?: components["schemas"]["CorridorPath"] | null;
+        };
+        CorridorPath: {
+            /** @description The geometry the planner was given. */
+            planned_for: components["schemas"]["CorridorGeometry"];
+            waypoints: components["schemas"]["PlanPoint"][];
+        };
+        /** @description A corridor survey request: `POST /missions/survey/corridor`. */
+        CorridorSurvey: {
+            /** @description What the pattern's altitude is measured from. */
+            alt_frame: components["schemas"]["CorridorFrame"];
+            /** @description The line as drawn, from its start. Flight starts on the first pass at this end. */
+            centerline: components["schemas"]["PlanPoint"][];
+            pattern: components["schemas"]["SurveyPattern"];
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.
+             */
+            width_m: number;
+        };
+        CorridorSurveyResult: (components["schemas"]["PlannedCorridor"] & {
+            /** @enum {string} */
+            outcome: "planned";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         CreateMission: {
             /** @description `null` is the top level. */
             folder?: string | null;
@@ -1406,6 +1688,26 @@ export interface components {
             total_bytes: number;
             /** Format: int64 */
             unreleased_bytes: number;
+        };
+        DownloadEnd: components["schemas"]["DownloadOutcome"] & {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at: number;
+        };
+        DownloadOutcome: {
+            /** @enum {string} */
+            outcome: "done";
+        } | {
+            /** @enum {string} */
+            outcome: "cancelled";
+        } | (components["schemas"]["FetchError"] & {
+            /** @enum {string} */
+            outcome: "failed";
+        }) | {
+            /** @enum {string} */
+            outcome: "not_saved";
         };
         /**
          * @description Where a sortie stands between the vehicle and this GCS.
@@ -1538,6 +1840,35 @@ export interface components {
              */
             updated_at_ms: number;
             updated_by: string;
+        };
+        /** @description Why a fetch failed. Carries no part of the request URL. */
+        FetchError: {
+            /** @enum {string} */
+            reason: "no_key";
+        } | {
+            /** @enum {string} */
+            reason: "key_rejected";
+        } | {
+            /** @enum {string} */
+            reason: "unreachable";
+        } | {
+            /** @enum {string} */
+            reason: "http_status";
+            /** Format: int32 */
+            status: number;
+        } | {
+            code: string;
+            /** @enum {string} */
+            reason: "refused";
+        } | {
+            /** @enum {string} */
+            reason: "malformed";
+        } | {
+            /** @enum {string} */
+            reason: "too_many_features";
+        } | {
+            /** @enum {string} */
+            reason: "unconfirmed_not_found";
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";
@@ -1798,15 +2129,17 @@ export interface components {
             name: string;
             plan: number;
         };
-        /** @description One stretch of a sweep line, flown from `from` to `to`. */
+        /**
+         * @description One stretch of a line, flown from its first point to its last: two points of an area sweep,
+         *     or a corridor pass with a point at each corner.
+         */
         LineSegment: {
-            from: components["schemas"]["PlanPoint"];
             /**
              * Format: int32
-             * @description The sweep line, from 1. A concave area cuts one line into several segments.
+             * @description The line, from 1. A concave area cuts one sweep line into several segments.
              */
             line: number;
-            to: components["schemas"]["PlanPoint"];
+            points: components["schemas"]["PlanPoint"][];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -1967,10 +2300,13 @@ export interface components {
          * @description What the operator asked for when a step is a pattern rather than one command. Each kind
          *     expands to items of its own.
          */
-        MissionIntent: components["schemas"]["SurveyIntent"] & {
+        MissionIntent: (components["schemas"]["SurveyIntent"] & {
             /** @enum {string} */
             kind: "survey";
-        };
+        }) | (components["schemas"]["CorridorIntent"] & {
+            /** @enum {string} */
+            kind: "corridor";
+        });
         /** @description One command of a plan. `at` is `null` while the editor has no position for it. */
         MissionItem: {
             alt: components["schemas"]["PlanAltitude"];
@@ -2135,6 +2471,19 @@ export interface components {
         MoveMission: {
             /** @description The folder to move to; `null` is the top level. */
             folder?: string | null;
+        };
+        /** @description What a download asks for. */
+        NewDownload: {
+            bbox: components["schemas"]["Bbox"];
+            /** @description One or both, no repeats. */
+            layers: components["schemas"]["TileLayer"][];
+            /**
+             * Format: int32
+             * @description 6 to 19. Tiles from zoom 6 up to this one.
+             */
+            max_zoom: number;
+            /** @description Trimmed, 1 to 100 characters. */
+            name: string;
         };
         NewLink: {
             endpoint: components["schemas"]["LinkEndpointBody"];
@@ -2570,7 +2919,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
         PlanLane: {
             id: string;
             name: string;
@@ -2591,6 +2940,13 @@ export interface components {
         PlanValidation: {
             checked: components["schemas"]["PlanCheck"][];
             issues: components["schemas"]["PlanIssue"][];
+        };
+        /** @description A planned corridor and the plan step that flies it. */
+        PlannedCorridor: {
+            /** @description Ready to put in a plan as `MissionIntent::Corridor`. */
+            intent: components["schemas"]["CorridorIntent"];
+            /** @description One segment per pass, numbered from the right of the line looking along it. */
+            lines: components["schemas"]["SurveyLines"];
         };
         /** @description A planned area survey and the plan step that flies it. */
         PlannedSurvey: {
@@ -2849,6 +3205,23 @@ export interface components {
          *     as fields, so a version 1 document reads as "nothing set".
          */
         SafetyProfile: Record<string, unknown>;
+        SearchHit: {
+            /** @description The road address of a place, or the parcel address of an address. */
+            address?: string | null;
+            kind: components["schemas"]["SearchKind"];
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+            /** @description The place's name, or the road address. */
+            title: string;
+        };
+        /** @enum {string} */
+        SearchKind: "place" | "address";
+        SearchResults: {
+            /** @description Places first, then addresses, each in V-World's order. */
+            hits: components["schemas"]["SearchHit"][];
+        };
         /** @description Below both of these, two legs are in conflict. */
         SeparationMinimum: {
             /** Format: double */
@@ -3165,6 +3538,8 @@ export interface components {
         };
         /** @enum {string} */
         TerrainSurface: "dsm";
+        /** @enum {string} */
+        TileLayer: "base" | "satellite";
         /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
@@ -3488,6 +3863,305 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AlertView"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_basemap_download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDownload"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasemapDownload"];
+                };
+            };
+            /** @description `basemap_download_busy` with the running download's `id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_invalid_download` with `field` and `reason` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_full` with `file_bytes` and `max_bytes` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_basemap_download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_unknown_region` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_basemap_regions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasemapRegions"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_basemap_region: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_unknown_region` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_download_busy`: this region is downloading */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    search_places: {
+        parameters: {
+            query: {
+                /** @description 1 to 100 characters. */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResults"];
+                };
+            };
+            /** @description `basemap_invalid_query` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `basemap_search_failed` with `reason` */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    basemap_tile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                layer: components["schemas"]["TileLayer"];
+                z: number;
+                x: number;
+                /** @description XYZ row, 0 in the north */
+                y: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tile: png or jpeg */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /** @description `basemap_tile_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -4114,6 +4788,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AreaSurveyResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_corridor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorridorSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorridorSurveyResult"];
                 };
             };
             /** @description ErrorEnvelope */
