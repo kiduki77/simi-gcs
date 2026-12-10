@@ -454,6 +454,19 @@ impl Gcs {
         }
     }
 
+    /// Waits for the task to remove a replaced generation's directory, which it does just after
+    /// the commit the job's `verified` state shows.
+    async fn until_removed(&self, generation: u64) {
+        let dir = self.generation_dir(generation);
+        for _ in 0..500 {
+            if !dir.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} was never removed", dir.display());
+    }
+
     fn partial_entries(&self) -> Vec<String> {
         std::fs::read_dir(self.archive.root().join(".partial"))
             .map(|entries| {
@@ -908,10 +921,7 @@ async fn a_new_generation_never_overwrites_the_files_the_index_names() {
         "a file the new generation dropped is no longer indexed"
     );
     gcs.assert_index_matches_disk().await;
-    assert!(
-        !gcs.generation_dir(1).exists(),
-        "the replaced generation's files are removed after the commit"
-    );
+    gcs.until_removed(1).await;
 }
 
 #[tokio::test]
@@ -958,7 +968,7 @@ async fn a_crash_after_the_moves_before_the_commit_leaves_index_and_disk_agreein
     );
     assert_eq!(restarted.held().await.unwrap().row.generation.get(), 2);
     restarted.assert_index_matches_disk().await;
-    assert!(!restarted.generation_dir(1).exists());
+    restarted.until_removed(1).await;
 }
 
 #[tokio::test]
