@@ -119,6 +119,8 @@ impl IntoResponse for ProfileError {
 pub enum ConfigPushError {
     /// Not 1..=250.
     InvalidSysid,
+    /// No vehicle is registered as the sysid.
+    UnknownVehicle,
     DeviceNotPaired,
     AgentUnreachable,
     /// The agent answered something the GCS does not read.
@@ -160,6 +162,7 @@ impl DomainError for ConfigPushError {
     fn code(&self) -> &'static str {
         match self {
             ConfigPushError::InvalidSysid => "invalid_sysid",
+            ConfigPushError::UnknownVehicle => "unknown_vehicle",
             ConfigPushError::DeviceNotPaired => "device_not_paired",
             ConfigPushError::AgentUnreachable => "agent_unreachable",
             ConfigPushError::AgentInvalidResponse => "agent_invalid_response",
@@ -186,7 +189,9 @@ impl DomainError for ConfigPushError {
             | ConfigPushError::DesiredInvalid { .. }
             | ConfigPushError::ContainerUnsupported { .. }
             | ConfigPushError::SecretMissing { .. } => StatusCode::UNPROCESSABLE_ENTITY,
-            ConfigPushError::DeviceNotPaired => StatusCode::NOT_FOUND,
+            ConfigPushError::UnknownVehicle | ConfigPushError::DeviceNotPaired => {
+                StatusCode::NOT_FOUND
+            }
             ConfigPushError::AgentUnreachable | ConfigPushError::AgentInvalidResponse => {
                 StatusCode::BAD_GATEWAY
             }
@@ -287,6 +292,8 @@ pub enum RunError {
     RtkProfileNotFound,
     /// A sysid outside 1..=250.
     InvalidSysid,
+    /// No vehicle is registered as the sysid.
+    UnknownVehicle,
     Internal,
 }
 
@@ -304,6 +311,7 @@ impl DomainError for RunError {
             RunError::SiteProfileNotFound => "site_profile_not_found",
             RunError::RtkProfileNotFound => "rtk_profile_not_found",
             RunError::InvalidSysid => "invalid_sysid",
+            RunError::UnknownVehicle => "unknown_vehicle",
             RunError::Internal => "internal_error",
         }
     }
@@ -311,6 +319,7 @@ impl DomainError for RunError {
     fn status(&self) -> StatusCode {
         match self {
             RunError::RunNotFound
+            | RunError::UnknownVehicle
             | RunError::SiteProfileNotFound
             | RunError::RtkProfileNotFound => StatusCode::NOT_FOUND,
             RunError::PlanExpired

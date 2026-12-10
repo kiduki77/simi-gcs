@@ -194,6 +194,10 @@ impl Companions for FakeAgent {
         Box::pin(async move { found })
     }
 
+    fn registered(&self, sysid: Sysid) -> bool {
+        sysid.get() == 1
+    }
+
     fn get(&self, _: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
         if path == "/api/v1/config" && self.with(|state| state.hang_reports) {
             return Box::pin(std::future::pending());

@@ -59,7 +59,9 @@ mod tests {
     use simi_secrets::Secret;
     use tower::ServiceExt;
 
-    use crate::assembly::stream::tests::{call, fleet_of, login, observed_vehicle, serve_with};
+    use crate::assembly::stream::tests::{
+        Served, call, fleet_of, login, observed_vehicle, serve_with,
+    };
 
     /// Sends the MCP messages it is given during its answer, as a provider's CLI would, and
     /// keeps the replies.
@@ -68,6 +70,8 @@ mod tests {
         router: OnceLock<Router>,
         script: Mutex<Vec<Value>>,
         replies: Mutex<Vec<Value>>,
+        /// The answer to give once the messages are sent.
+        answer: Mutex<RawAnswer>,
     }
 
     impl Prober {
@@ -79,6 +83,19 @@ mod tests {
             conversation: &mut Option<String>,
             messages: Vec<Value>,
         ) -> Vec<Value> {
+            self.answered(router, cookie, conversation, messages)
+                .await
+                .0
+        }
+
+        /// Runs `messages` in one turn and returns their replies and the turn's reply.
+        async fn answered(
+            &self,
+            router: &Router,
+            cookie: &str,
+            conversation: &mut Option<String>,
+            messages: Vec<Value>,
+        ) -> (Vec<Value>, Value) {
             *self.script.lock().unwrap() = messages;
             let (status, _, reply) = call(
                 router,
@@ -95,7 +112,7 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::OK, "{reply}");
             *conversation = reply["conversation_id"].as_str().map(str::to_owned);
-            std::mem::take(&mut *self.replies.lock().unwrap())
+            (std::mem::take(&mut *self.replies.lock().unwrap()), reply)
         }
     }
 
@@ -135,41 +152,110 @@ mod tests {
                 }
                 Ok(ProviderAnswer {
                     model: "probe".to_owned(),
-                    answer: RawAnswer::default(),
+                    answer: self.answer.lock().unwrap().clone(),
                 })
             })
         }
     }
 
-    /// The one vehicle the test fleet has.
+    /// The one vehicle the test fleet has, registered and on a link.
     const SYSID: u8 = 3;
 
     /// Tools that answer this server with an error, and the error. Each needs data a new server
-    /// has not got: a part, model, profile, run or mission by id, a registered or paired vehicle,
-    /// parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
+    /// has not got: a part, model, profile or run by id, a paired vehicle, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
     const MAY_FAIL: &[(&str, &str)] = &[
         ("catalog_get_part", "part_not_found"),
         ("fleet_get", "unknown_model"),
         ("fleet_get_rtk", "rtk_profile_not_found"),
         ("fleet_get_site", "site_profile_not_found"),
-        ("fleet_get_vehicle_design", "vehicle_not_registered"),
         ("fleet_param_metadata", "metadata_unavailable"),
         ("fleet_run_get", "unknown_run"),
-        ("ops_export_mission", "unknown_mission"),
-        ("ops_get_mission", "unknown_mission"),
-        ("ops_get_revision", "unknown_mission"),
         ("ops_identity_alert", "device_not_paired"),
         ("ops_list_captures", "device_not_paired"),
         ("ops_list_features", "spatial_invalid_query"),
-        ("ops_list_revisions", "unknown_mission"),
         ("ops_search_places", "basemap_search_failed"),
         ("ops_vehicle_diagnostics", "device_not_paired"),
         ("ops_vehicle_sorties", "device_not_paired"),
     ];
 
+    /// A server whose fleet is vehicle [`SYSID`], registered, with one saved mission, its admin's
+    /// cookie, and the prober as its provider with tools on. Returns the mission's key too.
+    async fn probed() -> (Arc<Prober>, Served, String, String) {
+        let prober = Arc::new(Prober::default());
+        let served = serve_with(
+            Arc::new(fleet_of([observed_vehicle(SYSID, Stamp::now())])),
+            |store, secrets| {
+                let provider: Arc<dyn Provider> = prober.clone();
+                Assistant::new(
+                    store,
+                    secrets,
+                    Providers {
+                        claude_code: Arc::clone(&provider),
+                        codex: provider,
+                    },
+                    Arc::new(std::time::SystemTime::now),
+                )
+            },
+        )
+        .await;
+        prober.router.set(served.router.clone()).ok().unwrap();
+        let cookie = login(&served.router).await;
+        let ok = |(status, _, body): (StatusCode, Option<String>, Value)| {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        };
+        ok(call(
+            &served.router,
+            "PATCH",
+            &format!("/api/fleet/v1/vehicles/{SYSID}"),
+            Some(&cookie),
+            Some(json!({ "name": "KARI-3" })),
+        )
+        .await);
+        let alt = json!({ "m": 30.0, "frame": "relative" });
+        let mission = ok(call(
+            &served.router,
+            "POST",
+            "/api/ops/v1/missions",
+            Some(&cookie),
+            Some(json!({ "folder": null, "plan": {
+                "version": 1, "name": "patrol", "fences": [], "safety": {}, "lanes": [],
+                "head": [
+                    { "id": "t", "item": { "kind": "takeoff", "alt": alt } },
+                    { "id": "w", "item": { "kind": "waypoint",
+                        "at": { "lat_deg": 36.351, "lon_deg": 127.381 },
+                        "alt": alt, "hold_s": 0.0, "accept_radius_m": 0.0 } },
+                ],
+                "tail": [{ "id": "end", "item": { "kind": "rtl" } }],
+            } })),
+        )
+        .await);
+        let mut settings = ok(call(
+            &served.router,
+            "GET",
+            "/api/assistant/v1/settings",
+            Some(&cookie),
+            None,
+        )
+        .await);
+        settings["enabled"]["claude_code"] = json!(true);
+        settings["routes"]["lookup"]["tools"] = json!(true);
+        ok(call(
+            &served.router,
+            "PUT",
+            "/api/assistant/v1/settings",
+            Some(&cookie),
+            Some(settings),
+        )
+        .await);
+        let key = mission["key"].as_str().unwrap().to_owned();
+        (prober, served, cookie, key)
+    }
+
     /// Arguments for each call of `tool`: every required parameter filled, `sysid` with the
-    /// fleet's vehicle, one call per value of a parameter that lists its values.
-    fn arguments(tool: &Value) -> Vec<Value> {
+    /// fleet's vehicle, `key` with the saved mission, one call per value of a parameter that
+    /// lists its values.
+    fn arguments(tool: &Value, mission: &str) -> Vec<Value> {
         let schema = &tool["inputSchema"];
         let mut calls = vec![json!({})];
         for name in schema["required"].as_array().into_iter().flatten() {
@@ -178,6 +264,7 @@ mod tests {
             let values = match property["enum"].as_array() {
                 Some(values) => values.clone(),
                 None if name == "sysid" => vec![json!(SYSID)],
+                None if name == "key" => vec![json!(mission)],
                 None if matches!(property["type"].as_str(), Some("integer" | "number")) => {
                     vec![json!(1)]
                 }
@@ -197,52 +284,22 @@ mod tests {
         calls
     }
 
+    fn tools_call(id: usize, name: &Value, arguments: &Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments } })
+    }
+
     /// Every Read tool an admin is offered, called against a server whose root is an absolute
     /// path. Every tool but those in [`MAY_FAIL`] answers with rows, and no result carries that
-    /// path, so no account name reaches a provider.
+    /// path, so no account name reaches a provider. Asked about sysid 77, which is no vehicle, no
+    /// tool that takes a sysid answers with a row that holds 77 as a sysid: none makes up a
+    /// vehicle. An empty answer, such as no messages, is no vehicle.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_tool_result_carries_the_absolute_root() {
-        let prober = Arc::new(Prober::default());
-        let served = serve_with(
-            Arc::new(fleet_of([observed_vehicle(SYSID, Stamp::now())])),
-            |store, secrets| {
-                let provider: Arc<dyn Provider> = prober.clone();
-                Assistant::new(
-                    store,
-                    secrets,
-                    Providers {
-                        claude_code: Arc::clone(&provider),
-                        codex: provider,
-                    },
-                    Arc::new(std::time::SystemTime::now),
-                )
-            },
-        )
-        .await;
-        prober.router.set(served.router.clone()).ok().unwrap();
+        let (prober, served, cookie, mission) = probed().await;
         let root = served.dir.path();
         assert!(root.is_absolute());
         let marker = root.file_name().unwrap().to_str().unwrap();
-        let cookie = login(&served.router).await;
-        let (_, _, mut settings) = call(
-            &served.router,
-            "GET",
-            "/api/assistant/v1/settings",
-            Some(&cookie),
-            None,
-        )
-        .await;
-        settings["enabled"]["claude_code"] = json!(true);
-        settings["routes"]["lookup"]["tools"] = json!(true);
-        let (status, _, body) = call(
-            &served.router,
-            "PUT",
-            "/api/assistant/v1/settings",
-            Some(&cookie),
-            Some(settings),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
 
         let mut conversation = None;
         let listed = prober
@@ -256,12 +313,15 @@ mod tests {
         let tools = listed[0]["result"]["tools"].as_array().unwrap().clone();
         assert!(tools.len() > 40, "{} tools", tools.len());
         let mut calls = Vec::new();
+        let mut strangers = Vec::new();
         for tool in &tools {
-            for arguments in arguments(tool) {
-                calls.push(
-                    json!({ "jsonrpc": "2.0", "id": calls.len() + 1, "method": "tools/call",
-                    "params": { "name": tool["name"], "arguments": arguments } }),
-                );
+            for arguments in arguments(tool, &mission) {
+                if arguments.get("sysid").is_some() {
+                    let mut stranger = arguments.clone();
+                    stranger["sysid"] = json!(77);
+                    strangers.push(tools_call(strangers.len() + 1, &tool["name"], &stranger));
+                }
+                calls.push(tools_call(calls.len() + 1, &tool["name"], &arguments));
             }
         }
         let mut results = Vec::new();
@@ -315,5 +375,76 @@ mod tests {
             regions["rows"][0]["fields"]["path"], "basemap.mbtiles",
             "relative to the root, which holds the file here: {regions}"
         );
+
+        let mut answered = Vec::new();
+        for batch in strangers.chunks(assistant::MAX_CALLS_PER_TURN) {
+            let replies = prober
+                .turn(&served.router, &cookie, &mut conversation, batch.to_vec())
+                .await;
+            for (call, reply) in batch.iter().zip(replies) {
+                let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+                let result: Value = serde_json::from_str(text).unwrap();
+                if holds_sysid(&result["rows"], 77) {
+                    answered.push(format!("{}: {text}", call["params"]["name"]));
+                }
+            }
+        }
+        assert!(
+            answered.is_empty(),
+            "answered for a vehicle that does not exist: {answered:#?}"
+        );
+    }
+
+    /// Whether a field named `sysid`, `sysids` or `*_sysid` anywhere in `value` holds `sysid`.
+    fn holds_sysid(value: &Value, sysid: u64) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(|item| holds_sysid(item, sysid)),
+            Value::Object(fields) => fields.iter().any(|(name, value)| {
+                let named = name == "sysid" || name == "sysids" || name.ends_with("_sysid");
+                let held = match value {
+                    Value::Array(items) => items.iter().any(|item| item.as_u64() == Some(sysid)),
+                    other => other.as_u64() == Some(sysid),
+                };
+                (named && held) || holds_sysid(value, sysid)
+            }),
+            _ => false,
+        }
+    }
+
+    /// `fleet_link_signing` once answered 200 with `"sysid": 77` for any 77, and that row made
+    /// `{{vehicle:77}}` a vehicle. Now the tool refuses, and the token stays withheld whatever a
+    /// tool answers, because the fleet is {3}.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_token_for_a_vehicle_the_gcs_does_not_have_is_withheld() {
+        let (prober, served, cookie, _) = probed().await;
+        *prober.answer.lock().unwrap() = serde_json::from_value(json!({
+            "reply": "{{vehicle:77}}는 서명 중입니다.", "facts": [], "guesses": [],
+            "next_checks": ["{{vehicle:3}}은 정상입니다."],
+        }))
+        .unwrap();
+        let (replies, reply) = prober
+            .answered(
+                &served.router,
+                &cookie,
+                &mut None,
+                vec![tools_call(
+                    1,
+                    &json!("fleet_link_signing"),
+                    &json!({ "sysid": 77 }),
+                )],
+            )
+            .await;
+        let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap()["error"],
+            "unknown_vehicle",
+            "{text}"
+        );
+        assert_eq!(reply["reply"], Value::Null, "{reply}");
+        assert_eq!(
+            reply["withheld"],
+            json!({ "reason": "unknown_vehicles", "vehicles": ["vehicle:77"] })
+        );
+        assert_eq!(reply["next_checks"], json!(["3번 기체는 정상입니다."]));
     }
 }

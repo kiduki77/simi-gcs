@@ -125,6 +125,10 @@ impl Companions for ConfigCompanions {
         Box::pin(async move { found })
     }
 
+    fn registered(&self, sysid: Sysid) -> bool {
+        self.registry.vehicles().contains_key(&sysid)
+    }
+
     fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
         Box::pin(async move {
             let (_, client) = self.client(sysid).ok_or(Unreachable)?;

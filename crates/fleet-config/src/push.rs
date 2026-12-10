@@ -45,6 +45,8 @@ const REQUESTS_PATH: &str = "/api/v1/config/requests";
 pub trait Companions: Send + Sync + 'static {
     /// The device paired as `sysid` and the vehicle's registered name.
     fn companion(&self, sysid: Sysid) -> BoxFuture<'_, Option<Companion>>;
+    /// Whether a vehicle is registered as `sysid`, paired or not.
+    fn registered(&self, sysid: Sysid) -> bool;
     /// A signed `GET`, its response verified.
     fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>>;
     /// `POST /api/v1/config/jobs` with `job`, its secrets sealed to the device for this request.
@@ -370,7 +372,12 @@ impl VehicleConfigs {
         self.inner.jobs.subscribe()
     }
 
+    /// Refused with `unknown_vehicle` for a sysid no vehicle is registered as, so the answer
+    /// never makes up a vehicle the caller named.
     pub async fn status(&self, sysid: Sysid) -> Result<ConfigStatus, ConfigPushError> {
+        if !self.registered(sysid) {
+            return Err(ConfigPushError::UnknownVehicle);
+        }
         let approval = approval::load(&self.inner.store, sysid.get()).await?;
         Ok(ConfigStatus {
             sysid: sysid.get(),
@@ -378,6 +385,10 @@ impl VehicleConfigs {
             approved_by: approval.as_ref().map(|a| a.by.clone()),
             approved_at: approval.map(|a| a.at),
         })
+    }
+
+    pub(crate) fn registered(&self, sysid: Sysid) -> bool {
+        self.inner.companions.registered(sysid)
     }
 
     fn last_job(&self, sysid: Sysid) -> Option<ConfigJob> {

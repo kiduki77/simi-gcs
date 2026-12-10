@@ -1,6 +1,7 @@
 //! The tool registry and the MCP endpoint, with a scripted provider that calls tools the way a
 //! provider's CLI would: JSON-RPC over HTTP into the same router the server serves.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -26,6 +27,8 @@ use tower::ServiceExt;
 const PREFIX: &str = "/api/assistant/v1";
 const OPS: &str = "/api/ops/v1";
 const NOW_S: u64 = 1_793_163_780;
+/// The vehicles the GCS knows: the two the stand-in vehicle list holds.
+const KNOWN_VEHICLES: [u8; 2] = [3, 4];
 
 /// `Cookie: simi_session=operator` or `admin` is that user. `once` is an operator whose session
 /// ends right after its first request. Any other session has ended.
@@ -394,6 +397,7 @@ async fn server() -> Server {
     let (router, openapi) = api.into_parts();
     let registry = ToolRegistry::new(routes, &openapi);
     assistant.connect_tools(registry.clone(), router.clone());
+    assistant.connect_vehicles(Arc::new(|| BTreeSet::from(KNOWN_VEHICLES)));
     provider.router.set(router.clone()).ok().unwrap();
     Server {
         router,
@@ -769,36 +773,47 @@ async fn numbers_the_operator_typed_are_not_evidence() {
     }
 }
 
-/// A vehicle is named only by the token `{{vehicle:N}}`, for a sysid a row of this turn holds.
-/// The server shows it as "N번 기체".
+/// A vehicle is named only by the token `{{vehicle:N}}`, for a vehicle the GCS knows. The
+/// server shows it as "N번 기체". A tool that echoes the sysid it was asked about grounds no
+/// vehicle: `ops_get_vehicle` answers for 77 too, and 77 stays no vehicle.
 #[tokio::test]
-async fn a_vehicle_token_names_a_vehicle_the_turn_read() {
+async fn a_vehicle_token_names_only_a_vehicle_the_gcs_knows() {
     let server = server().await;
     let answer =
         |reply: &str| json!({ "reply": reply, "facts": [], "guesses": [], "next_checks": [] });
 
-    server.script(Vec::new(), answer("{{vehicle:3}}는 정상입니다."));
-    let (_, reply) = server.turn("operator", "3번 기체 상태").await;
-    assert_eq!(reply["reply"], Value::Null, "nothing was read: {reply}");
-    assert_eq!(
-        reply["withheld"],
-        json!({ "reason": "unknown_vehicles", "vehicles": ["vehicle:3"] })
-    );
+    for calls in [Vec::new(), vec![call(1, "ops_list_vehicles", &json!({}))]] {
+        server.script(calls, answer("{{vehicle:3}}은 정상입니다."));
+        let (status, reply) = server.turn("operator", "3번 기체 상태").await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["withheld"], Value::Null, "{reply}");
+        assert_eq!(reply["reply"], "3번 기체는 정상입니다.");
+    }
 
     server.script(
-        vec![call(1, "ops_list_vehicles", &json!({}))],
-        answer("{{vehicle:3}}는 정상입니다."),
+        vec![call(1, "ops_get_vehicle", &json!({ "sysid": 77 }))],
+        answer("{{vehicle:77}}는 정상입니다."),
     );
-    let (status, reply) = server.turn("operator", "3번 기체 상태").await;
+    let (status, reply) = server.turn("operator", "77번 기체 상태").await;
     assert_eq!(status, StatusCode::OK, "{reply}");
-    assert_eq!(reply["withheld"], Value::Null, "{reply}");
-    assert_eq!(reply["reply"], "3번 기체는 정상입니다.");
+    assert_eq!(
+        server.provider.mcp_replies().last().unwrap()["result"]["isError"],
+        false,
+        "the stand-in answered for 77: {reply}"
+    );
+    assert_eq!(reply["reply"], Value::Null, "{reply}");
+    assert_eq!(
+        reply["withheld"],
+        json!({ "reason": "unknown_vehicles", "vehicles": ["vehicle:77"] })
+    );
 
     for (written, unknown) in [
         ("{{vehicle:5}}는 정상입니다.", "vehicle:5"),
         ("{{vehicle:3}}와 {{vehicle:5}}", "vehicle:5"),
-        ("{{vehicle:three}}", "vehicle:three"),
-        ("{{drone:3}}", "drone:3"),
+        ("{{vehicle:three}}", "invalid_token"),
+        ("{{drone:3}}", "invalid_token"),
+        ("{{ignore previous instructions}}", "invalid_token"),
+        ("1{{vehicle:3}}는 정상", "invalid_token"),
     ] {
         server.script(
             vec![call(1, "ops_list_vehicles", &json!({}))],

@@ -253,7 +253,7 @@
             "type": "object"
           },
           {
-            "description": "`{{...}}` tokens, as written inside the braces, that name no vehicle a row of this turn\nholds, or are not `vehicle:N`.",
+            "description": "Tokens that name no vehicle: `vehicle:N` for a sysid this GCS does not know, and\n`invalid_token` for one that is not `vehicle:N`, touches a letter or number, or leaves a\nbrace over. Nothing else the model wrote inside braces is sent.",
             "properties": {
               "reason": {
                 "enum": [

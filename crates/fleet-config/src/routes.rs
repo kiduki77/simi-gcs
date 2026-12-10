@@ -304,7 +304,8 @@ pub(crate) fn config_routes(configs: VehicleConfigs) -> Routes {
         .with_state(configs)
 }
 
-/// The vehicle's last config job and approval, without asking the vehicle.
+/// The vehicle's last config job and approval, without asking the vehicle. 404
+/// `unknown_vehicle` when no vehicle is registered as the sysid.
 #[utoipa::path(get, path = "/vehicles/{sysid}/config", params(("sysid" = u8, Path)),
     responses((status = 200, body = ConfigStatus)))]
 async fn config_status(
@@ -455,7 +456,8 @@ pub(crate) fn signing_routes(signings: VehicleSignings) -> Routes {
 
 /// The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of
 /// its frames. Never a key. Staging, enforcing, relaxing and rotating are runs
-/// (`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind).
+/// (`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind). 404 `unknown_vehicle`
+/// when no vehicle is registered as the sysid.
 #[utoipa::path(get, path = "/vehicles/{sysid}/link-signing", params(("sysid" = u8, Path)),
     responses((status = 200, body = SigningView)))]
 async fn link_signing(

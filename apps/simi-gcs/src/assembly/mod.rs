@@ -271,6 +271,18 @@ pub fn assemble(
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
     // The assistant's tools go through this same router, Host check and gate included.
     assistant.connect_tools(tools, router.clone());
+    // A vehicle token names a vehicle the registry or the live fleet holds, never one a tool
+    // answered about.
+    let (registered, live) = (registry.clone(), Arc::clone(&ops.vehicles));
+    assistant.connect_vehicles(Arc::new(move || {
+        let live = live.subscribe().borrow().clone();
+        registered
+            .vehicles()
+            .keys()
+            .chain(live.keys())
+            .map(|sysid| sysid.get())
+            .collect()
+    }));
     (router, openapi)
 }
 

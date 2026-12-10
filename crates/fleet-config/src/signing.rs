@@ -363,7 +363,11 @@ impl VehicleSignings {
         missing.chain(ack).collect()
     }
 
+    /// Refused with `unknown_vehicle` for a sysid no vehicle is registered as.
     pub async fn view(&self, actor: &Actor, sysid: Sysid) -> Result<SigningView, RunError> {
+        if !self.inner.configs.registered(sysid) {
+            return Err(RunError::UnknownVehicle);
+        }
         let record = load_record::<RunError>(&self.inner.store, sysid).await?;
         let seen = self.observation(sysid);
         let key_missing = match &record {

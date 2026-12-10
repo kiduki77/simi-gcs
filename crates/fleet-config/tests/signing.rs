@@ -92,6 +92,24 @@ fn entry_versions(links: &Links, sysid: u8) -> Option<(u32, Option<u32>, bool)> 
     })
 }
 
+/// The signing view and the config status answer only for a registered vehicle, so neither
+/// makes up a vehicle for a sysid it was asked about. Vehicle 3 stays registered unpaired.
+#[tokio::test]
+async fn only_a_registered_vehicle_has_a_signing_view_or_config_status() {
+    let (gcs, _) = Gcs::with_site().await;
+    gcs.agents.unpair(3);
+    for path in ["/vehicles/77/link-signing", "/vehicles/77/config"] {
+        let (status, body) = gcs.call(OPERATOR, "GET", path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        assert_eq!(body["code"], "unknown_vehicle", "{path}");
+    }
+    for path in ["/vehicles/3/link-signing", "/vehicles/3/config"] {
+        let (status, body) = gcs.call(OPERATOR, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(body["sysid"], 3, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn b_site_signing_stage() {
     let (gcs, site) = Gcs::with_site().await;

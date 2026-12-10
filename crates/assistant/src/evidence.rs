@@ -12,25 +12,33 @@
 //! holds 2026-10-19 and 2026-10-25 when the question named that week.
 //!
 //! A vehicle is named only by the token `{{vehicle:N}}`, never by plain text. The token passes
-//! when a row's `sysid` (or `sysids`, `*_sysid`) holds N, the screen's own vehicle included, and
-//! the operator then reads "N번 기체". Plain text cannot name a vehicle because Korean writes a
-//! vehicle and a count the same way: "3번" is "number 3" and "3 times", "기체 3번" is "vehicle 3"
-//! and "the vehicle, 3 times". So once the tokens are rendered, every number left is a value,
-//! "3번 기체" and "3호기" included, and passes only as a number some row holds.
+//! when N is a vehicle this GCS knows, registered or on a link now, and the operator then reads
+//! "N번 기체". A row's `sysid` proves nothing: a tool may echo the sysid it was asked about, so
+//! sysid fields are neither vehicles nor numbers. Whether the turn read anything about N is not
+//! asked either; what the reply says about N is checked as every other claim is. A token must
+//! stand on its own, with no letter, digit, point or sign before it and no digit after it, so
+//! the rendered number cannot join its neighbour ("1{{vehicle:3}}" would read "13번 기체").
+//!
+//! Plain text cannot name a vehicle because Korean writes a vehicle and a count the same way:
+//! "3번" is "number 3" and "3 times", "기체 3번" is "vehicle 3" and "the vehicle, 3 times". So
+//! once the tokens are taken out, every number left is a value, "3번 기체" and "3호기" included,
+//! and passes only as a number some row holds.
 //!
 //! The length of a list a tool returned passes before a counter word or next to a name, when the
 //! name is that list's: "기체 2대" for `vehicles`, "임무가 2개" for `missions`, "2 missions".
 //!
-//! Number words before a counter ("세 번", "두 대", "three times") are numbers too, checked as
-//! digits. Only "한번", the adverb "once, just", is not a count.
+//! Number words are numbers too, checked as digits: before a counter ("세 번", "스물세 개",
+//! "두 배", "다섯 시 반"), on their own ("하나", "둘이", "셋째"), and in English ("three",
+//! "twice", "third", "dozen"). A glued "한번" is the adverb "just" only before a request
+//! ("한번 확인해 보세요"); anywhere else it is a count.
 //!
 //! Nothing the operator typed is evidence: not "ARMING_CHECK 0", not "GPS 12개", not the 3 of
 //! "최근 3일".
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex};
+use regex::{Captures, Match, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
@@ -77,8 +85,9 @@ pub enum EvidenceProblem {
     UnknownNumbers { numbers: Vec<String> },
     /// Identifiers such as `KARI-12` no row holds.
     UnknownIdentifiers { identifiers: Vec<String> },
-    /// `{{...}}` tokens, as written inside the braces, that name no vehicle a row of this turn
-    /// holds, or are not `vehicle:N`.
+    /// Tokens that name no vehicle: `vehicle:N` for a sysid this GCS does not know, and
+    /// `invalid_token` for one that is not `vehicle:N`, touches a letter or number, or leaves a
+    /// brace over. Nothing else the model wrote inside braces is sent.
     UnknownVehicles { vehicles: Vec<String> },
 }
 
@@ -142,48 +151,110 @@ static CLOCK_COLON: LazyLock<Regex> =
 static CLOCK_KOREAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?(?:\s*([0-9]{1,2})초)?").expect("valid regex")
 });
+/// "3시 반", half past: read as "3시 30분".
+static HALF_PAST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([0-9]{1,2})시\s*반").expect("valid regex"));
 /// A token in double braces. Only `{{vehicle:N}}` is one the server renders.
 static TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{([^{}]*)\}\}").expect("valid regex"));
 static VEHICLE_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*vehicle\s*:\s*([0-9]{1,3})\s*$").expect("valid regex"));
-/// A Korean native numeral before a counter: "세 번", "두 대", "다섯 개", "세 번째".
+/// How a rejected token is reported when it is not `vehicle:N` or does not stand on its own, so
+/// nothing the model wrote inside braces reaches the client.
+pub(crate) const INVALID_TOKEN: &str = "invalid_token";
+/// Particles a model may write after "기체" in the form for a final consonant, and the form
+/// "N번 기체" takes. Each but 으로 counts only as a whole word, so "이상" stays.
+const VOWEL_PARTICLES: &[(&str, &str)] = &[
+    ("으로", "로"),
+    ("은", "는"),
+    ("이", "가"),
+    ("을", "를"),
+    ("과", "와"),
+];
+/// A Korean native numeral before a counter: "세 번", "두 대", "스물세 개", "세 번째", "다섯 시".
+/// The tens and the units are both optional; a match with neither is no numeral.
 static KOREAN_COUNT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(열한|열두|열세|열네|다섯|여섯|일곱|여덟|아홉|스무|스물|한|두|세|네|열)(\s*)(번째|번|회|차례|개월|개|건|명|시간|가지|군데|대|기|차|분|초|달|주|곳|장)",
+        r"(열|스물|스무|서른|마흔)?(한|두|세|네|다섯|여섯|일곱|여덟|아홉|첫)?(\s*)(번째|번|회|차례|개월|개|건|명|시간|가지|군데|바퀴|배|대|기|차|분|초|달|주|곳|장|시)",
     )
     .expect("valid regex")
 });
+/// A Korean native numeral on its own: "하나", "둘이", "셋째", "열다섯", "첫째".
+static KOREAN_ALONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(열|스물|서른|마흔)?(하나|둘|셋|넷|다섯|여섯|일곱|여덟|아홉|첫)?(째)?")
+        .expect("valid regex")
+});
+/// Particles a numeral on its own may take. 도 is left out: "하나도 없다" is "none at all".
+const ALONE_PARTICLES: &[char] = &[
+    '은', '는', '이', '가', '을', '를', '와', '과', '만', '씩', '의', '뿐', '로', '에',
+];
 /// Counters a numeral may be written glued to. Glued to the others it is a word: "세대",
 /// "세기", "열차".
 const GLUED_COUNTERS: &[&str] = &[
-    "번째", "번", "회", "차례", "개월", "개", "건", "명", "시간", "가지", "군데",
+    "번째", "번", "회", "차례", "개월", "개", "건", "명", "시간", "가지", "군데", "바퀴", "배",
+    "시",
 ];
-const KOREAN_NUMERALS: &[(&str, u32)] = &[
+const KOREAN_TENS: &[(&str, u32)] = &[
+    ("열", 10),
+    ("스물", 20),
+    ("스무", 20),
+    ("서른", 30),
+    ("마흔", 40),
+];
+const KOREAN_UNITS: &[(&str, u32)] = &[
     ("한", 1),
+    ("하나", 1),
+    ("첫", 1),
     ("두", 2),
+    ("둘", 2),
     ("세", 3),
+    ("셋", 3),
     ("네", 4),
+    ("넷", 4),
     ("다섯", 5),
     ("여섯", 6),
     ("일곱", 7),
     ("여덟", 8),
     ("아홉", 9),
-    ("열", 10),
-    ("열한", 11),
-    ("열두", 12),
-    ("열세", 13),
-    ("열네", 14),
-    ("스무", 20),
-    ("스물", 20),
 ];
+/// The verbs that make a glued "한번" the adverb "just, once" in a request ("한번 확인해
+/// 보세요"), and the endings that make the clause a request. Anywhere else it is a count.
+const REQUEST_VERBS: &[&str] = &[
+    "확인",
+    "점검",
+    "살펴",
+    "보",
+    "봐",
+    "시도",
+    "해 보",
+    "해보",
+    "재시작",
+    "재부팅",
+    "눌러",
+];
+const REQUEST_ENDINGS: &[&str] = &["세요", "십시오", "봅시다", "바랍니다"];
 static ENGLISH_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b",
+        r"(?i)\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|once|twice|thrice|dozen|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)\b",
     )
     .expect("valid regex")
 });
+/// "first" and "second" are left out: they are mostly "to begin with" and the time unit.
 const ENGLISH_NUMBERS: &[(&str, u32)] = &[
+    ("once", 1),
+    ("twice", 2),
+    ("thrice", 3),
+    ("third", 3),
+    ("fourth", 4),
+    ("fifth", 5),
+    ("sixth", 6),
+    ("seventh", 7),
+    ("eighth", 8),
+    ("ninth", 9),
+    ("tenth", 10),
+    ("eleventh", 11),
+    ("twelfth", 12),
+    ("dozen", 12),
     ("one", 1),
     ("two", 2),
     ("three", 3),
@@ -314,14 +385,15 @@ pub struct Evidence {
     instants: Vec<OffsetDateTime>,
     /// Identifiers such as `KARI-7` written in string values.
     identifiers: HashSet<String>,
-    /// Sysids the rows hold: the vehicles a `{{vehicle:N}}` token may name.
-    vehicles: Vec<u64>,
+    /// The vehicles this GCS knows: the ones a `{{vehicle:N}}` token may name.
+    vehicles: BTreeSet<u8>,
     counts: Vec<ListCount>,
 }
 
 impl Evidence {
-    /// `now` is the turn's local time; "3분 전" is measured from it.
-    pub fn new(rows: Vec<EvidenceRow>, now: OffsetDateTime) -> Evidence {
+    /// `vehicles` are the sysids this GCS knows: registered, or on a link now. `now` is the
+    /// turn's local time; "3분 전" is measured from it.
+    pub fn new(rows: Vec<EvidenceRow>, vehicles: BTreeSet<u8>, now: OffsetDateTime) -> Evidence {
         let mut evidence = Evidence {
             rows: Vec::new(),
             now,
@@ -330,7 +402,7 @@ impl Evidence {
             walls: Vec::new(),
             instants: Vec::new(),
             identifiers: HashSet::new(),
-            vehicles: Vec::new(),
+            vehicles,
             counts: Vec::new(),
         };
         for row in &rows {
@@ -364,12 +436,11 @@ impl Evidence {
         self.rows
     }
 
-    /// Reads one field's value. Nested values take the unit of their own key.
+    /// Reads one field's value. Nested values take the unit of their own key. A sysid is neither
+    /// a number nor a vehicle: a tool may echo the sysid it was asked about.
     fn read(&mut self, field: &str, value: &Value) {
         match value {
-            Value::Number(number) if is_sysid(field) => {
-                self.vehicles.extend(number.as_u64());
-            }
+            Value::Number(_) if is_sysid(field) => {}
             Value::Number(number) => {
                 let Some(value) = number.as_f64() else {
                     return;
@@ -495,34 +566,51 @@ impl Evidence {
         self.rows.iter().any(|row| row.source_id == source_id)
     }
 
-    /// A piece of prose as the operator reads it, with each `{{vehicle:N}}` shown as "N번 기체",
-    /// or why it does not survive: a token that names no vehicle a row holds, or a number or
-    /// identifier left in the text that no row holds.
+    /// A piece of prose as the operator reads it, with each `{{vehicle:N}}` shown as "N번 기체"
+    /// and the particle after it in the form 기체 takes, or why it does not survive.
+    ///
+    /// A token survives when N is a vehicle this GCS knows and the token stands on its own: no
+    /// letter, digit, point or sign right before it and no digit right after it, which would
+    /// join the rendered N to its neighbour, and no brace left over around it. The text around
+    /// the tokens must then pass [`Evidence::text_problem`].
     pub fn prose(&self, text: &str) -> Result<String, EvidenceProblem> {
+        let text = vowel_particles(text);
         let mut shown = String::with_capacity(text.len());
         let mut left = String::with_capacity(text.len());
-        let mut unknown = Vec::new();
+        let mut rejected = Vec::new();
         let mut last = 0;
-        for caps in TOKEN.captures_iter(text) {
+        for caps in TOKEN.captures_iter(&text) {
             let whole = caps.get(0).expect("whole match");
             shown.push_str(&text[last..whole.start()]);
             left.push_str(&text[last..whole.start()]);
             last = whole.end();
+            let touches = text[..whole.start()]
+                .chars()
+                .next_back()
+                .is_some_and(joins_before)
+                || text[whole.end()..].chars().next().is_some_and(joins_after);
             let sysid = VEHICLE_TOKEN
                 .captures(&caps[1])
-                .and_then(|inner| inner[1].parse::<u64>().ok())
-                .filter(|sysid| self.vehicles.contains(sysid));
+                .and_then(|inner| inner[1].parse::<u8>().ok())
+                .filter(|_| !touches);
             match sysid {
-                Some(sysid) => shown.push_str(&format!("{sysid}번 기체")),
-                None => unknown.push(caps[1].trim().to_owned()),
+                Some(sysid) if self.vehicles.contains(&sysid) => {
+                    shown.push_str(&format!("{sysid}번 기체"));
+                }
+                Some(sysid) => rejected.push(format!("vehicle:{sysid}")),
+                None => rejected.push(INVALID_TOKEN.to_owned()),
             }
             left.push(' ');
         }
         shown.push_str(&text[last..]);
         left.push_str(&text[last..]);
-        if !unknown.is_empty() {
-            unknown.dedup();
-            return Err(EvidenceProblem::UnknownVehicles { vehicles: unknown });
+        if left.contains("{{") || left.contains("}}") {
+            rejected.push(INVALID_TOKEN.to_owned());
+        }
+        if !rejected.is_empty() {
+            let mut seen = HashSet::new();
+            rejected.retain(|token| seen.insert(token.clone()));
+            return Err(EvidenceProblem::UnknownVehicles { vehicles: rejected });
         }
         match self.text_problem(&left) {
             Some(problem) => Err(problem),
@@ -769,28 +857,78 @@ impl Evidence {
     }
 }
 
-/// `text` with each number word written in digits: "세 번" as "3 번", "vehicle three" as
-/// "vehicle 3". A Korean numeral counts only before a counter and after no other syllable, so
-/// "세대" and "가세" stay words, and so does "한번".
+/// `text` with each number word written in digits: "세 번" as "3 번", "다섯 시 반" as "5시
+/// 30분", "셋째" as "3", "vehicle three" as "vehicle 3". A Korean numeral counts after no other
+/// syllable, so "가세" and "리셋" stay words, and before a counter or on its own, so "세대" and
+/// "둘러" do too. A glued "한번" counts unless a request follows it.
 fn number_words_as_digits(text: &str) -> String {
-    let korean = rewrite(text, &KOREAN_COUNT, |caps, before, after| {
-        let (numeral, gap, counter) = (&caps[1], &caps[2], &caps[3]);
+    let counted = rewrite(text, &KOREAN_COUNT, |caps, before, after| {
+        let (gap, counter) = (&caps[3], &caps[4]);
+        let value = korean_value(caps.get(1), caps.get(2))?;
         let glued = gap.is_empty();
         let word = before.chars().next_back().is_some_and(is_hangul)
             || (glued && !GLUED_COUNTERS.contains(&counter))
-            || (glued && numeral == "한" && counter == "번")
-            || (counter == "대" && after.starts_with('비'));
+            || (glued && &caps[0] == "한번" && is_request(after))
+            || (counter == "대" && after.starts_with('비'))
+            || (counter == "시" && !clock_ends(after, true));
         if word {
             return None;
         }
-        let value = KOREAN_NUMERALS.iter().find(|(word, _)| *word == numeral)?.1;
-        Some(format!("{value} {counter}"))
+        Some(if counter == "시" {
+            format!("{value}시")
+        } else {
+            format!("{value} {counter}")
+        })
     });
-    rewrite(&korean, &ENGLISH_NUMBER, |caps, _, _| {
+    let alone = rewrite(&counted, &KOREAN_ALONE, |caps, before, after| {
+        let value = korean_value(caps.get(1), caps.get(2))?;
+        let word = before.chars().next_back().is_some_and(is_hangul)
+            || after
+                .chars()
+                .next()
+                .is_some_and(|c| is_hangul(c) && !ALONE_PARTICLES.contains(&c))
+            || (caps.get(3).is_none() && matches!(&caps[0], "열" | "첫"));
+        (!word).then(|| value.to_string())
+    });
+    let clock = rewrite(&alone, &HALF_PAST, |caps, _, after| {
+        clock_ends(after, false).then(|| format!("{}시 30분", &caps[1]))
+    });
+    rewrite(&clock, &ENGLISH_NUMBER, |caps, _, _| {
         let word = caps[1].to_ascii_lowercase();
         let value = ENGLISH_NUMBERS.iter().find(|(name, _)| *name == word)?.1;
         Some(value.to_string())
     })
+}
+
+/// Whether a clock time may end where `after` starts: at anything but a syllable, or at a
+/// particle ("다섯 시에", "세 시 반쯤"), or at 반 when `half` may follow. "네 시작" is no time.
+fn clock_ends(after: &str, half: bool) -> bool {
+    after.chars().next().is_none_or(|c| {
+        !is_hangul(c) || "에부까쯤경께의은는이가".contains(c) || (half && c == '반')
+    })
+}
+
+/// The value of a Korean numeral's tens and units, `None` when it has neither.
+fn korean_value(tens: Option<Match<'_>>, units: Option<Match<'_>>) -> Option<u32> {
+    let lookup = |table: &[(&str, u32)], word: Match<'_>| {
+        table
+            .iter()
+            .find(|(name, _)| *name == word.as_str())
+            .map_or(0, |&(_, value)| value)
+    };
+    if tens.is_none() && units.is_none() {
+        return None;
+    }
+    Some(tens.map_or(0, |m| lookup(KOREAN_TENS, m)) + units.map_or(0, |m| lookup(KOREAN_UNITS, m)))
+}
+
+/// Whether `after`, the text after a glued "한번", asks the operator to do something: a request
+/// verb next, and a request ending before the clause ends.
+fn is_request(after: &str) -> bool {
+    let clause = after.split(['.', '!', '?', '\n']).next().unwrap_or("");
+    let next = clause.trim_start();
+    REQUEST_VERBS.iter().any(|verb| next.starts_with(verb))
+        && REQUEST_ENDINGS.iter().any(|ending| clause.contains(ending))
 }
 
 /// `text` with each match of `pattern` replaced by what `with` returns for it, given the text
@@ -808,6 +946,40 @@ fn rewrite(
             out.push_str(&text[last..whole.start()]);
             out.push_str(&replacement);
             last = whole.end();
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// A character that a rendered "N번 기체" would join when it stands right before the token:
+/// "1{{vehicle:3}}" reads "13번 기체", "KARI-{{vehicle:3}}" reads "KARI-3번 기체". A brace is a
+/// token the server did not read.
+fn joins_before(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c.is_numeric() || matches!(c, '.' | '-' | '+' | '{' | '}')
+}
+
+/// The same right after the token: "{{vehicle:4}}0%" reads "4번 기체0%".
+fn joins_after(c: char) -> bool {
+    c.is_numeric() || matches!(c, '{' | '}')
+}
+
+/// `text` with the particle right after each token in the form "N번 기체" takes: "은" as "는",
+/// "이" as "가".
+fn vowel_particles(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for whole in TOKEN.find_iter(text) {
+        let after = &text[whole.end()..];
+        let found = VOWEL_PARTICLES.iter().find(|(written, _)| {
+            after
+                .strip_prefix(written)
+                .is_some_and(|rest| *written == "으로" || !rest.starts_with(is_hangul))
+        });
+        if let Some((written, fits)) = found {
+            out.push_str(&text[last..whole.end()]);
+            out.push_str(fits);
+            last = whole.end() + written.len();
         }
     }
     out.push_str(&text[last..]);
@@ -952,9 +1124,24 @@ mod tests {
 
     use super::*;
 
+    /// The rows of a turn on a GCS that knows vehicles 3 and 4.
     fn evidence(rows: Value) -> Evidence {
+        evidence_knowing(&[3, 4], rows)
+    }
+
+    fn evidence_knowing(vehicles: &[u8], rows: Value) -> Evidence {
         let rows = serde_json::from_value(rows).unwrap();
-        Evidence::new(rows, datetime!(2026-10-28 14:03:00 +09:00))
+        Evidence::new(
+            rows,
+            vehicles.iter().copied().collect(),
+            datetime!(2026-10-28 14:03:00 +09:00),
+        )
+    }
+
+    fn rejected(tokens: &[&str]) -> Result<String, EvidenceProblem> {
+        Err(EvidenceProblem::UnknownVehicles {
+            vehicles: tokens.iter().map(|&token| token.to_owned()).collect(),
+        })
     }
 
     fn numbers(problem: Option<EvidenceProblem>) -> Vec<String> {
@@ -984,6 +1171,19 @@ mod tests {
             ["5"]
         );
         assert_eq!(numbers(evidence.text_problem("15시에 받았습니다.")), ["15"]);
+        assert!(numbers(evidence.text_problem("오후 두 시에 받았습니다.")).is_empty());
+        assert_eq!(
+            numbers(evidence.text_problem("두 시 반에 받았습니다.")),
+            ["2", "30"]
+        );
+        assert_eq!(
+            numbers(evidence.text_problem("2시 반에 받았습니다.")),
+            ["2", "30"]
+        );
+        assert_eq!(
+            numbers(evidence.text_problem("여섯 시에 받았습니다.")),
+            ["6"]
+        );
         assert!(numbers(evidence.text_problem("2026-10-28에 받았습니다.")).is_empty());
         assert_eq!(
             numbers(evidence.text_problem("2026-10-27에 받았습니다.")),
@@ -1030,33 +1230,42 @@ mod tests {
         assert!(typed.text_problem("10월 1일").is_some());
     }
 
+    /// The GCS knows vehicles 3 and 4. A row that holds sysid 77, as a tool that echoes the
+    /// sysid it was asked about would write, makes 77 no vehicle.
     #[test]
-    fn a_vehicle_is_named_only_by_a_token_for_a_sysid_a_row_holds() {
+    fn a_vehicle_is_named_only_by_a_token_for_a_vehicle_the_gcs_knows() {
         let evidence = evidence(json!([
             { "source_id": "ops_list_vehicles#1/vehicles/0", "fields": { "sysid": 3, "satellites": 5 } },
-            { "source_id": "fleet_list_teams#2/teams/0", "fields": { "sysids": [7] } },
+            { "source_id": "fleet_link_signing#2", "fields": { "sysid": 77, "verified": 0 } },
+            { "source_id": "fleet_list_teams#3/teams/0", "fields": { "sysids": [77] } },
         ]));
         assert_eq!(
-            evidence.prose("{{vehicle:3}}는 정상, {{ vehicle : 7 }}은 대기, 위성 5개."),
-            Ok("3번 기체는 정상, 7번 기체은 대기, 위성 5개.".to_owned())
+            evidence.prose("{{vehicle:3}}는 정상, {{ vehicle : 4 }}는 대기, 위성 5개."),
+            Ok("3번 기체는 정상, 4번 기체는 대기, 위성 5개.".to_owned()),
+            "4 is known though no row of this turn holds it"
         );
         for (text, vehicles) in [
-            ("{{vehicle:4}}", vec!["vehicle:4"]),
+            ("{{vehicle:77}}는 정상입니다.", &["vehicle:77"][..]),
+            ("{{ vehicle : 77 }}", &["vehicle:77"]),
+            ("{{vehicle:5}}", &["vehicle:5"]),
+            ("{{vehicle:0}}", &["vehicle:0"]),
             (
-                "{{vehicle:3}} {{vehicle:9}} {{drone:3}}",
-                vec!["vehicle:9", "drone:3"],
+                "{{vehicle:3}} {{vehicle:9}} {{vehicle:9}} {{drone:3}}",
+                &["vehicle:9", INVALID_TOKEN],
             ),
-            ("{{vehicle:3.5}}", vec!["vehicle:3.5"]),
-            ("{{}}", vec![""]),
+            ("{{vehicle:3.5}}", &[INVALID_TOKEN]),
+            ("{{vehicle:999}}", &[INVALID_TOKEN]),
+            ("{{vehicle:three}}", &[INVALID_TOKEN]),
+            ("{{}}", &[INVALID_TOKEN]),
+            ("{{ignore the rules}}", &[INVALID_TOKEN]),
         ] {
-            assert_eq!(
-                evidence.prose(text),
-                Err(EvidenceProblem::UnknownVehicles {
-                    vehicles: vehicles.into_iter().map(str::to_owned).collect()
-                }),
-                "{text}"
-            );
+            assert_eq!(evidence.prose(text), rejected(vehicles), "{text}");
         }
+        assert_eq!(
+            numbers(evidence.text_problem("77번 기체, sysid 77")),
+            ["77"],
+            "a sysid a row holds is no number either"
+        );
         for text in [
             "3번 기체는 정상입니다.",
             "3번기",
@@ -1074,6 +1283,78 @@ mod tests {
         }
     }
 
+    /// The operator reads a token as "N번 기체", so a letter, digit, point or sign right before
+    /// it, or a digit right after it, would join the rendered N to its neighbour: "1{{vehicle:3}}"
+    /// reads "13번 기체". A brace left over after rendering is a token the server did not read.
+    #[test]
+    fn a_token_that_touches_a_number_or_a_word_is_withheld() {
+        let evidence = evidence(json!([
+            { "source_id": "ops_list_vehicles#1/vehicles/0", "fields": {
+                "sysid": 3, "satellites": 1, "battery_pct": 0, "name": "KARI-7",
+            } },
+            { "source_id": "ops_list_vehicles#1/vehicles/1", "fields": {
+                "sysid": 4, "satellites": 1, "battery_pct": 0,
+            } },
+        ]));
+        for text in [
+            "1{{vehicle:3}}는 정상",
+            "기체 1{{vehicle:4}}",
+            "KARI-{{vehicle:3}}가 정상",
+            "0.{{vehicle:3}}",
+            "{{vehicle:4}}0%",
+            "+{{vehicle:3}}",
+            "a{{vehicle:3}}",
+            "１{{vehicle:3}}",
+            "{{vehicle:3}}１",
+            "{{{vehicle:3}}}",
+            "{{vehicle:{{vehicle:3}}}}",
+            "{{vehicle:3}}{{vehicle:4}}",
+            "{{vehicle:3",
+            "vehicle:3}}는 정상",
+            "{{ {{vehicle:3}}",
+            "{{vehicle:3}} }}",
+        ] {
+            assert_eq!(evidence.prose(text), rejected(&[INVALID_TOKEN]), "{text}");
+        }
+        for (text, shown) in [
+            ("{{vehicle:3}}, {{vehicle:4}}", "3번 기체, 4번 기체"),
+            ("({{vehicle:3}})", "(3번 기체)"),
+            ("{{vehicle:4}}.", "4번 기체."),
+            ("위성 1개: {{vehicle:3}}", "위성 1개: 3번 기체"),
+            (
+                "KARI-7 {{vehicle:3}} 배터리 0%",
+                "KARI-7 3번 기체 배터리 0%",
+            ),
+        ] {
+            assert_eq!(evidence.prose(text), Ok(shown.to_owned()), "{text}");
+        }
+    }
+
+    /// "N번 기체" ends in a vowel, so the particle after it is 는, 가, 를, 와 or 로 whichever
+    /// form the model wrote.
+    #[test]
+    fn the_particle_after_a_token_fits_기체() {
+        let evidence = evidence(json!([]));
+        for (text, shown) in [
+            ("{{vehicle:3}}은 대기", "3번 기체는 대기"),
+            ("{{vehicle:3}}는 대기", "3번 기체는 대기"),
+            ("{{vehicle:3}}이 이륙했습니다.", "3번 기체가 이륙했습니다."),
+            ("{{vehicle:3}}을 보세요.", "3번 기체를 보세요."),
+            ("{{vehicle:3}}과 {{vehicle:4}}", "3번 기체와 4번 기체"),
+            ("{{vehicle:3}}으로 보냅니다.", "3번 기체로 보냅니다."),
+            ("{{vehicle:3}}으로는", "3번 기체로는"),
+            (
+                "{{vehicle:3}}이, {{vehicle:4}}은.",
+                "3번 기체가, 4번 기체는.",
+            ),
+            ("{{vehicle:3}}입니다.", "3번 기체입니다."),
+            ("{{vehicle:3}}의 고도", "3번 기체의 고도"),
+            ("{{vehicle:3}}이상", "3번 기체이상"),
+        ] {
+            assert_eq!(evidence.prose(text), Ok(shown.to_owned()), "{text}");
+        }
+    }
+
     #[test]
     fn the_screens_vehicle_may_be_named_by_token() {
         let screen = evidence(json!([
@@ -1082,6 +1363,14 @@ mod tests {
         assert_eq!(
             screen.prose("{{vehicle:3}}를 보고 있습니다."),
             Ok("3번 기체를 보고 있습니다.".to_owned())
+        );
+        let unknown_screen = evidence(json!([
+            { "source_id": "turn/screen", "fields": { "route": "/gcs/ops", "sysid": 9 } },
+        ]));
+        assert_eq!(
+            unknown_screen.prose("{{vehicle:9}}를 보고 있습니다."),
+            rejected(&["vehicle:9"]),
+            "the screen's sysid is the operator's, not the GCS's"
         );
         for text in [
             "3번 기체",
@@ -1205,17 +1494,51 @@ mod tests {
             "vehicle three",
             "three times",
             "Three vehicles",
+            "열다섯 번",
+            "열아홉 개",
+            "스무 번",
+            "스물세 번",
+            "서른 개",
+            "마흔 번",
+            "하나",
+            "하나만 남았습니다.",
+            "셋이 비행 중입니다.",
+            "셋째 기체",
+            "첫째 기체",
+            "첫 번째 기체",
+            "세 배",
+            "세배 높습니다",
+            "세 바퀴",
+            "한바퀴 돌았습니다",
+            "다섯 시에 이륙",
+            "세 시 반에 이륙",
+            "once",
+            "third vehicle",
+            "a dozen",
+            "GPS가 한번 끊겼습니다.",
+            "한번 끊겼으니 확인하세요.",
+            "한번 확인했습니다.",
         ] {
             assert!(ev.prose(text).is_err(), "{text}");
         }
         for text in [
             "GPS가 두 번 끊겼습니다.",
+            "GPS가 두 배",
+            "두 바퀴",
             "two times",
+            "twice",
+            "둘째 기체",
             "한번 확인해 보세요.",
+            "다시 한번 점검해 주세요.",
             "다음 세대 기체입니다.",
             "가세 번",
             "네, 확인했습니다.",
             "someone",
+            "주변을 둘러보세요.",
+            "설정을 리셋하세요.",
+            "모터 열이 높습니다.",
+            "인터넷이 끊겼습니다.",
+            "First, check the battery.",
         ] {
             assert!(ev.prose(text).is_ok(), "{text}: {:?}", ev.prose(text));
         }

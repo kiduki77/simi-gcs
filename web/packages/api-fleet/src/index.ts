@@ -517,7 +517,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The vehicle's last config job and approval, without asking the vehicle. */
+        /**
+         * The vehicle's last config job and approval, without asking the vehicle. 404
+         *     `unknown_vehicle` when no vehicle is registered as the sysid.
+         */
         get: operations["config_status"];
         put?: never;
         post?: never;
@@ -679,7 +682,8 @@ export interface paths {
         /**
          * The vehicle's MAVLink signing: its stage, key version, enforcement and what the links saw of
          *     its frames. Never a key. Staging, enforcing, relaxing and rotating are runs
-         *     (`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind).
+         *     (`POST /runs/preview` with a `site_signing` or `vehicle_signing` kind). 404 `unknown_vehicle`
+         *     when no vehicle is registered as the sysid.
          */
         get: operations["link_signing"];
         put?: never;

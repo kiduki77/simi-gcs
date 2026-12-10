@@ -18,7 +18,7 @@ mod tools;
 mod turn;
 mod unit;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -76,6 +76,10 @@ impl Providers {
 
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
+/// The sysids of the vehicles this GCS knows now: registered, or on a link. Asked once per
+/// answer; a `{{vehicle:N}}` token renders only for one of them.
+pub type KnownVehicles = Arc<dyn Fn() -> BTreeSet<u8> + Send + Sync>;
+
 /// A provider as the settings screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ProviderEntry {
@@ -104,6 +108,8 @@ struct Inner {
     conversations: Mutex<turn::Conversations>,
     /// Set once the whole router exists, since the tools are called through it.
     toolbox: OnceLock<tools::Toolbox>,
+    /// Set once the fleet exists. Until then no vehicle token renders.
+    vehicles: OnceLock<KnownVehicles>,
     /// Running turns that may call tools, by the SHA-256 of their MCP credential, so looking one
     /// up compares no secret byte by byte.
     grants: Mutex<HashMap<CredentialKey, Arc<tools::Grant>>>,
@@ -158,6 +164,7 @@ impl Assistant {
                 clock,
                 conversations: Mutex::new(turn::Conversations::default()),
                 toolbox: OnceLock::new(),
+                vehicles: OnceLock::new(),
                 grants: Mutex::new(HashMap::new()),
             }),
         }
@@ -182,6 +189,27 @@ impl Assistant {
                 .is_ok(),
             "the assistant's tools are connected once"
         );
+    }
+
+    /// Tells the assistant which vehicles this GCS knows, from the registry and the live fleet,
+    /// not from anything a tool answered.
+    ///
+    /// # Panics
+    ///
+    /// When called twice.
+    pub fn connect_vehicles(&self, vehicles: KnownVehicles) {
+        assert!(
+            self.inner.vehicles.set(vehicles).is_ok(),
+            "the assistant's vehicles are connected once"
+        );
+    }
+
+    fn known_vehicles(&self) -> BTreeSet<u8> {
+        self.inner
+            .vehicles
+            .get()
+            .map(|known| known())
+            .unwrap_or_default()
     }
 
     /// The grant a running turn's MCP credential names.
@@ -413,7 +441,7 @@ impl Assistant {
             rows.extend(result.rows);
             counts.extend(result.counts);
         }
-        let mut evidence = evidence::Evidence::new(rows, now);
+        let mut evidence = evidence::Evidence::new(rows, self.known_vehicles(), now);
         evidence.allow_counts(counts);
         let checked = evidence.check(answer.answer);
         let conversation_id =

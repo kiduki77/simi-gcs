@@ -1,5 +1,6 @@
 //! `/api/assistant/v1` over HTTP, with a fake provider. No test reaches a real provider.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -230,6 +231,7 @@ async fn server() -> Server {
         },
         Arc::new(|| SystemTime::UNIX_EPOCH + Duration::from_secs(NOW_S)),
     );
+    assistant.connect_vehicles(Arc::new(|| BTreeSet::from([3])));
     let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
         .nest(PREFIX, assistant.routes())
         .into_parts();
