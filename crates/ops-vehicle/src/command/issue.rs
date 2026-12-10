@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use ops_api::{
     Armed, Firmware, GimbalPointing, IdentityState, LinkControl, PadOrderId, RejectReason,
-    SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates, VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, FlightMode, GlobalPoint, MavCommand, Mode,
@@ -93,7 +93,6 @@ pub struct Commander {
     link: Arc<dyn LinkControl>,
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
-    #[expect(dead_code, reason = "the mission entry check is not wired yet")]
     safety: Arc<dyn SafetyVerify>,
     latest: Arc<Latest>,
     land_here: Arc<LandHere>,
@@ -171,12 +170,7 @@ impl Commander {
         let ticket = self.latest.take(sysid);
         let mut vehicle = self.snapshot(sysid)?;
         let mut validated = self.validate(&vehicle, &command).await?;
-        self.pad_orders
-            .gate(&self.fleet, sysid, command.verb(), source)
-            .map_err(|gate| match gate {
-                Gate::Held(reason) => IssueError::Rejected(reason),
-                Gate::Released => IssueError::SequencerReleased,
-            })?;
+        self.gate(sysid, &command, source)?;
         let mut log_download_paused = false;
         if let Some(hook) = self
             .log_yield
@@ -189,6 +183,21 @@ impl Commander {
             }
             vehicle = self.snapshot(sysid)?;
             validated = self.validate(&vehicle, &command).await?;
+        }
+        let at = now().mono;
+        if needs_verify(&vehicle, &command, at) {
+            let reuse = verify_reuse(&vehicle, &command, source, at);
+            self.safety
+                .verify(sysid, reuse)
+                .await
+                .map_err(RejectReason::SafetyUnverified)?;
+            if !self.latest.is_newest(ticket) {
+                return Err(IssueError::Superseded);
+            }
+            vehicle = self.snapshot(sysid)?;
+            validated = self.validate(&vehicle, &command).await?;
+            // The check may take seconds; the pad order may have let the vehicle go meanwhile.
+            self.gate(sysid, &command, source)?;
         }
         let outgoing = encode(&vehicle, &validated)?;
         if matches!(command, Command::Gimbal { .. }) {
@@ -247,6 +256,20 @@ impl Commander {
             .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
+    fn gate(
+        &self,
+        sysid: Sysid,
+        command: &Command,
+        source: CommandSource,
+    ) -> Result<(), IssueError> {
+        self.pad_orders
+            .gate(&self.fleet, sysid, command.verb(), source)
+            .map_err(|gate| match gate {
+                Gate::Held(reason) => IssueError::Rejected(reason),
+                Gate::Released => IssueError::SequencerReleased,
+            })
+    }
+
     fn snapshot(&self, sysid: Sysid) -> Result<Arc<VehicleSnapshot>, IssueError> {
         self.fleet.snapshot(sysid).ok_or(IssueError::UnknownVehicle)
     }
@@ -291,6 +314,58 @@ impl Commander {
         let deadline = tokio::time::Instant::from_std(candidate.deadline());
         let _ = tokio::time::timeout_at(deadline, decided).await;
         verdict == Some(Verdict::Confirmed)
+    }
+}
+
+/// Spec C-8, G4-22 V9, V11, V27-V29. Whether the command enters the mission, so the vehicle's
+/// safety values are checked against the last verified push first. An arm counts while the mode
+/// it arms in is the mission or cannot be told: a fresh mode outside the mission is the only way
+/// out. Emergency verbs never wait for the check.
+fn needs_verify(vehicle: &VehicleSnapshot, command: &Command, now: Instant) -> bool {
+    match command {
+        Command::MissionStart { .. } | Command::Continue => true,
+        Command::SetMode { mode } => mode_table(vehicle)
+            .ok()
+            .and_then(|table| table.settable(mode.as_str()))
+            .is_some_and(|settable| settable.mode().category() == Some(ModeCategory::AutoMission)),
+        Command::Arm => fresh_value(&vehicle.mode, now)
+            .and_then(|mode| mode.category())
+            .is_none_or(|category| category == ModeCategory::AutoMission),
+        Command::Disarm
+        | Command::Takeoff { .. }
+        | Command::Land
+        | Command::Rtl
+        | Command::ChangeSpeed { .. }
+        | Command::Pause
+        | Command::SetCurrent { .. }
+        | Command::Goto { .. }
+        | Command::LandHere { .. }
+        | Command::ChangeAltitude { .. }
+        | Command::SetYaw { .. }
+        | Command::HoldYaw
+        | Command::Capture
+        | Command::Gimbal { .. }
+        | Command::PointGimbalAt { .. }
+        | Command::PointGimbalClear
+        | Command::StopTracking
+        | Command::MotorTest { .. }
+        | Command::MotorStop { .. } => false,
+    }
+}
+
+/// G4-22 V21. Only a pad order's resume of a vehicle seen armed just now may reuse a recent pass:
+/// while armed, no parameter write path can change the values it passed on.
+fn verify_reuse(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    source: CommandSource,
+    now: Instant,
+) -> VerifyReuse {
+    let armed = fresh_value(&vehicle.armed, now).is_some_and(|(armed, _)| *armed == Armed::Armed);
+    if source == CommandSource::PadOrder && matches!(command, Command::Continue) && armed {
+        VerifyReuse::RecentPass
+    } else {
+        VerifyReuse::Fresh
     }
 }
 
