@@ -4,15 +4,25 @@
 //! function, so a terrain-following survey photographs from the same height above every point.
 //!
 //! **Datum.** The ground under home and under every item comes from [`Terrain`] (GLO-30, EGM2008).
+//! Where a world package covers home, home stands on its lowest layer, a DTM where it has one,
+//! since a roof or tree top under home would lower every flown altitude. A target above the
+//! ground stands on the surface, the trees and roofs included.
+//! A vehicle that takes off from a roof or another raised point then flies every altitude above
+//! home higher above sea level than planned, by the takeoff point's height over that ground. A
+//! check against a ceiling above sea level, such as an airspace's upper limit or an altitude cap,
+//! reads the planned altitudes, so the operator gives that height as [`HomeGround`]'s
+//! `above_ground_m`.
 //! A plan's sea level is EGM2008 too. The altitude a vehicle reports for its home is never used:
 //! barometric and GNSS altitudes drift by metres. When it is more than
 //! [`HOME_AMSL_TOLERANCE_M`] from the terrain's, the result carries
 //! [`PlanIssueCode::HomeAmslDisagrees`] as a warning.
 //!
 //! **Clearance.** Each stretch between two path points is read with the terrain's path profile.
-//! Its ceiling (the highest post of every cell it crosses) bounds the ground along the whole
-//! stretch, and the vehicle flies a straight line, so the lower end is the closest it comes. Two
-//! points at one place are a climb or descent in place, judged against the ground right there.
+//! Its ceiling (the highest post of every cell it crosses, in every source that covers part of
+//! it) bounds the ground along the whole stretch, and the vehicle flies a straight line, so the
+//! lower end is the closest it comes. Where a world package has only a DTM, the ceiling is the
+//! higher of that DTM and GLO-30's surface model. Two points at one place are a climb or descent
+//! in place, judged against the ground right there, by the same rule.
 //! Between two terrain-following points the lower end must stay `clearance_ratio` of the requested
 //! height above the ceiling at least. Where it does not, a point is added halfway, at the
 //! requested height above the ground there. A stretch no longer than the terrain's resolution
@@ -149,7 +159,8 @@ pub async fn home_ground(
     source: HomeSource,
 ) -> Result<HomeGround, PlanIssue> {
     check_home(position, above_ground_m)?;
-    match read_ground(terrain, &[lonlat(position)]).await.remove(0) {
+    let ground = terrain.standing_ground(&[lonlat(position)]).await;
+    match grounds(ground, 1).remove(0) {
         Ok(ground_amsl_m) => Ok(HomeGround {
             position,
             ground_amsl_m,
@@ -473,19 +484,10 @@ fn assess(
     }
 }
 
-/// What bounds the ground on stretch `leg` of `profile`: its ceiling, or for a stretch that stays
-/// in place the ground at its end.
-fn leg_ground(profile: &PathProfile, leg: usize, in_place: bool) -> Result<f64, Value> {
-    if in_place {
-        let end = profile
-            .samples
-            .iter()
-            .rfind(|sample| sample.leg as usize == leg)
-            .expect("every leg ends in a sample");
-        ceiling_of(end.elevation)
-    } else {
-        ceiling_of(profile.legs[leg].ceiling)
-    }
+/// What bounds the ground on stretch `leg` of `profile`: its ceiling, which for a stretch that
+/// stays in place is the ground at its end.
+fn leg_ground(profile: &PathProfile, leg: usize) -> Result<f64, Value> {
+    ceiling_of(profile.legs[leg].ceiling)
 }
 
 fn ceiling_of(elevation: Elevation) -> Result<f64, Value> {
@@ -526,10 +528,7 @@ fn judge(
         let (a, b) = (&path[from], &path[from + 1]);
         let in_place = a.at == b.at;
         let (length_m, ground) = match profile {
-            Ok(profile) => (
-                profile.legs[from].length_m,
-                leg_ground(profile, from, in_place),
-            ),
+            Ok(profile) => (profile.legs[from].length_m, leg_ground(profile, from)),
             Err(reason) => (0.0, Err(reason.clone())),
         };
         let step = &items[a.item()].from;
@@ -597,7 +596,7 @@ async fn judge_jumps(
         let expanded = &items[leg.via.unwrap_or(from_item)];
         let (a, b) = (&path[from], &path[to]);
         let ground = match terrain.path(&[a.at, b.at], config.max_spacing_m).await {
-            Ok(profile) => leg_ground(&profile, 0, a.at == b.at),
+            Ok(profile) => leg_ground(&profile, 0),
             Err(refusal) => Err(refusal_reason(refusal)),
         };
         match assess(a, b, &ground, grounded, config) {
@@ -735,11 +734,16 @@ fn assemble(
     }
 }
 
+/// The surface under targets above the ground: over trees, above the trees.
 async fn read_ground(terrain: &Terrain, points: &[LonLat]) -> Vec<Result<f64, Value>> {
     if points.is_empty() {
         return Vec::new();
     }
-    match terrain.elevations(points).await {
+    grounds(terrain.elevations(points).await, points.len())
+}
+
+fn grounds(read: Result<Vec<Elevation>, TerrainRefusal>, count: usize) -> Vec<Result<f64, Value>> {
+    match read {
         Ok(elevations) => elevations
             .into_iter()
             .map(|elevation| match elevation {
@@ -747,7 +751,7 @@ async fn read_ground(terrain: &Terrain, points: &[LonLat]) -> Vec<Result<f64, Va
                 Elevation::Unknown { reason } => Err(json!(reason)),
             })
             .collect(),
-        Err(refusal) => vec![Err(refusal_reason(refusal)); points.len()],
+        Err(refusal) => vec![Err(refusal_reason(refusal)); count],
     }
 }
 

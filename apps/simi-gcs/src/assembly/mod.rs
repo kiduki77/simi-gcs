@@ -83,6 +83,7 @@ pub struct Domains<'a> {
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
+    pub world_packages: &'a ops_mission::world_import::WorldPackages,
     /// Sortie retrieval from the vehicles into the archive.
     pub retrievals: &'a ops_records::Retrievals,
     pub video: &'a ops_video::Video,
@@ -116,6 +117,7 @@ pub fn assemble(
         host,
         first_run,
         terrain,
+        world_packages,
         retrievals,
         video,
         basemap,
@@ -220,6 +222,7 @@ pub fn assemble(
         )
         .nest(OPS_API, missions::routes(ops.fences.clone()))
         .nest(OPS_API, terrain::routes(terrain))
+        .nest(OPS_API, terrain::world_package_routes(world_packages))
         .nest(OPS_API, terrain::follow_routes(terrain))
         .nest(OPS_API, spatial::routes(&spatial))
         .nest(OPS_API, basemap::routes(basemap))

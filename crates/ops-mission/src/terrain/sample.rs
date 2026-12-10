@@ -8,6 +8,7 @@ use simi_geo::LonLat;
 use simi_geo::raster::{ChunkCache, GeoRaster, bilinear};
 
 use super::glo30::{TileKey, Tiles};
+use super::package::{PackageCeiling, higher};
 use super::{
     Elevation, PathLeg, PathProfile, PathSample, TerrainSource, UnknownElevation, leg_length_m,
 };
@@ -55,15 +56,11 @@ impl<'a> Posts<'a> {
             tracing::warn!(?key, %error, "terrain chunk unreadable");
             UnknownElevation::Unreadable
         })?;
-        if raster.is_void(value) {
-            Err(UnknownElevation::Void)
-        } else {
-            Ok(f64::from(value))
-        }
+        value.map(f64::from).ok_or(UnknownElevation::Void)
     }
 }
 
-fn snap(g: f64) -> f64 {
+pub(super) fn snap(g: f64) -> f64 {
     let post = g.round();
     if (g - post).abs() < SNAP { post } else { g }
 }
@@ -76,7 +73,7 @@ const OFF_MAP: LonLat = LonLat {
 };
 
 /// `p`, or [`OFF_MAP`] when either coordinate is outside +-180 / +-90 or not finite.
-fn on_map(p: LonLat) -> LonLat {
+pub(super) fn on_map(p: LonLat) -> LonLat {
     if (-180.0..=180.0).contains(&p.lon) && (-90.0..=90.0).contains(&p.lat) {
         p
     } else {
@@ -94,18 +91,17 @@ fn floor(g: f64) -> i64 {
     g.floor() as i64
 }
 
-/// The south-west post and the fraction of a spacing east and north of it.
-fn cell_at(p: LonLat, ppd: u32) -> ((i64, i64), f64, f64) {
-    let (gx, gy) = global(p, ppd);
-    let (ix, iy) = (floor(gx), floor(gy));
-    let (east, north) = (gx - ix as f64, gy - iy as f64);
-    ((ix, iy), east, north)
-}
-
 /// The four posts around `p` (south-west, south-east, north-west, north-east), `None` where the
 /// post carries no weight.
 fn weighted_posts(p: LonLat, ppd: u32) -> ([Option<(i64, i64)>; 4], f64, f64) {
-    let ((ix, iy), east, north) = cell_at(on_map(p), ppd);
+    weighted_at(global(on_map(p), ppd))
+}
+
+/// [`weighted_posts`] for a position already in post units, x east and y north, with the
+/// fraction of a spacing east and north of the south-west post.
+pub(super) fn weighted_at((gx, gy): (f64, f64)) -> ([Option<(i64, i64)>; 4], f64, f64) {
+    let (ix, iy) = (floor(gx), floor(gy));
+    let (east, north) = (gx - ix as f64, gy - iy as f64);
     let posts = [
         Some((ix, iy)),
         (east > 0.0).then_some((ix + 1, iy)),
@@ -123,6 +119,7 @@ pub fn point_tiles(p: LonLat, ppd: u32) -> impl Iterator<Item = TileKey> {
         .map(move |(ix, iy)| TileKey::of_post(ix, iy, ppd))
 }
 
+/// A height from GLO-30 posts.
 pub fn point(posts: &mut Posts<'_>, p: LonLat) -> Elevation {
     let (weighted, east, north) = weighted_posts(p, posts.tiles.posts_per_degree());
     let mut values = [0.0; 4];
@@ -147,10 +144,7 @@ pub struct Leg {
     pub length_m: f64,
     /// Samples after `a`, the last one at `b`.
     pub steps: usize,
-    first_cell: (i64, i64),
-    last_cell: (i64, i64),
-    ga: (f64, f64),
-    gb: (f64, f64),
+    cells: CellWalk,
 }
 
 impl Leg {
@@ -159,57 +153,26 @@ impl Leg {
         let length_m = leg_length_m(a, b);
         // Bounded by the caller's sample cap before anything is allocated for it.
         let steps = ((length_m / max_spacing_m).ceil() as usize).max(1);
-        let (ga, gb) = (global(a, ppd), global(b, ppd));
-        let (dx, dy) = (gb.0 - ga.0, gb.1 - ga.1);
         Leg {
             a,
             b,
             length_m,
             steps,
-            first_cell: (first_cell(ga.0, dx), first_cell(ga.1, dy)),
-            last_cell: (last_cell(gb.0, dx), last_cell(gb.1, dy)),
-            ga,
-            gb,
+            cells: CellWalk::new(global(a, ppd), global(b, ppd)),
         }
+    }
+
+    pub fn ends(&self) -> (LonLat, LonLat) {
+        (self.a, self.b)
     }
 
     pub fn cell_count(&self) -> usize {
-        let span = |a: i64, b: i64| usize::try_from(a.abs_diff(b)).unwrap_or(usize::MAX);
-        span(self.first_cell.0, self.last_cell.0)
-            .saturating_add(span(self.first_cell.1, self.last_cell.1))
-            .saturating_add(1)
-    }
-
-    /// The cells the leg passes through, by their south-west post, in order. Where the leg runs
-    /// exactly through a post, both cells beside it count.
-    fn cells(&self) -> Vec<(i64, i64)> {
-        let (dx, dy) = (self.gb.0 - self.ga.0, self.gb.1 - self.ga.1);
-        let (mut cx, mut cy) = self.first_cell;
-        let step = |d: f64| if d > 0.0 { 1 } else { -1 };
-        let next = |cell: i64, g: f64, d: f64| match d {
-            d if d > 0.0 => (cell as f64 + 1.0 - g) / d,
-            d if d < 0.0 => (cell as f64 - g) / d,
-            _ => f64::INFINITY,
-        };
-        let (mut tx, mut ty) = (next(cx, self.ga.0, dx), next(cy, self.ga.1, dy));
-        let (delta_x, delta_y) = (1.0 / dx.abs(), 1.0 / dy.abs());
-        let mut out = Vec::with_capacity(self.cell_count());
-        out.push((cx, cy));
-        while (cx, cy) != self.last_cell {
-            if cy == self.last_cell.1 || (cx != self.last_cell.0 && tx < ty) {
-                cx += step(dx);
-                tx += delta_x;
-            } else {
-                cy += step(dy);
-                ty += delta_y;
-            }
-            out.push((cx, cy));
-        }
-        out
+        self.cells.count()
     }
 
     pub fn tiles(&self, ppd: u32) -> BTreeSet<TileKey> {
         let mut tiles: BTreeSet<TileKey> = self
+            .cells
             .cells()
             .into_iter()
             .flat_map(|(ix, iy)| corners(ix, iy))
@@ -230,9 +193,13 @@ impl Leg {
         }
     }
 
+    /// GLO-30's ceiling. A leg that stays in place has the ground at its point.
     fn ceiling(&self, posts: &mut Posts<'_>) -> Elevation {
+        if self.a == self.b {
+            return point(posts, self.a);
+        }
         let mut highest = f64::NEG_INFINITY;
-        for (ix, iy) in self.cells() {
+        for (ix, iy) in self.cells.cells() {
             for post in corners(ix, iy) {
                 match posts.get(post) {
                     Ok(height) => highest = highest.max(height),
@@ -247,7 +214,92 @@ impl Leg {
     }
 }
 
-fn corners(ix: i64, iy: i64) -> [(i64, i64); 4] {
+/// The cells a straight line between two positions in post units passes through.
+pub(super) struct CellWalk {
+    ga: (f64, f64),
+    gb: (f64, f64),
+    first: (i64, i64),
+    last: (i64, i64),
+}
+
+impl CellWalk {
+    pub fn new(ga: (f64, f64), gb: (f64, f64)) -> CellWalk {
+        let (dx, dy) = (gb.0 - ga.0, gb.1 - ga.1);
+        CellWalk {
+            ga,
+            gb,
+            first: (first_cell(ga.0, dx), first_cell(ga.1, dy)),
+            last: (last_cell(gb.0, dx), last_cell(gb.1, dy)),
+        }
+    }
+
+    /// The cells of the stretch from `t0` to `t1`, fractions of the way from the first end to
+    /// the last. Each step is decided from the whole line, as [`CellWalk::cells`] decides it, so
+    /// the stretch passes the cells the whole walk passes there, through corners too.
+    pub fn part(self, (t0, t1): (f64, f64)) -> CellWalk {
+        let (ga, gb) = (self.ga, self.gb);
+        let (dx, dy) = (gb.0 - ga.0, gb.1 - ga.1);
+        let at = |t: f64| match t {
+            t if t <= 0.0 => ga,
+            t if t >= 1.0 => gb,
+            t => (ga.0 + t * dx, ga.1 + t * dy),
+        };
+        let (from, to) = (at(t0), at(t1));
+        let last = (last_cell(to.0, dx), last_cell(to.1, dy));
+        // Never past the last cell, so the walk reaches it.
+        let before = |cell: i64, last: i64, d: f64| {
+            if d >= 0.0 {
+                cell.min(last)
+            } else {
+                cell.max(last)
+            }
+        };
+        CellWalk {
+            ga,
+            gb,
+            first: (
+                before(first_cell(from.0, dx), last.0, dx),
+                before(first_cell(from.1, dy), last.1, dy),
+            ),
+            last,
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        let span = |a: i64, b: i64| usize::try_from(a.abs_diff(b)).unwrap_or(usize::MAX);
+        span(self.first.0, self.last.0)
+            .saturating_add(span(self.first.1, self.last.1))
+            .saturating_add(1)
+    }
+
+    /// The cells, by their south-west post, in order. Where the line runs exactly through a
+    /// post, both cells beside it count.
+    pub fn cells(&self) -> Vec<(i64, i64)> {
+        let (dx, dy) = (self.gb.0 - self.ga.0, self.gb.1 - self.ga.1);
+        let (mut cx, mut cy) = self.first;
+        let step = |d: f64| if d > 0.0 { 1 } else { -1 };
+        // Where the line leaves `cell`, as a fraction of the way along it, from the cell alone.
+        let leaves = |cell: i64, g: f64, d: f64| match d {
+            d if d > 0.0 => (cell as f64 + 1.0 - g) / d,
+            d if d < 0.0 => (cell as f64 - g) / d,
+            _ => f64::INFINITY,
+        };
+        let mut out = Vec::with_capacity(self.count());
+        out.push((cx, cy));
+        while (cx, cy) != self.last {
+            let x_first = leaves(cx, self.ga.0, dx) < leaves(cy, self.ga.1, dy);
+            if cy == self.last.1 || (cx != self.last.0 && x_first) {
+                cx += step(dx);
+            } else {
+                cy += step(dy);
+            }
+            out.push((cx, cy));
+        }
+        out
+    }
+}
+
+pub(super) fn corners(ix: i64, iy: i64) -> [(i64, i64); 4] {
     [(ix, iy), (ix + 1, iy), (ix, iy + 1), (ix + 1, iy + 1)]
 }
 
@@ -270,15 +322,34 @@ fn last_cell(g: f64, d: f64) -> i64 {
     }
 }
 
-pub fn path(posts: &mut Posts<'_>, legs: &[Leg]) -> PathProfile {
+/// Where a path is sampled, in [`path`]'s order.
+pub fn stations(legs: &[Leg]) -> Vec<LonLat> {
+    let mut out = Vec::new();
+    for (index, leg) in legs.iter().enumerate() {
+        let first = usize::from(index > 0);
+        out.extend((first..=leg.steps).map(|step| leg.at(step)));
+    }
+    out
+}
+
+/// Heights a world package already gave, by station, and what the packages say about each leg's
+/// ceiling. GLO-30 fills the rest.
+pub struct Known {
+    pub stations: Vec<Option<Elevation>>,
+    pub ceilings: Vec<PackageCeiling>,
+}
+
+pub fn path(posts: &mut Posts<'_>, legs: &[Leg], known: Known) -> PathProfile {
     let mut samples = Vec::new();
     let mut out = Vec::with_capacity(legs.len());
     let mut distance_m = 0.0;
-    for (index, leg) in legs.iter().enumerate() {
+    let mut stations = known.stations.into_iter();
+    for ((index, leg), ceiling) in legs.iter().enumerate().zip(known.ceilings) {
         let first = usize::from(index > 0);
         for step in first..=leg.steps {
             let p = leg.at(step);
             let along = leg.length_m * step as f64 / leg.steps as f64;
+            let elevation = stations.next().flatten().unwrap_or_else(|| point(posts, p));
             samples.push(PathSample {
                 at: PlanPoint {
                     lat_deg: p.lat,
@@ -286,13 +357,22 @@ pub fn path(posts: &mut Posts<'_>, legs: &[Leg]) -> PathProfile {
                 },
                 distance_m: distance_m + along,
                 leg: u32::try_from(index).unwrap_or(u32::MAX),
-                elevation: point(posts, p),
+                elevation,
             });
         }
         distance_m += leg.length_m;
         out.push(PathLeg {
             length_m: leg.length_m,
-            ceiling: leg.ceiling(posts),
+            ceiling: match ceiling {
+                PackageCeiling::Whole((amsl_m, source)) => Elevation::Known { amsl_m, source },
+                PackageCeiling::WithGlo30(package) => match leg.ceiling(posts) {
+                    Elevation::Known { amsl_m, source } => {
+                        let (amsl_m, source) = higher(package, (amsl_m, source));
+                        Elevation::Known { amsl_m, source }
+                    }
+                    unknown => unknown,
+                },
+            },
         });
     }
     PathProfile { samples, legs: out }
