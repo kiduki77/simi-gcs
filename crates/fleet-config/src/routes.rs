@@ -12,7 +12,9 @@ use utoipa::{IntoParams, ToSchema};
 use crate::approval::ApprovalView;
 use crate::error::{ConfigPushError, RunError};
 use crate::job::ConfigJob;
-use crate::push::{ApproveRequest, ConfigPreview, ConfigStatus, PushRequest, VehicleConfigs};
+use crate::push::{
+    ApproveRequest, ConfigPreview, ConfigPreviewRequest, ConfigStatus, PushRequest, VehicleConfigs,
+};
 use crate::run::{Run, RunKind, RunList, RunPreview, Runs, StartRun};
 use crate::signing::{SigningView, VehicleSignings};
 use crate::{
@@ -315,14 +317,19 @@ async fn config_status(
 /// Reads the vehicle's config from its agent and shows what a push would change: the diff, the
 /// secrets it would deliver, the services it restarts, whether appendix B allows it now, and
 /// whether the caller needs an admin's approval. The `token` confirms this preview in the push.
+/// The body is optional. Its `link`, from the connection wizard, goes back with the push.
 #[utoipa::path(post, path = "/vehicles/{sysid}/config/preview", params(("sysid" = u8, Path)),
-    responses((status = 200, body = ConfigPreview)))]
+    request_body = ConfigPreviewRequest, responses((status = 200, body = ConfigPreview)))]
 async fn config_preview(
     actor: Actor,
     State(configs): State<VehicleConfigs>,
     Path(sysid): Path<u8>,
+    request: Option<Json<ConfigPreviewRequest>>,
 ) -> Result<Json<ConfigPreview>, ConfigPushError> {
-    Ok(Json(configs.preview(&actor, vehicle(sysid)?).await?))
+    let request = request.map(|Json(request)| request).unwrap_or_default();
+    Ok(Json(
+        configs.preview(&actor, vehicle(sysid)?, request).await?,
+    ))
 }
 
 /// Pushes the previewed document. Refused with 409 `preview_stale` when anything changed since

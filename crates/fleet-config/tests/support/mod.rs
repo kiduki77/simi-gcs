@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-pub use std::collections::{BTreeMap, BTreeSet};
+pub use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub use std::sync::{Arc, Mutex};
 pub use std::time::Duration;
 
@@ -10,9 +10,10 @@ pub use axum::Router;
 pub use axum::body::Body;
 pub use axum::http::{HeaderMap, Request, StatusCode, header};
 pub use fleet_config::{
-    AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, RunState, Runs,
-    SendFailure, SigningLinks, SigningRoute, SigningTiming, Timing, Unreachable, VehicleConfigs,
-    VehicleSignings,
+    AgentAnswer, Companion, Companions, LinkRefused, OutgoingJob, Profiles, Provisioners,
+    ProvisioningFailure, ProvisioningJobState, ProvisioningOrder, ProvisioningTiming, RunState,
+    Runs, SendFailure, SigningLinks, SigningRoute, SigningTiming, Timing, Unreachable,
+    VehicleConfigs, VehicleSignings,
 };
 pub use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
@@ -419,6 +420,126 @@ pub const FAST: Timing = Timing {
     received_within: Duration::from_millis(100),
 };
 
+/// Companion provisioning as the agents do it: each offers `link` and `ntrip` and the
+/// `wifi_profile` `field-wifi` and the `vpn` `field-vpn`, runs one job per `request_id`, and runs each job to `succeeded`
+/// unless told to fail it.
+pub struct FakeProvisioning {
+    agents: Arc<Agents>,
+    /// `(sysid, request_id, order)` of every job started.
+    pub started: Mutex<Vec<(u8, String, ProvisioningOrder)>>,
+    pub fail_with: Mutex<Option<String>>,
+    /// The `request_id` of every start asked for, the repeated ones too.
+    pub asked: Mutex<Vec<String>>,
+    /// Failures that replace the next start answers, in order, after the job has started.
+    pub start_faults: Mutex<VecDeque<ProvisioningFailure>>,
+    /// Failures that replace the next job status answers, in order.
+    pub job_faults: Mutex<VecDeque<ProvisioningFailure>>,
+    pub job_asks: Mutex<u32>,
+}
+
+impl FakeProvisioning {
+    fn paired(&self, sysid: Sysid) -> Result<(), ProvisioningFailure> {
+        if self.agents.0.lock().unwrap().contains_key(&sysid.get()) {
+            Ok(())
+        } else {
+            Err(ProvisioningFailure::DeviceNotPaired)
+        }
+    }
+
+    fn offers(order: &ProvisioningOrder) -> Result<(), ProvisioningFailure> {
+        let missing = order
+            .profile_refs
+            .iter()
+            .find(|(kind, reference)| {
+                ![
+                    ("wifi_profile", "field-wifi"),
+                    ("lte_apn", "field-lte"),
+                    ("vpn", "field-vpn"),
+                ]
+                .contains(&(kind.as_str(), reference.as_str()))
+            })
+            .map(|(kind, _)| kind.clone())
+            .or_else(|| {
+                order
+                    .services
+                    .iter()
+                    .find(|service| !["link", "ntrip"].contains(&service.as_str()))
+                    .cloned()
+            });
+        match missing {
+            Some(capability) => Err(ProvisioningFailure::CapabilityMissing { capability }),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Provisioners for FakeProvisioning {
+    fn preview(
+        &self,
+        sysid: Sysid,
+        order: ProvisioningOrder,
+    ) -> BoxFuture<'_, Result<Vec<String>, ProvisioningFailure>> {
+        let answer = self
+            .paired(sysid)
+            .and_then(|()| Self::offers(&order))
+            .map(|()| {
+                order
+                    .profile_refs
+                    .iter()
+                    .map(|(kind, reference)| format!("{kind}:{reference}"))
+                    .chain(order.services.iter().map(|service| format!("{service}:")))
+                    .collect()
+            });
+        Box::pin(async move { answer })
+    }
+
+    fn start(
+        &self,
+        sysid: Sysid,
+        request_id: String,
+        order: ProvisioningOrder,
+    ) -> BoxFuture<'_, Result<String, ProvisioningFailure>> {
+        self.asked.lock().unwrap().push(request_id.clone());
+        let answer = self
+            .paired(sysid)
+            .and_then(|()| Self::offers(&order))
+            .map(|()| {
+                let mut started = self.started.lock().unwrap();
+                let index = match started.iter().position(|(_, id, _)| *id == request_id) {
+                    Some(index) => index,
+                    None => {
+                        started.push((sysid.get(), request_id, order));
+                        started.len() - 1
+                    }
+                };
+                format!("job{}", index + 1)
+            })
+            .and_then(|job| match self.start_faults.lock().unwrap().pop_front() {
+                Some(fault) => Err(fault),
+                None => Ok(job),
+            });
+        Box::pin(async move { answer })
+    }
+
+    fn job(
+        &self,
+        sysid: Sysid,
+        _: String,
+    ) -> BoxFuture<'_, Result<ProvisioningJobState, ProvisioningFailure>> {
+        *self.job_asks.lock().unwrap() += 1;
+        if let Some(fault) = self.job_faults.lock().unwrap().pop_front() {
+            return Box::pin(async { Err(fault) });
+        }
+        let answer = self
+            .paired(sysid)
+            .map(|()| match self.fail_with.lock().unwrap().clone() {
+                Some(code) => ProvisioningJobState::Failed { code },
+                None => ProvisioningJobState::Succeeded,
+            });
+        Box::pin(async move { answer })
+    }
+}
+
 pub struct Gcs {
     pub router: Router,
     pub store: Store,
@@ -426,6 +547,7 @@ pub struct Gcs {
     pub signings: VehicleSignings,
     pub links: Arc<Links>,
     pub agents: Arc<Agents>,
+    pub provisioning: Arc<FakeProvisioning>,
     pub vehicles: Arc<Vehicles>,
     pub dir: TempDir,
 }
@@ -454,11 +576,25 @@ impl Gcs {
         )
         .await
         .unwrap();
+        let provisioning = Arc::new(FakeProvisioning {
+            agents: agents.clone(),
+            started: Mutex::new(Vec::new()),
+            fail_with: Mutex::new(None),
+            asked: Mutex::new(Vec::new()),
+            start_faults: Mutex::new(VecDeque::new()),
+            job_faults: Mutex::new(VecDeque::new()),
+            job_asks: Mutex::new(0),
+        });
         let runs = Runs::open(
             store.clone(),
             configs.clone(),
             profiles.clone(),
             signings.clone(),
+            provisioning.clone(),
+            ProvisioningTiming {
+                follow_for: Duration::from_millis(500),
+                poll_every: Duration::from_millis(20),
+            },
         )
         .await
         .unwrap();
@@ -475,6 +611,7 @@ impl Gcs {
             signings,
             links,
             agents,
+            provisioning,
             vehicles,
             dir,
         }
@@ -490,10 +627,11 @@ impl Gcs {
             signings,
             links,
             agents,
+            provisioning,
             vehicles,
             dir,
         } = self;
-        drop((router, store, runs, signings, links));
+        drop((router, store, runs, signings, links, provisioning));
         Gcs::open(dir, agents, vehicles).await
     }
 
@@ -583,6 +721,17 @@ impl Gcs {
             "POST",
             "/runs",
             Some(json!({ "plan_id": plan["plan_id"], "acknowledge_plaintext_key": sysids })),
+        )
+        .await
+    }
+
+    /// Starts the plan, confirming that it may cut the link the GCS reaches a vehicle over.
+    pub async fn start_confirming_link_change(&self, plan: &Value) -> (StatusCode, Value) {
+        self.call(
+            ADMIN,
+            "POST",
+            "/runs",
+            Some(json!({ "plan_id": plan["plan_id"], "confirm_link_change": true })),
         )
         .await
     }

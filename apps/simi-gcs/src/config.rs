@@ -40,6 +40,50 @@ pub struct GcsConfig {
     pub web_dir: PathBuf,
     /// The largest model file an admin may upload.
     pub model_upload_max_bytes: u64,
+    /// MediaMTX, which the GCS runs as its child (G6-13).
+    pub video: VideoConfig,
+}
+
+/// Where MediaMTX is and the ports it listens on. Whether it runs and on which address are
+/// video settings, applied without a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VideoConfig {
+    /// The pinned MediaMTX executable, relative to the root or absolute.
+    pub mediamtx: PathBuf,
+    /// The control API, on 127.0.0.1.
+    pub api_port: u16,
+    pub rtsp_port: u16,
+    pub webrtc_port: u16,
+    pub webrtc_udp_port: u16,
+}
+
+impl Default for VideoConfig {
+    fn default() -> VideoConfig {
+        let ports = ops_video::MediaPorts::default();
+        VideoConfig {
+            mediamtx: PathBuf::from(if cfg!(windows) {
+                "mediamtx/mediamtx.exe"
+            } else {
+                "mediamtx/mediamtx"
+            }),
+            api_port: ports.api,
+            rtsp_port: ports.rtsp,
+            webrtc_port: ports.webrtc,
+            webrtc_udp_port: ports.webrtc_udp,
+        }
+    }
+}
+
+impl VideoConfig {
+    pub fn ports(&self) -> ops_video::MediaPorts {
+        ops_video::MediaPorts {
+            api: self.api_port,
+            rtsp: self.rtsp_port,
+            webrtc: self.webrtc_port,
+            webrtc_udp: self.webrtc_udp_port,
+        }
+    }
 }
 
 impl Default for GcsConfig {
@@ -59,6 +103,7 @@ impl Default for GcsConfig {
             tls: false,
             web_dir: PathBuf::from("web/apps/gcs/dist"),
             model_upload_max_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
+            video: VideoConfig::default(),
         }
     }
 }

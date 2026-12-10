@@ -286,19 +286,14 @@ pub struct VideoSettings {
 impl SettingsDoc for VideoSettings {
     fn validate(self) -> Result<Self, Vec<SettingsFieldError>> {
         match self.advertise_address {
-            Some(address) if !video_address_allowed(address) => Err(vec![SettingsFieldError::new(
-                "advertise_address",
-                SettingsFieldErrorCode::AddressNotAllowed,
-            )]),
+            Some(address) if !ops_video::video_address_allowed(address) => {
+                Err(vec![SettingsFieldError::new(
+                    "advertise_address",
+                    SettingsFieldErrorCode::AddressNotAllowed,
+                )])
+            }
             _ => Ok(self),
         }
-    }
-}
-
-fn video_address_allowed(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unique_local(),
     }
 }
 

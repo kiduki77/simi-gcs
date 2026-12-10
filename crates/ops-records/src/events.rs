@@ -84,6 +84,10 @@ pub enum EventKind {
     MessagesDropped {
         count: u64,
     },
+    /// MediaMTX ended on its own and was started again. `restarts` counts since the GCS started.
+    VideoServerRestarted {
+        restarts: u32,
+    },
 }
 
 /// The `kind` column and the `kind` filter.
@@ -98,10 +102,11 @@ pub enum EventKindName {
     GeofenceCleared,
     EventsDropped,
     MessagesDropped,
+    VideoServerRestarted,
 }
 
 impl EventKindName {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
@@ -110,6 +115,7 @@ impl EventKindName {
         Self::GeofenceCleared,
         Self::EventsDropped,
         Self::MessagesDropped,
+        Self::VideoServerRestarted,
     ];
 
     fn as_str(self) -> &'static str {
@@ -122,6 +128,7 @@ impl EventKindName {
             Self::GeofenceCleared => "geofence_cleared",
             Self::EventsDropped => "events_dropped",
             Self::MessagesDropped => "messages_dropped",
+            Self::VideoServerRestarted => "video_server_restarted",
         }
     }
 
@@ -141,6 +148,7 @@ impl EventKind {
             Self::GeofenceCleared { .. } => EventKindName::GeofenceCleared,
             Self::EventsDropped { .. } => EventKindName::EventsDropped,
             Self::MessagesDropped { .. } => EventKindName::MessagesDropped,
+            Self::VideoServerRestarted { .. } => EventKindName::VideoServerRestarted,
         }
     }
 
@@ -185,6 +193,7 @@ impl EventKind {
             Self::EventsDropped { count } | Self::MessagesDropped { count } => {
                 json!({ "count": count })
             }
+            Self::VideoServerRestarted { restarts } => json!({ "restarts": restarts }),
         }
     }
 }

@@ -21,7 +21,7 @@ use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
 
-use crate::assembly::agents::{AgentPairing, ConfigCompanions, RegistryAgents};
+use crate::assembly::agents::{AgentPairing, AgentProvisioners, ConfigCompanions, RegistryAgents};
 use crate::assembly::ops::{ManagerSigning, Ops, SigningStart};
 use crate::assembly::platform::Host;
 use crate::assembly::platform::first_run::{
@@ -205,6 +205,11 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         configs.clone(),
         profiles.clone(),
         signings.clone(),
+        Arc::new(AgentProvisioners {
+            registry: registry.clone(),
+            agent: agent.clone(),
+        }),
+        fleet_config::ProvisioningTiming::default(),
     )
     .await?;
     let link = StudioLink::new(&identity, accounts.clone());
@@ -242,6 +247,14 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         ),
     );
     let world_packages = assembly::terrain::world_packages(store.clone(), &var, &terrain).await?;
+    let video = assembly::video::start(
+        root,
+        &config,
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
+    );
     let basemap = assembly::basemap::open(
         &var,
         host.vworld.clone(),
@@ -273,6 +286,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             first_run: &first_run,
             terrain: &terrain,
             world_packages: &world_packages,
+            video: &video,
             basemap: &basemap,
         },
         &web_dir,
@@ -558,6 +572,11 @@ async fn print_openapi() -> Result<(), Error> {
         configs.clone(),
         profiles.clone(),
         signings.clone(),
+        Arc::new(AgentProvisioners {
+            registry: registry.clone(),
+            agent: agent.clone(),
+        }),
+        fleet_config::ProvisioningTiming::default(),
     )
     .await?;
     let assistant = assembly::assistant::assistant(store.clone(), secrets.clone());
@@ -584,6 +603,14 @@ async fn print_openapi() -> Result<(), Error> {
     );
     let world_packages =
         assembly::terrain::world_packages(store.clone(), dir.path(), &terrain).await?;
+    let video = assembly::video::start(
+        dir.path(),
+        &GcsConfig::default(),
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
+    );
     let basemap = assembly::basemap::open(
         dir.path(),
         host.vworld.clone(),
@@ -617,6 +644,7 @@ async fn print_openapi() -> Result<(), Error> {
             first_run: &first_run,
             terrain: &terrain,
             world_packages: &world_packages,
+            video: &video,
             basemap: &basemap,
         },
         dir.path(),
