@@ -3,24 +3,27 @@
 //! [`judge`] reads an expanded path against the V-World airspace layers kept in `gcs.db` (MIS-36).
 //! A point inside a zone, or a straight stretch that meets one, is a [`ZoneHit`]. The test is
 //! horizontal, on the UTM-K plane, and coming within [`SAFETY_BUFFER_M`] counts. A loiter is the
-//! disc it circles, and a return to launch flies back from its last point to the start. A jump
-//! back to a takeoff also flies straight on to the stop after it, as an airborne copter skips the
-//! climb. Every zone reaches from the ground to unlimited height: its altitude labels are parsed
-//! and shown ([`VerticalLimits`]) but never narrow a hit, because the label formats are not all
-//! confirmed against live V-World data yet.
+//! disc it circles. The stretches are every one the vehicle may fly, found by one walk over the
+//! items (the `flight` module): in order, through jumps and chains of jumps whatever their counts,
+//! home on a return to launch, and past a takeoff an airborne copter climbs on the spot for. Every
+//! zone reaches from the ground to unlimited height: its altitude labels are parsed and shown
+//! ([`VerticalLimits`]) but never narrow a hit, because the label formats are not all confirmed
+//! against live V-World data yet.
 //!
 //! **Coverage.** Hits alone never mean clear. A path is [`Coverage::Verified`] only when every
 //! blocking layer is kept complete and fresh in regions whose boxes hold the whole path, widened
 //! by every loiter's radius and the buffer. A layer never fetched, partial, stale or dated by an
 //! untrusted clock leaves it [`Coverage::Unverified`], and so does a blocking zone whose geometry
 //! cannot be read, a way out of or back to an unknown home, a loiter of unknown radius, or a
-//! command at a position this check does not know. Every cause is reported. No feature in an
-//! unchecked place says nothing.
+//! command this check does not know. Every cause is reported. No feature in an unchecked place
+//! says nothing.
 //!
 //! **Policy.** [`decide`] passes a blocking hit only with an approval [`Permit`] and an unverified
 //! path only with the operator's explicit acknowledgement. Any operator may give either. The
 //! [`AirspaceRecord`] goes to the upload record, and an override goes to the audit with the actor
 //! and the vehicle's sysid ([`AirspaceRecord::audit`]).
+
+use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use ops_api::Permit;
@@ -35,8 +38,9 @@ use simi_store::rusqlite::{self, Transaction};
 use utoipa::ToSchema;
 
 use crate::expand::Expanded;
+use crate::flight::{Flight, Place, Step};
 use crate::plan::{PlanPoint, StepRef};
-use crate::terrain_follow::{item_lonlat, moves_vehicle};
+use crate::terrain_follow::item_lonlat;
 use crate::validate::{PlanIssue, PlanIssueCode};
 use crate::vworld::layers::{LAYERS, LayerKind, VworldLayer, layers_of};
 use crate::vworld::store::{FeatureRow, FetchStatus, LayerFetch, RegionRow, SpatialStore};
@@ -70,7 +74,9 @@ pub struct ExpandedPath<'a> {
     /// Metres, the radius a loiter whose own radius is 0 circles at, as read from the vehicle.
     /// ArduCopter keeps it in `CIRCLE_RADIUS`, in centimetres on 4.x, so divide by 100.
     /// ArduPlane keeps it in `WP_LOITER_RAD` and PX4 in `NAV_LOITER_RAD`, both in metres.
-    /// `None` when not read: such a loiter is then unverified.
+    /// `None` when not read: such a loiter is then unverified. ArduCopter also keeps the radius
+    /// of the last circle it flew for a circle of radius 0, so such a loiter is judged at the
+    /// largest radius any loiter of the mission gives when that is larger.
     pub default_loiter_radius_m: Option<f64>,
 }
 
@@ -138,15 +144,18 @@ pub enum UnverifiedReason {
     },
     /// The home is unknown, and the path leaves it for a point other than a placed takeoff or
     /// returns to it, so that stretch is not checked. Also when a `DO_SET_HOME` moves the home a
-    /// return to launch flies to.
+    /// return to launch flies to, or a `DO_LAND_START` may turn the return into a landing
+    /// sequence.
     HomeUnknown,
     /// A loiter has no radius of its own and the vehicle's default radius
     /// ([`ExpandedPath::default_loiter_radius_m`]) is unknown. Only its centre is checked.
     LoiterRadiusUnknown {
         point_index: usize,
     },
-    /// An item at a position whose command this check does not know. It may fly there or
-    /// elsewhere, so the path through it is not checked.
+    /// An item this check cannot follow: a command it does not know (with a position or not),
+    /// one that hands the vehicle to something else such as `NAV_GUIDED_ENABLE` or
+    /// `NAV_SCRIPT_TIME`, a loiter without a position, which circles wherever the vehicle is, or
+    /// a jump to no item. The vehicle may fly anywhere from it.
     UnknownCommand {
         point_index: usize,
         /// The MAVLink command number.
@@ -267,7 +276,8 @@ pub async fn judge(
 /// The path as stops on both planes and the stretches between them.
 struct Route {
     stops: Vec<Stop>,
-    /// Indexes in `stops`, in flight order, then jumps, then returns to launch.
+    /// Indexes in `stops`: every stretch of [`Flight`] between two stops, ordered by where it
+    /// starts.
     legs: Vec<(usize, usize)>,
     /// What the path leaves unchecked whatever the data.
     unknowns: Vec<UnverifiedReason>,
@@ -284,6 +294,7 @@ struct Stop {
 
 impl Route {
     fn of(path: &ExpandedPath<'_>) -> Route {
+        let flight = Flight::of(path.items);
         let mut unknowns = Vec::new();
         let mut stops: Vec<Stop> = path
             .start
@@ -299,68 +310,65 @@ impl Route {
             })
             .into_iter()
             .collect();
-        for (index, expanded) in path.items.iter().enumerate() {
-            let item = &expanded.item;
-            let placed = (item.x, item.y) != (0, 0);
-            if moves_vehicle(item.command) && placed {
-                let radius_m =
-                    loiter_radius(item, path.default_loiter_radius_m).unwrap_or_else(|| {
-                        unknowns.push(UnverifiedReason::LoiterRadiusUnknown { point_index: index });
-                        0.0
-                    });
-                stops.push(stop(
-                    item_lonlat(item),
-                    Some((index, expanded.from.clone())),
-                    radius_m,
-                ));
-            } else if placed && !holds_place(item.command) {
-                unknowns.push(UnverifiedReason::UnknownCommand {
+        let mut stop_at = BTreeMap::new();
+        if path.start.is_some() {
+            stop_at.insert(Place::Home, 0);
+        }
+        let default_radius_m = path
+            .default_loiter_radius_m
+            .filter(|m| m.is_finite() && *m >= 0.0);
+        let mission_radius_m = path
+            .items
+            .iter()
+            .filter_map(|expanded| own_loiter_radius(&expanded.item))
+            .fold(0.0, f64::max);
+        for (index, step) in flight.steps.iter().enumerate() {
+            let item = &path.items[index].item;
+            match step {
+                Step::Fly | Step::Takeoff => {
+                    let radius_m = match (is_loiter(item.command), own_loiter_radius(item)) {
+                        (false, _) => 0.0,
+                        (true, Some(own)) => own,
+                        (true, None) => {
+                            if default_radius_m.is_none() {
+                                unknowns.push(UnverifiedReason::LoiterRadiusUnknown {
+                                    point_index: index,
+                                });
+                            }
+                            default_radius_m.unwrap_or(0.0).max(mission_radius_m)
+                        }
+                    };
+                    stop_at.insert(Place::Item(index), stops.len());
+                    stops.push(stop(
+                        item_lonlat(item),
+                        Some((index, path.items[index].from.clone())),
+                        radius_m,
+                    ));
+                }
+                Step::Unknown => unknowns.push(UnverifiedReason::UnknownCommand {
                     point_index: index,
                     command: item.command as u32,
-                });
+                }),
+                Step::Return | Step::Jump { .. } | Step::Stay => {}
             }
         }
-        let is_takeoff = |stop: &Stop| {
-            stop.item
-                .as_ref()
-                .is_some_and(|(i, _)| path.items[*i].item.command == MavCmd::MAV_CMD_NAV_TAKEOFF)
-        };
-        let last_before = |stops: &[Stop], index: usize| {
-            stops
-                .iter()
-                .rposition(|s| s.item.as_ref().is_some_and(|(i, _)| *i < index))
-        };
-        let mut legs: Vec<(usize, usize)> = (1..stops.len()).map(|to| (to - 1, to)).collect();
-        for (jump, expanded) in path.items.iter().enumerate() {
-            if expanded.item.command != MavCmd::MAV_CMD_DO_JUMP {
-                continue;
-            }
-            let target = expanded.item.params[0] as usize;
-            let to = stops
-                .iter()
-                .position(|s| s.item.as_ref().is_some_and(|(i, _)| *i >= target));
-            if let (Some(from), Some(to)) = (last_before(&stops, jump), to) {
-                legs.push((from, to));
-                // Airborne, ArduCopter climbs in place on a takeoff and flies straight on to the
-                // next stop. PX4 flies to the takeoff point, so both stretches are checked.
-                if is_takeoff(&stops[to]) && to + 1 < stops.len() {
-                    legs.push((from, to + 1));
-                }
-            }
-        }
-        let has = |command: MavCmd| path.items.iter().any(|e| e.item.command == command);
-        let returns: Vec<usize> = (0..path.items.len())
-            .filter(|&i| path.items[i].item.command == MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH)
+        let legs = flight
+            .legs
+            .iter()
+            .filter_map(|leg| Some((*stop_at.get(&leg.from)?, *stop_at.get(&leg.to)?)))
             .collect();
-        let leaves_unknown_home =
-            path.start.is_none() && stops.first().is_some_and(|first| !is_takeoff(first));
-        let returns_to_unknown_home =
-            !returns.is_empty() && (path.start.is_none() || has(MavCmd::MAV_CMD_DO_SET_HOME));
-        if path.start.is_some() {
-            let back = returns.iter().filter_map(|&rtl| last_before(&stops, rtl));
-            legs.extend(back.map(|from| (from, 0)));
-        }
-        if leaves_unknown_home || returns_to_unknown_home {
+        let returns = flight.steps.contains(&Step::Return);
+        let moves_home = path.items.iter().any(|expanded| {
+            matches!(
+                expanded.item.command,
+                MavCmd::MAV_CMD_DO_SET_HOME | MavCmd::MAV_CMD_DO_LAND_START
+            )
+        });
+        let leaves_unknown_home = path.start.is_none()
+            && flight.reached(0, false).iter().any(
+                |(place, _)| !matches!(place, Place::Item(i) if flight.steps[*i] == Step::Takeoff),
+            );
+        if leaves_unknown_home || returns && (path.start.is_none() || moves_home) {
             unknowns.push(UnverifiedReason::HomeUnknown);
         }
         Route {
@@ -427,29 +435,29 @@ impl Route {
         AirspaceVerdict { hits, coverage }
     }
 
-    /// In flight order, the first stop inside the zone, or the start of the first stretch that
-    /// meets it.
+    /// By where the stretches start, the first stop inside the zone or the start of the first
+    /// stretch that meets it. A stop no stretch reaches is checked too.
     fn first_meeting(&self, zone: &[Vec<Vec<Utmk>>]) -> Option<usize> {
         let inside = |s: usize| {
             let stop = &self.stops[s];
             zone.iter()
                 .any(|polygon| covers(polygon, stop.plane, reach(stop)))
         };
-        if self.legs.is_empty() {
-            return (!self.stops.is_empty() && inside(0)).then_some(0);
-        }
-        self.legs.iter().find_map(|&(a, b)| {
-            if inside(a) {
-                Some(a)
-            } else if inside(b) {
-                Some(b)
-            } else {
-                let (sa, sb) = (&self.stops[a], &self.stops[b]);
-                zone.iter()
-                    .any(|polygon| crosses(polygon, sa, sb))
-                    .then_some(a)
-            }
-        })
+        self.legs
+            .iter()
+            .find_map(|&(a, b)| {
+                if inside(a) {
+                    Some(a)
+                } else if inside(b) {
+                    Some(b)
+                } else {
+                    let (sa, sb) = (&self.stops[a], &self.stops[b]);
+                    zone.iter()
+                        .any(|polygon| crosses(polygon, sa, sb))
+                        .then_some(a)
+                }
+            })
+            .or_else(|| (0..self.stops.len()).find(|&s| inside(s)))
     }
 
     /// The oldest fetch judged, or every reason the blocking layers leave the path unchecked.
@@ -579,42 +587,30 @@ impl Route {
     }
 }
 
-/// The radius a loiter circles at: its own, else the vehicle's. `None` for a loiter with neither,
-/// 0 for a command that is not a loiter. A negative radius only turns the other way.
-fn loiter_radius(item: &WireItem, vehicle_m: Option<f64>) -> Option<f64> {
+fn is_loiter(command: MavCmd) -> bool {
+    use MavCmd::*;
+    matches!(
+        command,
+        MAV_CMD_NAV_LOITER_TIME
+            | MAV_CMD_NAV_LOITER_TURNS
+            | MAV_CMD_NAV_LOITER_UNLIM
+            | MAV_CMD_NAV_LOITER_TO_ALT
+    )
+}
+
+/// The radius a loiter gives itself, when it gives one above 0. A negative radius only turns the
+/// other way.
+fn own_loiter_radius(item: &WireItem) -> Option<f64> {
     use MavCmd::*;
     let own = match item.command {
         MAV_CMD_NAV_LOITER_TIME | MAV_CMD_NAV_LOITER_TURNS | MAV_CMD_NAV_LOITER_UNLIM => {
             item.params[2]
         }
         MAV_CMD_NAV_LOITER_TO_ALT => item.params[1],
-        _ => return Some(0.0),
+        _ => return None,
     };
     let own = f64::from(own).abs();
-    if own.is_finite() && own > 0.0 {
-        Some(own)
-    } else {
-        vehicle_m.filter(|m| m.is_finite() && *m >= 0.0)
-    }
-}
-
-/// A command at a position that does not fly the vehicle there or anywhere else. A return to
-/// launch is judged on its own, and a home it sets is judged with the returns.
-#[expect(
-    deprecated,
-    reason = "DO_SET_ROI and DO_MOUNT_CONTROL are what expand and imported plans send"
-)]
-fn holds_place(command: MavCmd) -> bool {
-    use MavCmd::*;
-    matches!(
-        command,
-        MAV_CMD_NAV_RETURN_TO_LAUNCH
-            | MAV_CMD_DO_SET_ROI
-            | MAV_CMD_DO_SET_ROI_LOCATION
-            | MAV_CMD_DO_MOUNT_CONTROL
-            | MAV_CMD_DO_LAND_START
-            | MAV_CMD_DO_SET_HOME
-    )
+    (own.is_finite() && own > 0.0).then_some(own)
 }
 
 /// How near a zone the stop comes, and how far inside a region's box it must stay.
@@ -1007,5 +1003,7 @@ impl DomainError for AirspaceRefusal {
     }
 }
 
+#[cfg(test)]
+mod flown;
 #[cfg(test)]
 mod tests;

@@ -26,6 +26,7 @@ pub mod airspace;
 pub mod basemap;
 pub mod expand;
 pub mod file;
+mod flight;
 pub mod http;
 pub mod library;
 pub mod library_http;

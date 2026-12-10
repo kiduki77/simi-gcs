@@ -940,3 +940,185 @@ async fn unknown_command_with_a_position_is_unverified() {
     );
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 }
+
+#[tokio::test]
+async fn jump_to_rtl_flies_home_from_before_the_jump() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    // Around RK P73A anticlockwise, but the jump to the return flies from A straight home,
+    // diagonally through it.
+    let items = vec![
+        item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 127.015, 37.005, [0.0; 4]),
+        waypoint(1, 127.035, 37.005),
+        waypoint(2, 127.035, 37.025),
+        item(3, MavCmd::MAV_CMD_DO_JUMP, 0.0, 0.0, [5.0, 1.0, 0.0, 0.0]),
+        waypoint(4, 127.015, 37.025),
+        item(5, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, [0.0; 4]),
+    ];
+    let verdict = kept.judge_path(Some(HOME), &items, None, Some(NOW)).await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(2))], "{verdict:?}");
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+}
+
+#[tokio::test]
+async fn chained_jumps_follow_the_chain() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    // The jump at 7 goes to the jump at 2, which goes on to Y: E to Y crosses RK P73A.
+    let items = vec![
+        item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 127.015, 37.005, [0.0; 4]),
+        waypoint(1, 127.035, 37.005),
+        item(2, MavCmd::MAV_CMD_DO_JUMP, 0.0, 0.0, [4.0, 2.0, 0.0, 0.0]),
+        waypoint(3, 127.04, 37.004),
+        waypoint(4, 127.035, 37.025),
+        waypoint(5, 127.015, 37.025),
+        waypoint(6, 127.016, 37.006),
+        item(7, MavCmd::MAV_CMD_DO_JUMP, 0.0, 0.0, [2.0, 1.0, 0.0, 0.0]),
+        item(8, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, [0.0; 4]),
+    ];
+    let verdict = kept.judge_path(Some(HOME), &items, None, Some(NOW)).await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(6))], "{verdict:?}");
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+}
+
+#[tokio::test]
+async fn takeoff_away_from_home_checks_home_to_wp1() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    // The vehicle climbs at home, not at the takeoff point, and flies from home diagonally
+    // through RK P73A. Home to takeoff and takeoff to the waypoint both pass it by.
+    let items = vec![
+        item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 127.035, 37.005, [0.0; 4]),
+        waypoint(1, 127.035, 37.025),
+    ];
+    let verdict = kept.judge_path(Some(HOME), &items, None, Some(NOW)).await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, None)], "{verdict:?}");
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+}
+
+#[tokio::test]
+async fn commands_that_hand_control_elsewhere_are_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[]).await;
+    let with = |extra: Expanded| {
+        let mut items = clear_path();
+        items.push(extra);
+        items
+    };
+    for command in [
+        MavCmd::MAV_CMD_NAV_GUIDED_ENABLE,
+        MavCmd::MAV_CMD_NAV_SCRIPT_TIME,
+        MavCmd::MAV_CMD_NAV_ATTITUDE_TIME,
+    ] {
+        let verdict = kept
+            .judge(
+                &with(item(2, command, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0])),
+                Some(NOW),
+            )
+            .await;
+        assert_eq!(
+            unverified_reasons(&verdict),
+            [UnverifiedReason::UnknownCommand {
+                point_index: 2,
+                command: command as u32,
+            }],
+            "{command:?} without a position"
+        );
+    }
+    let verdict = kept
+        .judge(&with(loiter_turns(2, 0.0, 0.0, 300.0)), Some(NOW))
+        .await;
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::UnknownCommand {
+            point_index: 2,
+            command: MavCmd::MAV_CMD_NAV_LOITER_TURNS as u32,
+        }],
+        "a loiter without a position circles wherever the vehicle is"
+    );
+    let verdict = kept
+        .judge(
+            &with(item(
+                2,
+                MavCmd::MAV_CMD_DO_JUMP,
+                0.0,
+                0.0,
+                [9.0, 1.0, 0.0, 0.0],
+            )),
+            Some(NOW),
+        )
+        .await;
+    assert!(
+        matches!(
+            unverified_reasons(&verdict)[..],
+            [UnverifiedReason::UnknownCommand { point_index: 2, .. }]
+        ),
+        "a jump to no item"
+    );
+    let verdict = kept
+        .judge(
+            &with(item(
+                2,
+                MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+                0.0,
+                0.0,
+                [1.0, 5.0, -1.0, 0.0],
+            )),
+            Some(NOW),
+        )
+        .await;
+    assert_eq!(
+        verified_at(&verdict),
+        NOW - DAY_MS,
+        "a speed change stays put"
+    );
+}
+
+#[tokio::test]
+async fn a_landing_sequence_with_a_return_leaves_home_unknown() {
+    let kept = kept().await;
+    kept.checked_region(&[]).await;
+    let mut items = clear_path();
+    items.push(item(2, MavCmd::MAV_CMD_DO_LAND_START, 0.0, 0.0, [0.0; 4]));
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    assert_eq!(
+        verified_at(&verdict),
+        NOW - DAY_MS,
+        "no return, nothing moved"
+    );
+    items.push(item(
+        3,
+        MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+        0.0,
+        0.0,
+        [0.0; 4],
+    ));
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::HomeUnknown],
+        "the return may fly the landing sequence instead"
+    );
+}
+
+#[tokio::test]
+async fn a_loiter_of_radius_zero_may_reuse_a_larger_radius_of_the_mission() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    // The 0 m circle is about 445 m west of RK P73A. An earlier 600 m circle far west sets the
+    // radius ArduCopter keeps.
+    let items = vec![
+        loiter_turns(0, 127.005, 37.015, 0.0),
+        loiter_turns(1, 127.015, 37.015, 0.0),
+    ];
+    let verdict = kept
+        .judge_path(Some(HOME), &items, Some(100.0), Some(NOW))
+        .await;
+    assert!(verdict.hits.is_empty(), "{verdict:?}");
+    let mut wide = items.clone();
+    wide[0].item.params[2] = 600.0;
+    let verdict = kept
+        .judge_path(Some(HOME), &wide, Some(100.0), Some(NOW))
+        .await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(1))], "{verdict:?}");
+}
