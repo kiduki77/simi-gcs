@@ -39,7 +39,7 @@ macro_rules! profile_id {
                 &self.0
             }
 
-            fn generate() -> $name {
+            pub(crate) fn generate() -> $name {
                 $name(random_uuid())
             }
         }
@@ -62,6 +62,7 @@ macro_rules! profile_id {
 
 profile_id!(SiteProfileId);
 profile_id!(RtkProfileId);
+profile_id!(WorkProfileId);
 
 pub const DEFAULT_NTRIP_PORT: u16 = 2101;
 pub const NAMING_PLACEHOLDER: &str = "{n}";

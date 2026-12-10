@@ -100,8 +100,8 @@ fn to_json<T: serde::Serialize>(value: &T) -> String {
 }
 
 /// The sysids among `sysids` that already run an unfinished job.
-pub fn busy(tx: &Transaction<'_>, sysids: &[Sysid]) -> Result<Vec<Sysid>, StoreError> {
-    let mut statement = tx.prepare(
+pub fn busy(conn: &Connection, sysids: &[Sysid]) -> Result<Vec<Sysid>, StoreError> {
+    let mut statement = conn.prepare(
         "SELECT 1 FROM jobs WHERE sysid = ?1 AND state IN ('queued', 'dispatching', 'running')",
     )?;
     let mut busy = Vec::new();
