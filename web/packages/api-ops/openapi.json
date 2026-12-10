@@ -5738,7 +5738,7 @@
         "properties": {
           "ceiling": {
             "$ref": "#/components/schemas/Elevation",
-            "description": "The highest post of every cell the leg passes through. No height along the leg is above\nit, so a clearance check against it cannot miss a ridge between samples."
+            "description": "The highest post of every cell the leg passes through, in every source that covers part\nof it. No height drawn along the leg is above it, so a clearance check against it cannot\nmiss a ridge between samples. A leg that stays in place has the ground at its point."
           },
           "length_m": {
             "format": "double",
@@ -12775,6 +12775,12 @@
               }
             }
           },
+          "408": {
+            "description": "`upload_timeout`: nothing arrived for 60 s, or the upload ran past 4 h"
+          },
+          "409": {
+            "description": "`world_import_busy`: another upload is running"
+          },
           "413": {
             "description": "`payload_too_large`"
           },
@@ -12790,6 +12796,9 @@
               }
             },
             "description": "ErrorEnvelope"
+          },
+          "507": {
+            "description": "`insufficient_disk_space` with `needed_bytes` and `available_bytes`: the disk must hold the upload twice plus 1 GiB. Without a Content-Length the upload is counted at the size limit"
           },
           "5XX": {
             "content": {

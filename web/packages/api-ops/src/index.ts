@@ -2846,8 +2846,9 @@ export interface components {
         /** @description The stretch between two path points. */
         PathLeg: {
             /**
-             * @description The highest post of every cell the leg passes through. No height along the leg is above
-             *     it, so a clearance check against it cannot miss a ridge between samples.
+             * @description The highest post of every cell the leg passes through, in every source that covers part
+             *     of it. No height drawn along the leg is above it, so a clearance check against it cannot
+             *     miss a ridge between samples. A leg that stays in place has the ground at its point.
              */
             ceiling: components["schemas"]["Elevation"];
             /** Format: double */
@@ -6757,6 +6758,20 @@ export interface operations {
                     "application/json": components["schemas"]["WorldPackageView"];
                 };
             };
+            /** @description `upload_timeout`: nothing arrived for 60 s, or the upload ran past 4 h */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `world_import_busy`: another upload is running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description `payload_too_large` */
             413: {
                 headers: {
@@ -6766,6 +6781,13 @@ export interface operations {
             };
             /** @description `world_package_invalid` with `reason` (and `artifact_id` where one is at fault), `world_package_checksum_mismatch` with `artifact_id`, `world_package_profile_unsupported` with `profile`, `terrain_datum_unsupported` with `artifact_id` and `datum`, `terrain_crs_unsupported`, `terrain_unreadable` or `terrain_nodata_missing` with `artifact_id`. `reason` is `extent_invalid` when the extent is not a valid polygon in the UTM-K area */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_disk_space` with `needed_bytes` and `available_bytes`: the disk must hold the upload twice plus 1 GiB. Without a Content-Length the upload is counted at the size limit */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };
