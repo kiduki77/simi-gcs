@@ -122,5 +122,5 @@ dev = []
 
 # 바이너리. 조립 코드(src/assembly/)가 붙이는 crate만 적는다. 영역 crate를 붙이는 PR이 여기에 더한다.
 [simi-gcs]
-allow = ["simi-store", "simi-http", "simi-identity", "simi-secrets", "accounts", "assistant", "catalog", "fleet-agent", "fleet-config", "fleet-models", "fleet-registry", "fleet-setup", "ops-api", "ops-link", "ops-mission", "ops-records", "ops-vehicle", "sim-api", "design-api"]
+allow = ["simi-store", "simi-http", "simi-identity", "simi-secrets", "accounts", "assistant", "catalog", "fleet-agent", "fleet-config", "fleet-models", "fleet-registry", "fleet-setup", "ops-api", "ops-link", "ops-mission", "ops-records", "ops-vehicle", "ops-video", "sim-api", "design-api"]
 dev = ["simi-mavlink"]

@@ -246,6 +246,14 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_mission::terrain::GLO30_BASE_URL,
         ),
     );
+    let video = assembly::video::start(
+        root,
+        &config,
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
+    );
     let basemap = assembly::basemap::open(
         &var,
         host.vworld.clone(),
@@ -276,6 +284,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
+            video: &video,
             basemap: &basemap,
         },
         &web_dir,
@@ -583,6 +592,14 @@ async fn print_openapi() -> Result<(), Error> {
         NetworkBinding::of(&GcsConfig::default()),
         RestartRequest::new().0,
     );
+    let video = assembly::video::start(
+        dir.path(),
+        &GcsConfig::default(),
+        assembly::platform::settings::Settings::new(store.clone()),
+        registry.clone(),
+        &accounts,
+        ops.recorder.clone(),
+    );
     let basemap = assembly::basemap::open(
         dir.path(),
         host.vworld.clone(),
@@ -621,6 +638,7 @@ async fn print_openapi() -> Result<(), Error> {
                     ops_mission::terrain::GLO30_BASE_URL,
                 ),
             ),
+            video: &video,
             basemap: &basemap,
         },
         dir.path(),
