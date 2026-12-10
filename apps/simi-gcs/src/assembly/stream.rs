@@ -11,8 +11,9 @@
 //! snapshot (spec OPS-01). Each vehicle's latest config push job (spec FLT-21) goes out as
 //! `fleet` `config_job`, and the newest run over many vehicles (spec FLT-20) as `fleet` `run`,
 //! once on connect and again whenever it moves. The newest V-World layer fetch job (spec MIS-36)
-//! goes out as `ops` `spatial_fetch` the same way, and the video stream list (spec OPS-21) as
-//! `ops` `video_streams`, which MediaMTX's supervisor changes only when a stream did.
+//! goes out as `ops` `spatial_fetch` the same way, the newest basemap download (spec MIS-31) as
+//! `ops` `basemap_download`, and the video stream list (spec OPS-21) as `ops` `video_streams`,
+//! which MediaMTX's supervisor changes only when a stream did.
 //! Each vehicle's parameter fetch (spec FLT-28) goes out as `ops` `param_fetch` whenever it
 //! moves, and every vehicle's once on connect.
 
@@ -31,6 +32,7 @@ use fleet_setup::params::{self, ParamFetchView, Params};
 use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
+use ops_mission::basemap::BasemapDownload;
 use ops_mission::vworld::SpatialFetch;
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
@@ -70,6 +72,8 @@ pub enum OpsMessage {
     SpatialFetch(SpatialFetch),
     /// Every vehicle video stream, after one changed.
     VideoStreams(VideoStreams),
+    /// The newest basemap download, after it moved.
+    BasemapDownload(BasemapDownload),
     /// One vehicle's parameter fetch, after it moved.
     ParamFetch(ParamFetchView),
 }
@@ -152,6 +156,7 @@ struct Frames {
     runs: watch::Receiver<Option<Run>>,
     spatial: watch::Receiver<Option<SpatialFetch>>,
     video: watch::Receiver<VideoStreams>,
+    basemap: watch::Receiver<Option<BasemapDownload>>,
     param_fetches: watch::Receiver<params::Book>,
 }
 
@@ -165,6 +170,7 @@ pub struct Feeds {
     pub runs: watch::Receiver<Option<Run>>,
     pub spatial: watch::Receiver<Option<SpatialFetch>>,
     pub video: watch::Receiver<VideoStreams>,
+    pub basemap: watch::Receiver<Option<BasemapDownload>>,
     pub param_fetches: watch::Receiver<params::Book>,
 }
 
@@ -194,6 +200,7 @@ pub fn routes(
         runs: feeds.runs,
         spatial: feeds.spatial,
         video: feeds.video,
+        basemap: feeds.basemap,
         param_fetches: feeds.param_fetches,
     };
     Routes::new()
@@ -448,6 +455,15 @@ fn video_messages(
     }))
 }
 
+/// The newest basemap download on connect and after each move.
+fn basemap_messages(
+    downloads: watch::Receiver<Option<BasemapDownload>>,
+) -> impl Stream<Item = Message> + Unpin {
+    latest_messages(downloads, |download| {
+        GcsStreamMessage::Ops(OpsMessage::BasemapDownload(download.clone()))
+    })
+}
+
 /// The value on connect and after each change, while there is one.
 fn latest_messages<T: Send + Sync + 'static>(
     mut latest: watch::Receiver<Option<T>>,
@@ -506,6 +522,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         runs,
         spatial,
         video,
+        basemap,
         mut param_fetches,
     } = frames;
     snapshot.mark_changed();
@@ -557,8 +574,11 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                                 stream::select(
                                     spatial_messages(spatial),
                                     stream::select(
-                                        param_fetch_messages(param_fetches),
-                                        video_messages(video),
+                                        basemap_messages(basemap),
+                                        stream::select(
+                                            param_fetch_messages(param_fetches),
+                                            video_messages(video),
+                                        ),
                                     ),
                                 ),
                             ),
@@ -717,6 +737,8 @@ mod tests {
         std::mem::forget(spatial_tx);
         let (video_tx, video) = watch::channel(VideoStreams::off());
         std::mem::forget(video_tx);
+        let (basemap_tx, basemap) = watch::channel(None);
+        std::mem::forget(basemap_tx);
         let (fetches_tx, param_fetches) = watch::channel(params::Book::default());
         std::mem::forget(fetches_tx);
         Frames {
@@ -729,6 +751,7 @@ mod tests {
             runs,
             spatial,
             video,
+            basemap,
             param_fetches,
         }
     }
@@ -1058,6 +1081,42 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_basemap_download_goes_out_as_ops_on_connect_and_each_move() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let download = |fetched| BasemapDownload {
+            id: 3,
+            name: "현장".to_owned(),
+            layers: vec![ops_mission::basemap::TileLayer::Satellite],
+            started_at: 0,
+            total: 100,
+            already_kept: 0,
+            fetched,
+            missing: 0,
+            failed: 0,
+            ended: None,
+        };
+        let (downloads, downloads_rx) = watch::channel(Some(download(0)));
+        let mut connection = connection(Frames {
+            basemap: downloads_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_of(&mut connection, "ops").await;
+        assert_eq!(first["data"]["type"], "basemap_download");
+        assert_eq!(first["data"]["data"]["id"], 3);
+        assert_eq!(first["data"]["data"]["layers"][0], "satellite");
+
+        downloads.send_replace(Some(download(32)));
+        let moved = next_of(&mut connection, "ops").await;
+        assert_eq!(moved["data"]["data"]["fetched"], 32);
+    }
+
     #[tokio::test]
     async fn bench_frame_10_vehicles() {
         let now = Stamp::now();
@@ -1270,6 +1329,13 @@ mod tests {
                     &accounts,
                     ops.recorder.clone(),
                 ),
+                basemap: &crate::assembly::basemap::open(
+                    dir.path(),
+                    host.vworld.clone(),
+                    crate::assembly::platform::settings::Settings::new(store.clone()),
+                )
+                .await
+                .unwrap(),
             },
             dir.path(),
             AllowedHosts::new(&[]),
