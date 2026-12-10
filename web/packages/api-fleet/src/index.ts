@@ -845,8 +845,9 @@ export interface paths {
         get: operations["vehicle_work_profile"];
         /**
          * Assigns the vehicle a profile, or clears it with `profile_id: null`, and starts the job that
-         *     applies it. Sending the same assignment again applies it again. The job's progress shows in
-         *     `GET` of this path.
+         *     applies it. Sending the same assignment again applies it again once the last job ended; while
+         *     the vehicle runs an unfinished job the assignment stays as it is (409 `vehicle_job_in_flight`).
+         *     The job's progress shows in `GET` of this path.
          */
         put: operations["assign_work_profile"];
         post?: never;

@@ -9850,7 +9850,7 @@
             "session": []
           }
         ],
-        "summary": "Assigns the vehicle a profile, or clears it with `profile_id: null`, and starts the job that\napplies it. Sending the same assignment again applies it again. The job's progress shows in\n`GET` of this path."
+        "summary": "Assigns the vehicle a profile, or clears it with `profile_id: null`, and starts the job that\napplies it. Sending the same assignment again applies it again once the last job ended; while\nthe vehicle runs an unfinished job the assignment stays as it is (409 `vehicle_job_in_flight`).\nThe job's progress shows in `GET` of this path."
       }
     },
     "/api/fleet/v1/work-profiles": {
