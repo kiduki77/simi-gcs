@@ -582,10 +582,10 @@ mod reader {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    use ops_api::link::BoxFuture;
+    use ops_api::link::{BoxFuture, CommandAnswer};
     use ops_api::{
         Clock, FleetSnapshot, LinkAdminError, LinkControl, LinkSpec, LinkStatus, ParamName,
-        ParamReading, SendError, TargetComponent, VehicleStates,
+        ParamReading, TargetComponent, VehicleStates,
     };
     use ops_vehicle::readiness::failsafe::{FailsafeParams, REFRESH_AFTER, RETRY_AFTER};
     use simi_mavlink::{IntType, MavCommand, ParamType, ParamValue};
@@ -643,12 +643,18 @@ mod reader {
             Vec::new()
         }
 
-        fn send_command(
+        fn queue_command(
             &self,
             _: Sysid,
             _: TargetComponent,
             _: MavCommand,
-        ) -> BoxFuture<'_, Result<(), SendError>> {
+            _: ops_api::QueuedBy,
+            _: ops_api::EarlierCopies,
+        ) -> BoxFuture<'_, CommandAnswer> {
+            unimplemented!("parameters only")
+        }
+
+        fn stop_resends(&self, _: Sysid, _: Option<MavCommand>) -> BoxFuture<'_, ()> {
             unimplemented!("parameters only")
         }
 

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use ops_api::{
     BeaconRejection, IdentityState, LinkControl, LinkEndpoint, LinkId, LinkOrigin, LinkPhase,
-    LinkRole, LinkUnavailable, ParamError, ParamName, SendError, TargetComponent, VehicleKeys,
-    VehicleResult, VehicleSigning,
+    LinkRole, LinkUnavailable, ParamError, ParamName, QueuedBy, SendError, TargetComponent,
+    VehicleKeys, VehicleResult, VehicleSigning,
 };
 use ops_link::{
     ACK_TIMEOUT, Beacon, DiscoveryInput, HEARTBEAT_TIMEOUT, LINK_TASK_COMPONENT_ID, LinkEvent,
@@ -512,7 +512,12 @@ async fn a17_single_flight_command_param_mission() {
             CommandLong::disarm().into(),
         )
         .await;
-    assert_eq!(duplicate, Err(SendError::RequestInFlight));
+    assert_eq!(
+        duplicate,
+        Err(SendError::RequestInFlight {
+            by: Some(QueuedBy::Operator)
+        })
+    );
     let other_component = send(&manager, 11, camera, CommandLong::arm());
     settle_all().await;
     assert!(
@@ -576,7 +581,7 @@ async fn a17_single_flight_command_param_mission() {
     assert_eq!(mission.sysid(), vehicle);
     assert!(matches!(
         manager.begin_mission(vehicle).await,
-        Err(SendError::RequestInFlight)
+        Err(SendError::RequestInFlight { by: None })
     ));
     drop(mission);
     assert!(manager.begin_mission(vehicle).await.is_ok());

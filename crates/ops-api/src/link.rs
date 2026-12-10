@@ -464,11 +464,34 @@ pub enum VehicleResult {
     Cancelled,
 }
 
+/// Spec A-19. What a queued command does to the copies of earlier commands to the vehicle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EarlierCopies {
+    /// An operator flight request. Every earlier copy stops; if the link refuses this command,
+    /// copies of the same command go on.
+    Stop,
+    /// A payload, take-back or internal command. No copy changes.
+    Keep,
+}
+
+/// Spec A-17, A-22. Who queued a command. A label the link stores with the command and returns
+/// when a later identical command is refused. It carries no authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueuedBy {
+    Operator,
+    PadOrder,
+    LandHere,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SendError {
     LinkUnavailable(LinkUnavailable),
-    /// The same (sysid, command, component) is already waiting for its ACK (spec A-17).
-    RequestInFlight,
+    /// The same (sysid, command, component) is already waiting for its ACK (spec A-17). `by`
+    /// names who queued the waiting command; `None` when a parameter or mission transfer holds
+    /// the key.
+    RequestInFlight {
+        by: Option<QueuedBy>,
+    },
     /// No ACK within the deadline. The vehicle may or may not have acted.
     NoAck,
     VehicleRejected(VehicleResult),
@@ -523,6 +546,9 @@ pub enum BoardId {
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The answer to a command already in the link manager's queue.
+pub type CommandAnswer = BoxFuture<'static, Result<(), SendError>>;
 
 /// The stored signing floors could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,16 +626,47 @@ pub trait LinkControl: Send + Sync {
 
     fn link_statuses(&self) -> Vec<LinkStatus>;
 
-    /// Resolves when the vehicle accepts (IN_PROGRESS counts, spec A-19) or the send fails. The
-    /// A-26 emergency commands (return, land, mode change, speed change) are never refused for
-    /// another command in flight or an identity conflict; their answer is `AckAmbiguous` when the
-    /// ACK cannot be tied to them.
+    /// Puts the command in the link manager's queue and resolves once it is there, with its
+    /// answer. Commands are sent in the order they were queued, so a caller that queues one at a
+    /// time decides the order they reach the vehicle in.
+    ///
+    /// The answer resolves when the vehicle accepts (IN_PROGRESS counts, spec A-19) or the send
+    /// fails. The A-26 emergency commands (return, land, mode change, speed change) are never
+    /// refused for another command in flight or an identity conflict; their answer is
+    /// `AckAmbiguous` when the ACK cannot be tied to them.
+    fn queue_command(
+        &self,
+        sysid: Sysid,
+        component: TargetComponent,
+        command: MavCommand,
+        by: QueuedBy,
+        earlier: EarlierCopies,
+    ) -> BoxFuture<'_, CommandAnswer>;
+
+    /// Queues the command as the operator's and waits for its answer. A command to the autopilot
+    /// stops the copies of earlier commands.
     fn send_command(
         &self,
         sysid: Sysid,
         component: TargetComponent,
         command: MavCommand,
-    ) -> BoxFuture<'_, Result<(), SendError>>;
+    ) -> BoxFuture<'_, Result<(), SendError>> {
+        let earlier = match component {
+            TargetComponent::Autopilot => EarlierCopies::Stop,
+            TargetComponent::Id(_) => EarlierCopies::Keep,
+        };
+        Box::pin(async move {
+            self.queue_command(sysid, component, command, QueuedBy::Operator, earlier)
+                .await
+                .await
+        })
+    }
+
+    /// Spec A-19. Stops every copy still due of an earlier command to `sysid`, except the copies
+    /// of a command the same as `keep`: an operator request to the vehicle, even one refused
+    /// before it reached the link, overrides what came before it, and a repeat of the same
+    /// command asks for what the copies already carry. Resolves once no stopped copy can go out.
+    fn stop_resends(&self, sysid: Sysid, keep: Option<MavCommand>) -> BoxFuture<'_, ()>;
 
     fn read_param(
         &self,

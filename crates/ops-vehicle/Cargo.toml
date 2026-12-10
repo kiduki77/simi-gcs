@@ -24,7 +24,7 @@ ops-link = { path = "../ops-link" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 tower = { version = "0.5", features = ["util"] }
-tokio = { version = "1.54.1", features = ["macros", "rt", "test-util", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "rt-multi-thread", "test-util", "time"] }
 
 [lints]
 workspace = true

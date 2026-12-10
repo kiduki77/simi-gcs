@@ -2,8 +2,14 @@
 
 pub mod arm_yield;
 pub mod availability;
+mod confirm;
 mod gimbal;
 pub mod http;
 pub mod issue;
+pub(crate) mod lane;
+#[cfg(test)]
+mod order_tests;
+#[cfg(test)]
+mod samples;
 pub mod types;
 pub mod validate;
