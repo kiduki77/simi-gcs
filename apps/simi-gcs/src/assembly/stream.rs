@@ -666,7 +666,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -708,7 +708,7 @@ mod tests {
         }
     }
 
-    struct Fleet(watch::Sender<FleetSnapshot>);
+    pub(crate) struct Fleet(watch::Sender<FleetSnapshot>);
 
     impl VehicleStates for Fleet {
         fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
@@ -720,7 +720,7 @@ mod tests {
         }
     }
 
-    fn fleet_of(vehicles: impl IntoIterator<Item = VehicleSnapshot>) -> Fleet {
+    pub(crate) fn fleet_of(vehicles: impl IntoIterator<Item = VehicleSnapshot>) -> Fleet {
         let map: BTreeMap<Sysid, Arc<VehicleSnapshot>> = vehicles
             .into_iter()
             .map(|vehicle| (vehicle.sysid, Arc::new(vehicle)))
@@ -728,7 +728,7 @@ mod tests {
         Fleet(watch::Sender::new(Arc::new(map)))
     }
 
-    fn observed_vehicle(id: u8, at: Stamp) -> VehicleSnapshot {
+    pub(crate) fn observed_vehicle(id: u8, at: Stamp) -> VehicleSnapshot {
         let route = RouteSummary {
             link: LinkId::new(1),
             autopilot_component: 1,
@@ -1283,13 +1283,21 @@ mod tests {
     const PASSWORD: &str = "correct horse battery";
     const FROM: &str = "127.0.0.1:50000";
 
-    struct Served {
-        router: Router,
+    pub(crate) struct Served {
+        pub(crate) router: Router,
         addr: SocketAddr,
-        _dir: tempfile::TempDir,
+        /// The GCS root, an absolute path.
+        pub(crate) dir: tempfile::TempDir,
     }
 
     async fn serve(fleet: Arc<Fleet>) -> Served {
+        serve_with(fleet, super::super::assistant::assistant).await
+    }
+
+    pub(crate) async fn serve_with(
+        fleet: Arc<Fleet>,
+        assistant: impl FnOnce(Store, simi_secrets::Secrets) -> ::assistant::Assistant,
+    ) -> Served {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("gcs.db")).unwrap();
         store
@@ -1306,6 +1314,7 @@ mod tests {
                 ops_mission::MIGRATIONS,
                 ops_records::MIGRATIONS,
                 ops_vehicle::fence::MIGRATIONS,
+                crate::assembly::platform::settings::MIGRATIONS,
                 crate::assembly::platform::first_run::MIGRATIONS,
             ])
             .await
@@ -1361,7 +1370,7 @@ mod tests {
         let (identity, _) =
             simi_identity::GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))
                 .unwrap();
-        let assistant = super::super::assistant::assistant(store.clone(), secrets.clone());
+        let assistant = assistant(store.clone(), secrets.clone());
         let host =
             super::super::platform::Host::new(store.clone(), dir.path(), Vec::new(), secrets);
         let first_run = super::super::platform::first_run::FirstRun::new(
@@ -1499,6 +1508,7 @@ mod tests {
                 ),
                 basemap: &crate::assembly::basemap::open(
                     dir.path(),
+                    dir.path(),
                     host.vworld.clone(),
                     crate::assembly::platform::settings::Settings::new(store.clone()),
                 )
@@ -1528,14 +1538,10 @@ mod tests {
         )
         .await;
         assert!(created.0.is_success(), "first admin: {}", created.0);
-        Served {
-            router,
-            addr,
-            _dir: dir,
-        }
+        Served { router, addr, dir }
     }
 
-    async fn call(
+    pub(crate) async fn call(
         router: &Router,
         method: &str,
         path: &str,
@@ -1572,7 +1578,7 @@ mod tests {
         (status, cookie, body)
     }
 
-    async fn login(router: &Router) -> String {
+    pub(crate) async fn login(router: &Router) -> String {
         let (status, cookie, _) = call(
             router,
             "POST",

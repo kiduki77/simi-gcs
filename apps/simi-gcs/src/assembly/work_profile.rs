@@ -874,6 +874,10 @@ mod tests {
             Box::pin(async move { found })
         }
 
+        fn registered(&self, sysid: Sysid) -> bool {
+            sysid.get() == 7
+        }
+
         fn get(&self, _: Sysid, _: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {
             Box::pin(async { Err(Unreachable) })
         }

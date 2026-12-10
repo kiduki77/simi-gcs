@@ -286,7 +286,9 @@ pub fn assemble(
         .nest(PLATFORM_API, audit)
         .nest(PLATFORM_API, video.platform_routes())
         .static_files(APP, app_files(web_dir));
+    let routes: Vec<_> = api.routes().collect();
     let (router, mut openapi) = api.into_parts();
+    let tools = ::assistant::ToolRegistry::new(routes, &openapi);
     openapi.info = Info::new("Simi GCS", env!("CARGO_PKG_VERSION"));
     let json = serde_json::to_value(&openapi).expect("an OpenAPI document serializes");
     document
@@ -299,6 +301,19 @@ pub fn assemble(
     // A layer on the whole router, so the check runs before the gate, the
     // static files, and the 404 fallback alike.
     let router = router.layer(from_fn_with_state(Arc::new(hosts), check_host));
+    // The assistant's tools go through this same router, Host check and gate included.
+    assistant.connect_tools(tools, router.clone());
+    // A vehicle token names a vehicle the registry or the live fleet holds, never one a tool
+    // answered about. Registered names are withheld in the assistant's prose.
+    let (registered, live) = (registry.clone(), Arc::clone(&ops.vehicles));
+    assistant.connect_vehicles(Arc::new(move || {
+        let live = live.subscribe().borrow().clone();
+        let mut fleet: ::assistant::Fleet = live.keys().map(|sysid| (sysid.get(), None)).collect();
+        for (sysid, vehicle) in registered.vehicles().iter() {
+            fleet.insert(sysid.get(), Some(vehicle.name.as_str().to_owned()));
+        }
+        fleet
+    }));
     (router, openapi)
 }
 

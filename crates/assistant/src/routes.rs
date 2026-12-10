@@ -1,9 +1,13 @@
 //! `/api/assistant/v1`. Nothing here is offered to the assistant as a write: a turn, a key, or a
-//! setting change is never something it may propose.
+//! setting change is never something it may propose, and the MCP endpoint is not a tool.
+
+use std::net::SocketAddr;
 
 use axum::Json;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, EventKind, HttpError, Role, RouteSpec, Routes,
@@ -14,7 +18,7 @@ use utoipa::ToSchema;
 use crate::error::AssistantError;
 use crate::settings::{AssistantSettings, ProviderId};
 use crate::turn::{TurnReply, TurnRequest};
-use crate::{Assistant, ProviderList};
+use crate::{Assistant, Caller, ProviderList};
 
 const SETTINGS_UPDATE: EventKind = EventKind::setting("assistant.settings.update");
 const KEY_SET: EventKind = EventKind::setting("assistant.provider_key.set");
@@ -48,6 +52,16 @@ pub fn routes(assistant: Assistant) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(post_mcp),
+            RouteSpec {
+                // The turn's bearer credential is checked in the handler; each tool call then
+                // passes its own route's gate as the operator.
+                auth: Auth::Public,
+                audit: Audit::NotAudited("each tool call is audited by its own route"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
         .route(simi_http::handler!(list_providers), read)
         .route(simi_http::handler!(get_settings), read)
         .route(simi_http::handler!(put_settings), admin(SETTINGS_UPDATE))
@@ -73,9 +87,61 @@ fn provider_id(text: &str) -> Result<ProviderId, AssistantError> {
 async fn post_turn(
     actor: Actor,
     State(assistant): State<Assistant>,
+    headers: HeaderMap,
     Json(request): Json<TurnRequest>,
 ) -> Result<Json<TurnReply>, ApiError> {
-    Ok(Json(assistant.turn(user_id(&actor)?, request).await?))
+    let Actor::User { id, role, .. } = actor else {
+        return Err(HttpError::Forbidden.into());
+    };
+    let caller = Caller {
+        user_id: id,
+        role,
+        session: simi_http::session_cookie(&headers).map(|value| Secret::new(value.to_owned())),
+    };
+    Ok(Json(assistant.turn(caller, request).await?))
+}
+
+/// The JSON-RPC body is a short message; tool arguments are a few short values.
+const MCP_BODY_LIMIT: usize = 16 * 1024;
+/// A browser adds one of these to every POST; a CLI's HTTP client adds none.
+const BROWSER_HEADERS: [&str; 3] = ["origin", "sec-fetch-site", "sec-fetch-mode"];
+
+/// The tool server a provider's CLI on this PC calls during a turn (MCP over JSON-RPC 2.0).
+/// Loopback only, never from a browser, and only with the running turn's bearer credential.
+#[utoipa::path(post, path = "/mcp", request_body = Object,
+    responses((status = 200, description = "A JSON-RPC reply", body = Object),
+        (status = 202, description = "A notification, no reply")))]
+async fn post_mcp(
+    State(assistant): State<Assistant>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let local = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(addr)| addr.ip().to_canonical().is_loopback());
+    if !local {
+        return Err(AssistantError::LocalOnly.into());
+    }
+    let headers = request.headers();
+    if BROWSER_HEADERS
+        .iter()
+        .any(|name| headers.contains_key(*name))
+    {
+        return Err(AssistantError::BrowserRefused.into());
+    }
+    let grant = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|credential| assistant.grant(credential.trim()))
+        .ok_or(HttpError::Unauthorized)?;
+    let body = axum::body::to_bytes(request.into_body(), MCP_BODY_LIMIT)
+        .await
+        .map_err(|_| HttpError::Status(StatusCode::PAYLOAD_TOO_LARGE))?;
+    Ok(match crate::mcp::handle(&assistant, &grant, &body).await {
+        Some(reply) => Json(reply).into_response(),
+        None => (StatusCode::ACCEPTED, Body::empty()).into_response(),
+    })
 }
 
 #[utoipa::path(delete, path = "/conversations/{conversation_id}",

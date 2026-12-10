@@ -85,12 +85,14 @@ pub struct Agent {
 
 /// Paired companions by sysid, each applying pushes as the drone does. A MAVLink key a push
 /// delivers goes to the vehicle's flight controller, which signs with it on the links. The third
-/// field holds back the next `GET` of one path until the test lets it answer.
+/// field holds back the next `GET` of one path until the test lets it answer. A vehicle paired
+/// once stays registered after it is unpaired.
 #[derive(Default)]
 pub struct Agents(
     pub Mutex<BTreeMap<u8, Agent>>,
     pub Arc<Links>,
     pub Mutex<Option<Hold>>,
+    pub Mutex<BTreeSet<u8>>,
 );
 
 /// The next `GET` of `path` says it arrived on `reached` and answers once `release` fires.
@@ -102,6 +104,7 @@ pub struct Hold {
 
 impl Agents {
     pub fn pair(&self, sysid: u8) {
+        self.3.lock().unwrap().insert(sysid);
         self.0.lock().unwrap().insert(
             sysid,
             Agent {
@@ -232,6 +235,10 @@ impl Companions for Agents {
                 name: format!("drone-{}", sysid.get()),
             });
         Box::pin(async move { found })
+    }
+
+    fn registered(&self, sysid: Sysid) -> bool {
+        self.3.lock().unwrap().contains(&sysid.get())
     }
 
     fn get(&self, sysid: Sysid, path: String) -> BoxFuture<'_, Result<AgentAnswer, Unreachable>> {

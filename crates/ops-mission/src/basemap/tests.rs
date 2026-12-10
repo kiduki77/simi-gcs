@@ -299,9 +299,14 @@ async fn unreachable_base() -> String {
 }
 
 async fn open(dir: &TempDir, base: &str) -> Basemap {
-    Basemap::open(&dir.path().join(BASEMAP_FILE), FakeHost::new(), base)
-        .await
-        .unwrap()
+    Basemap::open(
+        &dir.path().join(BASEMAP_FILE),
+        dir.path(),
+        FakeHost::new(),
+        base,
+    )
+    .await
+    .unwrap()
 }
 
 fn request(name: &str, bbox: Bbox, layers: &[TileLayer], max_zoom: u8) -> NewDownload {

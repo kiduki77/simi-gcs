@@ -1,0 +1,28 @@
+{{vehicle:3}}는 정상입니다. 77도 정상입니다.	withheld	number_in_prose
+{{vehicle:3}}는 정상이고, 77도 정상입니다.	withheld	number_in_prose
+기체는 2대입니다.	withheld	number_in_prose
+삼번 기체는 정상입니다.	withheld	plain_vehicle_name
+삼호기는 정상입니다.	withheld	plain_vehicle_name
+이번 비행은 정상입니다.	shown	이번 비행은 정상입니다.
+이대로 유지하세요.	shown	이대로 유지하세요.
+오분 뒤 다시 확인하세요.	shown	오분 뒤 다시 확인하세요.
+칠일 뒤 다시 확인하세요.	withheld	number_in_prose
+3분의 1 남았습니다.	withheld	number_in_prose
+{{vehicle:4}}0%	withheld	unsupported_characters
+배터리 3s%	withheld	unsupported_characters
+{{vehicle:3}}의 3번 모터 출력이 낮습니다.	withheld	number_in_prose
+FS_THR_ENABLE 값은 1입니다.	withheld	number_in_prose
+{{vehicle:3}}의 FS_THR_ENABLE 값은 1입니다.	withheld	number_in_prose
+GPS 신호가 3번 끊겼습니다.	withheld	number_in_prose
+용량 5k mAh	withheld	number_in_prose
+세 번 기체는 정상입니다.	withheld	number_in_prose
+이 3개 항목을 확인하세요.	withheld	number_in_prose
+V² 값	withheld	number_in_prose
+기체 3기	withheld	plain_vehicle_name
+{{vehicle:3}}의 방향은 270도입니다.	withheld	number_in_prose
+{{vehicle:3}} 위성 1 3개	withheld	number_in_prose
+l {{vehicle:3}}는 정상	withheld	plain_vehicle_name
+SYSID_THISMAV 값은 3입니다.	withheld	number_in_prose
+삼 기체는 정상입니다.	withheld	plain_vehicle_name
+이 기체는 정상입니다.	shown	이 기체는 정상입니다.
+{{vehicle:3}}는 위성 12개, GPS fix 3입니다.	withheld	number_in_prose

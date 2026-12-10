@@ -121,6 +121,13 @@ impl EventKind {
 pub enum AssistantClass {
     /// Called directly as a tool. Only GET and HEAD routes may be `Read`.
     Read,
+    /// `Read`, but only with the path or query parameter `param` set to one of `values`. For a
+    /// route whose parameter picks what it reads, so a value added later is not offered unless
+    /// it is listed here.
+    ReadWithin {
+        param: &'static str,
+        values: &'static [&'static str],
+    },
     /// Offered to the user as an approval card; runs only once approved.
     Proposal,
     /// Not offered to the assistant at all.
@@ -225,7 +232,7 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
     ///
     /// # Panics
     ///
-    /// When a write is marked [`AssistantClass::Read`].
+    /// When a write is marked [`AssistantClass::Read`] or [`AssistantClass::ReadWithin`].
     pub fn route(mut self, handler: Handler<S>, spec: RouteSpec) -> Self {
         let Handler {
             method,
@@ -236,8 +243,10 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
             router,
         } = handler;
         assert!(
-            spec.assistant != AssistantClass::Read
-                || method == Method::GET
+            !matches!(
+                spec.assistant,
+                AssistantClass::Read | AssistantClass::ReadWithin { .. }
+            ) || method == Method::GET
                 || method == Method::HEAD,
             "{method} {path} writes, so the assistant may not call it as Read"
         );

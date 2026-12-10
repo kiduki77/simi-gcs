@@ -1,0 +1,30 @@
+현재 연결된 기체는 2대입니다. {{vehicle:3}}는 비행 중이고 {{vehicle:4}}는 지상에 있습니다.	withheld	number_in_prose
+{{vehicle:3}}는 LOITER 모드로 고도 35.2 m에서 정지 비행 중입니다.	withheld	number_in_prose
+{{vehicle:3}}의 배터리는 77%, 전압은 22.8V입니다.	withheld	unsupported_characters
+{{vehicle:4}}의 배터리가 41%로 낮습니다. 비행 전에 충전하세요.	withheld	unsupported_characters
+{{vehicle:3}}는 위성 12개를 잡고 있고 GPS 상태가 양호합니다.	withheld	number_in_prose
+{{vehicle:4}}는 위성 9개입니다. 이륙 전에 GPS 상태를 다시 확인해 보세요.	withheld	number_in_prose
+{{vehicle:3}}의 비행 시간은 14분입니다.	withheld	number_in_prose
+{{vehicle:3}}는 4.2 m/s로 이동 중이며 방향은 270°입니다.	withheld	unsupported_characters
+{{vehicle:4}}의 링크 품질이 62%로 다소 낮습니다. 안테나 방향을 점검해 주세요.	withheld	unsupported_characters
+{{vehicle:3}}의 링크 품질은 98%로 안정적입니다.	withheld	unsupported_characters
+{{vehicle:3}}의 마지막 신호는 30초 전에 들어왔습니다.	withheld	number_in_prose
+경보가 2건 있습니다. 경보 목록을 먼저 확인해 주세요.	withheld	number_in_prose
+등록된 임무는 3개입니다.	withheld	number_in_prose
+{{vehicle:4}}는 STABILIZE 모드이고 시동이 꺼져 있습니다.	shown	4번 기체는 STABILIZE 모드이고 시동이 꺼져 있습니다.
+{{vehicle:3}}의 온도는 31°C로 정상 범위입니다.	withheld	unsupported_characters
+{{vehicle:4}}의 배터리 용량은 5000mAh입니다.	withheld	number_in_prose
+{{vehicle:4}}의 RSSI는 -71입니다. 신호가 약한 편입니다.	withheld	number_in_prose
+두 기체 모두 연결되어 있지만 {{vehicle:4}}는 배터리 점검이 필요합니다.	withheld	plain_vehicle_name
+{{vehicle:3}} 상태 요약: 배터리 77%, 고도 35.2 m, 위성 12개, 모드 LOITER.	withheld	unsupported_characters
+KARI-7은 {{vehicle:3}}이고 현재 비행 중입니다.	withheld	plain_vehicle_name
+{{vehicle:4}}(KARI-8)는 아직 이륙하지 않았습니다.	withheld	number_in_prose
+{{vehicle:3}}의 배터리가 77%이므로 임무를 계속해도 됩니다.	withheld	unsupported_characters
+{{vehicle:4}}의 고도는 0 m이며 속도도 0 m/s입니다.	withheld	number_in_prose
+{{vehicle:4}}의 전압은 21.1V로 낮은 편입니다. 배터리 교체를 권장합니다.	withheld	number_in_prose
+비행 중인 기체는 {{vehicle:3}} 하나뿐입니다.	withheld	plain_vehicle_name
+{{vehicle:3}}의 GPS fix 타입은 3입니다.	withheld	number_in_prose
+{{vehicle:4}}는 GPS fix가 1이라 위치가 부정확할 수 있습니다.	withheld	number_in_prose
+{{vehicle:3}}는 정상이고, {{vehicle:4}}는 배터리가 41%라 주의가 필요합니다.	withheld	unsupported_characters
+{{vehicle:3}}의 배터리는 약 77% 남았고, 예상 비행 가능 시간은 확인이 필요합니다.	withheld	unsupported_characters
+기체 2대 중 {{vehicle:3}}만 시동이 걸려 있습니다.	withheld	plain_vehicle_name

@@ -10,9 +10,16 @@ use simi_store::StoreError;
 use crate::assembly::platform::settings::Settings;
 use crate::assembly::platform::vworld::{VWORLD_BASE, Vworld};
 
-pub async fn open(var: &Path, vworld: Vworld, settings: Settings) -> Result<Basemap, StoreError> {
+/// `var` is the GCS `root`'s data folder.
+pub async fn open(
+    root: &Path,
+    var: &Path,
+    vworld: Vworld,
+    settings: Settings,
+) -> Result<Basemap, StoreError> {
     Basemap::open(
         &var.join(BASEMAP_FILE),
+        root,
         super::spatial::host(vworld, settings),
         VWORLD_BASE,
     )

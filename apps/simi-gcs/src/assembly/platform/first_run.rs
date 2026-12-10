@@ -274,9 +274,8 @@ impl FirstRun {
         let report = tokio::task::spawn_blocking(move || install_token::inspect(&path))
             .await
             .expect("inspect does not panic");
-        let name = self.install_token.file_name().unwrap_or_default();
         let shown = PublicInstallToken {
-            path: format!("var/{}", name.to_string_lossy()),
+            path: report.path,
             state: report.state,
             exposed_to: (report.state == InstallTokenState::Exposed).then_some(report.exposed_to),
         };
