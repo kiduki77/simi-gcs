@@ -251,8 +251,7 @@ async fn rtl_below_ridge_found() {
     .await;
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
         .await
-        .err()
-        .expect("refused");
+        .expect_err("refused");
     let found = below(&errors);
     assert!(!found.is_empty(), "{errors:?}");
     assert_eq!(found[0].params["target"], json!("home"));
@@ -286,8 +285,7 @@ async fn rtl_to_rally_below_ridge_found() {
         &ardupilot(40.0, None, &[(37.68, 127.60, 40.0), (37.40, 127.44, 40.0)]),
     )
     .await
-    .err()
-    .expect("refused");
+    .expect_err("refused");
     let targets = targets_named(&errors);
     assert!(targets.contains(&"rally[0]".to_owned()), "{targets:?}");
     assert!(!targets.contains(&"home".to_owned()), "{targets:?}");
@@ -312,9 +310,7 @@ async fn rally_to_home_leg_judged() {
         &ardupilot(40.0, None, &[(37.5, 127.30, 40.0)]),
     )
     .await;
-    let errors = result
-        .err()
-        .expect("the leg from the rally point home crosses the hill");
+    let errors = result.expect_err("the leg from the rally point home crosses the hill");
     assert!(!below(&errors).is_empty(), "{errors:?}");
     assert!(
         judged(&world, &followed, &ardupilot(40.0, None, &[]))
@@ -385,8 +381,7 @@ async fn rtl_terrain_unknown_never_zero() {
     .await;
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
         .await
-        .err()
-        .expect("refused");
+        .expect_err("refused");
     let unknown: Vec<_> = errors
         .iter()
         .filter(|issue| issue.code == PlanIssueCode::TerrainUnknown)
@@ -421,8 +416,7 @@ async fn rtl_cone_lowers_return_near_home() {
     );
     let errors = judged(&world, &followed, &ardupilot(2000.0, Some(0.5), &[]))
         .await
-        .err()
-        .expect("the cone lowers the return into the hill");
+        .expect_err("the cone lowers the return into the hill");
     assert!(!below(&errors).is_empty(), "{errors:?}");
 }
 
@@ -482,8 +476,7 @@ async fn rtl_fan_finds_peak_between_waypoints() {
     .await;
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
         .await
-        .err()
-        .expect("found");
+        .expect_err("found");
     assert!(!below(&errors).is_empty(), "{errors:?}");
 }
 
@@ -500,8 +493,7 @@ async fn rtl_item_return_leg_judged() {
     .await;
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
         .await
-        .err()
-        .expect("refused");
+        .expect_err("refused");
     assert!(
         below(&errors)
             .iter()
@@ -539,8 +531,7 @@ async fn px4_rtl_type_adds_landing_targets() {
     );
     let errors = judged(&world, &followed, &with_landing)
         .await
-        .err()
-        .expect("the landing target is judged");
+        .expect_err("the landing target is judged");
     assert!(!below(&errors).is_empty(), "{errors:?}");
 }
 
@@ -568,8 +559,7 @@ async fn px4_cone_uses_descend_alt_floor() {
     );
     let errors = judged(&world, &followed, &effective(model(45), 200.0, &[]))
         .await
-        .err()
-        .expect("with a cone the floor is RTL_DESCEND_ALT");
+        .expect_err("with a cone the floor is RTL_DESCEND_ALT");
     assert!(!below(&errors).is_empty(), "{errors:?}");
 }
 
@@ -601,8 +591,7 @@ async fn rtl_check_budget_enforced() {
         .collect();
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &rally_))
         .await
-        .err()
-        .expect("over budget");
+        .expect_err("over budget");
     let too_large: Vec<_> = errors
         .iter()
         .filter(|issue| issue.params.get("lines").is_some() && issue.params.get("cells").is_some())
@@ -650,15 +639,13 @@ async fn rtl_check_judges_every_target() {
         &ardupilot(40.0, None, &[(37.5, 127.61, 40.0), (37.68, 127.60, 40.0)]),
     )
     .await
-    .err()
-    .expect("refused");
-    assert_eq!(
+    .expect_err("refused");
+    assert!(
         targets_named(&errors)
             .iter()
             .filter(|t| *t == "rally[1]")
             .count()
             > 0,
-        true,
         "{errors:?}"
     );
 }
@@ -676,8 +663,7 @@ async fn rtl_check_never_assumes_takeoff_start() {
     .await;
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
         .await
-        .err()
-        .expect("refused without the vehicle's home");
+        .expect_err("refused without the vehicle's home");
     assert!(
         errors
             .iter()

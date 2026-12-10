@@ -9,7 +9,7 @@ use ops_mission::safety::LinkLossChoice;
 use ops_mission::{Checks, MissionPlan, PlanIssue, PlanIssueCode, qgc, validate};
 use serde_json::{Value, json};
 
-fn plan_with(safety: Value) -> Result<MissionPlan, serde_json::Error> {
+fn plan_with(safety: &Value) -> Result<MissionPlan, serde_json::Error> {
     serde_json::from_value(json!({
         "version": 1, "name": "safety", "fences": [], "safety": safety,
         "head": [
@@ -22,7 +22,7 @@ fn plan_with(safety: Value) -> Result<MissionPlan, serde_json::Error> {
     }))
 }
 
-fn issues(safety: Value) -> Vec<PlanIssue> {
+fn issues(safety: &Value) -> Vec<PlanIssue> {
     let plan = plan_with(safety).expect("a v1 plan");
     validate(
         &plan,
@@ -70,7 +70,7 @@ fn full() -> SafetyProfile {
 /// D1.
 #[test]
 fn v1_empty_safety_reads_as_unset() {
-    let plan = plan_with(json!({})).expect("a v1 document with empty safety");
+    let plan = plan_with(&json!({})).expect("a v1 document with empty safety");
     assert_eq!(plan.safety, SafetyProfile::default());
     assert_eq!(plan.safety.rtl_alt_m, None);
     assert!(plan.safety.rally.is_empty());
@@ -91,9 +91,9 @@ fn v1_empty_safety_reads_as_unset() {
 /// D2.
 #[test]
 fn safety_unknown_field_refused() {
-    assert!(plan_with(json!({ "rtl": 1 })).is_err());
+    assert!(plan_with(&json!({ "rtl": 1 })).is_err());
     assert!(
-        plan_with(json!({ "battery": { "min_percent": 25, "action": "rtl", "x": 1 } })).is_err()
+        plan_with(&json!({ "battery": { "min_percent": 25, "action": "rtl", "x": 1 } })).is_err()
     );
 }
 
@@ -140,7 +140,7 @@ fn new_plan_leaves_link_loss_unset() {
 fn safety_values_out_of_range() {
     for (rtl_alt_m, refused) in [(1.9, true), (2.0, false), (3000.0, false), (3000.1, true)] {
         let found = on_field(
-            &issues(json!({ "rtl_alt_m": rtl_alt_m })),
+            &issues(&json!({ "rtl_alt_m": rtl_alt_m })),
             "safety.rtl_alt_m",
         );
         if refused {
@@ -154,7 +154,7 @@ fn safety_values_out_of_range() {
     }
     for (timeout, refused) in [(4, true), (5, false), (120, false), (121, true)] {
         let found = on_field(
-            &issues(json!({ "link_loss": { "action": "rtl", "gcs_timeout_s": timeout } })),
+            &issues(&json!({ "link_loss": { "action": "rtl", "gcs_timeout_s": timeout } })),
             "safety.link_loss.gcs_timeout_s",
         );
         assert_eq!(
@@ -170,7 +170,7 @@ fn safety_values_out_of_range() {
     }
     for (percent, refused) in [(4, true), (5, false), (50, false), (51, true)] {
         let found = on_field(
-            &issues(json!({ "battery": { "min_percent": percent, "action": "land" } })),
+            &issues(&json!({ "battery": { "min_percent": percent, "action": "land" } })),
             "safety.battery.min_percent",
         );
         assert_eq!(
@@ -191,14 +191,14 @@ fn safety_values_out_of_range() {
 fn prefill_never_holds_off_or_keep() {
     for action in ["off", "keep_vehicle"] {
         assert!(
-            plan_with(json!({ "link_loss": { "action": action, "gcs_timeout_s": 10 } })).is_err(),
+            plan_with(&json!({ "link_loss": { "action": action, "gcs_timeout_s": 10 } })).is_err(),
             "a prefill of {action} is not a document"
         );
-        assert!(plan_with(json!({ "link_loss": { "action": action } })).is_err());
+        assert!(plan_with(&json!({ "link_loss": { "action": action } })).is_err());
     }
     for action in ["rtl", "land", "continue"] {
         assert!(
-            plan_with(json!({ "link_loss": { "action": action, "gcs_timeout_s": 10 } })).is_ok()
+            plan_with(&json!({ "link_loss": { "action": action, "gcs_timeout_s": 10 } })).is_ok()
         );
     }
 }
@@ -206,7 +206,7 @@ fn prefill_never_holds_off_or_keep() {
 /// D8, D9.
 #[test]
 fn rally_point_checked() {
-    let found = issues(json!({ "rally": [
+    let found = issues(&json!({ "rally": [
         { "at": { "lat_deg": 36.35, "lon_deg": 127.38 }, "alt_m": 30.0 },
         { "at": { "lat_deg": 91.0, "lon_deg": 127.38 }, "alt_m": 30.0 },
     ] }));
@@ -216,7 +216,7 @@ fn rally_point_checked() {
     assert!(on_field(&found, "safety.rally[0].at").is_empty());
 
     for (alt_m, refused) in [(0.0, true), (0.1, false), (3000.0, false), (3000.5, true)] {
-        let found = issues(json!({ "rally": [
+        let found = issues(&json!({ "rally": [
             { "at": { "lat_deg": 36.35, "lon_deg": 127.38 }, "alt_m": alt_m },
         ] }));
         let altitude = on_field(&found, "safety.rally[0].alt_m");
@@ -239,14 +239,14 @@ fn too_many_rally_points() {
             .map(|i| json!({ "at": { "lat_deg": 36.35 + 0.001 * i as f64, "lon_deg": 127.38 }, "alt_m": 30.0 }))
             .collect::<Vec<_>>()
     };
-    let at_most = issues(json!({ "rally": points(MAX_RALLY_POINTS) }));
+    let at_most = issues(&json!({ "rally": points(MAX_RALLY_POINTS) }));
     assert!(
         at_most
             .iter()
             .all(|issue| issue.code != PlanIssueCode::TooManyRallyPoints),
         "{at_most:?}"
     );
-    let over = issues(json!({ "rally": points(MAX_RALLY_POINTS + 1) }));
+    let over = issues(&json!({ "rally": points(MAX_RALLY_POINTS + 1) }));
     let found: Vec<_> = over
         .iter()
         .filter(|issue| issue.code == PlanIssueCode::TooManyRallyPoints)

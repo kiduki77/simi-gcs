@@ -527,7 +527,7 @@ async fn keep_vehicle_recorded_change_refuses_start() {
     let rig = Rig::ardupilot().await;
     rig.lock().put("FS_GCS_ENABLE", int(1));
     rig.lock().on(Stage::AfterWrites, |vehicle| {
-        vehicle.put("FS_GCS_ENABLE", int(5))
+        vehicle.put("FS_GCS_ENABLE", int(5));
     });
     let error = rig
         .push(&empty(), keep())

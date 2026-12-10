@@ -23,9 +23,8 @@ async fn pushed(rig: &Rig, profile: &SafetyProfile, choice: LinkLossChoice) {
 
 /// A refusal before any write: nothing was sent.
 async fn refused(rig: &Rig, profile: &SafetyProfile, choice: LinkLossChoice) -> ApiError {
-    let error = match rig.prepare(profile, choice).await {
-        Ok(_) => panic!("prepare refuses"),
-        Err(error) => error,
+    let Err(error) = rig.prepare(profile, choice).await else {
+        panic!("prepare refuses")
     };
     assert!(
         rig.sent().is_empty(),
@@ -35,7 +34,7 @@ async fn refused(rig: &Rig, profile: &SafetyProfile, choice: LinkLossChoice) -> 
     error
 }
 
-fn assert_refusal(error: &ApiError, status: u16, code_: &str, expected: Value) {
+fn assert_refusal(error: &ApiError, status: u16, code_: &str, expected: &Value) {
     assert_eq!(code(error), code_, "{error:?}");
     assert_eq!(error.status().as_u16(), status, "{error:?}");
     let got = params(error);
@@ -101,7 +100,7 @@ async fn missing_param_refuses_before_any_write() {
         &error,
         409,
         "safety_param_missing",
-        json!({ "field": "rtl_alt", "names": ["RTL_ALT_M", "RTL_ALT"] }),
+        &json!({ "field": "rtl_alt", "names": ["RTL_ALT_M", "RTL_ALT"] }),
     );
     assert_eq!(rig.lock().write_calls, 0, "the write port was never called");
 }
@@ -187,7 +186,7 @@ async fn battery_capacity_unknown_refuses() {
     let rig = Rig::ardupilot().await;
     rig.lock().put("BATT_CAPACITY", int(0));
     let error = refused(&rig, &with_battery(25, ReserveAction::Rtl), rtl(10)).await;
-    assert_refusal(&error, 409, "battery_capacity_unknown", json!({}));
+    assert_refusal(&error, 409, "battery_capacity_unknown", &json!({}));
 }
 
 /// T11.
@@ -201,7 +200,7 @@ async fn battery_monitor_without_current_refused() {
             &error,
             409,
             "battery_monitor_unsuitable",
-            json!({ "monitor": monitor }),
+            &json!({ "monitor": monitor }),
         );
     }
     // Without a battery reserve the monitor is not a premise.
@@ -394,7 +393,7 @@ async fn unrepresentable_value_refused_before_any_write() {
         &error,
         422,
         "param_value_invalid",
-        json!({ "name": "BATT_LOW_MAH", "reason": "not_representable" }),
+        &json!({ "name": "BATT_LOW_MAH", "reason": "not_representable" }),
     );
     assert_eq!(rig.lock().write_calls, 0);
 }
@@ -410,7 +409,7 @@ async fn gcs_sysid_must_be_ours() {
             &error,
             409,
             "gcs_sysid_mismatch",
-            json!({ "vehicle_gcs_sysid": 254, "ours": 255 }),
+            &json!({ "vehicle_gcs_sysid": 254, "ours": 255 }),
         );
     }
     let rig = Rig::ardupilot_47().await;
@@ -436,7 +435,7 @@ async fn rtl_alt_type_outside_allowlist_refused() {
             &error,
             409,
             "rtl_alt_type_unsupported",
-            json!({ "value": value }),
+            &json!({ "value": value }),
         );
     }
 }
@@ -466,7 +465,7 @@ async fn gcs_sysid_missing_refused() {
         &error,
         409,
         "safety_param_missing",
-        json!({ "field": "gcs_sysid", "names": ["MAV_GCS_SYSID", "SYSID_MYGCS"] }),
+        &json!({ "field": "gcs_sysid", "names": ["MAV_GCS_SYSID", "SYSID_MYGCS"] }),
     );
 
     let rig = Rig::ardupilot_47().await;
@@ -487,7 +486,7 @@ async fn px4_rtl_type_outside_allowlist_refused() {
             &error,
             409,
             "rtl_type_unsupported",
-            json!({ "value": value }),
+            &json!({ "value": value }),
         );
     }
     for value in [0, 1, 3, 5] {
@@ -507,7 +506,7 @@ async fn px4_battery_source_disabled_refused() {
         &error,
         409,
         "battery_monitor_unsuitable",
-        json!({ "monitor": -1 }),
+        &json!({ "monitor": -1 }),
     );
 
     let rig = Rig::px4().await;
@@ -530,7 +529,7 @@ async fn rtl_alt_final_name_follows_presence() {
         &error,
         409,
         "safety_param_missing",
-        json!({ "field": "rtl_alt_final", "names": ["RTL_ALT_FINAL_M", "RTL_ALT_FINAL"] }),
+        &json!({ "field": "rtl_alt_final", "names": ["RTL_ALT_FINAL_M", "RTL_ALT_FINAL"] }),
     );
 
     let rig = Rig::ardupilot_47().await;
@@ -584,7 +583,7 @@ async fn rc_input_mode_without_rc_refused() {
             &error,
             409,
             "rc_failsafe_unavailable",
-            json!({ "param": "COM_RC_IN_MODE", "value": value }),
+            &json!({ "param": "COM_RC_IN_MODE", "value": value }),
         );
     }
     for value in [0, 2, 3, 5, 6, 7, 8] {
@@ -604,7 +603,7 @@ async fn rc_receiver_ignored_refused() {
         &error,
         409,
         "rc_failsafe_unavailable",
-        json!({ "param": "RC_OPTIONS", "value": 5 }),
+        &json!({ "param": "RC_OPTIONS", "value": 5 }),
     );
 }
 
@@ -772,7 +771,7 @@ async fn link_loss_choice_table() {
         rig.lock().put("FS_GCS_TIMEOUT", real(7.0));
         pushed(&rig, &empty(), choice).await;
         assert!(same(rig.held("FS_GCS_ENABLE"), int(enable)), "{choice:?}");
-        let expected_timeout = timeout.map_or(7.0, |t| t);
+        let expected_timeout = timeout.unwrap_or(7.0);
         assert!(
             same(rig.held("FS_GCS_TIMEOUT"), real(expected_timeout)),
             "{choice:?}"

@@ -994,7 +994,7 @@ impl Rig {
                         ))
                     })
                     .map_err(StoreError::from)?;
-                Ok::<_, StoreError>(rows.next().transpose().map_err(StoreError::from)?)
+                rows.next().transpose().map_err(StoreError::from)
             })
             .await
             .unwrap()

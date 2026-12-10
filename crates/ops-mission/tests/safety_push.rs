@@ -258,7 +258,7 @@ async fn unconfirmed_write_stops_push() {
 async fn final_readback_catches_later_change() {
     let rig = Rig::ardupilot().await;
     rig.lock().on(Stage::RallyUpload, |vehicle| {
-        vehicle.put("RTL_ALT", int(3000))
+        vehicle.put("RTL_ALT", int(3000));
     });
     let error = push_full(&rig).await.err().expect("refused");
     assert_eq!(code(&error), "safety_not_verified");
@@ -268,7 +268,7 @@ async fn final_readback_catches_later_change() {
 
     let rig = Rig::ardupilot().await;
     rig.lock().on(Stage::FenceUpload, |vehicle| {
-        vehicle.put("BATT_FS_LOW_ACT", int(0))
+        vehicle.put("BATT_FS_LOW_ACT", int(0));
     });
     let error = push_full(&rig).await.err().expect("refused");
     assert_eq!(code(&error), "safety_not_verified");
@@ -467,7 +467,7 @@ async fn fast_reboot_lost_value_caught_by_readback() {
         ..SafetyProfile::default()
     };
     rig.lock().on(Stage::RallyUpload, |vehicle| {
-        vehicle.put("RTL_RETURN_ALT", real(30.0))
+        vehicle.put("RTL_RETURN_ALT", real(30.0));
     });
     let error = rig.push(&profile, rtl(10)).await.err().expect("caught");
     assert_eq!(code(&error), "safety_not_verified");
@@ -723,7 +723,15 @@ async fn only_push_safety_makes_the_token() {
 #[tokio::test]
 async fn final_readback_catches_changed_premise() {
     type Change = fn(&mut Vehicle);
-    let cases: [(fn() -> Vehicle, SafetyProfile, &str, Change, &str, &str); 7] = [
+    type Case = (
+        fn() -> Vehicle,
+        SafetyProfile,
+        &'static str,
+        Change,
+        &'static str,
+        &'static str,
+    );
+    let cases: [Case; 7] = [
         (
             Vehicle::px4,
             empty(),
@@ -848,7 +856,7 @@ async fn fence_stage_polygon_bit_passes_readback() {
 async fn unset_rtl_alt_is_a_premise() {
     let rig = Rig::ardupilot().await;
     rig.lock().on(Stage::AfterWrites, |vehicle| {
-        vehicle.put("RTL_ALT", int(500))
+        vehicle.put("RTL_ALT", int(500));
     });
     let error = rig.push(&empty(), rtl(10)).await.err().expect("caught");
     assert_eq!(code(&error), "safety_not_verified");
@@ -858,7 +866,7 @@ async fn unset_rtl_alt_is_a_premise() {
 
     let rig = Rig::px4().await;
     rig.lock().on(Stage::AfterWrites, |vehicle| {
-        vehicle.put("RTL_RETURN_ALT", real(5.0))
+        vehicle.put("RTL_RETURN_ALT", real(5.0));
     });
     let error = rig.push(&empty(), rtl(10)).await.err().expect("caught");
     assert_eq!(params(&error)["item"], json!("RTL_RETURN_ALT"));

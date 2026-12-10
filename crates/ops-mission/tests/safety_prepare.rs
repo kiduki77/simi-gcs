@@ -304,13 +304,13 @@ async fn suggested_link_loss_source() {
         land(20),
         "without a choice the suggestion is planned"
     );
-    let value = serde_json::to_value(&got.suggested).unwrap();
+    let value = serde_json::to_value(got.suggested).unwrap();
     assert_eq!(value["source"], json!("plan"));
 
     let got = preview(&rig, &empty(), None, builtin(), None).await;
     assert_eq!(got.choice, rtl(10));
     assert_eq!(
-        serde_json::to_value(&got.suggested).unwrap()["source"],
+        serde_json::to_value(got.suggested).unwrap()["source"],
         json!("builtin")
     );
     assert_eq!(BUILTIN_SUGGESTION.action, PrefillAction::Rtl);
