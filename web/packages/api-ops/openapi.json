@@ -1552,6 +1552,171 @@
         ],
         "type": "string"
       },
+      "CorridorFrame": {
+        "description": "How the corridor's altitude is measured: above home, or above the ground under each waypoint,\nwhich terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.",
+        "enum": [
+          "relative",
+          "terrain"
+        ],
+        "type": "string"
+      },
+      "CorridorGeometry": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "$ref": "#/components/schemas/PlanAltitude"
+          },
+          "centerline": {
+            "description": "The line as drawn, from its start.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "width_m": {
+            "description": "Across the whole corridor, centred on the line.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "centerline",
+          "width_m",
+          "alt",
+          "line_spacing_m"
+        ],
+        "type": "object"
+      },
+      "CorridorIntent": {
+        "additionalProperties": false,
+        "description": "A corridor survey: passes parallel to `geometry.centerline`, flown back and forth.",
+        "properties": {
+          "capture": {
+            "$ref": "#/components/schemas/SurveyCapture"
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/CorridorGeometry"
+          },
+          "path": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CorridorPath",
+                "description": "The planner's passes. `null` until planned; a path planned for other geometry is stale."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "geometry",
+          "capture"
+        ],
+        "type": "object"
+      },
+      "CorridorPath": {
+        "additionalProperties": false,
+        "properties": {
+          "planned_for": {
+            "$ref": "#/components/schemas/CorridorGeometry",
+            "description": "The geometry the planner was given."
+          },
+          "waypoints": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "planned_for",
+          "waypoints"
+        ],
+        "type": "object"
+      },
+      "CorridorSurvey": {
+        "additionalProperties": false,
+        "description": "A corridor survey request: `POST /missions/survey/corridor`.",
+        "properties": {
+          "alt_frame": {
+            "$ref": "#/components/schemas/CorridorFrame",
+            "description": "What the pattern's altitude is measured from."
+          },
+          "centerline": {
+            "description": "The line as drawn, from its start. Flight starts on the first pass at this end.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "$ref": "#/components/schemas/SurveyPattern"
+          },
+          "width_m": {
+            "description": "Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "centerline",
+          "width_m",
+          "alt_frame",
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "CorridorSurveyResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlannedCorridor"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "planned"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "CreateMission": {
         "additionalProperties": false,
         "properties": {
@@ -3258,25 +3423,24 @@
         "type": "object"
       },
       "LineSegment": {
-        "description": "One stretch of a sweep line, flown from `from` to `to`.",
+        "description": "One stretch of a line, flown from its first point to its last: two points of an area sweep,\nor a corridor pass with a point at each corner.",
         "properties": {
-          "from": {
-            "$ref": "#/components/schemas/PlanPoint"
-          },
           "line": {
-            "description": "The sweep line, from 1. A concave area cuts one line into several segments.",
+            "description": "The line, from 1. A concave area cuts one sweep line into several segments.",
             "format": "int32",
             "minimum": 0,
             "type": "integer"
           },
-          "to": {
-            "$ref": "#/components/schemas/PlanPoint"
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
           }
         },
         "required": [
           "line",
-          "from",
-          "to"
+          "points"
         ],
         "type": "object"
       },
@@ -3864,6 +4028,27 @@
                   "kind": {
                     "enum": [
                       "survey"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CorridorIntent"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "corridor"
                     ],
                     "type": "string"
                   }
@@ -5994,6 +6179,8 @@
           "survey_area_invalid",
           "survey_too_large",
           "survey_zero_coverage",
+          "corridor_centerline_invalid",
+          "corridor_offset_collapsed",
           "survey_too_many_photos",
           "survey_altitude_out_of_range",
           "share_grid_invalid",
@@ -6079,6 +6266,24 @@
         "required": [
           "issues",
           "checked"
+        ],
+        "type": "object"
+      },
+      "PlannedCorridor": {
+        "description": "A planned corridor and the plan step that flies it.",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/CorridorIntent",
+            "description": "Ready to put in a plan as `MissionIntent::Corridor`."
+          },
+          "lines": {
+            "$ref": "#/components/schemas/SurveyLines",
+            "description": "One segment per pass, numbered from the right of the line looking along it."
+          }
+        },
+        "required": [
+          "lines",
+          "intent"
         ],
         "type": "object"
       },
@@ -10320,6 +10525,58 @@
           }
         ],
         "summary": "Plans an area survey: its lines, photo points, and the plan step that flies them."
+      }
+    },
+    "/api/ops/v1/missions/survey/corridor": {
+      "post": {
+        "operationId": "survey_corridor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorridorSurvey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorridorSurveyResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Plans a corridor survey: its passes, photo points, and the plan step that flies them."
       }
     },
     "/api/ops/v1/missions/survey/split": {

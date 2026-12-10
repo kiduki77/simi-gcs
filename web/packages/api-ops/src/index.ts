@@ -375,6 +375,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/survey/corridor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plans a corridor survey: its passes, photo points, and the plan step that flies them. */
+        post: operations["survey_corridor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/survey/split": {
         parameters: {
             query?: never;
@@ -1084,45 +1101,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/ops/v1/world-packages": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Every imported package, newest first, with its external artifacts' hashes and its licenses. */
-        get: operations["list"];
-        put?: never;
-        /**
-         * Imports a `gcs` profile world package. Every embedded artifact must match its sha256 and
-         *     every terrain layer must be EGM2008 in EPSG:4326, or nothing is kept. 201 with the new
-         *     package, or 200 with the kept one when it was imported before.
-         */
-        post: operations["import"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/ops/v1/world-packages/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Forgets a package. Terrain stops reading it at once. */
-        delete: operations["delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1214,16 +1192,6 @@ export interface components {
          * @enum {string}
          */
         ArmedBasis: "telemetry" | "command_ack";
-        ArtifactSummary: {
-            id: string;
-            /** @description The kind's name in the manifest, such as `dtm` or `gaussian`. */
-            kind: string;
-            /** Format: int32 */
-            schema: number;
-            sha256: components["schemas"]["Sha256"];
-            /** Format: int64 */
-            size: number;
-        };
         /** @description The home the preview assumed. */
         AssumedHome: {
             /** Format: double */
@@ -1619,6 +1587,56 @@ export interface components {
         };
         /** @enum {string} */
         ConfirmedBy: "ack" | "mode_observed";
+        /**
+         * @description How the corridor's altitude is measured: above home, or above the ground under each waypoint,
+         *     which terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.
+         * @enum {string}
+         */
+        CorridorFrame: "relative" | "terrain";
+        CorridorGeometry: {
+            alt: components["schemas"]["PlanAltitude"];
+            /** @description The line as drawn, from its start. */
+            centerline: components["schemas"]["PlanPoint"][];
+            /** Format: double */
+            line_spacing_m: number;
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line.
+             */
+            width_m: number;
+        };
+        /** @description A corridor survey: passes parallel to `geometry.centerline`, flown back and forth. */
+        CorridorIntent: {
+            capture: components["schemas"]["SurveyCapture"];
+            geometry: components["schemas"]["CorridorGeometry"];
+            path?: components["schemas"]["CorridorPath"] | null;
+        };
+        CorridorPath: {
+            /** @description The geometry the planner was given. */
+            planned_for: components["schemas"]["CorridorGeometry"];
+            waypoints: components["schemas"]["PlanPoint"][];
+        };
+        /** @description A corridor survey request: `POST /missions/survey/corridor`. */
+        CorridorSurvey: {
+            /** @description What the pattern's altitude is measured from. */
+            alt_frame: components["schemas"]["CorridorFrame"];
+            /** @description The line as drawn, from its start. Flight starts on the first pass at this end. */
+            centerline: components["schemas"]["PlanPoint"][];
+            pattern: components["schemas"]["SurveyPattern"];
+            /**
+             * Format: double
+             * @description Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.
+             */
+            width_m: number;
+        };
+        CorridorSurveyResult: (components["schemas"]["PlannedCorridor"] & {
+            /** @enum {string} */
+            outcome: "planned";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
         CreateMission: {
             /** @description `null` is the top level. */
             folder?: string | null;
@@ -1898,13 +1916,6 @@ export interface components {
         };
         /** @enum {string} */
         Freshness: "fresh" | "stale" | "clock_untrusted";
-        /** @description WGS84 degrees. */
-        GeoPoint: {
-            /** Format: double */
-            lat: number;
-            /** Format: double */
-            lon: number;
-        };
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
@@ -2016,14 +2027,6 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
-        /** @description The multipart form of an import. */
-        ImportForm: {
-            /**
-             * Format: binary
-             * @description A `.simiworld` archive of profile `gcs`.
-             */
-            file: string;
-        };
         Imported: {
             mission: components["schemas"]["Mission"];
             not_imported: components["schemas"]["NotImported"];
@@ -2126,26 +2129,17 @@ export interface components {
             name: string;
             plan: number;
         };
-        /** @description Information only. No reader refuses a package for its licenses. */
-        LicenseInfo: {
-            /** @description `YYYY-MM-DD`, when someone last read the license text. */
-            checked_at: string;
-            /** @description An SPDX identifier where there is one. */
-            code: string;
-            note?: string | null;
-            source_url: string;
-            /** @description The license of the model weights, when it differs from the code's. */
-            weights?: string | null;
-        };
-        /** @description One stretch of a sweep line, flown from `from` to `to`. */
+        /**
+         * @description One stretch of a line, flown from its first point to its last: two points of an area sweep,
+         *     or a corridor pass with a point at each corner.
+         */
         LineSegment: {
-            from: components["schemas"]["PlanPoint"];
             /**
              * Format: int32
-             * @description The sweep line, from 1. A concave area cuts one line into several segments.
+             * @description The line, from 1. A concave area cuts one sweep line into several segments.
              */
             line: number;
-            to: components["schemas"]["PlanPoint"];
+            points: components["schemas"]["PlanPoint"][];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -2306,10 +2300,13 @@ export interface components {
          * @description What the operator asked for when a step is a pattern rather than one command. Each kind
          *     expands to items of its own.
          */
-        MissionIntent: components["schemas"]["SurveyIntent"] & {
+        MissionIntent: (components["schemas"]["SurveyIntent"] & {
             /** @enum {string} */
             kind: "survey";
-        };
+        }) | (components["schemas"]["CorridorIntent"] & {
+            /** @enum {string} */
+            kind: "corridor";
+        });
         /** @description One command of a plan. `at` is `null` while the editor has no position for it. */
         MissionItem: {
             alt: components["schemas"]["PlanAltitude"];
@@ -2846,9 +2843,8 @@ export interface components {
         /** @description The stretch between two path points. */
         PathLeg: {
             /**
-             * @description The highest post of every cell the leg passes through, in every source that covers part
-             *     of it. No height drawn along the leg is above it, so a clearance check against it cannot
-             *     miss a ridge between samples. A leg that stays in place has the ground at its point.
+             * @description The highest post of every cell the leg passes through. No height along the leg is above
+             *     it, so a clearance check against it cannot miss a ridge between samples.
              */
             ceiling: components["schemas"]["Elevation"];
             /** Format: double */
@@ -2923,7 +2919,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint";
         PlanLane: {
             id: string;
             name: string;
@@ -2944,6 +2940,13 @@ export interface components {
         PlanValidation: {
             checked: components["schemas"]["PlanCheck"][];
             issues: components["schemas"]["PlanIssue"][];
+        };
+        /** @description A planned corridor and the plan step that flies it. */
+        PlannedCorridor: {
+            /** @description Ready to put in a plan as `MissionIntent::Corridor`. */
+            intent: components["schemas"]["CorridorIntent"];
+            /** @description One segment per pass, numbered from the right of the line looking along it. */
+            lines: components["schemas"]["SurveyLines"];
         };
         /** @description A planned area survey and the plan step that flies it. */
         PlannedSurvey: {
@@ -3264,8 +3267,6 @@ export interface components {
         Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
         /** @enum {string} */
         SeverityName: "critical" | "warning";
-        /** @description sha256 of a file's bytes, lowercase hex on the wire. */
-        Sha256: string;
         ShapeImport: {
             /**
              * Format: int32
@@ -3520,7 +3521,7 @@ export interface components {
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
         /** @enum {string} */
-        TerrainSource: "world_package_dsm" | "world_package_dtm" | "copernicus_glo30";
+        TerrainSource: "copernicus_glo30";
         /** @description What a [`TerrainSource`] is. */
         TerrainSourceInfo: {
             /** @description Shown wherever the data is shown. */
@@ -3529,15 +3530,14 @@ export interface components {
             name: string;
             /**
              * Format: double
-             * @description North-south post spacing. East-west spacing is this times cos(latitude). `None` for world
-             *     packages, whose spacing is each package's own.
+             * @description North-south post spacing. East-west spacing is this times cos(latitude).
              */
-            resolution_m?: number | null;
+            resolution_m: number;
             surface: components["schemas"]["TerrainSurface"];
             vertical_datum: components["schemas"]["HeightDatum"];
         };
         /** @enum {string} */
-        TerrainSurface: "dsm" | "dtm";
+        TerrainSurface: "dsm";
         /** @enum {string} */
         TileLayer: "base" | "satellite";
         /** @enum {string} */
@@ -3797,34 +3797,6 @@ export interface components {
          * @enum {string}
          */
         WaitReason: "peer_in_the_way" | "peer_unknown";
-        WorldPackageList: {
-            /** @description Newest first, the order terrain reads them in. */
-            packages: components["schemas"]["WorldPackageView"][];
-        };
-        WorldPackageView: {
-            /** @description Embedded artifacts the GCS reads, each checked against its sha256 at import. */
-            embedded: components["schemas"]["ArtifactSummary"][];
-            extent: components["schemas"]["GeoPoint"][];
-            /** @description Artifacts not in the package, recorded by hash and size only. */
-            external: components["schemas"]["ArtifactSummary"][];
-            /** @description sha256 of the manifest's canonical JSON. */
-            id: string;
-            /** @description Artifacts of kinds or payload schemas this GCS does not read, by id. */
-            ignored: string[];
-            /**
-             * Format: int64
-             * @description Unix milliseconds.
-             */
-            imported_at: number;
-            imported_by: string;
-            licenses: components["schemas"]["LicenseInfo"][];
-            world: components["schemas"]["WorldRef"];
-        };
-        WorldRef: {
-            /** Format: int32 */
-            version: number;
-            world_id: string;
-        };
         /** @enum {string} */
         YawDirection: "counter_clockwise" | "shortest" | "clockwise";
     };
@@ -4816,6 +4788,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AreaSurveyResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_corridor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorridorSurvey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorridorSurveyResult"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -6666,171 +6679,6 @@ export interface operations {
                 };
             };
             /** @description unknown_vehicle or device_not_paired */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description ErrorEnvelope */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    list: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorldPackageList"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    import: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["ImportForm"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorldPackageView"];
-                };
-            };
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorldPackageView"];
-                };
-            };
-            /** @description `upload_timeout`: nothing arrived for 60 s, or the upload ran past 4 h */
-            408: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description `world_import_busy`: another upload is running */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description `payload_too_large` */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description `world_package_invalid` with `reason` (and `artifact_id` where one is at fault), `world_package_checksum_mismatch` with `artifact_id`, `world_package_profile_unsupported` with `profile`, `terrain_datum_unsupported` with `artifact_id` and `datum`, `terrain_crs_unsupported`, `terrain_unreadable` or `terrain_nodata_missing` with `artifact_id`. `reason` is `extent_invalid` when the extent is not a valid polygon in the UTM-K area */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description `insufficient_disk_space` with `needed_bytes` and `available_bytes`: the disk must hold the upload twice plus 1 GiB. Without a Content-Length the upload is counted at the size limit */
-            507: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description ErrorEnvelope */
-            "4XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description ErrorEnvelope */
-            "5XX": {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description `world_package_unknown` */
             404: {
                 headers: {
                     [name: string]: unknown;

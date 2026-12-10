@@ -125,6 +125,7 @@ pub enum InvalidValue {
     NotFinite,
     NotInteger,
     OutOfTypeRange,
+    NotRepresentable,
 }
 
 impl InvalidValue {
@@ -133,6 +134,7 @@ impl InvalidValue {
             InvalidValue::NotFinite => "not_finite",
             InvalidValue::NotInteger => "not_integer",
             InvalidValue::OutOfTypeRange => "out_of_type_range",
+            InvalidValue::NotRepresentable => "not_representable",
         }
     }
 }
@@ -143,6 +145,7 @@ impl From<ParamEncodeError> for InvalidValue {
             ParamEncodeError::NotFinite => InvalidValue::NotFinite,
             ParamEncodeError::NotInteger => InvalidValue::NotInteger,
             ParamEncodeError::OutOfRange => InvalidValue::OutOfTypeRange,
+            ParamEncodeError::NotRepresentable => InvalidValue::NotRepresentable,
         }
     }
 }

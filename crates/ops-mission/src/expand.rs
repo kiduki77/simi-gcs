@@ -10,7 +10,7 @@ use simi_mavlink::{Firmware, WireItem};
 
 use crate::plan::{
     AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanAltitude, PlanPoint,
-    PlanStep, SpeedType, StepRef, SurveyBasis, SurveyIntent, YawDirection,
+    PlanStep, SpeedType, StepRef, SurveyBasis, YawDirection,
 };
 use crate::validate::{self, Checks, PlanIssue};
 
@@ -273,20 +273,19 @@ fn step_items(
                 [*pitch_deg as f32, 0.0, *yaw_deg as f32, 0.0],
             )
         }],
-        MissionItem::Intent {
-            intent: MissionIntent::Survey(survey),
-        } => survey_items(survey, &mut nav),
+        MissionItem::Intent { intent } => survey_items(intent, &mut nav),
     }
 }
 
-/// The survey's waypoints, with capture switched on after the first and off after the last
-/// (PX4 SITL: a trigger before the first waypoint fires on the way there).
+/// A survey's or corridor's waypoints, with capture switched on after the first and off after
+/// the last (PX4 SITL: a trigger before the first waypoint fires on the way there).
 fn survey_items(
-    survey: &SurveyIntent,
+    intent: &MissionIntent,
     nav: &mut impl FnMut(MavCmd, Option<PlanPoint>, PlanAltitude, [f32; 4]) -> WireItem,
 ) -> Vec<WireItem> {
-    let alt = survey.geometry.alt;
-    let waypoints: Vec<WireItem> = survey
+    let alt = intent.alt();
+    let capture = intent.capture();
+    let waypoints: Vec<WireItem> = intent
         .current_path()
         .unwrap_or_default()
         .iter()
@@ -299,11 +298,11 @@ fn survey_items(
             )
         })
         .collect();
-    let photo = match survey.capture.photo {
+    let photo = match capture.photo {
         PhotoTrigger::Off => None,
         PhotoTrigger::Distance { m } => Some(m as f32),
     };
-    let video = survey.capture.video;
+    let video = capture.video;
     let Some((first, rest)) = waypoints.split_first() else {
         return waypoints;
     };
