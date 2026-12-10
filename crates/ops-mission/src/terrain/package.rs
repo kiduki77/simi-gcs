@@ -20,7 +20,8 @@
 //! between its posts, or over the blocks of its [`Pyramid`] when that is too many cells. A block
 //! that is not wholly covered is walked again at the next finer scale inside it, down to posts,
 //! so a void or the extent's edge near the leg leaves only what the leg really crosses
-//! uncovered. A block past the raster holds the nearest block's highest and is never covered.
+//! uncovered. A block with no height is not looked inside. A block past the raster holds the
+//! nearest block's highest and is never covered.
 //! Each part takes the first of its ways to walk that visits at most [`WalkBudget::leg`] cells or
 //! blocks, the finer looks included. Layers are read in rounds, one layer for every leg not
 //! settled, so a layer behind a DSM that covers the whole leg costs nothing. While a round's
@@ -29,6 +30,13 @@
 //! is never below a post in it, so a coarser walk only raises the ceiling, by at most what stands
 //! within one block of the leg. A block not looked inside leaves the leg partly covered, so
 //! GLO-30 and the older layers answer there too.
+//!
+//! Both the reading and its planning are bounded. A way that looks inside blocks is counted by
+//! walking its blocks, so planning stops counting it once it passes the leg budget or the way
+//! before it, and stops trying such ways after one that is no cheaper. Every count planning walks
+//! for a path is taken from [`WalkBudget::plan`]. Once that is spent, the parts still to plan
+//! take only the walk over posts and the plain block walks, whose counts need no walk. They are
+//! the conservative ways.
 //!
 //! Point heights are not raised to the highest source as the ceiling is. Clearance is the
 //! ceiling's job. Which layer a point takes depends on what the height is for.
@@ -67,13 +75,15 @@ pub struct PackageLayer {
     pub pyramid: Pyramid,
 }
 
-/// How many cells or blocks the walks over package layers may visit.
+/// How many cells or blocks the walks over package layers may visit, and their planning count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WalkBudget {
     /// For one layer's part of one leg.
     pub leg: usize,
     /// For every part of a path together.
     pub path: usize,
+    /// Cells and blocks counted while planning every part of a path together.
+    pub plan: usize,
 }
 
 /// Which layer's height a point takes where several cover it.
@@ -139,6 +149,17 @@ impl Layers {
         legs: &[(LonLat, LonLat)],
         budget: WalkBudget,
     ) -> Vec<PackageCeiling> {
+        self.ceilings_planned(cache, legs, budget).0
+    }
+
+    /// [`Self::ceilings`], and how many cells and blocks their planning counted.
+    fn ceilings_planned(
+        &self,
+        cache: &ChunkCache,
+        legs: &[(LonLat, LonLat)],
+        budget: WalkBudget,
+    ) -> (Vec<PackageCeiling>, usize) {
+        let mut planning = budget.plan;
         let mut next_layer = vec![0; legs.len()];
         let mut readings: Vec<Reading> = legs
             .iter()
@@ -159,10 +180,9 @@ impl Layers {
                 };
                 let (a, b) = legs[leg];
                 let first = next_layer[leg];
-                let next = self.0[first..]
-                    .iter()
-                    .enumerate()
-                    .find_map(|(k, layer)| Some((first + k, layer.plan(a, b, budget.leg)?)));
+                let next = self.0[first..].iter().enumerate().find_map(|(k, layer)| {
+                    Some((first + k, layer.plan(a, b, budget.leg, &mut planning)?))
+                });
                 match next {
                     Some((layer, walk)) => {
                         next_layer[leg] = layer + 1;
@@ -181,7 +201,8 @@ impl Layers {
                 readings[leg].add(layer, layer.cover(cache, &walk));
             }
         }
-        readings.into_iter().map(Reading::ceiling).collect()
+        let ceilings = readings.into_iter().map(Reading::ceiling).collect();
+        (ceilings, budget.plan - planning)
     }
 
     /// The ceiling of a leg that stays at `p`: every layer read at the point.
@@ -362,7 +383,14 @@ impl PackageLayer {
 
     /// The walk of this layer's part of the leg from `a` to `b`, at its first choice that visits
     /// at most `budget`. `None` when the leg stays in place or misses the layer's box.
-    fn plan(&self, a: LonLat, b: LonLat, budget: usize) -> Option<Walk> {
+    ///
+    /// Counting a choice that looks inside blocks walks the blocks, so it is taken from
+    /// `planning` and given up once it passes `budget`, the choice before, or what `planning` has
+    /// left. Such a choice would never be taken. One that visits no fewer than the choice before
+    /// ends the choices that look inside, since a coarser block is covered less often and is
+    /// looked inside more. With `planning` spent, only the walk over posts and the plain block
+    /// walks are left, whose counts take no walk.
+    fn plan(&self, a: LonLat, b: LonLat, budget: usize, planning: &mut usize) -> Option<Walk> {
         if a == b {
             return None;
         }
@@ -372,9 +400,24 @@ impl PackageLayer {
         let refined = (0..=levels).map(|scale| (scale, true));
         let plain = (1..=levels).map(|scale| (scale, false));
         let mut choices: Vec<Choice> = Vec::new();
+        let mut refining = true;
         for (scale, refine) in refined.chain(plain) {
-            let visits = self.visits(scale, ends, WHOLE, refine);
-            if choices.last().is_none_or(|last| visits < last.visits) {
+            let cheaper = choices
+                .last()
+                .map_or(usize::MAX, |last| last.visits.saturating_sub(1));
+            let visits = if scale == 0 || !refine {
+                Some(self.cells(scale, ends).count()).filter(|&visits| visits <= cheaper)
+            } else if refining {
+                let mut left = cheaper.min(budget).min(*planning);
+                let start = left;
+                let counted = self.count_refined(scale, ends, WHOLE, &mut left);
+                *planning -= start - left;
+                refining = counted.is_some() || cheaper > budget;
+                counted.map(|()| start - left)
+            } else {
+                None
+            };
+            if let Some(visits) = visits {
                 choices.push(Choice {
                     scale,
                     refine,
@@ -406,7 +449,8 @@ impl PackageLayer {
 
     /// The blocks of `scale`, from 1, the stretch `span` of the part `ends` passes, each with the
     /// stretch to walk inside it when it is not wholly covered: the part within its posts and the
-    /// one post more around them that the block's highest holds.
+    /// one post more around them that the block's highest holds. A block with no height is not
+    /// looked inside, since no finer walk there finds a height or cover.
     fn blocks(
         &self,
         scale: usize,
@@ -424,7 +468,7 @@ impl PackageLayer {
                 let (col, row) = (col as f64, row as f64);
                 let low = (col * size - 1.0, -(row + 1.0) * size - 1.0);
                 let high = ((col + 1.0) * size + 1.0, -row * size + 1.0);
-                let inside = (!block.covered())
+                let inside = (!block.covered() && block.highest().is_some())
                     .then(|| clip_span(ends.0, ends.1, (low, high)))
                     .flatten()
                     .map(|(t0, t1)| (t0.max(span.0), t1.min(span.1)))
@@ -433,16 +477,20 @@ impl PackageLayer {
             })
     }
 
-    /// Cells or blocks the walk of `span` at `scale` visits, those it looks inside included.
-    fn visits(&self, scale: usize, ends: Ends, span: Span, refine: bool) -> usize {
-        if scale == 0 || !refine {
-            return self.cells(scale, ends).part(span).count();
+    /// Takes the cells and blocks the walk of `span` at `scale` that looks inside blocks visits
+    /// from `left`. `None` once they would pass it. A block list is counted before it is walked,
+    /// so the walk stops within `left`.
+    fn count_refined(&self, scale: usize, ends: Ends, span: Span, left: &mut usize) -> Option<()> {
+        *left = left.checked_sub(self.cells(scale, ends).part(span).count())?;
+        if scale == 0 {
+            return Some(());
         }
-        self.blocks(scale, ends, span)
-            .map(|(_, inside)| {
-                1 + inside.map_or(0, |inside| self.visits(scale - 1, ends, inside, true))
-            })
-            .sum()
+        for (_, inside) in self.blocks(scale, ends, span) {
+            if let Some(inside) = inside {
+                self.count_refined(scale - 1, ends, inside, left)?;
+            }
+        }
+        Some(())
     }
 
     fn cover(&self, cache: &ChunkCache, walk: &Walk) -> Cover {

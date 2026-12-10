@@ -16,7 +16,8 @@
 //! DTM, which is bare earth, never undercuts GLO-30's surface. A point's height is the newest
 //! layer's, except home's, which is the lowest layer's: home is the datum every altitude is flown
 //! above, and a roof under it would lower them all. A long leg over a fine package is bounded
-//! with the layer's max pyramid, within one walk budget for the whole path.
+//! with the layer's max pyramid. Reading the pyramids and planning those reads each stay within
+//! their own count for the whole path (`WALK_BUDGET`).
 //! See [`package`] and [`pyramid`].
 //!
 //! **Heights.** GLO-30 is a surface model (DSM): it includes trees and buildings. Its heights are
@@ -81,11 +82,12 @@ pub const MIN_SPACING_M: f64 = 1.0;
 pub const MAX_PATH_SAMPLES: usize = 10_000;
 /// GLO-30 cells a path's ceilings may walk through: about 200 km of diagonal legs.
 pub const MAX_PATH_CELLS: usize = 10_000;
-/// Cells or pyramid blocks of world package layers one leg, and a whole path, may visit. A path
-/// of [`MAX_PATH_POINTS`] points over a 10 cm package stays well under a second.
+/// Cells or pyramid blocks of world package layers one leg, and a whole path, may visit, and the
+/// cells and blocks planning those walks may count for a whole path.
 const WALK_BUDGET: WalkBudget = WalkBudget {
     leg: 10_000,
     path: 100_000,
+    plan: 1_000_000,
 };
 /// Old `terrain_grid.MAX_SPAN_DEG`.
 pub const MAX_GRID_SPAN_DEG: f64 = 0.25;

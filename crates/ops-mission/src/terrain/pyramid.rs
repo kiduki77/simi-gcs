@@ -14,9 +14,12 @@
 //! than the covered posts in it.
 //!
 //! A pyramid is built at import and kept next to its raster as `<sha256>.pyramid`, ending in a
-//! SHA-256 of everything before it. Its key names what it was built from, the raster's sha256
-//! included. A file that is missing, damaged, or built from other inputs is built again when
-//! terrain loads, never trusted. It is written to `.pyramid-part`, synced, then renamed.
+//! SHA-256 of everything before it. Its key names what it was built from: the raster's sha256 as
+//! checked at import, the raster file's length and modification time, its shape and place, and
+//! the extent. A file that is missing, damaged, or built from other inputs is built again when
+//! terrain loads, never trusted. A raster whose bytes change after import with its length and
+//! modification time kept is not caught, since the raster is not hashed again on load. A pyramid is
+//! written to `.pyramid-part`, synced, then renamed.
 //!
 //! With it goes an index of where each level 0 block lies against the extent: inside, outside,
 //! or crossed by its edge. A crossed block keeps the extent edges that cross it and, for each of
@@ -185,7 +188,8 @@ impl Pyramid {
         extent: &ValidPolygon,
     ) -> Result<Pyramid, RasterError> {
         let kept = kept_path(path);
-        let key = key(raster, raster_sha256, extent);
+        let file = std::fs::metadata(path).map_err(|error| RasterError::Io(error.to_string()))?;
+        let key = key(raster, raster_sha256, &file, extent);
         if let Some(levels) = std::fs::read(&kept)
             .ok()
             .and_then(|bytes| decode(&bytes, &key, raster))
@@ -433,9 +437,18 @@ fn kept_path(raster: &Path) -> PathBuf {
 }
 
 /// What a pyramid is built from: the rules, the raster's bytes, shape and place, and the extent.
-fn key(raster: &GeoRaster, raster_sha256: &Sha256, extent: &ValidPolygon) -> String {
+/// The raster's bytes are named by the sha256 checked at import and by the file's length and
+/// modification time now, so a raster replaced after import is caught without hashing it again.
+fn key(
+    raster: &GeoRaster,
+    raster_sha256: &Sha256,
+    file: &std::fs::Metadata,
+    extent: &ValidPolygon,
+) -> String {
     let inputs = format!(
-        "{RULES} {BLOCK_POSTS} {raster_sha256} {} {} {:?} {:?}",
+        "{RULES} {BLOCK_POSTS} {raster_sha256} {} {:?} {} {} {:?} {:?}",
+        file.len(),
+        file.modified().ok(),
         raster.width(),
         raster.height(),
         raster.georef(),
