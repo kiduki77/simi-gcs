@@ -1,7 +1,8 @@
 //! Fleet configuration the GCS owns: site and RTK profiles (spec FLT-17, FLT-18), the site each
 //! vehicle works at, and each vehicle's companion config with its approval and push (FLT-21,
 //! FLT-22), and runs that change many vehicles one at a time (FLT-20), companion provisioning
-//! among them (FLT-26).
+//! among them (FLT-26), and detection work profiles with each vehicle's assignment (DEP-07,
+//! DEP-09).
 
 mod approval;
 pub mod desired;
@@ -14,14 +15,15 @@ mod push;
 mod routes;
 mod run;
 mod signing;
+mod work_profile;
 
 pub use approval::ApprovalView;
-pub use error::{ConfigPushError, ProfileError, RunError};
+pub use error::{ConfigPushError, ProfileError, RunError, WorkProfileError};
 pub use job::{ConfigJob, ConfigJobs, JobState, NotApplied, UnknownReason};
 pub use profiles::{
     DEFAULT_NTRIP_PORT, NAMING_PLACEHOLDER, Profiles, RtkDeleted, RtkPasswordChange, RtkProfile,
     RtkProfileDraft, RtkProfileId, SiteDeleted, SiteProfile, SiteProfileDraft, SiteProfileId,
-    VehicleSite, VehiclesGo, release_vehicle,
+    VehicleSite, VehiclesGo, WorkProfileId, release_vehicle,
 };
 pub use push::{
     AgentAnswer, ApproveRequest, Companion, Companions, ConfigPreview, ConfigPreviewRequest,
@@ -42,6 +44,13 @@ pub use signing::{
     SigningLinks, SigningRoute, SigningState, SigningTiming, SigningView, Stage, VehicleSignings,
     next_stage, signing_table,
 };
+pub use simi_wire::ai::TASK_PROFILE_PATH;
+pub use work_profile::{
+    Applied, ApplyRefusal, ApplyVerdict, AssignRequest, AssignedProfile, Assignment,
+    DEFAULT_WORKLOAD, ModelLabels, ModelsUnavailable, PROFILE_APPLY_WINDOW, RegionMode, RoiBox,
+    RoiRegion, RunningProfile, TargetRevision, WorkProfile, WorkProfileBody, WorkProfileDraft,
+    WorkProfileOutputs, WorkProfileRevision, WorkProfileUpdate, WorkProfiles, judge,
+};
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "fleet_config",
@@ -49,6 +58,7 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0001_profiles",
         "0002_vehicle_config",
         "0003_runs",
-        "0004_vehicle_signing"
+        "0004_vehicle_signing",
+        "0005_work_profiles"
     ]
 );

@@ -384,3 +384,126 @@ impl IntoResponse for RunError {
         ApiError::from(self).into_response()
     }
 }
+
+/// Why a work profile change or a vehicle's assignment was refused (spec DEP-07, DEP-09).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkProfileError {
+    /// `field` is missing, too long, or breaks the agent's rule for it.
+    InvalidWorkProfile {
+        field: &'static str,
+    },
+    /// No registered model has this sha256.
+    UnknownModel {
+        model: String,
+    },
+    /// The model's labels do not have these classes.
+    UnknownClasses {
+        model: String,
+        classes: Vec<String>,
+    },
+    WorkProfileNotFound,
+    /// Someone saved a newer revision since the editor opened `expected`.
+    RevisionConflict {
+        expected: u32,
+        latest: u32,
+    },
+    /// Vehicles are assigned this profile.
+    WorkProfileAssigned {
+        vehicles: Vec<u8>,
+    },
+    /// The assignment named a revision that is not the latest.
+    ProfileRevisionStale {
+        latest: u32,
+    },
+    InvalidSysid,
+    DeviceNotPaired,
+    /// The vehicle runs an unfinished deploy job. The assignment is left as it was.
+    VehicleJobInFlight,
+    Internal,
+}
+
+impl DomainError for WorkProfileError {
+    fn code(&self) -> &'static str {
+        match self {
+            WorkProfileError::InvalidWorkProfile { .. } => "invalid_work_profile",
+            WorkProfileError::UnknownModel { .. } => "unknown_model",
+            WorkProfileError::UnknownClasses { .. } => "unknown_classes",
+            WorkProfileError::WorkProfileNotFound => "work_profile_not_found",
+            WorkProfileError::RevisionConflict { .. } => "revision_conflict",
+            WorkProfileError::WorkProfileAssigned { .. } => "work_profile_assigned",
+            WorkProfileError::ProfileRevisionStale { .. } => "profile_revision_stale",
+            WorkProfileError::InvalidSysid => "invalid_sysid",
+            WorkProfileError::DeviceNotPaired => "device_not_paired",
+            WorkProfileError::VehicleJobInFlight => "vehicle_job_in_flight",
+            WorkProfileError::Internal => "internal_error",
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            WorkProfileError::InvalidWorkProfile { .. }
+            | WorkProfileError::UnknownModel { .. }
+            | WorkProfileError::UnknownClasses { .. }
+            | WorkProfileError::InvalidSysid => StatusCode::UNPROCESSABLE_ENTITY,
+            WorkProfileError::WorkProfileNotFound | WorkProfileError::DeviceNotPaired => {
+                StatusCode::NOT_FOUND
+            }
+            WorkProfileError::RevisionConflict { .. }
+            | WorkProfileError::WorkProfileAssigned { .. }
+            | WorkProfileError::ProfileRevisionStale { .. }
+            | WorkProfileError::VehicleJobInFlight => StatusCode::CONFLICT,
+            WorkProfileError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn params(&self) -> Params {
+        let params = match self {
+            WorkProfileError::InvalidWorkProfile { field } => json!({ "field": field }),
+            WorkProfileError::UnknownModel { model } => json!({ "model": model }),
+            WorkProfileError::UnknownClasses { model, classes } => {
+                json!({ "model": model, "classes": classes })
+            }
+            WorkProfileError::RevisionConflict { expected, latest } => {
+                json!({ "expected": expected, "latest": latest })
+            }
+            WorkProfileError::WorkProfileAssigned { vehicles } => json!({ "vehicles": vehicles }),
+            WorkProfileError::ProfileRevisionStale { latest } => json!({ "latest": latest }),
+            _ => return Params::new(),
+        };
+        match params {
+            serde_json::Value::Object(params) => params,
+            _ => Params::new(),
+        }
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[]
+    }
+}
+
+impl From<StoreError> for WorkProfileError {
+    fn from(error: StoreError) -> Self {
+        tracing::error!(%error, "work profile store failed");
+        WorkProfileError::Internal
+    }
+}
+
+impl From<simi_store::rusqlite::Error> for WorkProfileError {
+    fn from(error: simi_store::rusqlite::Error) -> Self {
+        WorkProfileError::from(StoreError::from(error))
+    }
+}
+
+impl std::fmt::Display for WorkProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for WorkProfileError {}
+
+impl IntoResponse for WorkProfileError {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}

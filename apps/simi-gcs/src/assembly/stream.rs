@@ -1437,6 +1437,23 @@ mod tests {
             crate::assembly::terrain::world_packages(store.clone(), dir.path(), &terrain)
                 .await
                 .unwrap();
+        let transfer = fleet_deploy::Transfer::new(
+            store.clone(),
+            Arc::new(ops_api::SystemClock),
+            fleet_deploy::TransferConfig {
+                binds: Vec::new(),
+                advertised: None,
+            },
+        );
+        let (work_profiles, deploy) = crate::assembly::work_profile::open(
+            store.clone(),
+            configs.clone(),
+            models.clone(),
+            ops.guard.clone(),
+            transfer.clone(),
+        )
+        .await
+        .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -1444,18 +1461,13 @@ mod tests {
                 assistant: &assistant,
                 catalog: &Catalog::new(store.clone()),
                 models: &models,
-                transfer: &fleet_deploy::Transfer::new(
-                    store.clone(),
-                    Arc::new(ops_api::SystemClock),
-                    fleet_deploy::TransferConfig {
-                        binds: Vec::new(),
-                        advertised: None,
-                    },
-                ),
+                transfer: &transfer,
                 profiles: &profiles,
                 configs: &configs,
                 runs: &runs,
                 signings: &signings,
+                work_profiles: &work_profiles,
+                deploy: &deploy,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),

@@ -15,7 +15,7 @@ use simi_http::Actor;
 use crate::desired::NoDesired;
 use crate::error::{ConfigPushError, RunError};
 use crate::job::{JobState, NotApplied, UnknownReason};
-use crate::push::{ConfigState, GuardReason, PushRequest};
+use crate::push::{AiSource, ConfigState, GuardReason, PushRequest};
 use crate::run::{Exclusion, Planned, StepOutcome, Target, Verdict};
 use crate::{ProfileError, Profiles, RtkProfileId, SiteProfileId, VehicleConfigs};
 
@@ -95,7 +95,7 @@ impl FanOut {
         if self.configs.pushing(sysid) {
             return excluded(Exclusion::PushInFlight, Vec::new());
         }
-        let candidate = match self.configs.candidate(sysid).await {
+        let candidate = match self.configs.candidate(sysid, AiSource::Assigned).await {
             Ok(candidate) => candidate,
             Err(ConfigPushError::DeviceNotPaired) => {
                 return excluded(Exclusion::DeviceNotPaired, Vec::new());
