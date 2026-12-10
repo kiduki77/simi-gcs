@@ -180,10 +180,16 @@ async fn import(
     let mut form =
         multer::Multipart::with_constraints(body.into_data_stream(), boundary, constraints);
     let upload = packages.incoming();
-    receive(&packages, &mut form, upload.path()).await?;
-    let (view, created) = packages
-        .import(upload.path(), crate::library::updated_by(&actor))
-        .await?;
+    let imported = match receive(&packages, &mut form, upload.path()).await {
+        Ok(()) => {
+            packages
+                .import(upload.path(), crate::library::updated_by(&actor))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    upload.remove().await;
+    let (view, created) = imported?;
     let status = if created {
         StatusCode::CREATED
     } else {

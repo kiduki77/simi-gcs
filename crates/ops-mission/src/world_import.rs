@@ -16,9 +16,10 @@
 //! **Terrain pyramids.** Each terrain layer's max pyramid is built at import, which reads every
 //! post once, and kept next to its raster (see [`crate::terrain::Pyramid`]).
 //!
-//! **Crashes.** An upload or a staging folder is removed when its request or import is dropped,
-//! once nothing writes to it any more. One a crash left behind, and a package folder with no row,
-//! are removed when the service opens, so an import cut short leaves nothing in use.
+//! **Crashes.** An upload or a staging folder is removed, off the async threads, when its
+//! request or import ends or is dropped, once nothing writes to it any more. One a crash left
+//! behind, a package folder with no row, and a pyramid left half written in a kept package are
+//! removed when the service opens, so an import cut short leaves nothing in use.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -282,16 +283,41 @@ impl BlobSink for Staging {
     }
 }
 
-/// A file or folder that is removed when this is dropped.
+/// A file or folder that is removed when this is dropped, off the async threads.
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Removes it now, off the async threads.
+    pub(crate) async fn remove(mut self) {
+        let leftover = Leftover(std::mem::take(&mut self.0));
+        // A failed join means the task panicked or the runtime is shutting down; either way the
+        // leftover was dropped, and so removed, already.
+        let _ = tokio::task::spawn_blocking(move || drop(leftover)).await;
+    }
 }
 
 impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.0.as_os_str().is_empty() {
+            return;
+        }
+        let leftover = Leftover(std::mem::take(&mut self.0));
+        match tokio::runtime::Handle::try_current() {
+            // A runtime shutting down drops the task unrun, which removes the leftover here.
+            Ok(runtime) => drop(runtime.spawn_blocking(move || drop(leftover))),
+            Err(_) => drop(leftover),
+        }
+    }
+}
+
+/// Removes its file or folder, blocking, when dropped.
+struct Leftover(PathBuf);
+
+impl Drop for Leftover {
     fn drop(&mut self) {
         let removed = if self.0.is_dir() {
             std::fs::remove_dir_all(&self.0)
@@ -364,8 +390,8 @@ impl WorldPackages {
             .map_err(|_| WorldImportError::Busy)
     }
 
-    /// A new path for an upload to stream to, removed when dropped, or by
-    /// [`WorldPackages::open`] if the process stops first.
+    /// A new path for an upload to stream to, removed with [`Scratch::remove`] or when dropped,
+    /// or by [`WorldPackages::open`] if the process stops first.
     pub(crate) fn incoming(&self) -> Scratch {
         Scratch(self.inner.config.dir.join(fresh_name(".incoming-")))
     }
@@ -388,7 +414,25 @@ impl WorldPackages {
         })
         .await
         .map_err(|_| WorldImportError::Storage)?;
-        let (package, accepted) = checked?;
+        let kept = match checked {
+            Ok((package, accepted)) => {
+                self.keep(staging.path(), package, accepted, imported_by)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        staging.remove().await;
+        kept
+    }
+
+    /// Keeps the package checked into `staging`, unless it is kept already.
+    async fn keep(
+        &self,
+        staging: &Path,
+        package: world_api::VerifiedPackage,
+        accepted: Accepted,
+        imported_by: String,
+    ) -> Result<(WorldPackageView, bool), WorldImportError> {
         let id = package.id.to_string();
         if let Some(row) = self.rows().await?.into_iter().find(|row| row.id == id) {
             return Ok((row.view(), false));
@@ -401,7 +445,7 @@ impl WorldPackages {
         };
         let target = self.inner.config.dir.join(&id);
         remove_dir(&target).await;
-        if tokio::fs::rename(staging.path(), &target).await.is_err() {
+        if tokio::fs::rename(staging, &target).await.is_err() {
             return Err(WorldImportError::Storage);
         }
         let row = Row {
@@ -690,24 +734,30 @@ fn terrain_layers(dir: &Path, rows: &[Row]) -> Vec<PackageLayer> {
     layers
 }
 
-/// Removes uploads and staging folders, which start with `.`, and package folders with no row.
+/// Removes uploads and staging folders, which start with `.`, package folders with no row, and
+/// pyramids a crash left half written in the kept ones.
 fn sweep(dir: &Path, kept: &BTreeSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .collect::<Vec<_>>()
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || (is_package_id(&name) && !kept.contains(&name)) {
-            let path = entry.path();
-            let removed = if path.is_dir() {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
-            };
-            if let Err(error) = removed {
-                tracing::warn!(path = %path.display(), %error, "world package leftover not removed");
-            }
-        }
+    let part = format!(".{}", crate::terrain::PYRAMID_PART_EXTENSION);
+    let in_kept = kept.iter().flat_map(|id| entries(&dir.join(id)));
+    let half_written = in_kept.filter(|(name, _)| name.ends_with(&part));
+    let unkept = entries(dir)
+        .into_iter()
+        .filter(|(name, _)| name.starts_with('.') || (is_package_id(name) && !kept.contains(name)));
+    for (_, path) in unkept.chain(half_written) {
+        drop(Leftover(path));
     }
 }
 

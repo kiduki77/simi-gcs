@@ -169,7 +169,15 @@ async fn a_dropped_upload_leaves_no_file() {
     // As when the client goes away: the request is dropped mid-body.
     stalled.abort();
     assert!(stalled.await.unwrap_err().is_cancelled());
-    assert!(!receiving(&packages));
+    // Removed off the async threads, soon after.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while receiving(&packages) {
+        assert!(
+            Instant::now() < deadline,
+            "the dropped upload's file stayed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let (status, body) = post(&router, false).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

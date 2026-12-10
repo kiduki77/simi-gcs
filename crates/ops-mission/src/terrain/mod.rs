@@ -62,7 +62,7 @@ use crate::plan::PlanPoint;
 pub use glo30::{GLO30_ATTRIBUTION, GLO30_BASE_URL, glo30_tile_name};
 pub use package::PackageLayer;
 use package::{PackageCeiling, PointRule, WalkBudget};
-pub use pyramid::Pyramid;
+pub use pyramid::{PART_EXTENSION as PYRAMID_PART_EXTENSION, Pyramid};
 
 /// Shown for heights from a world package. Each package lists its sources in its licenses.
 pub const WORLD_PACKAGE_ATTRIBUTION: &str = "Imported world package; see the package licenses";

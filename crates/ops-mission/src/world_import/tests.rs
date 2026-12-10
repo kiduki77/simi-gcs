@@ -77,7 +77,9 @@ impl Fixture {
     async fn import(&self, archive: &[u8]) -> Result<(WorldPackageView, bool), WorldImportError> {
         let upload = self.packages.incoming();
         std::fs::write(upload.path(), archive).unwrap();
-        self.packages.import(upload.path(), "admin".into()).await
+        let imported = self.packages.import(upload.path(), "admin".into()).await;
+        upload.remove().await;
+        imported
     }
 
     /// Puts a GLO-30 tile at a constant `amsl_m` under the fixture.
@@ -406,6 +408,23 @@ async fn leftovers_of_an_interrupted_import_are_removed_on_open() {
     std::fs::write(fixture.var.join(".incoming-1"), b"half an upload").unwrap();
     open(&fixture.store, &fixture.var, &fixture.terrain).await;
     assert_eq!(fixture.on_disk(), Vec::<String>::new());
+
+    let (view, _) = fixture.import(MINIMAL).await.unwrap();
+    let package = fixture.var.join(&view.id);
+    let files = || {
+        let mut names: Vec<String> = std::fs::read_dir(&package)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let kept = files();
+    let pyramid = kept.iter().find(|name| name.ends_with(".pyramid")).unwrap();
+    let half = pyramid.replace(".pyramid", ".pyramid-part");
+    std::fs::write(package.join(&half), b"cut short").unwrap();
+    open(&fixture.store, &fixture.var, &fixture.terrain).await;
+    assert_eq!(files(), kept);
 }
 
 #[tokio::test]
