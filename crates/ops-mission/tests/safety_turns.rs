@@ -42,7 +42,9 @@ async fn concurrent_safety_turn_refused() {
     assert_eq!(params(&error)["holder"], json!("push"));
     assert!(rig.lock().reads.is_empty());
     rig.push_plan(first, &[]).await.unwrap();
-    rig.prepare(&empty(), rtl(10)).await.expect("free once the first push is done");
+    rig.prepare(&empty(), rtl(10))
+        .await
+        .expect("free once the first push is done");
 }
 
 /// R15, V19.
@@ -55,10 +57,19 @@ async fn safety_waits_for_readiness_read() {
         async move { rig.prepare(&empty(), rtl(10)).await.map(drop) }
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(!prepare.is_finished(), "prepare waits for the readiness read");
-    assert!(rig.lock().reads.is_empty(), "no safety read while readiness reads");
+    assert!(
+        !prepare.is_finished(),
+        "prepare waits for the readiness read"
+    );
+    assert!(
+        rig.lock().reads.is_empty(),
+        "no safety read while readiness reads"
+    );
     drop(readiness);
-    prepare.await.unwrap().expect("prepare goes once the readiness read is done");
+    prepare
+        .await
+        .unwrap()
+        .expect("prepare goes once the readiness read is done");
 
     // The other way round: readiness waits for a start check that holds the turn.
     rig.push(&empty(), rtl(10)).await.unwrap();
@@ -79,7 +90,10 @@ async fn safety_waits_for_readiness_read() {
         }
     });
     settle().await;
-    assert!(!got_turn.load(Ordering::SeqCst), "readiness waits while the check reads");
+    assert!(
+        !got_turn.load(Ordering::SeqCst),
+        "readiness waits while the check reads"
+    );
     rig.vehicle.release_reads();
     assert_eq!(verify.await.unwrap(), Ok(()));
     reader.await.unwrap();
@@ -92,18 +106,30 @@ async fn dropped_turn_waiter_or_holder_frees_the_queue() {
     // (1) A waiter dropped while it waits leaves the queue.
     let rig = Arc::new(Rig::ardupilot().await);
     rig.push(&empty(), rtl(10)).await.unwrap();
-    let a = rig.turns.take(sysid(S1), Holder::Push, TURN_WAIT).await.unwrap();
+    let a = rig
+        .turns
+        .take(sysid(S1), Holder::Push, TURN_WAIT)
+        .await
+        .unwrap();
     let b = tokio::spawn({
         let turns = rig.turns.clone();
-        async move { turns.take(sysid(S1), Holder::Preview, Duration::from_secs(3600)).await.map(drop) }
+        async move {
+            turns
+                .take(sysid(S1), Holder::Preview, Duration::from_secs(3600))
+                .await
+                .map(drop)
+        }
     });
     settle().await;
     b.abort();
     let _ = b.await;
     drop(a);
-    let readiness = tokio::time::timeout(Duration::from_millis(10), rig.turns.take_for_read(sysid(S1)))
-        .await
-        .expect("readiness goes at once");
+    let readiness = tokio::time::timeout(
+        Duration::from_millis(10),
+        rig.turns.take_for_read(sysid(S1)),
+    )
+    .await
+    .expect("readiness goes at once");
     drop(readiness);
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(1), rig.verify(Reuse::Fresh))
@@ -119,7 +145,10 @@ async fn dropped_turn_waiter_or_holder_frees_the_queue() {
         async move { rig.prepare(&empty(), rtl(10)).await.map(drop) }
     });
     settle().await;
-    assert!(!rig.lock().reads.is_empty() || !preparing.is_finished(), "prepare is under way");
+    assert!(
+        !rig.lock().reads.is_empty() || !preparing.is_finished(),
+        "prepare is under way"
+    );
     preparing.abort();
     let _ = preparing.await;
     rig.vehicle.release_reads();
@@ -148,10 +177,18 @@ async fn dropped_turn_waiter_or_holder_frees_the_queue() {
 #[tokio::test(start_paused = true)]
 async fn timed_out_take_leaves_the_queue() {
     let turns = ops_mission::safety::VehicleTurns::new();
-    let a = turns.take(sysid(S1), Holder::Push, TURN_WAIT).await.unwrap();
+    let a = turns
+        .take(sysid(S1), Holder::Push, TURN_WAIT)
+        .await
+        .unwrap();
     let b = tokio::spawn({
         let turns = turns.clone();
-        async move { turns.take(sysid(S1), Holder::Preview, Duration::from_secs(1)).await.map(drop) }
+        async move {
+            turns
+                .take(sysid(S1), Holder::Preview, Duration::from_secs(1))
+                .await
+                .map(drop)
+        }
     });
     settle().await;
     let order = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -159,7 +196,10 @@ async fn timed_out_take_leaves_the_queue() {
         let turns = turns.clone();
         let order = Arc::clone(&order);
         async move {
-            let turn = turns.take(sysid(S1), Holder::Verify, Duration::from_secs(60)).await.unwrap();
+            let turn = turns
+                .take(sysid(S1), Holder::Verify, Duration::from_secs(60))
+                .await
+                .unwrap();
             order.lock().unwrap().push("c");
             tokio::time::sleep(Duration::from_millis(100)).await;
             drop(turn);
@@ -186,7 +226,11 @@ async fn timed_out_take_leaves_the_queue() {
     drop(a);
     c.await.unwrap();
     d.await.unwrap();
-    assert_eq!(*order.lock().unwrap(), vec!["c", "d"], "the rest keep their order");
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec!["c", "d"],
+        "the rest keep their order"
+    );
 
     let free = tokio::time::timeout(
         Duration::from_millis(10),

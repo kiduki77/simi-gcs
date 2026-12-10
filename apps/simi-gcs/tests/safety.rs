@@ -50,7 +50,10 @@ fn safety_params_need_no_reboot() {
             }
         }
     }
-    assert!(checked > 50, "the table was checked against the bundles: {checked}");
+    assert!(
+        checked > 50,
+        "the table was checked against the bundles: {checked}"
+    );
 }
 
 /// U1.
@@ -59,12 +62,16 @@ fn safety_push_route_requires_link_loss() {
     let root = tempfile::tempdir().unwrap();
     let server = start(root.path());
     let cookie = first_admin(&server, root.path());
-    for body in [json!({ "profile": {} }), json!({ "profile": {}, "link_loss": null })] {
+    for body in [
+        json!({ "profile": {} }),
+        json!({ "profile": {}, "link_loss": null }),
+    ] {
         let reply = call(&server, "POST", PUSH, Some(&cookie), &body.to_string());
         assert_eq!(reply.status, 422, "{body}: {}", reply.body);
         assert_eq!(json(&reply)["code"], "link_loss_required");
     }
-    let unknown = json!({ "profile": {}, "link_loss": { "action": "rtl", "gcs_timeout_s": 10 }, "x": 1 });
+    let unknown =
+        json!({ "profile": {}, "link_loss": { "action": "rtl", "gcs_timeout_s": 10 }, "x": 1 });
     let reply = call(&server, "POST", PUSH, Some(&cookie), &unknown.to_string());
     assert_eq!(reply.status, 400, "{}", reply.body);
 }
@@ -77,18 +84,30 @@ fn safety_push_route() {
     let document = openapi(&server);
     let post = &document["paths"]["/api/ops/v1/vehicles/{sysid}/mission/safety"]["post"];
     assert!(post.is_object(), "the push route is served");
-    let request = resolve(&document, &post["requestBody"]["content"]["application/json"]["schema"]);
+    let request = resolve(
+        &document,
+        &post["requestBody"]["content"]["application/json"]["schema"],
+    );
     let required: Vec<&str> = request["required"]
         .as_array()
         .expect("required fields")
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert!(required.contains(&"link_loss"), "link_loss is required in the schema: {required:?}");
+    assert!(
+        required.contains(&"link_loss"),
+        "link_loss is required in the schema: {required:?}"
+    );
     assert!(required.contains(&"profile"));
     assert!(!required.contains(&"confirm_link_loss"));
     let response = &post["responses"]["200"]["content"]["application/json"]["schema"];
-    assert!(response["$ref"].as_str().unwrap_or_default().ends_with("/SafetyApplied"), "{response}");
+    assert!(
+        response["$ref"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("/SafetyApplied"),
+        "{response}"
+    );
 
     // A vehicle that never connected: refused for a reason the vehicle gives, not a missing route.
     let cookie = first_admin(&server, root.path());
@@ -112,15 +131,38 @@ fn safety_preview_route() {
     let post = &document["paths"]["/api/ops/v1/vehicles/{sysid}/mission/safety/preview"]["post"];
     assert!(post.is_object(), "the preview route is served");
     let response = &post["responses"]["200"]["content"]["application/json"]["schema"];
-    assert!(response["$ref"].as_str().unwrap_or_default().ends_with("/SafetyPreview"), "{response}");
+    assert!(
+        response["$ref"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("/SafetyPreview"),
+        "{response}"
+    );
     let preview = &document["components"]["schemas"]["SafetyPreview"];
-    for field in ["firmware", "current", "suggested", "choice", "writes", "warnings", "targets"] {
-        assert!(preview["properties"].get(field).is_some(), "SafetyPreview.{field}");
+    for field in [
+        "firmware",
+        "current",
+        "suggested",
+        "choice",
+        "writes",
+        "warnings",
+        "targets",
+    ] {
+        assert!(
+            preview["properties"].get(field).is_some(),
+            "SafetyPreview.{field}"
+        );
     }
 
     let cookie = first_admin(&server, root.path());
     let unknown = json!({ "plan": { "library_key": "nowhere", "revision": 1 } });
-    let reply = call(&server, "POST", PREVIEW, Some(&cookie), &unknown.to_string());
+    let reply = call(
+        &server,
+        "POST",
+        PREVIEW,
+        Some(&cookie),
+        &unknown.to_string(),
+    );
     assert_eq!(reply.status, 404, "{}", reply.body);
     assert_eq!(json(&reply)["code"], "unknown_mission");
 
@@ -151,7 +193,13 @@ fn safety_preview_route() {
 /// An operator account, signed up and approved by the admin.
 fn operator(server: &common::Server, admin: &str) -> String {
     let signup = json!({ "username": "pilot", "password": "correct horse battery staple", "name": "pilot", "contact": "x" });
-    let asked = call(server, "POST", "/api/auth/v1/signup", None, &signup.to_string());
+    let asked = call(
+        server,
+        "POST",
+        "/api/auth/v1/signup",
+        None,
+        &signup.to_string(),
+    );
     assert_eq!(asked.status, 201, "{}", asked.body);
     let directory = json(&call(server, "GET", "/api/auth/v1/users", Some(admin), ""));
     let id = directory["signup_requests"][0]["id"].as_i64().unwrap();
@@ -159,7 +207,13 @@ fn operator(server: &common::Server, admin: &str) -> String {
     let approved = call(server, "POST", &path, Some(admin), "");
     assert_eq!(approved.status, 201, "{}", approved.body);
     let login = json!({ "username": "pilot", "password": "correct horse battery staple" });
-    let reply = call(server, "POST", "/api/auth/v1/login", None, &login.to_string());
+    let reply = call(
+        server,
+        "POST",
+        "/api/auth/v1/login",
+        None,
+        &login.to_string(),
+    );
     assert_eq!(reply.status, 200, "{}", reply.body);
     reply.cookie.unwrap()
 }

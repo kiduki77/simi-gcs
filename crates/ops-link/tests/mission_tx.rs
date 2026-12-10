@@ -764,7 +764,10 @@ async fn preview_rally_download_holds_mission_slot() {
         async move { manager.download_rally(sysid11()).await.map(drop) }
     });
     settle_all().await;
-    assert!(!rally.is_finished(), "the vehicle has not answered the rally download");
+    assert!(
+        !rally.is_finished(),
+        "the vehicle has not answered the rally download"
+    );
     assert_eq!(
         manager.upload_mission(sysid11(), &mission()).await,
         Err(MissionError::Busy)

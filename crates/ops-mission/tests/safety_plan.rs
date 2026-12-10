@@ -81,7 +81,10 @@ fn v1_empty_safety_reads_as_unset() {
     let written = serde_json::to_value(&plan).unwrap();
     let safety = written["safety"].as_object().expect("safety is an object");
     for field in ["rtl_alt_m", "rally", "link_loss", "battery", "fence_action"] {
-        assert!(safety.contains_key(field), "{field} is written back: {safety:?}");
+        assert!(
+            safety.contains_key(field),
+            "{field} is written back: {safety:?}"
+        );
     }
 }
 
@@ -89,7 +92,9 @@ fn v1_empty_safety_reads_as_unset() {
 #[test]
 fn safety_unknown_field_refused() {
     assert!(plan_with(json!({ "rtl": 1 })).is_err());
-    assert!(plan_with(json!({ "battery": { "min_percent": 25, "action": "rtl", "x": 1 } })).is_err());
+    assert!(
+        plan_with(json!({ "battery": { "min_percent": 25, "action": "rtl", "x": 1 } })).is_err()
+    );
 }
 
 /// D3.
@@ -134,7 +139,10 @@ fn new_plan_leaves_link_loss_unset() {
 #[test]
 fn safety_values_out_of_range() {
     for (rtl_alt_m, refused) in [(1.9, true), (2.0, false), (3000.0, false), (3000.1, true)] {
-        let found = on_field(&issues(json!({ "rtl_alt_m": rtl_alt_m })), "safety.rtl_alt_m");
+        let found = on_field(
+            &issues(json!({ "rtl_alt_m": rtl_alt_m })),
+            "safety.rtl_alt_m",
+        );
         if refused {
             assert_eq!(found.len(), 1, "rtl_alt_m {rtl_alt_m}: {found:?}");
             assert_eq!(found[0].0, PlanIssueCode::ValueOutOfRange);
@@ -149,7 +157,11 @@ fn safety_values_out_of_range() {
             &issues(json!({ "link_loss": { "action": "rtl", "gcs_timeout_s": timeout } })),
             "safety.link_loss.gcs_timeout_s",
         );
-        assert_eq!(found.len(), usize::from(refused), "timeout {timeout}: {found:?}");
+        assert_eq!(
+            found.len(),
+            usize::from(refused),
+            "timeout {timeout}: {found:?}"
+        );
         if refused {
             assert_eq!(found[0].0, PlanIssueCode::ValueOutOfRange);
             assert_eq!(found[0].1["min"].as_f64(), Some(5.0));
@@ -161,7 +173,11 @@ fn safety_values_out_of_range() {
             &issues(json!({ "battery": { "min_percent": percent, "action": "land" } })),
             "safety.battery.min_percent",
         );
-        assert_eq!(found.len(), usize::from(refused), "min_percent {percent}: {found:?}");
+        assert_eq!(
+            found.len(),
+            usize::from(refused),
+            "min_percent {percent}: {found:?}"
+        );
         if refused {
             assert_eq!(found[0].0, PlanIssueCode::ValueOutOfRange);
             assert_eq!(found[0].1["min"].as_f64(), Some(5.0));
@@ -181,7 +197,9 @@ fn prefill_never_holds_off_or_keep() {
         assert!(plan_with(json!({ "link_loss": { "action": action } })).is_err());
     }
     for action in ["rtl", "land", "continue"] {
-        assert!(plan_with(json!({ "link_loss": { "action": action, "gcs_timeout_s": 10 } })).is_ok());
+        assert!(
+            plan_with(json!({ "link_loss": { "action": action, "gcs_timeout_s": 10 } })).is_ok()
+        );
     }
 }
 
@@ -202,7 +220,11 @@ fn rally_point_checked() {
             { "at": { "lat_deg": 36.35, "lon_deg": 127.38 }, "alt_m": alt_m },
         ] }));
         let altitude = on_field(&found, "safety.rally[0].alt_m");
-        assert_eq!(altitude.len(), usize::from(refused), "alt_m {alt_m}: {found:?}");
+        assert_eq!(
+            altitude.len(),
+            usize::from(refused),
+            "alt_m {alt_m}: {found:?}"
+        );
         if refused {
             assert_eq!(altitude[0].0, PlanIssueCode::ValueOutOfRange);
         }
@@ -234,7 +256,10 @@ fn too_many_rally_points() {
         Value::Object(found[0].params.clone()),
         json!({ "count": MAX_RALLY_POINTS + 1, "max": MAX_RALLY_POINTS })
     );
-    assert_eq!(found[0].severity, ops_mission::validate::IssueSeverity::Error);
+    assert_eq!(
+        found[0].severity,
+        ops_mission::validate::IssueSeverity::Error
+    );
 }
 
 /// U18.
@@ -261,8 +286,10 @@ fn link_loss_shape_is_strict() {
         LinkLossChoice::KeepVehicle {}
     );
     assert_eq!(
-        serde_json::from_value::<LinkLossChoice>(json!({ "action": "continue", "gcs_timeout_s": 30 }))
-            .unwrap(),
+        serde_json::from_value::<LinkLossChoice>(
+            json!({ "action": "continue", "gcs_timeout_s": 30 })
+        )
+        .unwrap(),
         LinkLossChoice::Continue { gcs_timeout_s: 30 }
     );
 }

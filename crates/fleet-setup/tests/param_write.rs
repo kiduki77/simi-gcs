@@ -1172,10 +1172,18 @@ async fn safety_write_settles_lost_echo_by_read() {
     let gcs = Server::new(&copter()).await;
     let shape = Shape::ready(Firmware::ArduPilot);
     gcs.ready(shape, AP_45).await;
-    gcs.vehicle.lock().unwrap().lose_echo.insert("RTL_ALT".to_owned(), 1);
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_echo
+        .insert("RTL_ALT".to_owned(), 1);
     let rows = gcs
         .param_writes
-        .write_mission_safety(sysid(S1), shape.epoch, vec![safety_write("RTL_ALT", 4000.0)])
+        .write_mission_safety(
+            sysid(S1),
+            shape.epoch,
+            vec![safety_write("RTL_ALT", 4000.0)],
+        )
         .await
         .expect("the write call runs");
     assert_eq!(
@@ -1186,7 +1194,11 @@ async fn safety_write_settles_lost_echo_by_read() {
             sends: 1
         }]
     );
-    assert_eq!(gcs.writes(), vec!["RTL_ALT=4000".to_owned()], "sent once, settled by a read");
+    assert_eq!(
+        gcs.writes(),
+        vec!["RTL_ALT=4000".to_owned()],
+        "sent once, settled by a read"
+    );
 }
 
 /// G4-22 P32.
@@ -1195,10 +1207,18 @@ async fn safety_write_resends_lost_param_set() {
     let gcs = Server::new(&copter()).await;
     let shape = Shape::ready(Firmware::ArduPilot);
     gcs.ready(shape, AP_45).await;
-    gcs.vehicle.lock().unwrap().lose_set.insert("RTL_ALT".to_owned(), 2);
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_set
+        .insert("RTL_ALT".to_owned(), 2);
     let rows = gcs
         .param_writes
-        .write_mission_safety(sysid(S1), shape.epoch, vec![safety_write("RTL_ALT", 4000.0)])
+        .write_mission_safety(
+            sysid(S1),
+            shape.epoch,
+            vec![safety_write("RTL_ALT", 4000.0)],
+        )
         .await
         .expect("the write call runs");
     assert_eq!(
@@ -1214,13 +1234,20 @@ async fn safety_write_resends_lost_param_set() {
     let gcs = Server::new(&copter()).await;
     let shape = Shape::ready(Firmware::ArduPilot);
     gcs.ready(shape, AP_45).await;
-    gcs.vehicle.lock().unwrap().lose_set.insert("RTL_ALT".to_owned(), 3);
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_set
+        .insert("RTL_ALT".to_owned(), 3);
     let rows = gcs
         .param_writes
         .write_mission_safety(
             sysid(S1),
             shape.epoch,
-            vec![safety_write("RTL_ALT", 4000.0), safety_write("FENCE_ACTION", 2.0)],
+            vec![
+                safety_write("RTL_ALT", 4000.0),
+                safety_write("FENCE_ACTION", 2.0),
+            ],
         )
         .await
         .expect("the write call runs");
@@ -1241,7 +1268,11 @@ async fn safety_write_resends_lost_param_set() {
     let gcs = Arc::new(Server::new(&copter()).await);
     let shape = Shape::ready(Firmware::ArduPilot);
     gcs.ready(shape, AP_45).await;
-    gcs.vehicle.lock().unwrap().lose_set.insert("RTL_ALT".to_owned(), 1);
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_set
+        .insert("RTL_ALT".to_owned(), 1);
     let armed = Arc::clone(&gcs);
     *gcs.link.on_write.lock().unwrap() = Some(Box::new(move || {
         armed.put(Shape {
@@ -1251,7 +1282,11 @@ async fn safety_write_resends_lost_param_set() {
     }));
     let rows = gcs
         .param_writes
-        .write_mission_safety(sysid(S1), shape.epoch, vec![safety_write("RTL_ALT", 4000.0)])
+        .write_mission_safety(
+            sysid(S1),
+            shape.epoch,
+            vec![safety_write("RTL_ALT", 4000.0)],
+        )
         .await
         .expect("the write call runs");
     assert!(matches!(rows[0], SafetyRow::Refused(_)), "{rows:?}");
@@ -1270,7 +1305,11 @@ async fn param_write_waits_for_safety_turn() {
         let gcs = Arc::clone(&gcs);
         async move {
             gcs.param_writes
-                .write_mission_safety(sysid(S1), shape.epoch, vec![safety_write("RTL_ALT", 4000.0)])
+                .write_mission_safety(
+                    sysid(S1),
+                    shape.epoch,
+                    vec![safety_write("RTL_ALT", 4000.0)],
+                )
                 .await
         }
     });

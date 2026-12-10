@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use ops_mission::plan::{PlanPoint, SlotRef};
 use ops_mission::safety::rtl::judge_returns;
-use ops_mission::safety::{
-    EffectiveSafety, ReturnModel, ReturnTarget, ReturnTargets, TargetKind,
+use ops_mission::safety::{EffectiveSafety, ReturnModel, ReturnTarget, ReturnTargets, TargetKind};
+use ops_mission::terrain::{
+    Download, Glo30Remote, RETRY_AFTER, Terrain, TerrainConfig, glo30_tile_name,
 };
-use ops_mission::terrain::{Download, Glo30Remote, RETRY_AFTER, Terrain, TerrainConfig, glo30_tile_name};
 use ops_mission::terrain_follow::{FollowConfig, Followed, HomeSource, follow, home_ground};
 use ops_mission::{MissionPlan, PlanIssue, PlanIssueCode, expand};
 use safety_support::*;
@@ -138,8 +138,15 @@ fn plan(waypoints: &[(f64, f64, f64)], end: &str) -> MissionPlan {
     .expect("a v1 plan")
 }
 
-async fn followed(world: &World, plan: &MissionPlan, firmware: Firmware, source: HomeSource) -> Followed {
-    let items = expand(plan, firmware, None, HOME).expect("the plan checks").items;
+async fn followed(
+    world: &World,
+    plan: &MissionPlan,
+    firmware: Firmware,
+    source: HomeSource,
+) -> Followed {
+    let items = expand(plan, firmware, None, HOME)
+        .expect("the plan checks")
+        .items;
     let home = home_ground(&world.terrain, HOME, 0.0, source)
         .await
         .expect("home has ground");
@@ -155,7 +162,11 @@ fn vehicle_home() -> HomeSource {
     }
 }
 
-fn ardupilot(rtl_alt_m: f64, cone_slope: Option<f64>, rally: &[(f64, f64, f64)]) -> EffectiveSafety {
+fn ardupilot(
+    rtl_alt_m: f64,
+    cone_slope: Option<f64>,
+    rally: &[(f64, f64, f64)],
+) -> EffectiveSafety {
     let model = ReturnModel::ArduPilot {
         rtl_alt_m,
         cone_slope,
@@ -164,8 +175,15 @@ fn ardupilot(rtl_alt_m: f64, cone_slope: Option<f64>, rally: &[(f64, f64, f64)])
     effective(model, rtl_alt_m, rally)
 }
 
-fn effective(returns: ReturnModel, return_alt_m: f64, rally_: &[(f64, f64, f64)]) -> EffectiveSafety {
-    let rally_points: Vec<_> = rally_.iter().map(|(lat, lon, alt)| rally(*lat, *lon, *alt)).collect();
+fn effective(
+    returns: ReturnModel,
+    return_alt_m: f64,
+    rally_: &[(f64, f64, f64)],
+) -> EffectiveSafety {
+    let rally_points: Vec<_> = rally_
+        .iter()
+        .map(|(lat, lon, alt)| rally(*lat, *lon, *alt))
+        .collect();
     let mut candidates = vec![ReturnTarget {
         kind: TargetKind::Home,
         at: HOME,
@@ -195,24 +213,46 @@ fn below(issues: &[PlanIssue]) -> Vec<&PlanIssue> {
 fn targets_named(issues: &[PlanIssue]) -> Vec<String> {
     below(issues)
         .iter()
-        .map(|issue| issue.params["target"].as_str().unwrap_or_default().to_owned())
+        .map(|issue| {
+            issue.params["target"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
         .collect()
 }
 
-async fn judged(world: &World, followed: &Followed, effective: &EffectiveSafety) -> Result<Vec<PlanIssue>, Vec<PlanIssue>> {
+async fn judged(
+    world: &World,
+    followed: &Followed,
+    effective: &EffectiveSafety,
+) -> Result<Vec<PlanIssue>, Vec<PlanIssue>> {
     judge_returns(followed, effective, &world.terrain).await
 }
 
 /// North, east, then south to the hill's latitude, east of a hill at 127.50E: the outbound path
 /// never nears the hill, the straight return from the last points crosses it.
-const AROUND: [(f64, f64, f64); 3] = [(37.56, 127.44, 50.0), (37.56, 127.60, 50.0), (37.5, 127.60, 50.0)];
+const AROUND: [(f64, f64, f64); 3] = [
+    (37.56, 127.44, 50.0),
+    (37.56, 127.60, 50.0),
+    (37.5, 127.60, 50.0),
+];
 
 /// L1.
 #[tokio::test]
 async fn rtl_below_ridge_found() {
     let world = world(120, hill(37.5, 127.5, 400.0, 0.02));
-    let followed = followed(&world, &plan(&AROUND, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[])).await.err().expect("refused");
+    let followed = followed(
+        &world,
+        &plan(&AROUND, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
+        .await
+        .err()
+        .expect("refused");
     let found = below(&errors);
     assert!(!found.is_empty(), "{errors:?}");
     assert_eq!(found[0].params["target"], json!("home"));
@@ -228,12 +268,26 @@ async fn rtl_below_ridge_found() {
 #[tokio::test]
 async fn rtl_to_rally_below_ridge_found() {
     let world = world(120, hill(37.62, 127.52, 400.0, 0.02));
-    let path = [(37.56, 127.44, 50.0), (37.56, 127.60, 50.0), (37.5, 127.60, 50.0)];
-    let followed = followed(&world, &plan(&path, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[(37.68, 127.60, 40.0), (37.40, 127.44, 40.0)]))
-        .await
-        .err()
-        .expect("refused");
+    let path = [
+        (37.56, 127.44, 50.0),
+        (37.56, 127.60, 50.0),
+        (37.5, 127.60, 50.0),
+    ];
+    let followed = followed(
+        &world,
+        &plan(&path, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let errors = judged(
+        &world,
+        &followed,
+        &ardupilot(40.0, None, &[(37.68, 127.60, 40.0), (37.40, 127.44, 40.0)]),
+    )
+    .await
+    .err()
+    .expect("refused");
     let targets = targets_named(&errors);
     assert!(targets.contains(&"rally[0]".to_owned()), "{targets:?}");
     assert!(!targets.contains(&"home".to_owned()), "{targets:?}");
@@ -245,18 +299,41 @@ async fn rtl_to_rally_below_ridge_found() {
 async fn rally_to_home_leg_judged() {
     let world = world(120, hill(37.5, 127.37, 400.0, 0.02));
     let path = [(37.62, 127.44, 50.0), (37.62, 127.60, 50.0)];
-    let followed = followed(&world, &plan(&path, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    let result = judged(&world, &followed, &ardupilot(40.0, None, &[(37.5, 127.30, 40.0)])).await;
-    let errors = result.err().expect("the leg from the rally point home crosses the hill");
+    let followed = followed(
+        &world,
+        &plan(&path, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let result = judged(
+        &world,
+        &followed,
+        &ardupilot(40.0, None, &[(37.5, 127.30, 40.0)]),
+    )
+    .await;
+    let errors = result
+        .err()
+        .expect("the leg from the rally point home crosses the hill");
     assert!(!below(&errors).is_empty(), "{errors:?}");
-    assert!(judged(&world, &followed, &ardupilot(40.0, None, &[])).await.is_ok());
+    assert!(
+        judged(&world, &followed, &ardupilot(40.0, None, &[]))
+            .await
+            .is_ok()
+    );
 }
 
 /// L4.
 #[tokio::test]
 async fn rtl_check_uses_vehicle_value_when_unset() {
     let world = world(120, hill(37.5, 127.5, 400.0, 0.02));
-    let followed = followed(&world, &plan(&AROUND, "land"), Firmware::ArduPilot, vehicle_home()).await;
+    let followed = followed(
+        &world,
+        &plan(&AROUND, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
 
     let rig = Rig::ardupilot().await;
     rig.lock().put("RTL_ALT", int(15000));
@@ -265,13 +342,19 @@ async fn rtl_check_uses_vehicle_value_when_unset() {
         plan_.effective.returns,
         ReturnModel::ArduPilot { rtl_alt_m, .. } if (rtl_alt_m - 150.0).abs() < 1e-9
     ));
-    assert!(judged(&world, &followed, &plan_.effective).await.is_err(), "150 m is under the hill");
+    assert!(
+        judged(&world, &followed, &plan_.effective).await.is_err(),
+        "150 m is under the hill"
+    );
     drop(plan_);
 
     let rig = Rig::ardupilot().await;
     rig.lock().put("RTL_ALT", int(50000));
     let plan_ = rig.prepare(&empty(), rtl(10)).await.unwrap();
-    assert!(judged(&world, &followed, &plan_.effective).await.is_ok(), "500 m clears it");
+    assert!(
+        judged(&world, &followed, &plan_.effective).await.is_ok(),
+        "500 m clears it"
+    );
 
     let rig = Rig::px4().await;
     rig.lock().put("RTL_RETURN_ALT", real(120.0));
@@ -286,9 +369,24 @@ async fn rtl_check_uses_vehicle_value_when_unset() {
 #[tokio::test]
 async fn rtl_terrain_unknown_never_zero() {
     // A void band across the return line, west of the path.
-    let world = world(120, |p: LonLat| if (127.49..127.51).contains(&p.lon) && p.lat < 37.53 { VOID } else { GROUND_M });
-    let followed = followed(&world, &plan(&AROUND, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[])).await.err().expect("refused");
+    let world = world(120, |p: LonLat| {
+        if (127.49..127.51).contains(&p.lon) && p.lat < 37.53 {
+            VOID
+        } else {
+            GROUND_M
+        }
+    });
+    let followed = followed(
+        &world,
+        &plan(&AROUND, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
+        .await
+        .err()
+        .expect("refused");
     let unknown: Vec<_> = errors
         .iter()
         .filter(|issue| issue.code == PlanIssueCode::TerrainUnknown)
@@ -303,10 +401,22 @@ async fn rtl_terrain_unknown_never_zero() {
 async fn rtl_cone_lowers_return_near_home() {
     // 1.7 km tall, 1.5 km east of home, judged from 3 km out: the cone returns at 0.5 x 3 km.
     let world = world(1200, hill(37.5, 127.457, 1700.0, 0.004));
-    let path = [(37.53, 127.44, 50.0), (37.53, 127.474, 50.0), (37.5, 127.474, 50.0)];
-    let followed = followed(&world, &plan(&path, "land"), Firmware::ArduPilot, vehicle_home()).await;
+    let path = [
+        (37.53, 127.44, 50.0),
+        (37.53, 127.474, 50.0),
+        (37.5, 127.474, 50.0),
+    ];
+    let followed = followed(
+        &world,
+        &plan(&path, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
     assert!(
-        judged(&world, &followed, &ardupilot(2000.0, None, &[])).await.is_ok(),
+        judged(&world, &followed, &ardupilot(2000.0, None, &[]))
+            .await
+            .is_ok(),
         "without the cone the return clears the hill"
     );
     let errors = judged(&world, &followed, &ardupilot(2000.0, Some(0.5), &[]))
@@ -320,15 +430,41 @@ async fn rtl_cone_lowers_return_near_home() {
 #[tokio::test]
 async fn return_never_descends_below_point_altitude() {
     let world = world(120, hill(37.5, 127.5, 300.0, 0.02));
-    let high = [(37.56, 127.44, 400.0), (37.56, 127.60, 400.0), (37.5, 127.60, 400.0)];
-    let followed_high = followed(&world, &plan(&high, "land"), Firmware::ArduPilot, vehicle_home()).await;
+    let high = [
+        (37.56, 127.44, 400.0),
+        (37.56, 127.60, 400.0),
+        (37.5, 127.60, 400.0),
+    ];
+    let followed_high = followed(
+        &world,
+        &plan(&high, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
     assert!(
-        judged(&world, &followed_high, &ardupilot(40.0, None, &[])).await.is_ok(),
+        judged(&world, &followed_high, &ardupilot(40.0, None, &[]))
+            .await
+            .is_ok(),
         "the vehicle keeps its 400 m on the way back"
     );
-    let low = [(37.56, 127.44, 200.0), (37.56, 127.60, 200.0), (37.5, 127.60, 200.0)];
-    let followed_low = followed(&world, &plan(&low, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    assert!(judged(&world, &followed_low, &ardupilot(40.0, None, &[])).await.is_err());
+    let low = [
+        (37.56, 127.44, 200.0),
+        (37.56, 127.60, 200.0),
+        (37.5, 127.60, 200.0),
+    ];
+    let followed_low = followed(
+        &world,
+        &plan(&low, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    assert!(
+        judged(&world, &followed_low, &ardupilot(40.0, None, &[]))
+            .await
+            .is_err()
+    );
 }
 
 /// L8.
@@ -337,8 +473,17 @@ async fn rtl_fan_finds_peak_between_waypoints() {
     // The peak lies on the return from the middle of A-B, on neither A's nor B's return.
     let world = world(120, hill(37.55, 127.49, 400.0, 0.015));
     let path = [(37.6, 127.44, 50.0), (37.6, 127.64, 50.0)];
-    let followed = followed(&world, &plan(&path, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[])).await.err().expect("found");
+    let followed = followed(
+        &world,
+        &plan(&path, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
+        .await
+        .err()
+        .expect("found");
     assert!(!below(&errors).is_empty(), "{errors:?}");
 }
 
@@ -346,8 +491,17 @@ async fn rtl_fan_finds_peak_between_waypoints() {
 #[tokio::test]
 async fn rtl_item_return_leg_judged() {
     let world = world(120, hill(37.5, 127.5, 400.0, 0.02));
-    let followed = followed(&world, &plan(&AROUND, "rtl"), Firmware::ArduPilot, vehicle_home()).await;
-    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[])).await.err().expect("refused");
+    let followed = followed(
+        &world,
+        &plan(&AROUND, "rtl"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
+        .await
+        .err()
+        .expect("refused");
     assert!(
         below(&errors)
             .iter()
@@ -360,7 +514,11 @@ async fn rtl_item_return_leg_judged() {
 #[tokio::test]
 async fn px4_rtl_type_adds_landing_targets() {
     let world = world(120, hill(37.62, 127.52, 400.0, 0.02));
-    let path = [(37.56, 127.44, 50.0), (37.56, 127.60, 50.0), (37.5, 127.60, 50.0)];
+    let path = [
+        (37.56, 127.44, 50.0),
+        (37.56, 127.60, 50.0),
+        (37.5, 127.60, 50.0),
+    ];
     let followed = followed(&world, &plan(&path, "land"), Firmware::Px4, vehicle_home()).await;
     let model = ReturnModel::Px4 {
         return_alt_m: 40.0,
@@ -374,8 +532,15 @@ async fn px4_rtl_type_adds_landing_targets() {
         at: point(37.68, 127.60),
         return_alt_m: 40.0,
     });
-    assert!(judged(&world, &followed, &effective(model, 40.0, &[])).await.is_ok());
-    let errors = judged(&world, &followed, &with_landing).await.err().expect("the landing target is judged");
+    assert!(
+        judged(&world, &followed, &effective(model, 40.0, &[]))
+            .await
+            .is_ok()
+    );
+    let errors = judged(&world, &followed, &with_landing)
+        .await
+        .err()
+        .expect("the landing target is judged");
     assert!(!below(&errors).is_empty(), "{errors:?}");
 }
 
@@ -383,14 +548,24 @@ async fn px4_rtl_type_adds_landing_targets() {
 #[tokio::test]
 async fn px4_cone_uses_descend_alt_floor() {
     let world = world(120, hill(37.5, 127.5, 100.0, 0.02));
-    let followed = followed(&world, &plan(&AROUND, "land"), Firmware::Px4, vehicle_home()).await;
+    let followed = followed(
+        &world,
+        &plan(&AROUND, "land"),
+        Firmware::Px4,
+        vehicle_home(),
+    )
+    .await;
     let model = |cone_deg| ReturnModel::Px4 {
         return_alt_m: 200.0,
         descend_alt_m: 30.0,
         cone_deg,
         rtl_type: 0,
     };
-    assert!(judged(&world, &followed, &effective(model(0), 200.0, &[])).await.is_ok());
+    assert!(
+        judged(&world, &followed, &effective(model(0), 200.0, &[]))
+            .await
+            .is_ok()
+    );
     let errors = judged(&world, &followed, &effective(model(45), 200.0, &[]))
         .await
         .err()
@@ -406,12 +581,24 @@ async fn rtl_check_budget_enforced() {
     let mut path = Vec::new();
     for leg in 0..8 {
         let lat = 37.52 + 0.05 * f64::from(leg);
-        let (from, to) = if leg % 2 == 0 { (127.44, 127.94) } else { (127.94, 127.44) };
+        let (from, to) = if leg % 2 == 0 {
+            (127.44, 127.94)
+        } else {
+            (127.94, 127.44)
+        };
         path.push((lat, from, 50.0));
         path.push((lat, to, 50.0));
     }
-    let followed = followed(&world, &plan(&path, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    let rally_: Vec<(f64, f64, f64)> = (0..10).map(|i| (37.1 + 0.08 * f64::from(i), 127.05, 40.0)).collect();
+    let followed = followed(
+        &world,
+        &plan(&path, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let rally_: Vec<(f64, f64, f64)> = (0..10)
+        .map(|i| (37.1 + 0.08 * f64::from(i), 127.05, 40.0))
+        .collect();
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &rally_))
         .await
         .err()
@@ -427,8 +614,17 @@ async fn rtl_check_budget_enforced() {
 #[tokio::test]
 async fn rtl_check_empty_path_passes() {
     let world = world(120, hill(37.5, 127.5, 400.0, 0.02));
-    let followed = followed(&world, &plan(&[], "rtl"), Firmware::ArduPilot, vehicle_home()).await;
-    assert_eq!(judged(&world, &followed, &ardupilot(40.0, None, &[])).await, Ok(Vec::new()));
+    let followed = followed(
+        &world,
+        &plan(&[], "rtl"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    assert_eq!(
+        judged(&world, &followed, &ardupilot(40.0, None, &[])).await,
+        Ok(Vec::new())
+    );
 }
 
 /// L14.
@@ -436,14 +632,32 @@ async fn rtl_check_empty_path_passes() {
 async fn rtl_check_judges_every_target() {
     // rally[0] sits next to the path; rally[1] is far, behind a hill. Both are judged.
     let world = world(120, hill(37.62, 127.52, 400.0, 0.02));
-    let path = [(37.56, 127.44, 50.0), (37.56, 127.60, 50.0), (37.5, 127.60, 50.0)];
-    let followed = followed(&world, &plan(&path, "land"), Firmware::ArduPilot, vehicle_home()).await;
-    let errors = judged(&world, &followed, &ardupilot(40.0, None, &[(37.5, 127.61, 40.0), (37.68, 127.60, 40.0)]))
-        .await
-        .err()
-        .expect("refused");
+    let path = [
+        (37.56, 127.44, 50.0),
+        (37.56, 127.60, 50.0),
+        (37.5, 127.60, 50.0),
+    ];
+    let followed = followed(
+        &world,
+        &plan(&path, "land"),
+        Firmware::ArduPilot,
+        vehicle_home(),
+    )
+    .await;
+    let errors = judged(
+        &world,
+        &followed,
+        &ardupilot(40.0, None, &[(37.5, 127.61, 40.0), (37.68, 127.60, 40.0)]),
+    )
+    .await
+    .err()
+    .expect("refused");
     assert_eq!(
-        targets_named(&errors).iter().filter(|t| *t == "rally[1]").count() > 0,
+        targets_named(&errors)
+            .iter()
+            .filter(|t| *t == "rally[1]")
+            .count()
+            > 0,
         true,
         "{errors:?}"
     );
@@ -453,13 +667,21 @@ async fn rtl_check_judges_every_target() {
 #[tokio::test]
 async fn rtl_check_never_assumes_takeoff_start() {
     let world = world(120, |_| GROUND_M);
-    let followed = followed(&world, &plan(&AROUND, "land"), Firmware::ArduPilot, HomeSource::PlannedTakeoff).await;
+    let followed = followed(
+        &world,
+        &plan(&AROUND, "land"),
+        Firmware::ArduPilot,
+        HomeSource::PlannedTakeoff,
+    )
+    .await;
     let errors = judged(&world, &followed, &ardupilot(40.0, None, &[]))
         .await
         .err()
         .expect("refused without the vehicle's home");
     assert!(
-        errors.iter().any(|issue| issue.code == PlanIssueCode::HomeUnknown),
+        errors
+            .iter()
+            .any(|issue| issue.code == PlanIssueCode::HomeUnknown),
         "{errors:?}"
     );
 }

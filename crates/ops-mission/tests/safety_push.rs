@@ -7,9 +7,7 @@ use std::time::Duration;
 
 use ops_api::{Armed, LinkEpoch, LinkUnavailable, MissionError, Onboard, UnverifiedCause};
 use ops_mission::plan::{FenceAction, ReserveAction, SafetyProfile};
-use ops_mission::safety::{
-    Compared, FenceFault, RallyFault, Reuse, SafetyField, SafetyWarning,
-};
+use ops_mission::safety::{Compared, FenceFault, RallyFault, Reuse, SafetyField, SafetyWarning};
 use safety_support::*;
 use serde_json::{Value, json};
 use simi_http::ApiError;
@@ -50,7 +48,10 @@ fn stops_at(error: &ApiError, item: &str, outcome: &str) {
         .unwrap_or_else(|| panic!("{item} in {rows:?}"));
     assert_eq!(rows[at].1, outcome, "{rows:?}");
     for (name_, got) in &rows[..at] {
-        assert!(got == "written" || got == "unchanged", "{name_} before {item}: {rows:?}");
+        assert!(
+            got == "written" || got == "unchanged",
+            "{name_} before {item}: {rows:?}"
+        );
     }
     for (name_, got) in &rows[at + 1..] {
         assert_eq!(got, "not_attempted", "{name_} after {item}: {rows:?}");
@@ -65,7 +66,10 @@ async fn push_applies_and_records_previous() {
         assert!(!vehicle.sends.is_empty(), "parameters before rally points");
     });
     rig.lock().on(Stage::FenceUpload, |vehicle| {
-        assert!(!vehicle.rally_uploads.is_empty(), "rally points before the fence");
+        assert!(
+            !vehicle.rally_uploads.is_empty(),
+            "rally points before the fence"
+        );
     });
     let pushed = push_full(&rig).await.unwrap();
     let applied = pushed.applied();
@@ -82,13 +86,30 @@ async fn push_applies_and_records_previous() {
     assert_eq!(rtl_alt.value.exact, "i4000");
     assert!(rtl_alt.wrote);
     assert_eq!(rtl_alt.compared, Compared::Whole);
-    assert_eq!(rtl_alt.fields.iter().copied().collect::<Vec<_>>(), vec![SafetyField::RtlAlt]);
+    assert_eq!(
+        rtl_alt.fields.iter().copied().collect::<Vec<_>>(),
+        vec![SafetyField::RtlAlt]
+    );
     let options = param("FS_OPTIONS");
-    assert_eq!(options.compared, Compared::Bits { owned: 0b1_0111, recorded: 0 });
-    assert!(options.fields.contains(&SafetyField::RcLoss) && options.fields.contains(&SafetyField::GcsLinkLoss));
+    assert_eq!(
+        options.compared,
+        Compared::Bits {
+            owned: 0b1_0111,
+            recorded: 0
+        }
+    );
+    assert!(
+        options.fields.contains(&SafetyField::RcLoss)
+            && options.fields.contains(&SafetyField::GcsLinkLoss)
+    );
     let low = param("BATT_LOW_MAH");
     assert_eq!(low.value.exact, format!("f{:08x}", 1300.0_f32.to_bits()));
-    assert!(applied.premises.iter().any(|p| p.name == "BATT_CAPACITY" && p.value.exact == "i5200"));
+    assert!(
+        applied
+            .premises
+            .iter()
+            .any(|p| p.name == "BATT_CAPACITY" && p.value.exact == "i5200")
+    );
     assert_eq!(applied.rally.previous, Vec::new());
     assert_eq!(applied.rally.value, full().rally);
     assert!(applied.rally.wrote);
@@ -163,7 +184,9 @@ async fn armed_vehicle_equal_safety_values_pass() {
     rig.push(&with_rtl_alt(40.0), rtl(10)).await.unwrap();
     rig.arm();
     rig.forget_sends();
-    rig.push(&with_rtl_alt(40.0), rtl(10)).await.expect("nothing to write, so no guard");
+    rig.push(&with_rtl_alt(40.0), rtl(10))
+        .await
+        .expect("nothing to write, so no guard");
     assert!(rig.sent().is_empty());
     assert!(!rig.lock().reads.is_empty(), "it still reads back");
 }
@@ -191,7 +214,9 @@ async fn armed_mid_push_stops_before_next_write() {
     assert_eq!(written.len(), 2, "{rows:?}");
     assert_eq!(rig.sent().len(), 2);
     assert!(
-        rows[written[1] + 1..].iter().all(|(_, o)| o == "not_attempted"),
+        rows[written[1] + 1..]
+            .iter()
+            .all(|(_, o)| o == "not_attempted"),
         "the blocked row and the rest are not attempted: {rows:?}"
     );
     assert!(rig.lock().rally_uploads.is_empty());
@@ -201,7 +226,8 @@ async fn armed_mid_push_stops_before_next_write() {
 #[tokio::test]
 async fn safety_readback_mismatch_is_error() {
     let rig = Rig::ardupilot().await;
-    rig.lock().fault_writes("RTL_ALT", [WriteFault::Stores(int(3000))]);
+    rig.lock()
+        .fault_writes("RTL_ALT", [WriteFault::Stores(int(3000))]);
     let error = push_full(&rig).await.err().expect("refused");
     assert_eq!(code(&error), "safety_not_verified");
     assert_eq!(error.status().as_u16(), 409);
@@ -231,7 +257,9 @@ async fn unconfirmed_write_stops_push() {
 #[tokio::test]
 async fn final_readback_catches_later_change() {
     let rig = Rig::ardupilot().await;
-    rig.lock().on(Stage::RallyUpload, |vehicle| vehicle.put("RTL_ALT", int(3000)));
+    rig.lock().on(Stage::RallyUpload, |vehicle| {
+        vehicle.put("RTL_ALT", int(3000))
+    });
     let error = push_full(&rig).await.err().expect("refused");
     assert_eq!(code(&error), "safety_not_verified");
     assert_eq!(params(&error)["item"], json!("RTL_ALT"));
@@ -239,7 +267,9 @@ async fn final_readback_catches_later_change() {
     assert!(rig.record().await.is_none());
 
     let rig = Rig::ardupilot().await;
-    rig.lock().on(Stage::FenceUpload, |vehicle| vehicle.put("BATT_FS_LOW_ACT", int(0)));
+    rig.lock().on(Stage::FenceUpload, |vehicle| {
+        vehicle.put("BATT_FS_LOW_ACT", int(0))
+    });
     let error = push_full(&rig).await.err().expect("refused");
     assert_eq!(code(&error), "safety_not_verified");
     assert_eq!(params(&error)["item"], json!("BATT_FS_LOW_ACT"));
@@ -250,10 +280,14 @@ async fn final_readback_catches_later_change() {
 async fn readback_compares_owned_bits_only() {
     let rig = Rig::ardupilot().await;
     rig.lock().on(Stage::RallyUpload, |vehicle| {
-        let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else { unreachable!() };
+        let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else {
+            unreachable!()
+        };
         vehicle.put("FS_OPTIONS", int(bits | 0b10_1000));
     });
-    push_full(&rig).await.expect("bits outside the compared mask may change");
+    push_full(&rig)
+        .await
+        .expect("bits outside the compared mask may change");
 }
 
 use simi_mavlink::ParamValue;
@@ -265,7 +299,9 @@ async fn readback_compares_merged_owned_bits() {
     for bit in [0b1_0000, 0b0_0100] {
         let rig = Rig::ardupilot().await;
         rig.lock().on(Stage::AfterWrites, move |vehicle| {
-            let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else { unreachable!() };
+            let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else {
+                unreachable!()
+            };
             vehicle.put("FS_OPTIONS", int(bits ^ bit));
         });
         let error = rig.push(&empty(), rtl(10)).await.err().expect("caught");
@@ -275,7 +311,9 @@ async fn readback_compares_merged_owned_bits() {
     // keep_vehicle records bit1 and bit4 without owning them: still compared.
     let rig = Rig::ardupilot().await;
     rig.lock().on(Stage::AfterWrites, |vehicle| {
-        let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else { unreachable!() };
+        let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else {
+            unreachable!()
+        };
         vehicle.put("FS_OPTIONS", int(bits ^ 0b10));
     });
     let error = rig.push(&empty(), keep()).await.err().expect("caught");
@@ -283,31 +321,42 @@ async fn readback_compares_merged_owned_bits() {
     // bit3 is neither owned nor recorded.
     let rig = Rig::ardupilot().await;
     rig.lock().on(Stage::AfterWrites, |vehicle| {
-        let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else { unreachable!() };
+        let ParamValue::Int(bits) = vehicle.held("FS_OPTIONS") else {
+            unreachable!()
+        };
         vehicle.put("FS_OPTIONS", int(bits ^ 0b1000));
     });
-    rig.push(&empty(), keep()).await.expect("bit3 is not compared");
+    rig.push(&empty(), keep())
+        .await
+        .expect("bit3 is not compared");
 }
 
 /// P11.
 #[tokio::test]
 async fn partial_failure_reports_and_retry_converges() {
     let rig = Rig::ardupilot().await;
-    rig.lock().fault_writes("BATT_LOW_MAH", [WriteFault::Stores(real(1.0))]);
+    rig.lock()
+        .fault_writes("BATT_LOW_MAH", [WriteFault::Stores(real(1.0))]);
     let error = push_full(&rig).await.err().expect("refused");
     stops_at(&error, "BATT_LOW_MAH", "failed");
     let rows = progress(&error);
     assert!(rows.len() >= 6, "{rows:?}");
     let first_sent = rig.sent();
     let audits = rig.audits("ops.mission.safety_push").await;
-    assert!(audits.iter().any(|row| row["phase"] == json!("end")), "{audits:?}");
+    assert!(
+        audits.iter().any(|row| row["phase"] == json!("end")),
+        "{audits:?}"
+    );
 
     rig.forget_sends();
     push_full(&rig).await.expect("the retry converges");
     let second = rig.sent();
     for name_ in &first_sent {
         if name_ != "BATT_LOW_MAH" {
-            assert!(!second.contains(name_), "{name_} landed the first time: {second:?}");
+            assert!(
+                !second.contains(name_),
+                "{name_} landed the first time: {second:?}"
+            );
         }
     }
     assert!(second.contains(&"BATT_LOW_MAH".to_owned()));
@@ -333,7 +382,11 @@ async fn rally_failure_stops_before_fence() {
 /// P13.
 #[tokio::test]
 async fn fence_failure_reported() {
-    for fault in [FenceFault::WouldBreach, FenceFault::NotVerified, FenceFault::RegistryUnread] {
+    for fault in [
+        FenceFault::WouldBreach,
+        FenceFault::NotVerified,
+        FenceFault::RegistryUnread,
+    ] {
         let rig = Rig::ardupilot().await;
         rig.lock().fence_fault = Some(fault.clone());
         let error = push_full(&rig).await.err().expect("refused");
@@ -354,7 +407,10 @@ async fn unset_fence_action_leaves_onboard_fence() {
         .await
         .unwrap();
     assert!(rig.lock().fence_uploads.is_empty());
-    assert_eq!(rig.lock().fence, Some((vec![fence("old")], FenceAction::Land)));
+    assert_eq!(
+        rig.lock().fence,
+        Some((vec![fence("old")], FenceAction::Land))
+    );
     assert_eq!(pushed.applied().fence, None);
 }
 
@@ -384,10 +440,20 @@ async fn epoch_change_mid_push_stops() {
     assert_eq!(error.status().as_u16(), 409);
     assert_eq!(params(&error)["onboard"], json!("unknown"));
     let rows = progress(&error);
-    let written = rows.iter().position(|(_, o)| o == "written").expect("the first row landed");
+    let written = rows
+        .iter()
+        .position(|(_, o)| o == "written")
+        .expect("the first row landed");
     let rest = &rows[written + 1..];
-    assert!(rest.iter().all(|(_, o)| o == "not_attempted" || o == "failed"), "{rows:?}");
-    assert!(rest.iter().filter(|(_, o)| o == "failed").count() <= 1, "{rows:?}");
+    assert!(
+        rest.iter()
+            .all(|(_, o)| o == "not_attempted" || o == "failed"),
+        "{rows:?}"
+    );
+    assert!(
+        rest.iter().filter(|(_, o)| o == "failed").count() <= 1,
+        "{rows:?}"
+    );
     assert_eq!(rig.sent().len(), 1);
 }
 
@@ -400,7 +466,9 @@ async fn fast_reboot_lost_value_caught_by_readback() {
         rally: vec![rally(36.36, 127.39, 40.0)],
         ..SafetyProfile::default()
     };
-    rig.lock().on(Stage::RallyUpload, |vehicle| vehicle.put("RTL_RETURN_ALT", real(30.0)));
+    rig.lock().on(Stage::RallyUpload, |vehicle| {
+        vehicle.put("RTL_RETURN_ALT", real(30.0))
+    });
     let error = rig.push(&profile, rtl(10)).await.err().expect("caught");
     assert_eq!(code(&error), "safety_not_verified");
     assert_eq!(params(&error)["item"], json!("RTL_RETURN_ALT"));
@@ -414,14 +482,19 @@ async fn fast_reboot_lost_value_caught_by_readback() {
 #[tokio::test]
 async fn link_loss_mid_push_reported() {
     let rig = Rig::ardupilot().await;
-    rig.lock().write_refusal = Some(ops_mission::safety::PortError::Link(LinkUnavailable::NoRoute));
+    rig.lock().write_refusal = Some(ops_mission::safety::PortError::Link(
+        LinkUnavailable::NoRoute,
+    ));
     let error = push_full(&rig).await.err().expect("refused");
     assert_eq!(code(&error), "link_down");
     assert_eq!(error.status().as_u16(), 503);
     assert_eq!(params(&error)["onboard"], json!("untouched"));
 
     let rig = Rig::ardupilot().await;
-    rig.lock().fault_writes("BATT_LOW_MAH", [WriteFault::Link(LinkUnavailable::Congested)]);
+    rig.lock().fault_writes(
+        "BATT_LOW_MAH",
+        [WriteFault::Link(LinkUnavailable::Congested)],
+    );
     let error = push_full(&rig).await.err().expect("refused");
     assert_eq!(code(&error), "link_congested");
     assert_eq!(params(&error)["onboard"], json!("changed"));
@@ -456,7 +529,10 @@ async fn push_runs_to_end_after_cancel() {
     .expect("the push finished after its caller left");
     assert!(!rig.sent().is_empty());
     let audits = rig.audits("ops.mission.safety_push").await;
-    assert!(audits.iter().any(|row| row["phase"] == json!("end")), "{audits:?}");
+    assert!(
+        audits.iter().any(|row| row["phase"] == json!("end")),
+        "{audits:?}"
+    );
 }
 
 /// P24.
@@ -483,7 +559,10 @@ async fn push_audits_start_before_first_write() {
     let rows = rig.audits("ops.mission.safety_push").await;
     assert_eq!(rows.len(), before + 1, "{rows:?}");
     assert_eq!(rows.last().unwrap()["phase"], json!("start"));
-    assert!(rig.record().await.is_none(), "the record is cleared before the first write");
+    assert!(
+        rig.record().await.is_none(),
+        "the record is cleared before the first write"
+    );
     rig.vehicle.release_writes();
     push.await.unwrap().unwrap();
 }
@@ -496,7 +575,11 @@ async fn no_audit_when_nothing_written() {
         rig.push(&with_rtl_alt(40.0), choice).await.unwrap();
         let before = rig.audits("ops.mission.safety_push").await.len();
         rig.push(&with_rtl_alt(40.0), choice).await.unwrap();
-        assert_eq!(rig.audits("ops.mission.safety_push").await.len(), before, "{choice:?}");
+        assert_eq!(
+            rig.audits("ops.mission.safety_push").await.len(),
+            before,
+            "{choice:?}"
+        );
     }
 }
 
@@ -512,9 +595,15 @@ async fn safety_push_audited_with_sysid() {
         assert_eq!(row["sysid"], json!(1), "{row}");
     }
     let end = &rows[1];
-    assert_eq!(end["link_loss"]["choice"], json!({ "action": "rtl", "gcs_timeout_s": 10 }));
+    assert_eq!(
+        end["link_loss"]["choice"],
+        json!({ "action": "rtl", "gcs_timeout_s": 10 })
+    );
     let items = end["items"].as_array().expect("items");
-    let rtl_alt = items.iter().find(|item| item["item"] == json!("RTL_ALT")).expect("RTL_ALT");
+    let rtl_alt = items
+        .iter()
+        .find(|item| item["item"] == json!("RTL_ALT"))
+        .expect("RTL_ALT");
     assert_eq!(rtl_alt["outcome"], json!("written"));
     assert!(rtl_alt.get("previous").is_some() && rtl_alt.get("wanted").is_some());
 }
@@ -542,11 +631,21 @@ async fn safety_only_push_warns_when_mission_on_vehicle() {
     let rig = Rig::ardupilot().await;
     rig.lock().mission_on_vehicle = true;
     let pushed = rig.push(&empty(), rtl(10)).await.unwrap();
-    assert!(pushed.applied().warnings.contains(&SafetyWarning::MissionOnVehicle));
+    assert!(
+        pushed
+            .applied()
+            .warnings
+            .contains(&SafetyWarning::MissionOnVehicle)
+    );
 
     let rig = Rig::ardupilot().await;
     let pushed = rig.push(&empty(), rtl(10)).await.unwrap();
-    assert!(!pushed.applied().warnings.contains(&SafetyWarning::MissionOnVehicle));
+    assert!(
+        !pushed
+            .applied()
+            .warnings
+            .contains(&SafetyWarning::MissionOnVehicle)
+    );
 }
 
 /// P29.
@@ -563,7 +662,10 @@ async fn push_records_last_verified() {
 
     push_full(&rig).await.unwrap();
     let (second, ..) = rig.record().await.expect("recorded again");
-    assert!(second > first, "a push with nothing written still replaces the record");
+    assert!(
+        second > first,
+        "a push with nothing written still replaces the record"
+    );
 }
 
 /// P30.
@@ -599,7 +701,11 @@ async fn refused_push_keeps_record() {
         .err()
         .expect("the ack is missing");
     assert_eq!(code(&error), "warning_ack_required");
-    assert_eq!(rig.record().await.unwrap().0, id, "refused before the first write");
+    assert_eq!(
+        rig.record().await.unwrap().0,
+        id,
+        "refused before the first write"
+    );
 }
 
 /// P33. Only `push_safety` makes the token (its field is private), and it carries what was
@@ -618,25 +724,81 @@ async fn only_push_safety_makes_the_token() {
 async fn final_readback_catches_changed_premise() {
     type Change = fn(&mut Vehicle);
     let cases: [(fn() -> Vehicle, SafetyProfile, &str, Change, &str, &str); 7] = [
-        (Vehicle::px4, empty(), "COM_RC_IN_MODE", |v| v.put("COM_RC_IN_MODE", int(4)), "i3", "i4"),
-        (Vehicle::ardupilot, empty(), "RC_OPTIONS", |v| v.put("RC_OPTIONS", int(1)), "i0", "i1"),
-        (Vehicle::px4, empty(), "RTL_TYPE", |v| v.put("RTL_TYPE", int(2)), "i0", "i2"),
-        (Vehicle::px4, with_battery(10, ReserveAction::Rtl), "BAT1_SOURCE", |v| v.put("BAT1_SOURCE", int(-1)), "i0", "i-1"),
-        (Vehicle::ardupilot, with_battery(25, ReserveAction::Rtl), "BATT_CAPACITY", |v| v.put("BATT_CAPACITY", int(4000)), "i5200", "i4000"),
-        (Vehicle::ardupilot, empty(), "RTL_CONE_SLOPE", |v| v.put("RTL_CONE_SLOPE", real(1.0)), "f40400000", "f3f800000"),
-        (Vehicle::ardupilot, empty(), "RTL_ALT_FINAL", |v| v.put("RTL_ALT_FINAL", int(200)), "i0", "i200"),
+        (
+            Vehicle::px4,
+            empty(),
+            "COM_RC_IN_MODE",
+            |v| v.put("COM_RC_IN_MODE", int(4)),
+            "i3",
+            "i4",
+        ),
+        (
+            Vehicle::ardupilot,
+            empty(),
+            "RC_OPTIONS",
+            |v| v.put("RC_OPTIONS", int(1)),
+            "i0",
+            "i1",
+        ),
+        (
+            Vehicle::px4,
+            empty(),
+            "RTL_TYPE",
+            |v| v.put("RTL_TYPE", int(2)),
+            "i0",
+            "i2",
+        ),
+        (
+            Vehicle::px4,
+            with_battery(10, ReserveAction::Rtl),
+            "BAT1_SOURCE",
+            |v| v.put("BAT1_SOURCE", int(-1)),
+            "i0",
+            "i-1",
+        ),
+        (
+            Vehicle::ardupilot,
+            with_battery(25, ReserveAction::Rtl),
+            "BATT_CAPACITY",
+            |v| v.put("BATT_CAPACITY", int(4000)),
+            "i5200",
+            "i4000",
+        ),
+        (
+            Vehicle::ardupilot,
+            empty(),
+            "RTL_CONE_SLOPE",
+            |v| v.put("RTL_CONE_SLOPE", real(1.0)),
+            "f40400000",
+            "f3f800000",
+        ),
+        (
+            Vehicle::ardupilot,
+            empty(),
+            "RTL_ALT_FINAL",
+            |v| v.put("RTL_ALT_FINAL", int(200)),
+            "i0",
+            "i200",
+        ),
     ];
     for (build, profile, item, change, wanted, read) in cases {
         let rig = Rig::new(build()).await;
         rig.lock().on(Stage::AfterWrites, change);
-        let error = rig.push(&profile, rtl(10)).await.err().unwrap_or_else(|| panic!("{item} caught"));
+        let error = rig
+            .push(&profile, rtl(10))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{item} caught"));
         assert_eq!(code(&error), "safety_not_verified", "{item}");
         assert_eq!(error.status().as_u16(), 409);
         let got = params(&error);
         assert_eq!(got["item"], json!(item), "{got}");
         assert_eq!(got["wanted"]["exact"], json!(wanted), "{item}: {got}");
         assert_eq!(got["read"]["exact"], json!(read), "{item}: {got}");
-        assert!(got.get("progress").is_some() && got.get("onboard").is_some(), "{got}");
+        assert!(
+            got.get("progress").is_some() && got.get("onboard").is_some(),
+            "{got}"
+        );
         assert!(rig.record().await.is_none(), "{item}: no record");
     }
 }
@@ -647,15 +809,26 @@ async fn final_readback_catches_changed_premise() {
 async fn fence_stage_polygon_bit_passes_readback() {
     let rig = Rig::ardupilot().await;
     assert!(same(rig.held("FENCE_TYPE"), int(0b011)));
-    let pushed = push_full(&rig).await.expect("the polygon bit is not compared");
-    assert!(same(rig.held("FENCE_TYPE"), int(0b111)), "the fake upload set bit2");
+    let pushed = push_full(&rig)
+        .await
+        .expect("the polygon bit is not compared");
+    assert!(
+        same(rig.held("FENCE_TYPE"), int(0b111)),
+        "the fake upload set bit2"
+    );
     let fence_type = pushed
         .applied()
         .params
         .iter()
         .find(|param| param.name == "FENCE_TYPE")
         .expect("FENCE_TYPE recorded");
-    assert_eq!(fence_type.compared, Compared::Bits { owned: 0, recorded: 0b001 });
+    assert_eq!(
+        fence_type.compared,
+        Compared::Bits {
+            owned: 0,
+            recorded: 0b001
+        }
+    );
     assert!(!fence_type.wrote);
 
     // A later G2-17 upload alone changes bit2 again: the start check still passes.
@@ -674,7 +847,9 @@ async fn fence_stage_polygon_bit_passes_readback() {
 #[tokio::test]
 async fn unset_rtl_alt_is_a_premise() {
     let rig = Rig::ardupilot().await;
-    rig.lock().on(Stage::AfterWrites, |vehicle| vehicle.put("RTL_ALT", int(500)));
+    rig.lock().on(Stage::AfterWrites, |vehicle| {
+        vehicle.put("RTL_ALT", int(500))
+    });
     let error = rig.push(&empty(), rtl(10)).await.err().expect("caught");
     assert_eq!(code(&error), "safety_not_verified");
     assert_eq!(params(&error)["item"], json!("RTL_ALT"));
@@ -682,7 +857,9 @@ async fn unset_rtl_alt_is_a_premise() {
     assert_eq!(params(&error)["read"]["exact"], json!("i500"));
 
     let rig = Rig::px4().await;
-    rig.lock().on(Stage::AfterWrites, |vehicle| vehicle.put("RTL_RETURN_ALT", real(5.0)));
+    rig.lock().on(Stage::AfterWrites, |vehicle| {
+        vehicle.put("RTL_RETURN_ALT", real(5.0))
+    });
     let error = rig.push(&empty(), rtl(10)).await.err().expect("caught");
     assert_eq!(params(&error)["item"], json!("RTL_RETURN_ALT"));
 
@@ -692,6 +869,8 @@ async fn unset_rtl_alt_is_a_premise() {
     rig.lock().put("RTL_ALT", int(500));
     assert_eq!(
         rig.verify(Reuse::Fresh).await,
-        Err(UnverifiedCause::Differs { name: name("RTL_ALT") })
+        Err(UnverifiedCause::Differs {
+            name: name("RTL_ALT")
+        })
     );
 }

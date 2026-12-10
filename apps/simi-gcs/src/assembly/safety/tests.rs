@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ops_api::{
-    LinkAdminError, LinkId, LinkSpec, LinkStatus, SendError, TargetComponent,
-};
+use ops_api::{LinkAdminError, LinkId, LinkSpec, LinkStatus, SendError, TargetComponent};
 use ops_mission::safety::{Holder, TURN_WAIT};
 use simi_mavlink::{IntType, MavCommand, ParamType, ParamValue};
 

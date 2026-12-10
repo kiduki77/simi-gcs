@@ -46,7 +46,10 @@ async fn preview(
     .await
     {
         Ok(preview) => preview,
-        Err(error) => panic!("the preview answers: {:?}", simi_http::ApiError::from(error)),
+        Err(error) => panic!(
+            "the preview answers: {:?}",
+            simi_http::ApiError::from(error)
+        ),
     }
 }
 
@@ -93,7 +96,10 @@ async fn prepare_needs_param_list() {
 async fn prepare_refuses_unresolved_profile() {
     for (refusal, expected) in [
         (IndexRefusal::ProfileUnresolved, "profile_unresolved"),
-        (IndexRefusal::VehicleUnsupported { mav_type: 1 }, "vehicle_unsupported"),
+        (
+            IndexRefusal::VehicleUnsupported { mav_type: 1 },
+            "vehicle_unsupported",
+        ),
     ] {
         let rig = Rig::ardupilot().await;
         rig.lock().index = Err(refusal);
@@ -108,11 +114,15 @@ async fn prepare_refuses_unresolved_profile() {
 #[tokio::test(start_paused = true)]
 async fn read_retries_then_fails() {
     let rig = Rig::ardupilot().await;
-    rig.lock().fault_reads("RTL_ALT", [ReadFault::NoResponse, ReadFault::NoResponse]);
-    rig.prepare(&empty(), rtl(10)).await.expect("the third try answers");
+    rig.lock()
+        .fault_reads("RTL_ALT", [ReadFault::NoResponse, ReadFault::NoResponse]);
+    rig.prepare(&empty(), rtl(10))
+        .await
+        .expect("the third try answers");
 
     let rig = Rig::ardupilot().await;
-    rig.lock().fault_reads("RTL_ALT", [ReadFault::NoResponse; 3]);
+    rig.lock()
+        .fault_reads("RTL_ALT", [ReadFault::NoResponse; 3]);
     let error = rig.prepare(&empty(), rtl(10)).await.err().expect("refused");
     assert_eq!(code(&error), "safety_read_failed");
     assert_eq!(error.status().as_u16(), 503);
@@ -129,23 +139,48 @@ async fn in_flight_read_waits_and_retries() {
     let rig = Rig::ardupilot().await;
     rig.lock().fault_reads(
         "FS_OPTIONS",
-        [ReadFault::InFlight, ReadFault::InFlight, ReadFault::InFlight, ReadFault::InFlight, ReadFault::InFlight],
+        [
+            ReadFault::InFlight,
+            ReadFault::InFlight,
+            ReadFault::InFlight,
+            ReadFault::InFlight,
+            ReadFault::InFlight,
+        ],
     );
     let started = Instant::now();
-    rig.prepare(&empty(), rtl(10)).await.expect("in-flight refusals spend no try");
-    assert!(started.elapsed() >= Duration::from_millis(5 * 200), "paused between asks");
-    let asks = rig.lock().reads.iter().filter(|n| *n == "FS_OPTIONS").count();
+    rig.prepare(&empty(), rtl(10))
+        .await
+        .expect("in-flight refusals spend no try");
+    assert!(
+        started.elapsed() >= Duration::from_millis(5 * 200),
+        "paused between asks"
+    );
+    let asks = rig
+        .lock()
+        .reads
+        .iter()
+        .filter(|n| *n == "FS_OPTIONS")
+        .count();
     assert_eq!(asks, 6);
 
     // In flight for good: each try gives up after 3 s, and three tries fail the read.
     let rig = Rig::ardupilot().await;
-    rig.lock().fault_reads("FS_OPTIONS", std::iter::repeat_n(ReadFault::InFlight, 1000));
+    rig.lock()
+        .fault_reads("FS_OPTIONS", std::iter::repeat_n(ReadFault::InFlight, 1000));
     let started = Instant::now();
     let error = rig.prepare(&empty(), rtl(10)).await.err().expect("refused");
     assert_eq!(code(&error), "safety_read_failed");
     assert_eq!(params(&error)["name"], json!("FS_OPTIONS"));
-    assert!(started.elapsed() >= Duration::from_secs(9), "{:?}", started.elapsed());
-    assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= Duration::from_secs(9),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 /// R5, R6.
@@ -197,18 +232,36 @@ async fn preview_returns_current_values_and_plan() {
     rig.lock().rally = vec![rally(36.36, 127.39, 40.0)];
     let got = preview(&rig, &with_rtl_alt(40.0), None, builtin(), None).await;
     assert_eq!(got.current.link_loss, CurrentLinkLoss::Choice(off()));
-    assert!(matches!(got.current.rc, RcState::NotEnforced { .. }), "{:?}", got.current.rc);
+    assert!(
+        matches!(got.current.rc, RcState::NotEnforced { .. }),
+        "{:?}",
+        got.current.rc
+    );
     assert_eq!(got.current.rtl_alt_m, Some(15.0));
     assert_eq!(got.current.rally, vec![rally(36.36, 127.39, 40.0)]);
-    assert_eq!(got.current.gcs_sysid.as_ref().map(|p| p.value.value), Some(255.0));
-    assert_eq!(got.current.fence_action.as_ref().map(|p| p.value.value), Some(1.0));
+    assert_eq!(
+        got.current.gcs_sysid.as_ref().map(|p| p.value.value),
+        Some(255.0)
+    );
+    assert_eq!(
+        got.current.fence_action.as_ref().map(|p| p.value.value),
+        Some(1.0)
+    );
     assert!(!got.current.battery.is_empty());
     assert_eq!(got.suggested, builtin());
     assert_eq!(got.choice, rtl(10));
-    let rtl_alt = got.writes.iter().find(|w| w.name == "RTL_ALT").expect("RTL_ALT planned");
+    let rtl_alt = got
+        .writes
+        .iter()
+        .find(|w| w.name == "RTL_ALT")
+        .expect("RTL_ALT planned");
     assert_eq!(rtl_alt.current.exact, "i1500");
     assert_eq!(rtl_alt.wanted.exact, "i4000");
-    let enable = got.writes.iter().find(|w| w.name == "FS_GCS_ENABLE").expect("FS_GCS_ENABLE planned");
+    let enable = got
+        .writes
+        .iter()
+        .find(|w| w.name == "FS_GCS_ENABLE")
+        .expect("FS_GCS_ENABLE planned");
     assert_eq!(enable.wanted.exact, "i1");
     assert!(got.warnings.is_empty(), "{:?}", got.warnings);
     assert!(
@@ -246,18 +299,29 @@ async fn suggested_link_loss_source() {
     };
     let got = preview(&rig, &empty(), None, from_plan, None).await;
     assert_eq!(got.suggested, from_plan);
-    assert_eq!(got.choice, land(20), "without a choice the suggestion is planned");
+    assert_eq!(
+        got.choice,
+        land(20),
+        "without a choice the suggestion is planned"
+    );
     let value = serde_json::to_value(&got.suggested).unwrap();
     assert_eq!(value["source"], json!("plan"));
 
     let got = preview(&rig, &empty(), None, builtin(), None).await;
     assert_eq!(got.choice, rtl(10));
-    assert_eq!(serde_json::to_value(&got.suggested).unwrap()["source"], json!("builtin"));
+    assert_eq!(
+        serde_json::to_value(&got.suggested).unwrap()["source"],
+        json!("builtin")
+    );
     assert_eq!(BUILTIN_SUGGESTION.action, PrefillAction::Rtl);
     assert_eq!(BUILTIN_SUGGESTION.gcs_timeout_s, 10);
 
     let got = preview(&rig, &empty(), Some(off()), from_plan, None).await;
-    assert_eq!(got.choice, off(), "the request's choice wins over the suggestion");
+    assert_eq!(
+        got.choice,
+        off(),
+        "the request's choice wins over the suggestion"
+    );
 }
 
 /// R11.
@@ -330,7 +394,10 @@ async fn ardupilot_targets_are_superset() {
     let rig = Rig::ardupilot().await;
     rig.lock().rally = vec![rally(36.36, 127.39, 40.0)];
     let plan = rig.prepare(&empty(), rtl(10)).await.unwrap();
-    assert_eq!(kinds(&plan), vec![TargetKind::Home, TargetKind::Rally { index: 0 }]);
+    assert_eq!(
+        kinds(&plan),
+        vec![TargetKind::Home, TargetKind::Rally { index: 0 }]
+    );
 }
 
 /// N2, N3.
@@ -350,8 +417,14 @@ async fn px4_targets_follow_rtl_type() {
             .await
             .unwrap();
         let kinds = kinds(&plan);
-        assert!(kinds.contains(&TargetKind::Home), "RTL_TYPE {rtl_type}: {kinds:?}");
-        assert!(kinds.contains(&TargetKind::Rally { index: 0 }), "RTL_TYPE {rtl_type}: {kinds:?}");
+        assert!(
+            kinds.contains(&TargetKind::Home),
+            "RTL_TYPE {rtl_type}: {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&TargetKind::Rally { index: 0 }),
+            "RTL_TYPE {rtl_type}: {kinds:?}"
+        );
         let has_landing = kinds
             .iter()
             .any(|kind| matches!(kind, TargetKind::MissionLanding { .. }));
@@ -380,8 +453,14 @@ fn loiter_turns_radius_never_zero() {
         },
     );
     assert!(
-        issues.iter().any(|issue| issue.code == PlanIssueCode::ValueOutOfRange
-            && issue.params.get("field").and_then(|f| f.as_str()).is_some_and(|f| f.contains("radius"))),
+        issues
+            .iter()
+            .any(|issue| issue.code == PlanIssueCode::ValueOutOfRange
+                && issue
+                    .params
+                    .get("field")
+                    .and_then(|f| f.as_str())
+                    .is_some_and(|f| f.contains("radius"))),
         "{issues:?}"
     );
 }

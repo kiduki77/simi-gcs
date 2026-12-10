@@ -30,7 +30,9 @@ use ops_mission::safety::{
 };
 use serde_json::Value;
 use simi_http::{Actor, ApiError, Role};
-use simi_mavlink::{Firmware, FirmwareVersion, IntType, ParamConvention, ParamType, ParamValue, Profile};
+use simi_mavlink::{
+    Firmware, FirmwareVersion, IntType, ParamConvention, ParamType, ParamValue, Profile,
+};
 use simi_store::{Store, StoreError};
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -236,7 +238,11 @@ pub struct Vehicle {
 }
 
 impl Vehicle {
-    fn new(firmware: Firmware, version: FirmwareVersion, params: &[(&str, ParamValue, ParamType)]) -> Self {
+    fn new(
+        firmware: Firmware,
+        version: FirmwareVersion,
+        params: &[(&str, ParamValue, ParamType)],
+    ) -> Self {
         Vehicle {
             firmware,
             version: Some(version),
@@ -706,7 +712,8 @@ impl SafetyVehicle for FakeVehicle {
                 vehicle.fence_uploads.push((names.clone(), action));
                 vehicle.fence = Some((names, action));
                 // G2-17 turns the polygon fence on with the upload.
-                if let Some((ParamValue::Int(bits), _)) = vehicle.params.get("FENCE_TYPE").copied() {
+                if let Some((ParamValue::Int(bits), _)) = vehicle.params.get("FENCE_TYPE").copied()
+                {
                     vehicle.put("FENCE_TYPE", int(bits | 0b100));
                 }
                 Ok(())
