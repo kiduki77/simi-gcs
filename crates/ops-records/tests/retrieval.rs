@@ -467,6 +467,18 @@ impl Gcs {
         panic!("{} was never removed", dir.display());
     }
 
+    /// Waits for a task to remove its partial files, which it does as it stops, after the commit
+    /// or the cancel the job's state already shows.
+    async fn until_no_partials(&self) {
+        for _ in 0..500 {
+            if self.partial_entries().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("partial files left: {:?}", self.partial_entries());
+    }
+
     fn partial_entries(&self) -> Vec<String> {
         std::fs::read_dir(self.archive.root().join(".partial"))
             .map(|entries| {
@@ -561,11 +573,7 @@ async fn a_sortie_is_fetched_in_chunks_verified_and_indexed() {
         1,
         "the cache filler is woken"
     );
-    assert_eq!(
-        gcs.partial_entries(),
-        Vec::<String>::new(),
-        "nothing is left in the partial area"
-    );
+    gcs.until_no_partials().await;
     gcs.assert_index_matches_disk().await;
 
     let audit = gcs.audit_params().await;
@@ -789,11 +797,7 @@ async fn cancel_stops_at_a_chunk_boundary_and_removes_the_partial_files() {
     assert_eq!(audit[1].0, "records.retrieval_cancel");
     assert_eq!(audit[1].1["sysid"], 3);
 
-    assert_eq!(
-        gcs.partial_entries(),
-        Vec::<String>::new(),
-        "the cancelled job's partial files are gone"
-    );
+    gcs.until_no_partials().await;
 
     let (status, next) = gcs.start(None).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{next}");
