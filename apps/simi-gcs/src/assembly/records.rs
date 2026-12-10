@@ -7,26 +7,31 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fleet_agent::sorties::{
-    Chunk, ChunkError as WireChunkError, ListingError as WireError, RejectedSortie, SortieFile,
-    SortieListing, SortieListingError, SortieOffer, SortieState, Stamp, fetch_chunk, list_sorties,
+    Chunk, ChunkError as WireChunkError, FlightLogYieldError, ListingError as WireError,
+    RejectedSortie, ReleaseAnswer as WireReleaseAnswer, ReleaseReason, SortieFile,
+    SortieId as WireSortieId, SortieListing, SortieListingError, SortieOffer, SortieReleaseError,
+    SortieState, Stamp, fetch_chunk, list_sorties, release_sortie, yield_flight_log,
 };
 use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Registry;
 use ops_api::Sysid;
-use ops_records::auto::AutoRetrieval;
+use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
 use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
     OfferedSortie, OfferedSorties, RejectedOffer,
 };
-use ops_records::release::{CompanionReleasePort, ReleaseAnswer, ReleaseCallError};
+use ops_records::release::{
+    CompanionReleasePort, ReleaseAnswer, ReleaseCallError, SortieReleaseVehicleReason,
+};
 use ops_records::retrieval::{
     CHUNK_BYTES, ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
 };
 use ops_records::yield_port::{FlightLogYieldPort, YieldAnswer, YieldError};
-use ops_vehicle::LogYield;
+use ops_vehicle::{Delivery, Fleet, LogYield, VehicleEvent, VehicleEventKind};
 use simi_http::BoxFuture;
 use simi_store::{Store, StoreError};
+use tokio::sync::mpsc;
 
 use super::ops::Ops;
 
@@ -84,10 +89,80 @@ pub struct RecordsTasks {
 }
 
 impl RecordsTasks {
+    /// Starts the auto watcher over the fleet's armed changes, and binds the A-23 arm hook to the
+    /// paired companion's yield.
+    pub fn start(
+        retrievals: Retrievals,
+        registry: &Registry,
+        agent: &FleetAgent,
+        ops: &Ops,
+    ) -> RecordsTasks {
+        let hook: Arc<dyn LogYield> = Arc::new(CompanionYield {
+            registry: registry.clone(),
+            agent: agent.clone(),
+        });
+        if ops.log_yield.set(hook).is_err() {
+            tracing::error!("the arm hook was already bound");
+        }
+        let (signals, receiver) = mpsc::channel(SIGNALS);
+        tokio::spawn(forward_armed(ops.fleet.clone(), signals));
+        let auto = AutoRetrieval::spawn(AutoParts {
+            retrievals: retrievals.clone(),
+            vehicles: Arc::clone(&ops.vehicles),
+            guard: ops.guard.clone(),
+            listings: Arc::new(AgentSorties {
+                registry: registry.clone(),
+                agent: agent.clone(),
+            }),
+            signals: receiver,
+        });
+        RecordsTasks { auto, retrievals }
+    }
+
     /// Stops the auto watcher first, so no landing start races the retrievals' drain, then the
     /// retrieval and release tasks.
     pub async fn stop(&self) {
-        todo!("G6-03 records shutdown")
+        self.auto.stop().await;
+        self.retrievals.stop().await;
+    }
+}
+
+/// The watcher's signal queue. A full queue becomes a `Missed`, which resyncs from the snapshot.
+const SIGNALS: usize = 256;
+
+/// Forwards the fleet's armed changes to the auto watcher, and a lag on either side as `Missed`.
+async fn forward_armed(fleet: Fleet, signals: mpsc::Sender<ArmedSignal>) {
+    let mut events = fleet.events();
+    drop(fleet);
+    let mut missed = 0;
+    while let Some(delivery) = events.recv().await {
+        let signal = match delivery {
+            Delivery::Event(VehicleEvent {
+                sysid,
+                kind: VehicleEventKind::ArmedChanged(armed),
+                ..
+            }) => ArmedSignal::Changed { sysid, armed },
+            Delivery::Event(_) => continue,
+            Delivery::Missed(count) => {
+                missed += count;
+                continue;
+            }
+        };
+        if missed > 0 {
+            match signals.try_send(ArmedSignal::Missed(missed)) {
+                Ok(()) => missed = 0,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    missed += 1;
+                    continue;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => return,
+            }
+        }
+        match signals.try_send(signal) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => missed += 1,
+            Err(mpsc::error::TrySendError::Closed(_)) => return,
+        }
     }
 }
 
@@ -97,31 +172,138 @@ pub struct CompanionYield {
     pub agent: FleetAgent,
 }
 
-impl FlightLogYieldPort for CompanionYield {
-    fn yield_log_pull(&self, _sysid: Sysid) -> BoxFuture<'_, Result<YieldAnswer, YieldError>> {
-        todo!("G6-03 companion yield")
+impl CompanionYield {
+    fn paired(&self, sysid: Sysid) -> Option<PairedAgent> {
+        let device = self.registry.paired_device(sysid)?;
+        let agent = PairedAgent::parse(&device.address, &device.public_key);
+        if agent.is_none() {
+            tracing::error!(device_id = device.device_id, "stored device does not parse");
+        }
+        agent
     }
 }
 
+impl FlightLogYieldPort for CompanionYield {
+    fn yield_log_pull(&self, sysid: Sysid) -> BoxFuture<'_, Result<YieldAnswer, YieldError>> {
+        let paired = self.paired(sysid);
+        Box::pin(async move {
+            let agent = paired.ok_or(YieldError::NotPaired)?;
+            let answer = yield_flight_log(&self.agent.client(agent))
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, sysid = sysid.get(), "flight log yield not answered");
+                    yield_error(&error)
+                })?;
+            Ok(YieldAnswer {
+                answered: answer.answered,
+                was_pulling: answer.was_pulling,
+                sortie_id: answer.sortie_id,
+                attempts: answer.attempts,
+            })
+        })
+    }
+}
+
+/// True only when the companion's recorder answered that it paused a running pull. Without a
+/// paired companion it answers at once, so the arm is not delayed.
 impl LogYield for CompanionYield {
-    fn pause_log_download(&self, _sysid: Sysid) -> BoxFuture<'_, bool> {
-        todo!("G6-03 arm hook")
+    fn pause_log_download(&self, sysid: Sysid) -> BoxFuture<'_, bool> {
+        if self.paired(sysid).is_none() {
+            return Box::pin(async { false });
+        }
+        Box::pin(async move {
+            self.yield_log_pull(sysid)
+                .await
+                .is_ok_and(|answer| answer.answered && answer.was_pulling)
+        })
+    }
+}
+
+fn yield_error(error: &FlightLogYieldError) -> YieldError {
+    match error {
+        FlightLogYieldError::Agent(
+            AgentError::TlsPinMismatch(_) | AgentError::ResponseSignatureInvalid(_),
+        ) => YieldError::ResponseForged,
+        FlightLogYieldError::Agent(
+            AgentError::Unreachable(_) | AgentError::Tls(_) | AgentError::Protocol(_),
+        ) => YieldError::Unreachable,
+        FlightLogYieldError::Agent(
+            AgentError::Unsignable(_) | AgentError::ResponseTooLarge { .. },
+        )
+        | FlightLogYieldError::Invalid => YieldError::Invalid,
+        FlightLogYieldError::Status(404 | 405) => YieldError::Unsupported,
+        FlightLogYieldError::Status(status) => YieldError::Status(*status),
     }
 }
 
 impl CompanionReleasePort for AgentSorties {
-    fn paired_sysid(&self, _device: &DeviceId) -> Option<Sysid> {
-        todo!("G6-03 paired_sysid")
+    fn paired_sysid(&self, device: &DeviceId) -> Option<Sysid> {
+        self.registry
+            .devices()
+            .values()
+            .find(|paired| {
+                paired.released_at.is_none()
+                    && DeviceId::parse(&paired.device_id).as_ref() == Some(device)
+            })
+            .map(|paired| paired.sysid)
     }
 
+    /// Reads the pairing when called, as `fetch` does: the DELETE goes only to `device`, and only
+    /// while it is still paired to the sysid the guard checked.
     fn release(
         &self,
-        _sysid: Sysid,
-        _device: &DeviceId,
-        _sortie: &SortieId,
-        _generation: NonZeroU64,
+        sysid: Sysid,
+        device: &DeviceId,
+        sortie: &SortieId,
+        generation: NonZeroU64,
     ) -> BoxFuture<'_, Result<ReleaseAnswer, ReleaseCallError>> {
-        todo!("G6-03 release")
+        let paired = self
+            .paired(sysid)
+            .filter(|(_, paired)| paired == device)
+            .map(|(agent, _)| agent);
+        let wire_id = sortie.as_str().parse::<WireSortieId>().ok();
+        let sortie = sortie.clone();
+        Box::pin(async move {
+            let agent = paired.ok_or(ReleaseCallError::NotPaired)?;
+            let Some(wire_id) = wire_id else {
+                tracing::error!(sortie = %sortie, "archive sortie id is no wire sortie id");
+                return Err(ReleaseCallError::NotPaired);
+            };
+            let answer = release_sortie(&self.agent.client(agent), &wire_id, generation)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, sysid = sysid.get(), sortie = %sortie, "sortie release not answered");
+                    match error {
+                        SortieReleaseError::Invalid => ReleaseCallError::Invalid,
+                        SortieReleaseError::Agent(_) | SortieReleaseError::Status(_) => {
+                            ReleaseCallError::Lost
+                        }
+                    }
+                })?;
+            Ok(match answer {
+                WireReleaseAnswer::Released {
+                    generation,
+                    already,
+                    reason,
+                    ..
+                } => ReleaseAnswer::Released {
+                    generation,
+                    already,
+                    reason: match reason {
+                        ReleaseReason::ReleasedByGcs => SortieReleaseVehicleReason::ReleasedByGcs,
+                        ReleaseReason::DiskFloor => SortieReleaseVehicleReason::DiskFloor,
+                        ReleaseReason::Unknown => SortieReleaseVehicleReason::Unknown,
+                    },
+                },
+                WireReleaseAnswer::GenerationMismatch { generation } => {
+                    ReleaseAnswer::GenerationMismatch {
+                        vehicle_generation: generation,
+                    }
+                }
+                WireReleaseAnswer::LogPending => ReleaseAnswer::LogPending,
+                WireReleaseAnswer::NotFound => ReleaseAnswer::NotFound,
+            })
+        })
     }
 }
 

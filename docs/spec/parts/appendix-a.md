@@ -435,7 +435,7 @@
 - 이유: 동반 컴퓨터가 로그를 받는 동안 ArduPilot이 "PreArm: Downloading logs"로 시동을 거부해, 배터리 교체 뒤 비행이 최대 30분 막혔다(ISS-192, dx-sky_drone #24). `66d824f079`(2026-11-04, PR #320).
 - 출처: `dispatch.py:55`(`FLIGHT_LOG_YIELD_WAIT_S = 2.0`), `:849-850`, `:912-922`, `:958-966`.
 - 옛 시험: `tests/commands/test_arm_flight_log_yield.py` 9개(`test_the_wait_before_arm_is_bounded_at_two_seconds`, `test_a_companion_that_fails_does_not_stop_the_arm`, `test_a_command_arriving_during_the_yield_wait_drops_the_pending_arm`, `test_the_arm_is_validated_again_against_the_state_after_the_wait`, `test_a_px4_vehicle_is_never_asked_because_px4_arms_while_logs_download` 등).
-- Rust: `crates/ops-vehicle/src/command/arm_yield.rs`(`LOG_YIELD_WAIT`, `LogYield`, 기체별 최신 명령 번호 `Latest`)와 `issue.rs`의 `Commander::issue`. 취소는 409 `arm_cancelled`다(옛 `precondition_failed` 상황). 앱은 아직 훅을 넘기지 않는다. 동반 컴퓨터에 묻는 길은 함대 에이전트(G5)가 만든다.
+- Rust: `crates/ops-vehicle/src/command/arm_yield.rs`(`LOG_YIELD_WAIT`, `LogYield`, 기체별 최신 명령 번호 `Latest`)와 `issue.rs`의 `Commander::issue`. 취소는 409 `arm_cancelled`다(옛 `precondition_failed` 상황). 앱은 `apps/simi-gcs/src/assembly/records.rs`의 `CompanionYield`를 훅으로 넘긴다. 짝지은 동반 컴퓨터가 없으면 네트워크 없이 곧바로 false다. 함대 에이전트가 생기기 전의 arm은 `LateLogYield`가 곧바로 false로 답한다. 양보 경로 `POST /api/ops/v1/vehicles/{sysid}/flight-log/yield`도 같은 호출을 쓴다(G6-03).
 - 시험: `a23_ardupilot_arm_waits_log_yield_2s_then_revalidates`
 - PR: G2-15
 

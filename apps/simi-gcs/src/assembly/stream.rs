@@ -1479,6 +1479,7 @@ mod tests {
                 )
                 .await
                 .unwrap(),
+                landing: &tokio::sync::watch::channel(ops_records::auto::LandingBook::new()).1,
                 video: &crate::assembly::video::start(
                     dir.path(),
                     &crate::config::GcsConfig::default(),

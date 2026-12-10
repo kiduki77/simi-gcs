@@ -86,6 +86,8 @@ pub struct Domains<'a> {
     pub world_packages: &'a ops_mission::world_import::WorldPackages,
     /// Sortie retrieval from the vehicles into the archive.
     pub retrievals: &'a ops_records::Retrievals,
+    /// Why each vehicle's last landing sortie was not auto-retrieved.
+    pub landing: &'a tokio::sync::watch::Receiver<ops_records::auto::LandingBook>,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
 }
@@ -119,6 +121,7 @@ pub fn assemble(
         terrain,
         world_packages,
         retrievals,
+        landing,
         video,
         basemap,
     } = *domains;
@@ -133,8 +136,12 @@ pub fn assemble(
             registry: registry.clone(),
             agent: agent.clone(),
         }),
-        tokio::sync::watch::channel(ops_records::auto::LandingBook::new()).1,
+        landing.clone(),
     );
+    let log_yield = Arc::new(records::CompanionYield {
+        registry: registry.clone(),
+        agent: agent.clone(),
+    });
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
@@ -254,6 +261,8 @@ pub fn assemble(
         .nest(OPS_API, video.hook_routes())
         .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
+        .nest(OPS_API, ops_records::release_routes(retrievals.clone()))
+        .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
