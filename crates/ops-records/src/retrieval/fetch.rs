@@ -2,9 +2,10 @@
 //! verifying it, and committing the job with the index row while the verified files move into the
 //! generation's archive directory.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Write as _};
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -15,7 +16,7 @@ use sha2::{Digest, Sha256};
 use simi_store::rusqlite::params;
 use simi_store::{Durability, StoreError};
 
-use super::jobs::{load, prune, to_i64};
+use super::jobs::{directory_generations, load, prune, to_i64};
 use super::{
     ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, Stop, blocked,
     sweep_sortie,
@@ -38,13 +39,13 @@ pub(super) async fn run(
     let staging = inner.staging(job.id);
     let (state, reason, received) = match fetched {
         Ok(received) => match commit(inner, &job, now).await {
-            Ok(Committed::Indexed) => {
+            Ok(Committed::Indexed { kept }) => {
                 (inner.parts.on_indexed)();
                 let sortie_dir = inner.parts.archive.sortie_dir(&job.key);
-                let (generation, staged) = (job.generation, staging.clone());
+                let staged = staging.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     remove_dir_if_present(&staged);
-                    sweep_sortie(&sortie_dir, &[generation]);
+                    sweep_sortie(&sortie_dir, &kept);
                 })
                 .await;
                 (RetrievalState::Verified, None, received)
@@ -54,6 +55,11 @@ pub(super) async fn run(
             Ok(Committed::HeldOtherwise) => (
                 RetrievalState::Failed,
                 Some(RetrievalReason::SortieChanged),
+                received,
+            ),
+            Ok(Committed::HeldNewer) => (
+                RetrievalState::Failed,
+                Some(RetrievalReason::NewerGeneration),
                 received,
             ),
             Err(error) => {
@@ -127,12 +133,16 @@ async fn stopped_by_cancel(
 /// How a commit ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Committed {
-    Indexed,
+    /// Indexed. `kept` is every generation the index or an open job names in the sortie's
+    /// directory, as a volume that folds case shares it with other spellings of the key.
+    Indexed { kept: Vec<NonZeroU64> },
     /// The job is no longer running, as when it was cancelled. Nothing was written or moved.
     NotRunning,
     /// The index holds this generation with other bytes at one of the job's paths, which the
     /// vehicle's contract rules out. Nothing was written or moved.
     HeldOtherwise,
+    /// The index holds a newer generation. Nothing was written or moved.
+    HeldNewer,
 }
 
 /// The job's `verified` transition and its index row, in one transaction, with the verified files
@@ -151,20 +161,23 @@ pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<Committ
         .parts
         .store
         .write(Durability::Critical, move |tx| {
-            if let Some(held) = index::get(tx, &key)?
-                && held.row.generation == generation
-            {
-                let named: HashMap<&str, &str> = held
-                    .files
-                    .iter()
-                    .map(|file| (file.path.as_str(), file.sha256.as_str()))
-                    .collect();
-                if files.iter().any(|file| {
-                    named
-                        .get(file.path.as_str())
-                        .is_some_and(|sha256| *sha256 != file.sha256)
-                }) {
-                    return Ok(Committed::HeldOtherwise);
+            if let Some(held) = index::get(tx, &key)? {
+                if held.row.generation > generation {
+                    return Ok(Committed::HeldNewer);
+                }
+                if held.row.generation == generation {
+                    let named: HashMap<&str, &str> = held
+                        .files
+                        .iter()
+                        .map(|file| (file.path.as_str(), file.sha256.as_str()))
+                        .collect();
+                    if files.iter().any(|file| {
+                        named
+                            .get(file.path.as_str())
+                            .is_some_and(|sha256| *sha256 != file.sha256)
+                    }) {
+                        return Ok(Committed::HeldOtherwise);
+                    }
                 }
             }
             let changed = tx.execute(
@@ -183,8 +196,9 @@ pub(super) async fn commit(inner: &Inner, job: &Job, now: i64) -> Result<Committ
                 )),
             })?;
             prune(tx, now)?;
+            let kept = directory_generations(tx, &key)?;
             publish_files(&files, &staging, &generation_dir)?;
-            Ok(Committed::Indexed)
+            Ok(Committed::Indexed { kept })
         })
         .await
 }
@@ -337,13 +351,15 @@ async fn until_blocked(inner: &Inner, sysid: Sysid) -> BlockReason {
     }
 }
 
-/// Moves each verified staged copy to its path in the generation's directory. A file the directory
-/// already held with its sha256 has no staged copy and stays.
+/// Moves each verified staged copy to its path in the generation's directory, and syncs every
+/// directory a move wrote, up to the archive root, before the commit names the files. A file the
+/// directory already held with its sha256 has no staged copy and stays.
 pub(super) fn publish_files(
     files: &[SortieFile],
     staging: &Path,
     generation_dir: &Path,
 ) -> io::Result<()> {
+    let mut written = BTreeSet::new();
     for file in files {
         let staged = staging.join(staged_name(file));
         if !staged.is_file() {
@@ -352,9 +368,39 @@ pub(super) fn publish_files(
         let target = generation_dir.join(&file.path);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
+            written.extend(
+                parent
+                    .ancestors()
+                    .take_while(|dir| dir.starts_with(generation_dir))
+                    .map(Path::to_path_buf),
+            );
         }
         std::fs::rename(&staged, &target)?;
     }
+    if !written.is_empty() {
+        // The sortie directory, the device directory and the archive root.
+        written.extend(
+            generation_dir
+                .ancestors()
+                .skip(1)
+                .take(3)
+                .map(Path::to_path_buf),
+        );
+    }
+    for dir in &written {
+        sync_dir(dir)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// std opens no directory as a file on Windows. NTFS logs the rename's directory entries itself.
+#[cfg(not(unix))]
+fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 //! The `retrieval_jobs` table: planning a start, reading jobs back, and pruning finished ones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU64;
 
 use ops_api::Sysid;
@@ -16,10 +16,18 @@ use crate::{RecordOrigin, RecordsError};
 const KEEP_FINISHED: i64 = 1000;
 const KEEP_FINISHED_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
+/// Whether a start for `offer` resumes `job` instead of superseding it: the same generation, with
+/// every file of the job still offered as it was.
+pub(super) fn resumes(job: &Job, offer: &OfferedSortie) -> bool {
+    let offered: HashSet<&SortieFile> = offer.files.iter().collect();
+    job.generation == offer.generation && job.files.iter().all(|file| offered.contains(file))
+}
+
 /// Resumes the sortie's open job when it is for the offered generation and files, or replaces it
 /// with a new one. The job fetches what was asked, what the open job fetches, and what the index
 /// already holds of this generation, so the index row it writes loses nothing. The id of the open
-/// job it superseded goes with it.
+/// job it superseded goes with it. A generation older than the indexed one is refused: its job
+/// would replace the archive's newer files with older ones.
 pub(super) fn plan_job(
     tx: &Transaction<'_>,
     key: &SortieKey,
@@ -39,19 +47,23 @@ pub(super) fn plan_job(
         .iter()
         .map(|file| (file.path.clone(), file.clone()))
         .collect();
-    if let Some(held) = index::get(tx, key)?
-        && held.row.generation == offer.generation
-    {
-        for file in held.files.iter().filter(still_offered) {
-            wanted.insert(file.path.clone(), file.clone());
+    if let Some(held) = index::get(tx, key)? {
+        if held.row.generation > offer.generation {
+            return Err(RecordsError::GenerationRegressed {
+                held: held.row.generation.get(),
+                offered: offer.generation.get(),
+            });
+        }
+        if held.row.generation == offer.generation {
+            for file in held.files.iter().filter(still_offered) {
+                wanted.insert(file.path.clone(), file.clone());
+            }
         }
     }
     // The caller holds the sortie's slot, so a `running` row here has no task: its last state
     // write failed. It resumes like any open job.
     let open = open_job(tx, key)?;
-    let resumable = open.as_ref().filter(|job| {
-        job.generation == offer.generation && job.files.iter().all(|file| still_offered(&file))
-    });
+    let resumable = open.as_ref().filter(|job| resumes(job, offer));
     if let Some(job) = resumable {
         for file in &job.files {
             wanted.insert(file.path.clone(), file.clone());
@@ -106,7 +118,7 @@ pub(super) fn plan_job(
                     key.device.as_str(),
                     key.sortie.as_str(),
                     sysid.get(),
-                    to_i64(offer.generation.get()),
+                    index::generation_column(offer.generation)?,
                     origin.as_str(),
                     offer.armed_at_ms,
                     offer.disarmed_at_ms,
@@ -123,6 +135,33 @@ pub(super) fn plan_job(
     };
     let job = load(tx, id)?.ok_or(RecordsError::Storage)?;
     Ok((job, superseded))
+}
+
+/// Every generation that the index or an open job names for a sortie sharing `key`'s directory,
+/// where a volume that folds ASCII case puts them all.
+pub(super) fn directory_generations(
+    conn: &Connection,
+    key: &SortieKey,
+) -> Result<Vec<NonZeroU64>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT generation FROM sorties
+             WHERE device_id = ?1 COLLATE NOCASE AND sortie_id = ?2 COLLATE NOCASE
+         UNION SELECT generation FROM retrieval_jobs
+             WHERE device_id = ?1 COLLATE NOCASE AND sortie_id = ?2 COLLATE NOCASE
+                 AND state IN {OPEN_STATES}"
+    ))?;
+    let rows = statement.query_map(params![key.device.as_str(), key.sortie.as_str()], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    let mut generations = Vec::new();
+    for row in rows {
+        let generation = u64::try_from(row?)
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| corrupt("generation"))?;
+        generations.push(generation);
+    }
+    Ok(generations)
 }
 
 /// Drops finished jobs past the newest [`KEEP_FINISHED`] and older than [`KEEP_FINISHED_MS`].

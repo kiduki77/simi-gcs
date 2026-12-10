@@ -17,17 +17,21 @@ use ops_api::{
     IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
     VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
-use ops_records::index::{self, Archive, DeviceId, EndReason, Holding, SortieFile, SortieId};
+use ops_records::RecordOrigin;
+use ops_records::index::{
+    self, Archive, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, SortieFile, SortieId,
+    SortieIndexRow, SortieKey,
+};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferState, OfferedSortie, OfferedSorties,
 };
 use ops_records::retrieval::{
-    ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
+    ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, RetrievalState, Retrievals,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
-use simi_store::Store;
+use simi_store::{Durability, Store};
 use tempfile::TempDir;
 use tokio::sync::{Semaphore, watch};
 use tower::ServiceExt;
@@ -512,6 +516,39 @@ impl Gcs {
     }
 }
 
+/// Indexes `key` at `generation` holding one file, `x.bin`, and writes it into the archive, as
+/// another writer of the index would.
+async fn index_beside(gcs: &Gcs, key: SortieKey, generation: u64) -> std::path::PathBuf {
+    let generation = NonZeroU64::new(generation).unwrap();
+    let file = gcs.archive.generation_dir(&key, generation).join("x.bin");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"x").unwrap();
+    let sortie = IndexedSortie {
+        row: SortieIndexRow {
+            key,
+            generation,
+            origin: RecordOrigin::Real,
+            sysid: Sysid::new(3),
+            armed_at_ms: None,
+            disarmed_at_ms: None,
+            end: EndReason::Disarm,
+            holding: Holding::All,
+            archive: ArchiveState::Ok,
+        },
+        files: vec![SortieFile {
+            path: "x.bin".to_owned(),
+            role: "channel".to_owned(),
+            sha256: sha_hex(b"x"),
+            bytes: 1,
+        }],
+    };
+    gcs.store
+        .write(Durability::Normal, move |tx| index::put(tx, &sortie, 0))
+        .await
+        .unwrap();
+    file
+}
+
 fn key() -> index::SortieKey {
     index::SortieKey {
         device: DeviceId::parse(DEVICE).unwrap(),
@@ -993,6 +1030,87 @@ async fn a_restart_removes_generation_files_no_index_or_open_job_names() {
     assert!(!restarted.generation_dir(2).exists());
     assert_eq!(restarted.partial_entries(), Vec::<String>::new());
     restarted.assert_index_matches_disk().await;
+}
+
+#[tokio::test]
+async fn a_device_id_spelled_in_other_case_is_the_same_archive_key() {
+    let gcs = gcs(Vehicle::with(&[("m.bin", b"generation one")])).await;
+    let (_, job) = gcs.start(None).await;
+    gcs.until_state(&job["id"], "verified").await;
+
+    let shouted = DeviceId::parse(&DEVICE.to_ascii_uppercase()).unwrap();
+    let lowered = DeviceId::parse(&DEVICE.to_ascii_lowercase()).unwrap();
+    assert_eq!(
+        (shouted.as_str(), lowered.as_str()),
+        (DEVICE, DEVICE),
+        "one spelling, the drone's"
+    );
+    let variant = SortieKey {
+        device: shouted,
+        sortie: SortieId::parse(SORTIE).unwrap(),
+    };
+    let fifth = index_beside(&gcs, variant, 5).await;
+    let Gcs { store, dir, .. } = gcs;
+
+    let restarted = gcs_on(dir, store, Vehicle::with(&[("m.bin", b"generation one")])).await;
+    assert_eq!(restarted.held().await.unwrap().row.generation.get(), 5);
+    assert!(fifth.is_file(), "the generation the index names stays");
+    restarted.assert_index_matches_disk().await;
+    assert!(!restarted.generation_dir(1).exists());
+}
+
+#[tokio::test]
+async fn a_commit_never_removes_a_generation_another_spelling_of_its_sortie_holds() {
+    let gcs = gcs(Vehicle::with(&[("m.bin", b"generation one")])).await;
+    let other = SortieKey {
+        device: DeviceId::parse(DEVICE).unwrap(),
+        sortie: SortieId::parse(&SORTIE.to_ascii_lowercase()).unwrap(),
+    };
+    assert_ne!(other, key());
+    let beside = index_beside(&gcs, other, 5).await;
+
+    let mut book = gcs.retrievals.subscribe();
+    let (_, job) = gcs.start(None).await;
+    let id = job["id"].as_i64().unwrap();
+    // The task publishes its end only after its post-commit sweep.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        book.wait_for(|book| {
+            book.get(&id)
+                .is_some_and(|job| job.state == RetrievalState::Verified)
+        }),
+    )
+    .await
+    .expect("the task ends")
+    .unwrap();
+    assert!(
+        beside.is_file(),
+        "a volume that folds case shares the directory; the sweep keeps the other key's generation"
+    );
+    gcs.assert_index_matches_disk().await;
+    let Gcs { store, dir, .. } = gcs;
+
+    let restarted = gcs_on(dir, store, Vehicle::with(&[("m.bin", b"generation one")])).await;
+    assert!(beside.is_file(), "and so does the startup sweep");
+    restarted.assert_index_matches_disk().await;
+}
+
+#[tokio::test]
+async fn a_listing_with_an_older_generation_than_the_archive_holds_is_refused() {
+    let mut second = Vehicle::with(&[("m.bin", b"generation two")]);
+    second.generation = 2;
+    let gcs = gcs(second).await;
+    let (_, job) = gcs.start(None).await;
+    gcs.until_state(&job["id"], "verified").await;
+
+    *gcs.companion.vehicle.lock().unwrap() = Vehicle::with(&[("m.bin", b"generation one")]);
+    let (status, refused) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "sortie_generation_regressed");
+    assert_eq!(refused["params"]["held_generation"], 2);
+    assert_eq!(refused["params"]["offered_generation"], 1);
+    assert_eq!(gcs.held().await.unwrap().row.generation.get(), 2);
+    gcs.assert_index_matches_disk().await;
 }
 
 #[tokio::test]

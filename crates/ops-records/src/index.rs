@@ -43,13 +43,23 @@ fn is_directory_name(id: &str) -> bool {
         && !WINDOWS_DEVICE_NAMES.contains(&id.to_ascii_lowercase().as_str())
 }
 
-/// The companion device a sortie came from, as the registry names it.
+/// The companion device a sortie came from, as the registry names it. One spelling only, the
+/// registry's and the drone's: lowercase through the first `-`, uppercase after it, as in
+/// `dx-0123456789ABCDEF`. Windows folds case in paths, so two spellings would share a directory.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeviceId(String);
 
 impl DeviceId {
+    /// The id in its one spelling.
     pub fn parse(id: &str) -> Option<Self> {
-        is_directory_name(id).then(|| Self(id.to_owned()))
+        if !is_directory_name(id) {
+            return None;
+        }
+        let split = id.find('-').map_or(0, |dash| dash + 1);
+        let (prefix, digits) = id.split_at(split);
+        Some(Self(
+            prefix.to_ascii_lowercase() + &digits.to_ascii_uppercase(),
+        ))
     }
 
     pub fn as_str(&self) -> &str {
@@ -88,6 +98,20 @@ impl fmt::Display for SortieId {
 pub struct SortieKey {
     pub device: DeviceId,
     pub sortie: SortieId,
+}
+
+impl SortieKey {
+    /// Whether `other` names the same sortie directory on a volume that folds ASCII case, as
+    /// Windows does.
+    pub fn shares_directory(&self, other: &SortieKey) -> bool {
+        self.device
+            .as_str()
+            .eq_ignore_ascii_case(other.device.as_str())
+            && self
+                .sortie
+                .as_str()
+                .eq_ignore_ascii_case(other.sortie.as_str())
+    }
 }
 
 /// How the vehicle closed the sortie. `Unknown` is a reason this GCS does not know, or none given.
@@ -238,6 +262,16 @@ impl Archive {
     pub fn generation_dir(&self, key: &SortieKey, generation: NonZeroU64) -> PathBuf {
         self.sortie_dir(key).join(generation_dir_name(generation))
     }
+}
+
+/// A generation as SQLite stores it. The listing boundary refuses one above `i64::MAX`, so this
+/// refuses only what skipped it.
+pub(crate) fn generation_column(generation: NonZeroU64) -> Result<i64, StoreError> {
+    i64::try_from(generation.get()).map_err(|error| {
+        StoreError::from(simi_store::rusqlite::Error::ToSqlConversionFailure(
+            Box::new(error),
+        ))
+    })
 }
 
 /// `g` and the generation, the name of a generation's directory.
@@ -414,7 +448,7 @@ pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<
         params![
             device,
             id,
-            i64::try_from(row.generation.get()).unwrap_or(i64::MAX),
+            generation_column(row.generation)?,
             row.origin.as_str(),
             row.sysid.map(Sysid::get),
             row.armed_at_ms,

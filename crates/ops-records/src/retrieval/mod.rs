@@ -14,7 +14,8 @@
 //! own directory, and the directory of the generation it replaced is removed after the commit. A
 //! crash between the moves and the commit leaves only files the index does not name, and
 //! [`Retrievals::open`] removes every generation directory and partial directory that neither the
-//! index nor an open job names.
+//! index nor an open job names. Windows folds ASCII case in paths, so both sweeps keep a generation
+//! that any key differing only in case names, and a start is refused while such a key holds a slot.
 //!
 //! The guard is asked before the job starts, which refuses, and before each chunk, which pauses the
 //! job as `paused_armed`. Only a person resumes it, by starting the sortie again.
@@ -53,7 +54,7 @@ mod fetch;
 mod jobs;
 
 use fetch::{file_len, part_name, remove_dir_if_present, run, space, staged_name};
-use jobs::{load, open_job, open_jobs, plan_job, prune, select};
+use jobs::{load, open_job, open_jobs, plan_job, prune, resumes, select};
 
 /// The bytes asked for in one ranged request, as the old GCS asked.
 pub const CHUNK_BYTES: u64 = 1024 * 1024;
@@ -501,7 +502,7 @@ impl Retrievals {
         chosen: Vec<SortieFile>,
     ) -> Result<Job, RecordsError> {
         let parts = &self.inner.parts;
-        self.check_space(&key, offer.generation, &chosen).await?;
+        self.check_space(&key, &offer, &chosen).await?;
         let origin = match parts
             .vehicles
             .snapshot(sysid)
@@ -545,14 +546,16 @@ impl Retrievals {
     }
 
     /// Refuses a start that would not fit in the archive's free space. A file counts as held when
-    /// the index names it at this generation with its sha256, or the open job of this generation
-    /// has it staged or partly fetched. Free space that cannot be read does not refuse.
+    /// the index names it at this generation with its sha256, or the open job this start resumes
+    /// has it staged or partly fetched. A job the start supersedes loses its partial files. Free
+    /// space that cannot be read does not refuse.
     async fn check_space(
         &self,
         key: &SortieKey,
-        generation: NonZeroU64,
+        offer: &OfferedSortie,
         chosen: &[SortieFile],
     ) -> Result<(), RecordsError> {
+        let generation = offer.generation;
         let found = key.clone();
         let (held, open) = self
             .inner
@@ -572,7 +575,7 @@ impl Retrievals {
             })
             .unwrap_or_default();
         let staging = open
-            .filter(|job| job.generation == generation)
+            .filter(|job| resumes(job, offer))
             .map(|job| self.inner.staging(job.id));
         let generation_dir = self.inner.parts.archive.generation_dir(key, generation);
         let root = self.inner.parts.archive.root().to_owned();
@@ -747,10 +750,11 @@ impl Retrievals {
 }
 
 impl Inner {
-    /// Takes the sortie's slot, or refuses while another start or task holds it.
+    /// Takes the sortie's slot, or refuses while another start or task holds it or the slot of a
+    /// sortie that shares its directory.
     fn reserve(&self, key: &SortieKey) -> Result<Arc<AtomicI64>, RecordsError> {
         let mut running = self.lock_running();
-        if running.contains_key(key) {
+        if running.keys().any(|held| held.shares_directory(key)) {
             return Err(RecordsError::RetrievalInProgress);
         }
         let cancelled = Arc::new(AtomicI64::new(0));
@@ -862,7 +866,8 @@ fn sweep_partials(partial: &Path, open: &HashSet<i64>) {
     }
 }
 
-/// Removes every generation directory under the archive that `kept` does not name.
+/// Removes every generation directory under the archive that `kept` does not name for any sortie
+/// sharing its directory.
 fn sweep_archive(root: &Path, kept: &HashSet<(SortieKey, NonZeroU64)>) {
     for (device, device_dir) in named_dirs(root, DeviceId::parse) {
         for (sortie, sortie_dir) in named_dirs(&device_dir, SortieId::parse) {
@@ -872,7 +877,7 @@ fn sweep_archive(root: &Path, kept: &HashSet<(SortieKey, NonZeroU64)>) {
             };
             let keep: Vec<NonZeroU64> = kept
                 .iter()
-                .filter(|(held, _)| *held == key)
+                .filter(|(held, _)| held.shares_directory(&key))
                 .map(|(_, generation)| *generation)
                 .collect();
             sweep_sortie(&sortie_dir, &keep);
@@ -954,7 +959,7 @@ pub struct ArchiveUsage {
         (status = 202, body = RetrievalJob),
         (status = 400, description = "unknown_sortie_file or no_files_chosen"),
         (status = 404, description = "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"),
-        (status = 409, description = "vehicle_armed, retrieval_in_progress or gcs_storage_insufficient"),
+        (status = 409, description = "vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient"),
         (status = 502, description = "companion_listing_failed"),
         (status = 503, description = "companion_unreachable"),
     ))]

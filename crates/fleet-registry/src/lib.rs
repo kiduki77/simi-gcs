@@ -392,11 +392,10 @@ impl Registry {
         hidden: bool,
         actor: Actor,
     ) -> Result<(), RegistryError> {
-        if !enroll::is_device_id(device_id) {
-            return Err(RegistryError::InvalidDeviceId);
-        }
+        let device_id =
+            &enroll::canonical_device_id(device_id).ok_or(RegistryError::InvalidDeviceId)?;
         let _write = self.inner.writes.lock().await;
-        let device = device_id.to_owned();
+        let device = device_id.clone();
         let now = now_ms();
         self.inner
             .store

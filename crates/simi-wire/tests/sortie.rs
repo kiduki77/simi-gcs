@@ -127,8 +127,11 @@ fn sortie_listing_reads_version_one_defaults() {
 #[test]
 fn sortie_listing_refuses_what_the_ground_cannot_trust() {
     type Mutation = fn(&mut Value);
-    let mutations: [(&str, Mutation); 22] = [
+    let mutations: [(&str, Mutation); 23] = [
         ("generation zero", |r| r["generation"] = json!(0)),
+        ("generation over i64", |r| {
+            r["generation"] = json!(1_u64 << 63);
+        }),
         ("generation bool", |r| r["generation"] = json!(true)),
         ("generation null", |r| r["generation"] = json!(null)),
         ("state", |r| r["state"] = json!("open")),

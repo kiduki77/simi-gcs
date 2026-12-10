@@ -102,6 +102,12 @@ pub enum RecordsError {
     UnknownSortieFile,
     NoFilesChosen,
     RetrievalInProgress,
+    /// The vehicle lists an older generation than the archive holds. Retrieving it would replace
+    /// the newer files with older ones, which may be their only copy.
+    GenerationRegressed {
+        held: u64,
+        offered: u64,
+    },
     StorageInsufficient {
         needed: u64,
         free: u64,
@@ -124,6 +130,7 @@ impl DomainError for RecordsError {
             RecordsError::UnknownSortieFile => "unknown_sortie_file",
             RecordsError::NoFilesChosen => "no_files_chosen",
             RecordsError::RetrievalInProgress => "retrieval_in_progress",
+            RecordsError::GenerationRegressed { .. } => "sortie_generation_regressed",
             RecordsError::StorageInsufficient { .. } => "gcs_storage_insufficient",
             RecordsError::UnknownRetrieval => "unknown_retrieval",
             RecordsError::RetrievalFinished => "retrieval_finished",
@@ -143,6 +150,7 @@ impl DomainError for RecordsError {
             | RecordsError::InvalidQuery => StatusCode::BAD_REQUEST,
             RecordsError::VehicleArmed { .. }
             | RecordsError::RetrievalInProgress
+            | RecordsError::GenerationRegressed { .. }
             | RecordsError::StorageInsufficient { .. }
             | RecordsError::RetrievalFinished => StatusCode::CONFLICT,
             RecordsError::CompanionListingFailed => StatusCode::BAD_GATEWAY,
@@ -158,6 +166,9 @@ impl DomainError for RecordsError {
             }
             RecordsError::StorageInsufficient { needed, free } => {
                 serde_json::json!({ "needed_bytes": needed, "free_bytes": free })
+            }
+            RecordsError::GenerationRegressed { held, offered } => {
+                serde_json::json!({ "held_generation": held, "offered_generation": offered })
             }
             _ => return simi_http::Params::new(),
         };
