@@ -702,27 +702,27 @@ fn name_form(name: &str) -> Option<String> {
     (chars(&folded) >= 2).then_some(folded)
 }
 
-/// Whether the checked text holds a registered vehicle name as written. ASCII case is ignored.
-/// No letter or digit stands right before it. Right after it comes the end, a character that is
-/// not a letter, or a particle-only Hangul run. A name that holds a digit never matches prose
+/// Whether the checked text holds a registered vehicle name as written. ASCII case is ignored,
+/// and white space in the text matches as one space. An end of the name that is an ASCII letter
+/// or digit must not touch another ASCII letter or digit, so Hangul glued to an ASCII name still
+/// matches ("Hawk기체는"). A Hangul end needs no boundary, so a Hangul name of two or more
+/// syllables matches as a substring ("독수리호가"). A name that holds a digit never matches prose
 /// that shows, since such prose holds no digit.
 fn names_a_vehicle<'a>(text: &str, names: impl Iterator<Item = &'a String>) -> bool {
+    let text = text
+        .split([' ', '\n'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let low = text.to_ascii_lowercase();
     names.filter_map(|name| name_form(name)).any(|form| {
         let want = form.to_ascii_lowercase();
+        let ascii_end = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        let (first, last) = (want.chars().next(), want.chars().next_back());
         overlapping(&low, &want).any(|start| {
             let end = start + want.len();
-            let before_ok = text[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_alphanumeric());
-            let rest = &text[end..];
-            let tail_len = rest.find(|c| !is_hangul(c)).unwrap_or(rest.len());
-            let (tail, after_tail) = rest.split_at(tail_len);
-            let after_ok = rest.chars().next().is_none_or(|c| !c.is_alphabetic())
-                || !tail.is_empty()
-                    && particle_only(tail)
-                    && !after_tail.chars().next().is_some_and(char::is_alphabetic);
+            let before_ok = !ascii_end(first) || !ascii_end(text[..start].chars().next_back());
+            let after_ok = !ascii_end(last) || !ascii_end(text[end..].chars().next());
             before_ok && after_ok
         })
     })

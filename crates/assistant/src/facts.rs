@@ -161,6 +161,7 @@ pub(crate) fn resolve(source: &FactSource, address: &RawFact) -> Result<FactCard
         Some(sysid) => Some(
             sysid
                 .as_u64()
+                .or_else(|| sysid.as_str().and_then(|text| text.parse().ok()))
                 .and_then(|sysid| u8::try_from(sysid).ok())
                 .filter(|sysid| source.fleet.contains_key(sysid))
                 .ok_or(EvidenceProblem::NotAFact)?,
@@ -195,6 +196,14 @@ pub fn is_instant_key(key: &str) -> bool {
 /// A key whose leaves are never facts: a vehicle's sysid, or a monotonic clock reading.
 fn excluded_key(key: &str) -> bool {
     is_sysid_key(key) || matches!(key, "mono_ms" | "at_mono")
+}
+
+/// A `sysid` value: a number, or the digits of one, as some rows write it.
+fn is_sysid_value(value: &Value) -> bool {
+    value.is_number()
+        || value
+            .as_str()
+            .is_some_and(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_sysid_key(key: &str) -> bool {
@@ -312,7 +321,10 @@ impl ToolRows {
         };
         let base = self.base();
         let parent = self.rows.iter().find(|row| row.source_id == base)?;
-        parent.fields.get("sysid").filter(|sysid| sysid.is_number())
+        parent
+            .fields
+            .get("sysid")
+            .filter(|sysid| is_sysid_value(sysid))
     }
 }
 
@@ -418,7 +430,7 @@ impl<'a> Leaf<'a> {
         self.objects
             .iter()
             .rev()
-            .find_map(|(object, _)| object.get("sysid").filter(|sysid| sysid.is_number()))
+            .find_map(|(object, _)| object.get("sysid").filter(|sysid| is_sysid_value(sysid)))
     }
 }
 
@@ -433,8 +445,13 @@ fn array_index(segment: &str) -> Option<usize> {
 
 /// Whether a leaf, or a list's length, equals an argument the model gave its call. The route may
 /// echo a value the model chose, so such a leaf is not a fact. Values compare as the text the
-/// request carried, as numbers, and as instants at whole milliseconds. `sysid` arguments are not
-/// compared: the vehicle a call is about comes back in every row of it.
+/// request carried (ASCII case ignored), as numbers, and as instants at whole milliseconds, an
+/// integer argument read as Unix milliseconds too. `sysid` arguments are not compared: the
+/// vehicle a call is about comes back in every row of it.
+///
+/// A call given a time-shaped argument that is no strict RFC 3339 instant ("24:00", "30 February",
+/// a bare date) gives no time at all: its route may have normalized the model's text into any
+/// time, so no time-shaped leaf of the call is a fact.
 fn echoes_an_argument(call: &ToolRows, leaf: &Value, key: &str) -> bool {
     let leaf_text = scalar_text(leaf);
     let leaf_number = leaf_text.as_deref().and_then(number);
@@ -443,14 +460,28 @@ fn echoes_an_argument(call: &ToolRows, leaf: &Value, key: &str) -> bool {
         Value::Number(n) if is_instant_key(key) => n.as_i64(),
         _ => None,
     };
+    let leaf_is_time = match leaf {
+        Value::String(text) => time_shaped(text),
+        Value::Number(n) => is_instant_key(key) && n.is_i64(),
+        _ => false,
+    };
     call.arguments
         .iter()
         .filter(|(name, _)| name.as_str() != "sysid")
-        .filter_map(|(_, argument)| scalar_text(argument))
-        .any(|argument| {
-            leaf_text.as_deref() == Some(argument.as_str())
-                || leaf_number.is_some() && leaf_number == number(&argument)
-                || leaf_instant.is_some() && leaf_instant == instant(&argument)
+        .any(|(_, argument)| {
+            let Some(text) = scalar_text(argument) else {
+                return false;
+            };
+            let argument_instant = instant(&text).or_else(|| argument.as_i64());
+            leaf_text
+                .as_deref()
+                .is_some_and(|leaf| leaf.eq_ignore_ascii_case(&text))
+                || leaf_number.is_some() && leaf_number == number(&text)
+                || leaf_instant.is_some() && leaf_instant == argument_instant
+                || leaf_is_time
+                    && argument.is_string()
+                    && time_shaped(&text)
+                    && instant(&text).is_none()
         })
 }
 
@@ -468,8 +499,23 @@ fn number(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
-/// An RFC 3339 time as Unix milliseconds, truncated as the routes truncate it.
+/// Text that starts like a date, `YYYY-MM-DD`.
+fn time_shaped(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() >= 10
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+/// A strict RFC 3339 time as Unix milliseconds, truncated as the routes truncate it. A leap
+/// second is refused: a route would carry it into the next minute.
 fn instant(text: &str) -> Option<i64> {
+    if text.get(17..19) == Some("60") {
+        return None;
+    }
     let at = OffsetDateTime::parse(text, &Rfc3339).ok()?;
     i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
 }

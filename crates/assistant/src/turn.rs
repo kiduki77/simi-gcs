@@ -373,10 +373,7 @@ pub(crate) fn remembered(reply: Option<&str>, facts: &[FactCard]) -> Option<Mess
         .into_iter()
         .chain(cards)
         .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
+        .join("\n");
     Some(Message {
         speaker: Speaker::Assistant,
         text: text.chars().take(MAX_REMEMBERED_CHARS).collect(),

@@ -71,9 +71,16 @@ impl AuditTime {
     }
 }
 
-/// The shape of RFC 3339 `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`, the form the audit page's
-/// filters take. Whether the date exists is SQLite's call.
+/// RFC 3339 `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`, the form the audit page's filters take, naming
+/// a real instant. SQLite would turn 24:00, 30 February or a leap second into some other time, and
+/// the route would answer with it, so those are refused here and SQLite only reformats.
 pub(crate) fn is_rfc3339(time: &str) -> bool {
+    has_rfc3339_shape(time)
+        && time.get(17..19) != Some("60")
+        && time::OffsetDateTime::parse(time, &time::format_description::well_known::Rfc3339).is_ok()
+}
+
+fn has_rfc3339_shape(time: &str) -> bool {
     let b = time.as_bytes();
     let digits =
         |r: std::ops::Range<usize>| b.get(r).is_some_and(|p| p.iter().all(u8::is_ascii_digit));
@@ -614,6 +621,14 @@ mod tests {
         assert!(is_rfc3339("2026-12-08T09:00:00.5Z"));
         assert!(!is_rfc3339("now"));
         assert!(!is_rfc3339("2026-12-08"));
+        for unreal in [
+            "2026-10-19T24:00:00+09:00",
+            "2026-02-30T00:00:00Z",
+            "2026-10-19T23:59:60Z",
+            "2026-13-01T00:00:00Z",
+        ] {
+            assert!(!is_rfc3339(unreal), "{unreal}");
+        }
     }
 
     #[test]
