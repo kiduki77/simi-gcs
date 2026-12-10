@@ -45,14 +45,21 @@ pub enum UnverifiedKind {
 
 impl UnverifiedCause {
     pub fn kind(&self) -> UnverifiedKind {
-        todo!()
+        match self {
+            Self::NeverPushed => UnverifiedKind::NeverPushed,
+            Self::Differs { .. } => UnverifiedKind::Differs,
+            Self::BoardChanged => UnverifiedKind::BoardChanged,
+            Self::Unreadable { .. } => UnverifiedKind::Unreadable,
+            Self::Timeout => UnverifiedKind::Timeout,
+            Self::Busy => UnverifiedKind::Busy,
+        }
     }
 }
 
 impl UnverifiedKind {
     /// Asking again cannot pass without the operator: no push, a changed value, another board.
     pub fn permanent(self) -> bool {
-        todo!()
+        matches!(self, Self::NeverPushed | Self::Differs | Self::BoardChanged)
     }
 }
 
