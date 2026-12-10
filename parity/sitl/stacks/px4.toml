@@ -2,15 +2,19 @@ description = "PX4 v1.18.0 SITL with SIH physics, sysid 1, behind mavp2p (PX4 mi
 sysids = [1]
 server = "tcp:127.0.0.1:5761"
 observer = "tcp:127.0.0.1:15761"
+# MANUAL_CONTROL stands in for an RC transmitter from before the vehicle arms (G4-22 K12).
+virtual_rc = true
 
 # PX4 shares mavp2p's network namespace, so its GCS instance's default target
 # 127.0.0.1:14550 is mavp2p's UDP server. The image entrypoint is bypassed because
-# it rewrites that target to host.docker.internal on Docker Desktop.
+# it rewrites that target to host.docker.internal on Docker Desktop. COM_RC_IN_MODE 2 takes RC from
+# either a receiver or MANUAL_CONTROL; COM_RC_LOSS_T is the stock 0.5 s raised so CI load does not
+# read a late frame as a lost transmitter.
 [services.px4]
 image = "px4"
 entrypoint = ["/opt/px4/bin/px4"]
 network_mode = "service:mavp2p"
-environment = { PX4_HOME_LAT = "34.611195370122324", PX4_HOME_LON = "127.2059363287375", PX4_HOME_ALT = "10" }
+environment = { PX4_HOME_LAT = "34.611195370122324", PX4_HOME_LON = "127.2059363287375", PX4_HOME_ALT = "10", PX4_PARAM_COM_RC_IN_MODE = "2", PX4_PARAM_COM_RC_LOSS_T = "2.0" }
 
 [services.mavp2p]
 image = "mavp2p"
