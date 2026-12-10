@@ -35,7 +35,7 @@ pub fn start(root: &Path) -> Server {
         root.join("var/gcs-config.json"),
         // Loopback only: a test that listens on 0.0.0.0 raises a firewall prompt.
         format!(
-            r#"{{"http_port": {port}, "studio_link_listen": "127.0.0.1", "studio_link_port": 0, "web_dir": "web", "hostnames": ["gcs-pc"]}}"#
+            r#"{{"http_port": {port}, "studio_link_listen": "127.0.0.1", "studio_link_port": 0, "transfer_port": 0, "web_dir": "web", "hostnames": ["gcs-pc"]}}"#
         ),
     )
     .unwrap();

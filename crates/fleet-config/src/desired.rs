@@ -11,12 +11,12 @@
 
 use std::collections::BTreeMap;
 
-use ops_api::Sysid;
+use ops_api::{GcsHost, GcsHostRefusal, Sysid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use simi_wire::config_digest::{
-    CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, LIVE_APPLY_PREFIXES, MavlinkSection,
-    MavlinkSigningSection, NtripSection, RTK_SECRET_PREFIX,
+    CameraKind, ConfigDigest, DIGEST_EXCLUDES, DesiredConfig, GcsMode, LIVE_APPLY_PREFIXES,
+    MavlinkSection, MavlinkSigningSection, NetworkKind, NtripSection, RTK_SECRET_PREFIX,
 };
 use utoipa::ToSchema;
 
@@ -80,6 +80,26 @@ pub struct Owned {
     pub site: Option<(SiteProfile, Option<RtkProfile>)>,
     /// The vehicle's own MAVLink signing key, when its companion is how it gets the key.
     pub signing: Option<OwnedSigning>,
+    /// Link fields one preview and its push change, as the connection wizard proposed them.
+    pub link: Option<LinkSettings>,
+}
+
+/// Link fields of the vehicle's own config to change in one push (spec FLT-25). The fields stay
+/// the vehicle's: the GCS does not keep them, so the next preview without them leaves the values
+/// the push set. `None` leaves a field as the vehicle has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkSettings {
+    /// `lan`, `lte`, `ethernet` or `vpn`.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub network_kind: Option<NetworkKind>,
+    /// `discovered`, or `manual` with `gcs_host`.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub gcs_mode: Option<GcsMode>,
+    #[serde(default)]
+    pub gcs_host: Option<String>,
 }
 
 /// One vehicle's signing key as its config names it. Never another vehicle's.
@@ -89,7 +109,8 @@ pub struct OwnedSigning {
     pub version: u32,
 }
 
-/// A part of the owned config the composition left as the vehicle has it.
+/// What the caller should know before a push: a part of the owned config the composition left
+/// as the vehicle has it, or a change that can cut the GCS off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigWarning {
@@ -101,6 +122,10 @@ pub enum ConfigWarning {
     VideoRecordUnsupported,
     /// The site needs RTK, names no caster, and the vehicle has none.
     RtkCasterMissing,
+    /// The push changes `gcs.*` or `network.kind`. If the new link does not reach the GCS, the
+    /// vehicle drops out and appendix B refuses every push that could undo it, so the change is
+    /// fixed on site. The push must confirm it with `confirm_link_change`.
+    LinkChangeMayDisconnect,
 }
 
 /// Why no desired document exists for a vehicle.
@@ -142,6 +167,9 @@ pub fn compose(
     let mut secrets = Vec::new();
     document.vehicle.sysid = owned.sysid.get();
     document.vehicle.name.clone_from(&owned.name);
+    if let Some(link) = &owned.link {
+        apply_link(&mut document, link)?;
+    }
     if let Some((site, rtk)) = &owned.site {
         warnings.extend(apply_video(&mut document, site));
         match apply_rtk(&mut document, site, rtk.as_ref()) {
@@ -204,6 +232,41 @@ fn invalid(error: &simi_wire::config_digest::ConfigError) -> NoDesired {
             problem: other.to_string(),
         },
     }
+}
+
+fn apply_link(document: &mut DesiredConfig, link: &LinkSettings) -> Result<(), NoDesired> {
+    if let Some(kind) = link.network_kind {
+        document.network.kind = kind;
+    }
+    if let Some(mode) = link.gcs_mode {
+        document.gcs.mode = mode;
+    }
+    if let Some(host) = &link.gcs_host {
+        let host = GcsHost::parse(host).map_err(|refusal| {
+            let problem = match refusal {
+                GcsHostRefusal::Malformed => "a host name or an IPv4 address only",
+                GcsHostRefusal::NotCanonical => "not a canonical address",
+                GcsHostRefusal::TheVehicle => "the address is the vehicle itself",
+                GcsHostRefusal::Ipv6 => "the vehicle dials IPv4 only",
+                GcsHostRefusal::NotUnicast => "not one host: broadcast, multicast, or 0.0.0.0/8",
+            };
+            NoDesired::DesiredInvalid {
+                field: "gcs.host".to_owned(),
+                problem: problem.to_owned(),
+            }
+        })?;
+        document.gcs.host = Some(host.to_string());
+    }
+    Ok(())
+}
+
+/// The changed paths that decide how the vehicle reaches the GCS.
+pub fn link_paths(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|path| path.starts_with("gcs.") || *path == "network.kind")
+        .cloned()
+        .collect()
 }
 
 /// `video.enabled` and `video.record` only. The camera and the stream address are the vehicle's.

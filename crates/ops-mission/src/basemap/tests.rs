@@ -18,7 +18,11 @@ use super::*;
 
 const KEY: &str = "SECRETKEY-1111-2222-3333";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const PNG_END: &[u8] = b"\0\0\0\0IEND\xaeB`\x82";
 const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0];
+const JPEG_END: &[u8] = &[0xff, 0xd9];
+
+mod resilience;
 
 /// About 1.1 km square near Seoul. At zoom 16: a few dozen tiles a layer.
 const SMALL: Bbox = Bbox {
@@ -73,6 +77,8 @@ struct FakeState {
     scripted: HashMap<(u8, u32, u32), (Scripted, u32)>,
     /// When each scripted tile was asked for.
     scripted_asks: HashMap<(u8, u32, u32), Vec<std::time::Instant>>,
+    /// Requests that reached `/elsewhere`, where a redirect points.
+    redirected: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +87,14 @@ enum Scripted {
     /// V-World's `200` answer to a tile outside its service area.
     OutsideAreaXml,
     Html,
+    /// `503` or `429` with this raw `Retry-After` value.
+    RetryAfter(StatusCode, &'static str),
+    /// A redirect to `/elsewhere`.
+    Redirect(StatusCode),
+    /// `200` with exactly these bytes.
+    Raw(&'static [u8]),
+    /// `200` whose body stops with a connection error.
+    BrokenBody,
 }
 
 /// The OWS exception report V-World sends with `200` for a tile outside its service area
@@ -144,6 +158,7 @@ impl FakeVworld {
                 get(answer_tile),
             )
             .route("/req/search", get(answer_search))
+            .route("/elsewhere", get(answer_elsewhere))
             .with_state(self.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -158,7 +173,16 @@ fn tile_body(layer: TileLayer, z: u8, x: u32, y: u32) -> Vec<u8> {
         TileLayer::Base => PNG,
         TileLayer::Satellite => JPEG,
     };
-    [magic, format!("{}/{z}/{x}/{y}", layer.id()).as_bytes()].concat()
+    let end = match layer {
+        TileLayer::Base => PNG_END,
+        TileLayer::Satellite => JPEG_END,
+    };
+    [magic, format!("{}/{z}/{x}/{y}", layer.id()).as_bytes(), end].concat()
+}
+
+async fn answer_elsewhere(State(fake): State<FakeVworld>) -> Response {
+    fake.state.lock().unwrap().redirected += 1;
+    tile_body(TileLayer::Base, 0, 0, 0).into_response()
 }
 
 async fn answer_tile(
@@ -205,6 +229,20 @@ async fn answer_tile(
                 }
                 Scripted::Html => {
                     ([("content-type", "text/html")], "<html>busy</html>").into_response()
+                }
+                Scripted::RetryAfter(status, value) => {
+                    (status, [("retry-after", value)]).into_response()
+                }
+                Scripted::Redirect(status) => {
+                    (status, [("location", "/elsewhere")]).into_response()
+                }
+                Scripted::Raw(bytes) => bytes.into_response(),
+                Scripted::BrokenBody => {
+                    let chunks = futures_util::stream::iter([
+                        Ok(axum::body::Bytes::from_static(PNG)),
+                        Err(std::io::Error::other("connection reset")),
+                    ]);
+                    Body::from_stream(chunks).into_response()
                 }
             };
         }

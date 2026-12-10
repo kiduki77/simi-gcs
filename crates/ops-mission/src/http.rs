@@ -1,5 +1,6 @@
 //! `/api/ops/v1/missions/firmware-support`, `/missions/validate`, `/missions/survey/area`,
-//! `/missions/survey/split`, `/missions/separation` and `/shapes/import`.
+//! `/missions/survey/split`, `/missions/survey/corridor`, `/missions/separation` and
+//! `/shapes/import`.
 //!
 //! The screen draws the check's result and blocks its buttons on it; it keeps no check of its own.
 //! A planner refusal is data too: the response says `rejected` with its issues.
@@ -17,7 +18,8 @@ use crate::plan::{MissionPlan, PlanPoint};
 use crate::separation::{SeparationMinimum, SeparationReport, separation};
 use crate::support;
 use crate::survey::{
-    AreaSurvey, PlannedSurvey, SplitShape, SurveyShare, plan_area_survey, split_survey,
+    AreaSurvey, CorridorSurvey, PlannedCorridor, PlannedSurvey, SplitShape, SurveyShare,
+    plan_area_survey, plan_corridor_survey, split_survey,
 };
 use crate::validate::{Checks, PlanFences, PlanIssue, validate};
 
@@ -130,6 +132,14 @@ pub fn routes(fences: Arc<dyn FenceSource>) -> Routes {
             },
         )
         .route(
+            simi_http::handler!(survey_corridor),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: a POST only to carry the centreline"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
             simi_http::handler!(leg_separation),
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
@@ -214,6 +224,32 @@ async fn survey_split(Json(body): Json<SplitSurvey>) -> Json<SplitSurveyResult> 
                 },
             },
         )
+        .await,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CorridorSurveyResult {
+    Planned(Box<PlannedCorridor>),
+    Rejected { issues: Vec<PlanIssue> },
+}
+
+/// Plans a corridor survey: its passes, photo points, and the plan step that flies them.
+#[utoipa::path(
+    post,
+    path = "/missions/survey/corridor",
+    request_body = CorridorSurvey,
+    responses((status = 200, body = CorridorSurveyResult))
+)]
+async fn survey_corridor(Json(body): Json<CorridorSurvey>) -> Json<CorridorSurveyResult> {
+    Json(
+        blocking(move || match plan_corridor_survey(&body) {
+            Ok(planned) => CorridorSurveyResult::Planned(Box::new(planned)),
+            Err(issue) => CorridorSurveyResult::Rejected {
+                issues: vec![issue],
+            },
+        })
         .await,
     )
 }

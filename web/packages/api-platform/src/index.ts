@@ -424,6 +424,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/video/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests the video server at the given address. Saving the settings applies them at once, so a
+         *     passing test matches what the GCS then runs.
+         */
+        post: operations["video_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/vworld-key": {
         parameters: {
             query?: never;
@@ -867,6 +887,16 @@ export interface components {
          * @enum {string}
          */
         TokenScope: "sim_attach";
+        VideoCheck: {
+            /** @description `host:port`. */
+            address: string;
+            outcome: components["schemas"]["VideoCheckOutcome"];
+            target: components["schemas"]["VideoCheckTarget"];
+        };
+        /** @enum {string} */
+        VideoCheckOutcome: "ok" | "unreachable" | "address_not_allowed";
+        /** @enum {string} */
+        VideoCheckTarget: "api" | "whep" | "rtsp";
         /**
          * @description Read whenever the video server is set up, never copied at start, so a saved change applies
          *     without a restart.
@@ -880,6 +910,15 @@ export interface components {
              */
             advertise_address?: string | null;
             enabled: boolean;
+        };
+        VideoTest: {
+            /** @description `api`, `whep`, `rtsp`, in that order. */
+            checks: components["schemas"]["VideoCheck"][];
+        };
+        /** @description The address to test, as the video settings would hold it. */
+        VideoTestRequest: {
+            /** @description `null` is this PC's loopback. */
+            advertise_address?: string | null;
         };
         VworldKeyView: {
             stored?: components["schemas"]["SecretInfo"] | null;
@@ -1998,6 +2037,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemCheckReport"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    video_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoTestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoTest"];
                 };
             };
             /** @description ErrorEnvelope */

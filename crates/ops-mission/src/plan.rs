@@ -201,6 +201,7 @@ pub enum MissionItem {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MissionIntent {
     Survey(Box<SurveyIntent>),
+    Corridor(Box<CorridorIntent>),
 }
 
 /// An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says.
@@ -231,6 +232,35 @@ pub struct SurveyGeometry {
 pub struct SurveyPath {
     /// The geometry the planner was given.
     pub planned_for: SurveyGeometry,
+    pub waypoints: Vec<PlanPoint>,
+}
+
+/// A corridor survey: passes parallel to `geometry.centerline`, flown back and forth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorridorIntent {
+    pub geometry: CorridorGeometry,
+    pub capture: SurveyCapture,
+    /// The planner's passes. `null` until planned; a path planned for other geometry is stale.
+    pub path: Option<CorridorPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorridorGeometry {
+    /// The line as drawn, from its start.
+    pub centerline: Vec<PlanPoint>,
+    /// Across the whole corridor, centred on the line.
+    pub width_m: f64,
+    pub alt: PlanAltitude,
+    pub line_spacing_m: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorridorPath {
+    /// The geometry the planner was given.
+    pub planned_for: CorridorGeometry,
     pub waypoints: Vec<PlanPoint>,
 }
 
@@ -382,5 +412,40 @@ impl SurveyIntent {
             .as_ref()
             .filter(|path| path.planned_for == self.geometry)
             .map(|path| path.waypoints.as_slice())
+    }
+}
+
+impl CorridorIntent {
+    /// The planned passes, if they were planned for the geometry as it is now.
+    pub fn current_path(&self) -> Option<&[PlanPoint]> {
+        self.path
+            .as_ref()
+            .filter(|path| path.planned_for == self.geometry)
+            .map(|path| path.waypoints.as_slice())
+    }
+}
+
+impl MissionIntent {
+    /// The planned waypoints, if planned for the geometry as it is now. Every one is flown at
+    /// [`Self::alt`].
+    pub fn current_path(&self) -> Option<&[PlanPoint]> {
+        match self {
+            Self::Survey(survey) => survey.current_path(),
+            Self::Corridor(corridor) => corridor.current_path(),
+        }
+    }
+
+    pub fn alt(&self) -> PlanAltitude {
+        match self {
+            Self::Survey(survey) => survey.geometry.alt,
+            Self::Corridor(corridor) => corridor.geometry.alt,
+        }
+    }
+
+    pub fn capture(&self) -> SurveyCapture {
+        match self {
+            Self::Survey(survey) => survey.capture,
+            Self::Corridor(corridor) => corridor.capture,
+        }
     }
 }

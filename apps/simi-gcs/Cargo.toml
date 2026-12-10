@@ -13,6 +13,7 @@ catalog = { path = "../../crates/catalog" }
 design-api = { path = "../../crates/design-api" }
 fleet-agent = { path = "../../crates/fleet-agent" }
 fleet-config = { path = "../../crates/fleet-config" }
+fleet-deploy = { path = "../../crates/fleet-deploy" }
 fleet-models = { path = "../../crates/fleet-models" }
 fleet-registry = { path = "../../crates/fleet-registry" }
 fleet-setup = { path = "../../crates/fleet-setup" }
@@ -32,6 +33,7 @@ ops-link = { path = "../../crates/ops-link" }
 ops-mission = { path = "../../crates/ops-mission" }
 ops-records = { path = "../../crates/ops-records" }
 ops-vehicle = { path = "../../crates/ops-vehicle" }
+ops-video = { path = "../../crates/ops-video" }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 scrypt = { version = "0.12.0", default-features = false }
 serde = { version = "1", features = ["derive"] }

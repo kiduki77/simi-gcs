@@ -1,0 +1,89 @@
+//! What differs between job kinds (AI model, AI rollback, AI profile, drone
+//! software): the request a vehicle gets, the words it answers with, and
+//! the guard site it must pass. One [`JobKindSpec`] implementation each.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use ops_api::{ConfigPath, GuardSite};
+use simi_wire::ai::Ticket;
+
+use crate::model::Job;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The guard a job passes right before every send. There is no way to send
+/// without one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    Site(GuardSite),
+    /// A change confined to these config paths, for sites whose policy
+    /// allows some paths while armed.
+    ChangedKeys(GuardSite, Vec<ConfigPath>),
+}
+
+/// What the vehicle says about a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    Working {
+        /// The kind's word for the step, shown as is.
+        word: String,
+        /// Still downloading or otherwise using a concurrent slot.
+        holds_slot: bool,
+    },
+    Done {
+        finish: crate::state::Finish,
+        word: String,
+        reason: Option<String>,
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DispatchError {
+    /// The request may not have arrived. The job waits and is sent again,
+    /// and the vehicle treats the same request id as the same job.
+    Unreachable,
+    /// The vehicle refused it.
+    Rejected { reason: String, detail: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObserveError {
+    Unreachable,
+    /// The vehicle does not know the job's request id.
+    NotFound,
+}
+
+/// One send of a job.
+#[derive(Debug)]
+pub struct Dispatch<'a> {
+    pub job: &'a Job,
+    /// Present when the job has artifacts. Its sha256 is stored before the
+    /// send; the ticket itself lives only in this request.
+    pub ticket: Option<Ticket>,
+    /// `https://host:port` of the transfer listener this vehicle reaches.
+    /// Present when the job has artifacts.
+    pub base_url: Option<&'a str>,
+}
+
+pub trait JobKindSpec: Send + Sync + 'static {
+    /// The `kind` rollouts and jobs are stored with, such as `ai_model`.
+    fn name(&self) -> &'static str;
+
+    fn gate(&self, job: &Job) -> Gate;
+
+    /// Sends the job. Must be idempotent by [`crate::JobId::request_id`].
+    fn dispatch<'a>(&'a self, send: Dispatch<'a>)
+    -> BoxFuture<'a, Result<Progress, DispatchError>>;
+
+    /// Asks the vehicle how the job stands. It may wait for a change, up to
+    /// about [`Self::poll_interval`].
+    fn observe<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, Result<Progress, ObserveError>>;
+
+    /// The pause between two [`Self::observe`] calls.
+    fn poll_interval(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+}

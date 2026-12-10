@@ -187,9 +187,9 @@ fn planned_home(order: &[(StepRef, &PlanStep)]) -> Option<PlanPoint> {
         | MissionItem::LoiterUnlimited { at, .. }
         | MissionItem::LoiterToAlt { at, .. }
         | MissionItem::SetRoi { at, .. } => *at,
-        MissionItem::Intent {
-            intent: crate::plan::MissionIntent::Survey(survey),
-        } => survey.current_path().and_then(|path| path.first().copied()),
+        MissionItem::Intent { intent } => {
+            intent.current_path().and_then(|path| path.first().copied())
+        }
         _ => None,
     })
 }
