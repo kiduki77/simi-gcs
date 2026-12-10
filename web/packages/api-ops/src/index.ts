@@ -41,6 +41,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/archive/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the archive holds and the room left on its volume. */
+        get: operations["archive_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/basemap/downloads": {
         parameters: {
             query?: never;
@@ -616,6 +633,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/retrievals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieval jobs, newest first, by vehicle and state. */
+        get: operations["list_retrievals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/retrievals/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancels a job. A running one stops at its next chunk. Its partial files are removed, so a new
+         *     start fetches from the first byte.
+         */
+        post: operations["cancel_retrieval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/shapes/import": {
         parameters: {
             query?: never;
@@ -1098,6 +1152,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/retrievals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts retrieving one sortie, or resumes its open job. Operators may. Refused while the guard
+         *     blocks the vehicle (`vehicle_armed` with the reason), before the companion is asked.
+         */
+        post: operations["start_retrieval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/sorties": {
         parameters: {
             query?: never;
@@ -1239,6 +1313,20 @@ export interface components {
          * @enum {string}
          */
         ArchiveState: "ok" | "files_missing" | "hash_mismatch";
+        ArchiveUsage: {
+            /**
+             * Format: int64
+             * @description Free and total bytes of the archive's volume, `null` when they cannot be read.
+             */
+            free_bytes?: number | null;
+            /**
+             * Format: int64
+             * @description The bytes of every file the index holds.
+             */
+            held_bytes: number;
+            /** Format: int64 */
+            total_bytes?: number | null;
+        };
         /** @description An area survey request: `POST /missions/survey/area`. */
         AreaSurvey: {
             /**
@@ -3310,6 +3398,49 @@ export interface components {
             index: number;
             reason: components["schemas"]["OfferRejection"];
         };
+        /** @description A retrieval job as the routes and the stream show it. */
+        RetrievalJob: {
+            /** Format: int64 */
+            created_at_ms: number;
+            device_id: string;
+            /** @description How many files it fetches. */
+            file_count: number;
+            /** Format: int64 */
+            generation: number;
+            /** Format: int64 */
+            id: number;
+            reason?: components["schemas"]["RetrievalReason"] | null;
+            /**
+             * Format: int64
+             * @description Bytes on the GCS so far, verified or not. Equal to `total_bytes` does not mean verified;
+             *     only `state: verified` does.
+             */
+            received_bytes: number;
+            sortie_id: string;
+            state: components["schemas"]["RetrievalState"];
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            updated_at_ms: number;
+        };
+        /** @description Newest first. */
+        RetrievalPage: {
+            jobs: components["schemas"]["RetrievalJob"][];
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next page. `null` on the last page.
+             */
+            next_before?: number | null;
+        };
+        /**
+         * @description Why a job is not running.
+         * @enum {string}
+         */
+        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation";
+        /** @enum {string} */
+        RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
         RevertMission: {
             /**
              * Format: int32
@@ -3489,6 +3620,11 @@ export interface components {
             issues: components["schemas"]["PlanIssue"][];
             /** @enum {string} */
             outcome: "rejected";
+        };
+        /** @description `POST /vehicles/{sysid}/retrievals`. No `files` means every file the vehicle lists. */
+        StartRetrieval: {
+            files?: string[] | null;
+            sortie_id: string;
         };
         /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
         StreamRatesBody: {
@@ -4055,6 +4191,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlertView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    archive_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveUsage"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -5726,6 +5899,110 @@ export interface operations {
             };
         };
     };
+    list_retrievals: {
+        parameters: {
+            query?: {
+                sysid?: number;
+                /** @description One `RetrievalState`. */
+                state?: string;
+                /** @description Only jobs with a smaller id: the `next_before` of the previous page. */
+                before?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrievalPage"];
+                };
+            };
+            /** @description invalid_query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_retrieval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrievalJob"];
+                };
+            };
+            /** @description unknown_retrieval */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description retrieval_finished */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     import_shapes: {
         parameters: {
             query?: never;
@@ -6887,6 +7164,84 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ReadinessReading"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_retrieval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRetrieval"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrievalJob"];
+                };
+            };
+            /** @description unknown_sortie_file or no_files_chosen */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unknown_vehicle, device_not_paired or sortie_not_on_vehicle */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description companion_listing_failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description companion_unreachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

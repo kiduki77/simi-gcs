@@ -9,7 +9,7 @@ mod links;
 mod missions;
 pub mod ops;
 pub mod platform;
-mod records;
+pub mod records;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -84,6 +84,8 @@ pub struct Domains<'a> {
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
     pub world_packages: &'a ops_mission::world_import::WorldPackages,
+    /// Sortie retrieval from the vehicles into the archive.
+    pub retrievals: &'a ops_records::Retrievals,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
 }
@@ -116,6 +118,7 @@ pub fn assemble(
         first_run,
         terrain,
         world_packages,
+        retrievals,
         video,
         basemap,
     } = *domains;
@@ -168,6 +171,7 @@ pub fn assemble(
                     video: video.subscribe(),
                     basemap: basemap.subscribe(),
                     param_fetches: params.subscribe(),
+                    retrievals: retrievals.subscribe(),
                 },
             ),
         )
@@ -248,6 +252,7 @@ pub fn assemble(
         .nest(OPS_API, video.routes())
         .nest(OPS_API, video.hook_routes())
         .nest(OPS_API, ops_records::sortie_routes(sorties))
+        .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))

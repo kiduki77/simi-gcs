@@ -40,7 +40,7 @@ use simi_store::rusqlite::{self, OptionalExtension, Transaction, params};
 use simi_store::{Durability, StoreError};
 use utoipa::ToSchema;
 
-use crate::enroll::is_device_id;
+use crate::enroll::canonical_device_id;
 use crate::mount::{AuditRow, audit, close, open_mounts};
 use crate::payload::Written;
 use crate::{
@@ -165,9 +165,7 @@ impl Registry {
         removal: &Removal,
         actor: Actor,
     ) -> Result<Unpaired, RegistryError> {
-        if !is_device_id(device_id) {
-            return Err(RegistryError::DeviceNotFound);
-        }
+        let device_id = &canonical_device_id(device_id).ok_or(RegistryError::DeviceNotFound)?;
         let write = self.inner.writes.lock().await;
         let device = self
             .devices()

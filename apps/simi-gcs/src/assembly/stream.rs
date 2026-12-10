@@ -15,7 +15,9 @@
 //! `ops` `basemap_download`, and the video stream list (spec OPS-21) as `ops` `video_streams`,
 //! which MediaMTX's supervisor changes only when a stream did.
 //! Each vehicle's parameter fetch (spec FLT-28) goes out as `ops` `param_fetch` whenever it
-//! moves, and every vehicle's once on connect.
+//! moves, and every vehicle's once on connect. Each sortie retrieval job (spec REC-18) goes out as
+//! `records` `retrieval_state` when its state changes and `retrieval_progress` when only its bytes
+//! moved, and every job this process moved once on connect as `retrieval_state`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -34,6 +36,7 @@ use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_mission::basemap::BasemapDownload;
 use ops_mission::vworld::SpatialFetch;
+use ops_records::retrieval::{RetrievalBook, RetrievalJob, RetrievalReason, RetrievalState};
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
 use ops_vehicle::alerts::http::AlertView;
@@ -62,6 +65,25 @@ pub enum GcsStreamMessage {
     ReadinessChanged(ReadinessList),
     Fleet(FleetMessage),
     Ops(OpsMessage),
+    Records(RecordsMessage),
+}
+
+/// Flight record jobs, sent when they move.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum RecordsMessage {
+    /// A retrieval job whose state changed, whole. `verified` means the sortie is indexed now.
+    RetrievalState(RetrievalJob),
+    /// A running job's bytes so far.
+    RetrievalProgress(RetrievalProgress),
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RetrievalProgress {
+    pub id: i64,
+    pub sysid: u8,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
 }
 
 /// Operations jobs, sent when they move and once when a client connects.
@@ -158,6 +180,7 @@ struct Frames {
     video: watch::Receiver<VideoStreams>,
     basemap: watch::Receiver<Option<BasemapDownload>>,
     param_fetches: watch::Receiver<params::Book>,
+    retrievals: watch::Receiver<RetrievalBook>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -172,6 +195,7 @@ pub struct Feeds {
     pub video: watch::Receiver<VideoStreams>,
     pub basemap: watch::Receiver<Option<BasemapDownload>>,
     pub param_fetches: watch::Receiver<params::Book>,
+    pub retrievals: watch::Receiver<RetrievalBook>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -202,6 +226,7 @@ pub fn routes(
         video: feeds.video,
         basemap: feeds.basemap,
         param_fetches: feeds.param_fetches,
+        retrievals: feeds.retrievals,
     };
     Routes::new()
         .route(
@@ -424,6 +449,50 @@ fn param_fetch_messages(
     Box::pin(batches.flatten())
 }
 
+/// What a connection last sent of a retrieval job.
+type SentRetrieval = (RetrievalState, Option<RetrievalReason>, u64, i64);
+
+/// Each retrieval job whose state or bytes differ from what this connection last sent for it. Only
+/// the jobs that moved are copied out of the book.
+fn retrieval_messages(jobs: watch::Receiver<RetrievalBook>) -> impl Stream<Item = Message> + Unpin {
+    let sent: BTreeMap<i64, SentRetrieval> = BTreeMap::new();
+    let batches = stream::unfold((jobs, sent), |(mut jobs, mut sent)| async move {
+        jobs.changed().await.ok()?;
+        let mut messages = Vec::new();
+        {
+            let book = jobs.borrow_and_update();
+            sent.retain(|id, _| book.contains_key(id));
+            for (id, job) in book.iter() {
+                let now = (job.state, job.reason, job.received_bytes, job.updated_at_ms);
+                let message = match sent.get(id) {
+                    Some(last) if *last == now => continue,
+                    Some((state, reason, ..)) if *state == job.state && *reason == job.reason => {
+                        RecordsMessage::RetrievalProgress(RetrievalProgress {
+                            id: *id,
+                            sysid: job.sysid,
+                            received_bytes: job.received_bytes,
+                            total_bytes: job.total_bytes,
+                        })
+                    }
+                    _ => RecordsMessage::RetrievalState(job.clone()),
+                };
+                sent.insert(*id, now);
+                messages.push(message);
+            }
+        }
+        let batch: Vec<Message> = messages
+            .into_iter()
+            .map(|message| {
+                let text = serde_json::to_string(&GcsStreamMessage::Records(message))
+                    .expect("a retrieval message serializes");
+                Message::Text(text.into())
+            })
+            .collect();
+        Some((stream::iter(batch), (jobs, sent)))
+    });
+    Box::pin(batches.flatten())
+}
+
 /// The newest run on connect and after each move.
 fn run_messages(runs: watch::Receiver<Option<Run>>) -> impl Stream<Item = Message> + Unpin {
     latest_messages(runs, |run| {
@@ -524,6 +593,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         video,
         basemap,
         mut param_fetches,
+        mut retrievals,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -532,6 +602,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
     fleet_readiness.mark_changed();
     config_jobs.mark_changed();
     param_fetches.mark_changed();
+    retrievals.mark_changed();
     let snapshots = stream::unfold(snapshot, |mut snapshot| async move {
         snapshot.changed().await.ok()?;
         let text = snapshot.borrow_and_update().clone();
@@ -577,7 +648,10 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                                         basemap_messages(basemap),
                                         stream::select(
                                             param_fetch_messages(param_fetches),
-                                            video_messages(video),
+                                            stream::select(
+                                                retrieval_messages(retrievals),
+                                                video_messages(video),
+                                            ),
                                         ),
                                     ),
                                 ),
@@ -741,6 +815,8 @@ mod tests {
         std::mem::forget(basemap_tx);
         let (fetches_tx, param_fetches) = watch::channel(params::Book::default());
         std::mem::forget(fetches_tx);
+        let (retrievals_tx, retrievals) = watch::channel(RetrievalBook::new());
+        std::mem::forget(retrievals_tx);
         Frames {
             snapshot,
             fences,
@@ -753,6 +829,7 @@ mod tests {
             video,
             basemap,
             param_fetches,
+            retrievals,
         }
     }
 
@@ -1118,6 +1195,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_retrieval_goes_out_as_its_state_then_its_progress() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let job = |state, received_bytes| RetrievalJob {
+            id: 4,
+            sysid: 3,
+            device_id: "dx-0123456789ABCDEF".to_owned(),
+            sortie_id: "3-20261208T101500Z".to_owned(),
+            generation: 1,
+            state,
+            reason: None,
+            file_count: 1,
+            total_bytes: 10,
+            received_bytes,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        let (book, book_rx) =
+            watch::channel(RetrievalBook::from([(4, job(RetrievalState::Running, 0))]));
+        let mut connection = connection(Frames {
+            retrievals: book_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_of(&mut connection, "records").await;
+        assert_eq!(first["data"]["type"], "retrieval_state");
+        assert_eq!(first["data"]["data"]["state"], "running");
+
+        book.send_replace(RetrievalBook::from([(4, job(RetrievalState::Running, 4))]));
+        let moved = next_of(&mut connection, "records").await;
+        assert_eq!(moved["data"]["type"], "retrieval_progress");
+        assert_eq!(moved["data"]["data"]["received_bytes"], 4);
+        assert_eq!(moved["data"]["data"]["total_bytes"], 10);
+
+        book.send_replace(RetrievalBook::from([(
+            4,
+            job(RetrievalState::Verified, 10),
+        )]));
+        let done = next_of(&mut connection, "records").await;
+        assert_eq!(done["data"]["type"], "retrieval_state");
+        assert_eq!(done["data"]["data"]["state"], "verified");
+    }
+
+    #[tokio::test]
     async fn bench_frame_10_vehicles() {
         let now = Stamp::now();
         let fleet = fleet_of((1..=10).map(|id| observed_vehicle(id, now)));
@@ -1342,6 +1467,16 @@ mod tests {
                 first_run: &first_run,
                 terrain: &terrain,
                 world_packages: &world_packages,
+                retrievals: &crate::assembly::records::retrievals(
+                    &store,
+                    dir.path(),
+                    &registry,
+                    &agent,
+                    &ops,
+                    Arc::new(|| {}),
+                )
+                .await
+                .unwrap(),
                 video: &crate::assembly::video::start(
                     dir.path(),
                     &crate::config::GcsConfig::default(),
