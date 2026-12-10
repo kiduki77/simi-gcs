@@ -100,21 +100,27 @@ impl Kept {
         region
     }
 
+    /// Judges `items` flown from a home at the first one's position.
     async fn judge(&self, items: &[Expanded], now: Option<i64>) -> AirspaceVerdict {
-        self.judge_path(None, items, None, now).await
+        let first = item_lonlat(&items[0].item);
+        let home = PlanPoint {
+            lon_deg: first.lon,
+            lat_deg: first.lat,
+        };
+        self.judge_path(Some(home), items, None, now).await
     }
 
     async fn judge_path(
         &self,
         start: Option<PlanPoint>,
         items: &[Expanded],
-        loiter_radius_m: Option<f64>,
+        default_loiter_radius_m: Option<f64>,
         now: Option<i64>,
     ) -> AirspaceVerdict {
         let path = ExpandedPath {
             start,
             items,
-            loiter_radius_m,
+            default_loiter_radius_m,
         };
         judge(&path, &self.spatial, MAX_AGE_DAYS, now)
             .await
@@ -740,19 +746,27 @@ async fn loiter_without_radius_uses_the_vehicle_radius_or_is_unverified() {
     let kept = kept().await;
     kept.checked_region(&[(PROHIBITED, p73a())]).await;
     let items = vec![loiter_turns(0, 127.015, 37.015, 0.0)];
+    let centre = Some(PlanPoint {
+        lon_deg: 127.015,
+        lat_deg: 37.015,
+    });
 
-    let verdict = kept.judge_path(None, &items, None, Some(NOW)).await;
+    let verdict = kept.judge_path(centre, &items, None, Some(NOW)).await;
     assert!(verdict.hits.is_empty());
     assert_eq!(
         unverified_reasons(&verdict),
         [UnverifiedReason::LoiterRadiusUnknown { point_index: 0 }]
     );
 
-    let verdict = kept.judge_path(None, &items, Some(600.0), Some(NOW)).await;
+    let verdict = kept
+        .judge_path(centre, &items, Some(600.0), Some(NOW))
+        .await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(0))]);
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 
-    let verdict = kept.judge_path(None, &items, Some(100.0), Some(NOW)).await;
+    let verdict = kept
+        .judge_path(centre, &items, Some(100.0), Some(NOW))
+        .await;
     assert!(verdict.hits.is_empty());
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 }
@@ -809,7 +823,7 @@ async fn every_cause_of_unverified_is_reported() {
     .await;
     let mut items = returning_path();
     items.insert(2, loiter_turns(2, 127.04, 37.025, 0.0));
-    let verdict = kept.judge(&items, Some(NOW)).await;
+    let verdict = kept.judge_path(None, &items, None, Some(NOW)).await;
     let reasons = unverified_reasons(&verdict);
     assert_eq!(
         reasons,
@@ -831,4 +845,98 @@ async fn every_cause_of_unverified_is_reported() {
     assert_eq!(refusal.params()["reasons"].as_array().unwrap().len(), 4);
     let record = decide(&verdict, None, true, &operator(), SYSID).unwrap();
     assert_eq!(record.unverified, reasons);
+}
+
+#[tokio::test]
+async fn jump_to_takeoff_flies_last_to_first() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    let home = PlanPoint {
+        lon_deg: 127.025,
+        lat_deg: 37.002,
+    };
+    // Airborne, ArduCopter skips the climb at the launch point and flies from the last waypoint
+    // straight to the first, through RK P73A. Every other stretch passes it by.
+    let items = vec![
+        item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 127.025, 37.002, [0.0; 4]),
+        waypoint(1, 127.005, 37.015),
+        waypoint(2, 127.025, 37.027),
+        waypoint(3, 127.045, 37.015),
+        item(4, MavCmd::MAV_CMD_DO_JUMP, 0.0, 0.0, [0.0, 2.0, 0.0, 0.0]),
+        item(5, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, [0.0; 4]),
+    ];
+    let verdict = kept.judge_path(Some(home), &items, None, Some(NOW)).await;
+    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(3))], "{verdict:?}");
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
+}
+
+#[tokio::test]
+async fn leaving_an_unknown_home_is_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[]).await;
+    let verdict = kept.judge_path(None, &clear_path(), None, Some(NOW)).await;
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::HomeUnknown],
+        "the way out to the first point is unchecked"
+    );
+
+    let mut unplaced = clear_path();
+    unplaced.insert(0, item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 0.0, 0.0, [0.0; 4]));
+    let verdict = kept.judge_path(None, &unplaced, None, Some(NOW)).await;
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::HomeUnknown]
+    );
+
+    let mut placed = clear_path();
+    placed.insert(
+        0,
+        item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 127.005, 37.004, [0.0; 4]),
+    );
+    let verdict = kept.judge_path(None, &placed, None, Some(NOW)).await;
+    assert_eq!(
+        verified_at(&verdict),
+        NOW - DAY_MS,
+        "a placed takeoff climbs where the vehicle stands"
+    );
+}
+
+#[tokio::test]
+#[expect(deprecated, reason = "DO_SET_ROI is what expand sends")]
+async fn unknown_command_with_a_position_is_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    let mut items = clear_path();
+    items.push(item(
+        2,
+        MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT,
+        127.025,
+        37.015,
+        [0.0; 4],
+    ));
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::UnknownCommand {
+            point_index: 2,
+            command: MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT as u32,
+        }],
+        "a command this check does not know may fly anywhere"
+    );
+
+    let mut items = clear_path();
+    items.push(item(
+        2,
+        MavCmd::MAV_CMD_DO_SET_ROI,
+        127.025,
+        37.015,
+        [3.0, 0.0, 0.0, 0.0],
+    ));
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    assert!(
+        verdict.hits.is_empty(),
+        "a region of interest is looked at, not flown to"
+    );
+    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 }

@@ -20,8 +20,9 @@ pub struct PermitError {
     /// `number` or `note`.
     pub field: &'static str,
     /// `empty`, `too_long` or `control_characters`. A note is never `empty`: a blank note is none.
-    /// Format characters such as a right-to-left override or a zero-width space count as control
-    /// characters: they make an audited number read as something else.
+    /// Format characters such as a right-to-left override or a zero-width space, line and
+    /// paragraph separators, and Hangul fillers count as control characters. They hide in or
+    /// reshape an audited number so it reads as something else.
     pub reason: &'static str,
 }
 
@@ -66,7 +67,10 @@ fn checked(
         return Ok(None);
     } else if text.chars().count() > max_chars {
         "too_long"
-    } else if text.chars().any(|c| c.is_control() || is_format(c)) {
+    } else if text
+        .chars()
+        .any(|c| c.is_control() || is_format(c) || is_invisible(c))
+    {
         "control_characters"
     } else {
         return Ok(Some(text.to_owned()));
@@ -101,6 +105,15 @@ fn is_format(c: char) -> bool {
     )
 }
 
+/// Line and paragraph separators, which break a line like a control character, and the Hangul
+/// fillers, letters that draw nothing.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2028}' | '\u{2029}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}'
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,7 +140,17 @@ mod tests {
             Permit::new("12\n34", None).unwrap_err().reason,
             "control_characters"
         );
-        for hidden in ["12\u{202E}43", "12\u{200B}34", "\u{FEFF}1234"] {
+        for hidden in [
+            "12\u{202E}43",
+            "12\u{200B}34",
+            "\u{FEFF}1234",
+            "12\u{2028}34",
+            "12\u{2029}34",
+            "12\u{3164}34",
+            "12\u{115F}34",
+            "12\u{1160}34",
+            "12\u{FFA0}34",
+        ] {
             assert_eq!(
                 Permit::new(hidden, None).unwrap_err().reason,
                 "control_characters",
