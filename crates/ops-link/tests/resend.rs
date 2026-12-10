@@ -13,7 +13,9 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use ops_api::{BoardId, LinkAdmin, LinkControl, LinkRole, SendError, TargetComponent, VehicleResult};
+use ops_api::{
+    BoardId, LinkAdmin, LinkControl, LinkRole, SendError, TargetComponent, VehicleResult,
+};
 use ops_link::{ACK_TIMEOUT, LinkManager, RESEND_AFTER};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     HEARTBEAT_DATA, MavAutopilot, MavCmd, MavMessage, MavModeFlag, MavResult, MavType,
@@ -363,13 +365,22 @@ async fn a_request_refused_before_the_link_stops_the_copies_too() {
 #[tokio::test(start_paused = true)]
 async fn a_land_after_a_lost_mode_change_stops_its_copies() {
     let (fake, _land) = later_command_over_a_lost_one(guided(), CommandLong::land()).await;
-    assert_eq!(copies(&fake, SET_MODE), [0], "no GUIDED copy lifts the land");
-    assert_eq!(copies(&fake, LAND), [0, 1, 2], "the land keeps its own copies");
+    assert_eq!(
+        copies(&fake, SET_MODE),
+        [0],
+        "no GUIDED copy lifts the land"
+    );
+    assert_eq!(
+        copies(&fake, LAND),
+        [0, 1, 2],
+        "the land keeps its own copies"
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_mode_change_after_a_lost_return_stops_its_copies() {
-    let (fake, _loiter) = later_command_over_a_lost_one(CommandLong::rtl(), set_mode("LOITER")).await;
+    let (fake, _loiter) =
+        later_command_over_a_lost_one(CommandLong::rtl(), set_mode("LOITER")).await;
     assert_eq!(copies(&fake, RTL), [0], "no RTL copy undoes the LOITER");
     assert_eq!(copies(&fake, SET_MODE), [0, 1, 2]);
 }
@@ -394,7 +405,12 @@ async fn only_a_heartbeat_from_a_trusted_link_keeps_the_copies_going() {
         .acknowledge_identity(sysid(11), BoardId::Uid(1))
         .await
         .unwrap();
-    beating_until(&dropped, now() + Duration::from_millis(1500), &heartbeat(false, LOITER)).await;
+    beating_until(
+        &dropped,
+        now() + Duration::from_millis(1500),
+        &heartbeat(false, LOITER),
+    )
+    .await;
     let t0 = now();
     let _arm = send(&manager, 11, CommandLong::arm());
     beating_until(&dropped, t0 + ACK_TIMEOUT, &heartbeat(false, LOITER)).await;

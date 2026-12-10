@@ -927,7 +927,8 @@ export interface paths {
          *     disarm whose ACK was lost or ambiguous, its telemetry. Any other end is an error, including
          *     `ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the vehicle
          *     may or may not have acted. The audit row records which it was. Any request to the vehicle,
-         *     even one that does not parse, first ends its land_here wait (spec A-5).
+         *     even one that does not parse, first ends its land_here wait (spec A-5) and stops the copies of
+         *     earlier commands (A-19).
          */
         post: operations["issue_command"];
         delete?: never;

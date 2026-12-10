@@ -228,12 +228,19 @@ async fn a19_a_refused_request_still_stops_the_copies_of_earlier_commands() {
     rig.send(L1, 1, heartbeat(LOITER, false));
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let response = router.clone().oneshot(post(r#"{"verb":"disarm"}"#)).await.unwrap();
+    let response = router
+        .clone()
+        .oneshot(post(r#"{"verb":"disarm"}"#))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT, "already_disarmed");
     assert_eq!(link.stopped(), [sysid(1)]);
     assert!(link.sent().is_empty());
 
-    let response = router.oneshot(post(r#"{"verb":"fly_away"}"#)).await.unwrap();
+    let response = router
+        .oneshot(post(r#"{"verb":"fly_away"}"#))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(link.stopped(), [sysid(1), sysid(1)]);
 }
