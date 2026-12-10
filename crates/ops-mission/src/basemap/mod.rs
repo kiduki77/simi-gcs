@@ -390,6 +390,8 @@ struct Running {
 struct Inner {
     tiles: TileStore,
     path: PathBuf,
+    /// `path` relative to the GCS root, with `/` between parts.
+    shown: String,
     client: VworldClient,
     host: Arc<dyn SpatialHost>,
     running: Mutex<Option<Running>>,
@@ -407,18 +409,27 @@ pub struct Basemap {
 }
 
 impl Basemap {
-    /// Opens or creates the tile file at `path`. `base` is [`crate::vworld::VWORLD_BASE_URL`]
-    /// outside tests.
+    /// Opens or creates the tile file at `path`, under the GCS `root`. Regions name the file
+    /// relative to `root`, so no account name in the absolute path leaves the PC. `base` is
+    /// [`crate::vworld::VWORLD_BASE_URL`] outside tests.
     pub async fn open(
         path: &Path,
+        root: &Path,
         host: Arc<dyn SpatialHost>,
         base: &str,
     ) -> Result<Basemap, StoreError> {
         let tiles = TileStore::open(Store::open(path)?).await?;
+        let relative = path.strip_prefix(root).unwrap_or(Path::new(BASEMAP_FILE));
+        let shown = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
         Ok(Basemap {
             inner: Arc::new(Inner {
                 tiles,
                 path: path.to_path_buf(),
+                shown,
                 client: VworldClient::new(base),
                 host,
                 running: Mutex::new(None),
@@ -590,10 +601,7 @@ impl Basemap {
             .map(BasemapRegion::from)
             .collect();
         Ok(BasemapRegions {
-            path: format!(
-                "var/{}",
-                self.inner.path.file_name().unwrap_or_default().display()
-            ),
+            path: self.inner.shown.clone(),
             file_bytes: self.file_bytes(),
             max_bytes: MAX_FILE_BYTES,
             regions,

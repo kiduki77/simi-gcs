@@ -173,6 +173,10 @@ export interface components {
             identifiers: string[];
             /** @enum {string} */
             reason: "unknown_identifiers";
+        } | {
+            /** @enum {string} */
+            reason: "unknown_vehicles";
+            vehicles: string[];
         };
         /** @description One row the answer may cite: a source id and the fields read under it. */
         EvidenceRow: {

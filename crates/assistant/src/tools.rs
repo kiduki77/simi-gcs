@@ -24,6 +24,7 @@ use tower::ServiceExt;
 use utoipa::openapi::OpenApi;
 
 use crate::evidence::{EvidenceRow, ListCount};
+use crate::provider::VEHICLE_RULE;
 
 /// Tool calls one turn may make.
 pub const MAX_CALLS_PER_TURN: usize = 8;
@@ -192,9 +193,9 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
         .collect::<Vec<_>>()
         .join("\n");
     let description = if summary.is_empty() {
-        format!("{} {}", route.method, route.path)
+        format!("{} {}\n{VEHICLE_RULE}", route.method, route.path)
     } else {
-        format!("{summary}\n{} {}", route.method, route.path)
+        format!("{summary}\n{} {}\n{VEHICLE_RULE}", route.method, route.path)
     };
     let role = match route.auth {
         Auth::Session(role) => Some(role),
@@ -363,8 +364,9 @@ fn uri(tool: &Tool, arguments: &Map<String, Value>) -> Result<String, CallError>
 ///
 /// Rows are named `<tool>#<call>`. A list, at the top or in a field, gives one row per item,
 /// `<tool>#<call>/<i>` or `<tool>#<call>/<field>/<i>`; the other fields of an object stay in
-/// its own row. Each list's length is a count a reply may say next to the list's name ("점검 5개"
-/// for `checks`). A list the tool returned whole is named by the tool.
+/// its own row. Each list's length is a count a reply may say next to the list's noun ("점검 5개"
+/// for `checks`): the last word of the field's name, or of the tool's for a list the tool
+/// returned whole.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolRows {
     pub(crate) rows: Vec<EvidenceRow>,
@@ -380,7 +382,7 @@ impl ToolRows {
             Value::Array(items) => {
                 counts.push(ListCount {
                     len: items.len(),
-                    name: tool.to_owned(),
+                    name: last_word(tool).to_owned(),
                 });
                 rows.extend(items_as_rows(&base, items));
             }
@@ -391,7 +393,7 @@ impl ToolRows {
                         Value::Array(items) if items.iter().all(Value::is_object) => {
                             counts.push(ListCount {
                                 len: items.len(),
-                                name: field.clone(),
+                                name: last_word(&field).to_owned(),
                             });
                             rows.extend(items_as_rows(&format!("{base}/{field}"), items));
                         }
@@ -418,6 +420,11 @@ impl ToolRows {
         }
         ToolRows { rows, counts }
     }
+}
+
+/// The noun a list's name ends with: `vehicles` for `fleet_list_vehicles`.
+fn last_word(name: &str) -> &str {
+    name.rsplit('_').next().unwrap_or(name)
 }
 
 fn items_as_rows(base: &str, items: Vec<Value>) -> impl Iterator<Item = EvidenceRow> + '_ {
@@ -527,11 +534,12 @@ mod tests {
             }]
         );
         assert_eq!(
-            ToolRows::of("t", 1, json!([1, 2, 3])).counts,
+            ToolRows::of("fleet_list_vehicles", 1, json!([1, 2, 3])).counts,
             [ListCount {
                 len: 3,
-                name: "t".to_owned()
-            }]
+                name: "vehicles".to_owned()
+            }],
+            "a whole list is named by the tool name's last word, not fleet or list"
         );
         assert_eq!(ToolRows::of("t", 1, json!(5)).rows[0].fields["value"], 5);
     }

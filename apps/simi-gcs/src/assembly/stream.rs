@@ -1186,8 +1186,10 @@ pub(crate) mod tests {
                 fleet_models::MIGRATIONS,
                 fleet_registry::MIGRATIONS,
                 ops_link::MIGRATIONS,
+                ops_mission::MIGRATIONS,
                 ops_records::MIGRATIONS,
                 ops_vehicle::fence::MIGRATIONS,
+                crate::assembly::platform::settings::MIGRATIONS,
                 crate::assembly::platform::first_run::MIGRATIONS,
             ])
             .await
@@ -1352,6 +1354,7 @@ pub(crate) mod tests {
                     ops.recorder.clone(),
                 ),
                 basemap: &crate::assembly::basemap::open(
+                    dir.path(),
                     dir.path(),
                     host.vworld.clone(),
                     crate::assembly::platform::settings::Settings::new(store.clone()),

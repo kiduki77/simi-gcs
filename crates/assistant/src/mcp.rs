@@ -39,6 +39,7 @@ pub(crate) async fn handle(
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "Simi GCS", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": crate::INSTRUCTIONS,
             })
         }
         "ping" => json!({}),

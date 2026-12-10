@@ -36,8 +36,8 @@ pub use evidence::{
 };
 pub use fast_path::Refusal;
 pub use provider::{
-    BoxFuture, Message, Provider, ProviderAnswer, ProviderFailure, ProviderRequest, ProviderStatus,
-    RawAnswer, RawFact, RawGuess, Speaker, ToolAccess,
+    BoxFuture, INSTRUCTIONS, Message, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
+    ProviderStatus, RawAnswer, RawFact, RawGuess, Speaker, ToolAccess, VEHICLE_RULE,
 };
 pub use settings::{
     AssistantSettings, EnabledProviders, ModelName, ProviderId, TaskKind, TaskRoute, TaskRoutes,
@@ -370,6 +370,7 @@ impl Assistant {
             .filter(|_| tools && self.inner.toolbox.get().is_some())
             .map(|session| self.open_grant(session, caller.role));
         let provider_request = ProviderRequest {
+            instructions: INSTRUCTIONS,
             task,
             model,
             tools: grant.as_ref().map(|(_, _, access)| access.clone()),

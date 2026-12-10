@@ -262,6 +262,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         ops.recorder.clone(),
     );
     let basemap = assembly::basemap::open(
+        root,
         &var,
         host.vworld.clone(),
         assembly::platform::settings::Settings::new(store.clone()),
@@ -644,6 +645,7 @@ async fn print_openapi() -> Result<(), Error> {
         ops.recorder.clone(),
     );
     let basemap = assembly::basemap::open(
+        dir.path(),
         dir.path(),
         host.vworld.clone(),
         assembly::platform::settings::Settings::new(store.clone()),

@@ -297,7 +297,7 @@ async fn a_turn_returns_with_its_evidence_rows() {
 async fn evidence_rows_required_for_dates() {
     let server = server().await;
     server.enable(true, false).await;
-    let week = "지난주(10월 19일~25일)에 7일 동안 비행 기록이 없습니다.";
+    let week = "지난주(10월 19일~25일)에 비행 기록이 없습니다.";
     server
         .claude
         .answers(json!({ "reply": week, "facts": [], "guesses": [], "next_checks": [] }));
@@ -312,14 +312,33 @@ async fn evidence_rows_required_for_dates() {
     );
     assert_eq!(
         row(&reply, "turn/period/1")["fields"],
-        json!({ "asked": "지난주", "start": "2026-10-19", "end": "2026-10-25", "days": 7 })
+        json!({ "asked": "지난주", "start": "2026-10-19", "end": "2026-10-25" })
     );
+    for counted in [
+        "지난주 7일 동안 기록이 없습니다.",
+        "지난주 GPS가 7번 끊겼습니다.",
+    ] {
+        server
+            .claude
+            .answers(json!({ "reply": counted, "facts": [], "guesses": [], "next_checks": [] }));
+        let (_, reply) = server
+            .turn("operator", "지난주 비행 몇 번 했어?", None)
+            .await;
+        assert_eq!(
+            reply["withheld"],
+            json!({ "reason": "unknown_numbers", "numbers": ["7"] }),
+            "the period's length is not evidence: {counted}"
+        );
+    }
+    server
+        .claude
+        .answers(json!({ "reply": week, "facts": [], "guesses": [], "next_checks": [] }));
 
     let (_, reply) = server.turn("operator", "배터리 상태 어때?", None).await;
     assert_eq!(reply["reply"], Value::Null, "no row holds those dates");
     assert_eq!(
         reply["withheld"],
-        json!({ "reason": "unknown_numbers", "numbers": ["7", "10", "19", "25"] })
+        json!({ "reason": "unknown_numbers", "numbers": ["10", "19", "25"] })
     );
 
     let outside = "10월 18일에 한 번 날았습니다.";
@@ -336,7 +355,7 @@ async fn evidence_rows_required_for_dates() {
     );
     assert_eq!(
         reply["withheld"],
-        json!({ "reason": "unknown_numbers", "numbers": ["10", "18"] })
+        json!({ "reason": "unknown_numbers", "numbers": ["1", "10", "18"] })
     );
 }
 
@@ -352,6 +371,7 @@ async fn facts_and_guesses_must_name_rows_that_hold_them() {
             { "source_id": "vehicle/3", "field": "battery", "value": 80 },
         ],
         "guesses": [
+            { "text": "{{vehicle:3}}를 보고 있습니다.", "source_ids": ["turn/screen"] },
             { "text": "3번 기체를 보고 있습니다.", "source_ids": ["turn/screen"] },
             { "text": "배터리가 약합니다.", "source_ids": [] },
         ],
@@ -366,13 +386,18 @@ async fn facts_and_guesses_must_name_rows_that_hold_them() {
         json!([{ "source_id": "turn/screen", "field": "sysid", "value": 3 }]),
         "the row's own value is shown"
     );
-    assert_eq!(reply["guesses"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reply["guesses"],
+        json!([{ "text": "3번 기체를 보고 있습니다.", "source_ids": ["turn/screen"] }]),
+        "the screen's vehicle may be named by token, and only by token"
+    );
     assert_eq!(reply["next_checks"], json!([]));
     assert_eq!(
         reply["dropped"],
         json!([
             { "part": "fact", "problem": { "reason": "value_mismatch" } },
             { "part": "fact", "problem": { "reason": "not_in_evidence" } },
+            { "part": "guess", "problem": { "reason": "unknown_numbers", "numbers": ["3"] } },
             { "part": "guess", "problem": { "reason": "unknown_source" } },
             { "part": "next_check", "problem": { "reason": "unknown_identifiers", "identifiers": ["KARI-12"] } },
         ])

@@ -141,8 +141,34 @@ mod tests {
         }
     }
 
-    /// Arguments for each call of `tool`: every required parameter filled, one call per value
-    /// of a parameter that lists its values.
+    /// The one vehicle the test fleet has.
+    const SYSID: u8 = 3;
+
+    /// Tools that answer this server with an error, and the error. Each needs data a new server
+    /// has not got: a part, model, profile, run or mission by id, a registered or paired vehicle,
+    /// parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
+    const MAY_FAIL: &[(&str, &str)] = &[
+        ("catalog_get_part", "part_not_found"),
+        ("fleet_get", "unknown_model"),
+        ("fleet_get_rtk", "rtk_profile_not_found"),
+        ("fleet_get_site", "site_profile_not_found"),
+        ("fleet_get_vehicle_design", "vehicle_not_registered"),
+        ("fleet_param_metadata", "metadata_unavailable"),
+        ("fleet_run_get", "unknown_run"),
+        ("ops_export_mission", "unknown_mission"),
+        ("ops_get_mission", "unknown_mission"),
+        ("ops_get_revision", "unknown_mission"),
+        ("ops_identity_alert", "device_not_paired"),
+        ("ops_list_captures", "device_not_paired"),
+        ("ops_list_features", "spatial_invalid_query"),
+        ("ops_list_revisions", "unknown_mission"),
+        ("ops_search_places", "basemap_search_failed"),
+        ("ops_vehicle_diagnostics", "device_not_paired"),
+        ("ops_vehicle_sorties", "device_not_paired"),
+    ];
+
+    /// Arguments for each call of `tool`: every required parameter filled, `sysid` with the
+    /// fleet's vehicle, one call per value of a parameter that lists its values.
     fn arguments(tool: &Value) -> Vec<Value> {
         let schema = &tool["inputSchema"];
         let mut calls = vec![json!({})];
@@ -151,6 +177,7 @@ mod tests {
             let property = &schema["properties"][name];
             let values = match property["enum"].as_array() {
                 Some(values) => values.clone(),
+                None if name == "sysid" => vec![json!(SYSID)],
                 None if matches!(property["type"].as_str(), Some("integer" | "number")) => {
                     vec![json!(1)]
                 }
@@ -171,12 +198,13 @@ mod tests {
     }
 
     /// Every Read tool an admin is offered, called against a server whose root is an absolute
-    /// path. No result carries that path, so no account name reaches a provider.
+    /// path. Every tool but those in [`MAY_FAIL`] answers with rows, and no result carries that
+    /// path, so no account name reaches a provider.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_tool_result_carries_the_absolute_root() {
         let prober = Arc::new(Prober::default());
         let served = serve_with(
-            Arc::new(fleet_of([observed_vehicle(3, Stamp::now())])),
+            Arc::new(fleet_of([observed_vehicle(SYSID, Stamp::now())])),
             |store, secrets| {
                 let provider: Arc<dyn Provider> = prober.clone();
                 Assistant::new(
@@ -251,6 +279,24 @@ mod tests {
             }));
         }
 
+        let mut failed = Vec::new();
+        for (name, text) in &results {
+            let result: Value = serde_json::from_str(text).unwrap();
+            match result["error"].as_str() {
+                Some(code) => failed.push((name.clone(), code.to_owned())),
+                None => assert!(result["rows"].is_array(), "{name}: {text}"),
+            }
+        }
+        failed.sort_unstable();
+        failed.dedup();
+        let failed: Vec<(&str, &str)> = failed
+            .iter()
+            .map(|(name, code)| (name.as_str(), code.as_str()))
+            .collect();
+        assert_eq!(
+            failed, MAY_FAIL,
+            "only tools that need data this server has not got answer with an error"
+        );
         let leaks: Vec<&(String, String)> = results
             .iter()
             .filter(|(_, text)| text.contains(marker))
@@ -266,8 +312,8 @@ mod tests {
             .unwrap();
         let regions: Value = serde_json::from_str(regions).unwrap();
         assert_eq!(
-            regions["rows"][0]["fields"]["path"], "var/basemap.mbtiles",
-            "{regions}"
+            regions["rows"][0]["fields"]["path"], "basemap.mbtiles",
+            "relative to the root, which holds the file here: {regions}"
         );
     }
 }

@@ -50,9 +50,36 @@ pub struct Message {
     pub text: String,
 }
 
+macro_rules! vehicle_rule {
+    () => {
+        "Name a vehicle only as {{vehicle:N}}, where N is a sysid that a row or tool result of \
+         this turn holds. The operator reads it as \"N번 기체\", so write Korean particles for \
+         기체 after it. Never write a vehicle number as plain text, such as \"3번 기체\", \
+         \"기체 3\", \"3호기\" or \"vehicle 3\": plain numbers are checked as values."
+    };
+}
+
+/// How an answer names a vehicle. Every tool description carries it.
+pub const VEHICLE_RULE: &str = vehicle_rule!();
+
+/// What a provider is told before every turn: the check its answer meets.
+pub const INSTRUCTIONS: &str = concat!(
+    "Answer only from the evidence rows of this turn and the results of the tools you call. ",
+    "The server checks the answer before the operator sees it and withholds any reply that says ",
+    "something no row holds.\n- ",
+    vehicle_rule!(),
+    "\n- Every other number is a value. Write it in digits, as a row holds it, in the unit its ",
+    "field name carries. A number no row holds, including one the operator typed, is withheld. ",
+    "Never spell a number as a word, such as \"세 번\" or \"three\".\n",
+    "- Write the length of a list you read right next to the list's noun: \"기체 2대\", ",
+    "\"임무 3개\".\n- Write only dates and times that a row holds.",
+);
+
 /// One turn as a provider sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderRequest {
+    /// [`INSTRUCTIONS`], the system prompt.
+    pub instructions: &'static str,
     pub task: TaskKind,
     /// `None`: the provider's own default.
     pub model: Option<ModelName>,

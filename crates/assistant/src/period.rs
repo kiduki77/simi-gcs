@@ -1,6 +1,7 @@
 //! The turn's own evidence rows: the local time, the dates of any period the question names, and
 //! the screen the question came from. The server resolves "지난주" to dates here, so a reply may
-//! name those dates and still pass the evidence check unchanged.
+//! name those dates and still pass the evidence check unchanged. A period row holds no number:
+//! its length comes from the operator's words ("최근 3일"), so it grounds no "3번".
 
 use std::sync::LazyLock;
 
@@ -19,12 +20,6 @@ pub struct Period {
     pub asked: String,
     pub start: Date,
     pub end: Date,
-}
-
-impl Period {
-    fn days(&self) -> i64 {
-        (self.end - self.start).whole_days() + 1
-    }
 }
 
 static RECENT_DAYS: LazyLock<Regex> = LazyLock::new(|| {
@@ -199,7 +194,6 @@ pub fn turn_rows(now: OffsetDateTime, utterance: &str, screen: &ScreenContext) -
                 "asked": period.asked,
                 "start": iso_date(period.start),
                 "end": iso_date(period.end),
-                "days": period.days(),
             }),
         ));
     }

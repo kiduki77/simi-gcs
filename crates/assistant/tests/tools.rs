@@ -515,7 +515,7 @@ async fn tool_calls_go_through_http_stack() {
             call(4, "ops_get_vehicle", &json!({ "sysid": "x" })),
         ],
         json!({
-            "reply": "3번 기체 KARI-7은 고도 120m, 배터리 81.5%입니다. 저장된 임무 2개 중 survey-a는 구간 12개입니다.",
+            "reply": "{{vehicle:3}} KARI-7은 고도 120m, 배터리 81.5%입니다. 저장된 임무 2개 중 survey-a는 구간 12개입니다.",
             "facts": [
                 { "source_id": "ops_get_vehicle#1", "field": "battery_pct", "value": 81.5 },
                 { "source_id": "ops_list_missions#2/missions/0", "field": "legs", "value": 12 },
@@ -531,7 +531,13 @@ async fn tool_calls_go_through_http_stack() {
 
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["withheld"], Value::Null, "{reply}");
-    assert!(reply["reply"].as_str().unwrap().contains("임무 2개"));
+    assert!(
+        reply["reply"]
+            .as_str()
+            .unwrap()
+            .starts_with("3번 기체 KARI-7은 고도 120m"),
+        "{reply}"
+    );
     assert_eq!(reply["facts"].as_array().unwrap().len(), 2, "{reply}");
     assert!(
         reply["evidence"]
@@ -699,8 +705,9 @@ async fn a_vehicle_command_is_refused_without_any_provider() {
     );
 }
 
-/// Withheld with no rows, and still withheld after vehicle 3 was read: a number the operator
-/// typed grounds nothing, and a vehicle's sysid grounds only a reply that points at it.
+/// Withheld with no rows, and still withheld after vehicle 3 was read. A number the operator
+/// typed grounds nothing, and plain text never names a vehicle: Korean writes "vehicle 3" and
+/// "3 times" alike (3번, 기체 3번), so a bare number counts only as a value some row holds.
 #[tokio::test]
 async fn numbers_the_operator_typed_are_not_evidence() {
     let server = server().await;
@@ -710,11 +717,31 @@ async fn numbers_the_operator_typed_are_not_evidence() {
         ("BATT_LOW_VOLT 14 확인해", "BATT_LOW_VOLT 값은 14입니다."),
         ("GPS 몇 번 끊겼어? 3번?", "GPS가 3번 끊겼습니다."),
         ("3번 기체 오늘 몇 번 비행했어?", "오늘 3번 비행했습니다."),
+        (
+            "3번 기체 오늘 몇 번 비행했어? 3번?",
+            "기체 3번 비행했습니다.",
+        ),
         ("3호기 모드 3번?", "3호기는 3번 모드입니다."),
         ("배터리 14번이야?", "네, 배터리는 14번입니다."),
         ("3번 기체 상태", "기체 3대가 비행 중입니다."),
+        ("3번 기체 상태", "3번 기체는 정상입니다."),
+        ("3번 기체 상태", "3호기는 정상입니다."),
+        ("3번 기체 상태", "vehicle 3 is fine."),
         ("기체 3 고도?", "기체 3.5m"),
         ("구간 1.5번", "5번 기체입니다."),
+        ("최근 3일 GPS 몇 번 끊겼어? 3번?", "GPS가 3번 끊겼습니다."),
+        ("최근 3일 GPS 몇 번 끊겼어? 3번?", "3번 끊겼습니다."),
+        ("최근 14일 배터리 경고 14번이야?", "네, 14번입니다."),
+        ("오늘 몇 번 비행했어?", "오늘 1번 비행했습니다."),
+        ("지난주 GPS 몇 번 끊겼어?", "지난주 GPS가 7번 끊겼습니다."),
+        ("이번 달 비행 몇 번?", "이번 달 31번 비행했습니다."),
+        (
+            "last 5 days how many GPS losses? 5?",
+            "GPS was lost 5 times.",
+        ),
+        ("GPS 몇 번 끊겼어? 세 번?", "GPS가 세 번 끊겼습니다."),
+        ("3번 기체 상태", "세 번째 기체는 정상입니다."),
+        ("3번 기체 상태", "vehicle three is fine."),
     ];
     for read_vehicle in [false, true] {
         for (question, answer) in cases {
@@ -732,31 +759,115 @@ async fn numbers_the_operator_typed_are_not_evidence() {
             assert_eq!(
                 reply["reply"],
                 Value::Null,
-                "{question} (vehicle read: {read_vehicle}): {reply}"
+                "{question} / {answer} (vehicle read: {read_vehicle}): {reply}"
             );
             assert_eq!(
                 reply["withheld"]["reason"], "unknown_numbers",
-                "{question}: {reply}"
+                "{question} / {answer}: {reply}"
             );
         }
     }
 }
 
+/// A vehicle is named only by the token `{{vehicle:N}}`, for a sysid a row of this turn holds.
+/// The server shows it as "N번 기체".
 #[tokio::test]
-async fn a_sysid_the_turn_read_grounds_a_reply_that_points_at_it() {
+async fn a_vehicle_token_names_a_vehicle_the_turn_read() {
     let server = server().await;
     let answer =
-        json!({ "reply": "3번 기체는 정상입니다.", "facts": [], "guesses": [], "next_checks": [] });
+        |reply: &str| json!({ "reply": reply, "facts": [], "guesses": [], "next_checks": [] });
 
-    server.script(Vec::new(), answer.clone());
+    server.script(Vec::new(), answer("{{vehicle:3}}는 정상입니다."));
     let (_, reply) = server.turn("operator", "3번 기체 상태").await;
     assert_eq!(reply["reply"], Value::Null, "nothing was read: {reply}");
+    assert_eq!(
+        reply["withheld"],
+        json!({ "reason": "unknown_vehicles", "vehicles": ["vehicle:3"] })
+    );
 
-    server.script(vec![call(1, "ops_list_vehicles", &json!({}))], answer);
+    server.script(
+        vec![call(1, "ops_list_vehicles", &json!({}))],
+        answer("{{vehicle:3}}는 정상입니다."),
+    );
     let (status, reply) = server.turn("operator", "3번 기체 상태").await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["withheld"], Value::Null, "{reply}");
     assert_eq!(reply["reply"], "3번 기체는 정상입니다.");
+
+    for (written, unknown) in [
+        ("{{vehicle:5}}는 정상입니다.", "vehicle:5"),
+        ("{{vehicle:3}}와 {{vehicle:5}}", "vehicle:5"),
+        ("{{vehicle:three}}", "vehicle:three"),
+        ("{{drone:3}}", "drone:3"),
+    ] {
+        server.script(
+            vec![call(1, "ops_list_vehicles", &json!({}))],
+            answer(written),
+        );
+        let (_, reply) = server.turn("operator", "기체 상태").await;
+        assert_eq!(reply["reply"], Value::Null, "{written}: {reply}");
+        assert_eq!(
+            reply["withheld"],
+            json!({ "reason": "unknown_vehicles", "vehicles": [unknown] }),
+            "{written}"
+        );
+    }
+
+    server.script(
+        vec![call(1, "ops_list_vehicles", &json!({}))],
+        json!({
+            "reply": "{{vehicle:3}} 고도 3m",
+            "facts": [],
+            "guesses": [{ "text": "{{vehicle:4}}는 대기 중입니다.", "source_ids": ["ops_list_vehicles#1/vehicles/1"] }],
+            "next_checks": ["{{vehicle:4}} 배터리를 보세요."],
+        }),
+    );
+    let (_, reply) = server.turn("operator", "기체 상태").await;
+    assert_eq!(
+        reply["withheld"],
+        json!({ "reason": "unknown_numbers", "numbers": ["3"] }),
+        "the 3 of 3m is still a value: {reply}"
+    );
+    assert_eq!(reply["guesses"][0]["text"], "4번 기체는 대기 중입니다.");
+    assert_eq!(reply["next_checks"], json!(["4번 기체 배터리를 보세요."]));
+}
+
+/// The provider is told to name vehicles by token: in its instructions, in the MCP handshake,
+/// and in each tool's description.
+#[tokio::test]
+async fn the_provider_is_told_to_name_vehicles_by_token() {
+    let server = server().await;
+    server.script(
+        vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        ],
+        json!({ "reply": null, "facts": [], "guesses": [], "next_checks": [] }),
+    );
+    let (status, reply) = server.turn("operator", "기체 상태").await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let seen = server.provider.seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        seen.instructions.contains("{{vehicle:"),
+        "{}",
+        seen.instructions
+    );
+    let replies = server.provider.mcp_replies();
+    assert!(
+        replies[0]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("{{vehicle:"),
+        "{}",
+        replies[0]
+    );
+    for tool in replies[1]["result"]["tools"].as_array().unwrap() {
+        assert!(
+            tool["description"].as_str().unwrap().contains("{{vehicle:"),
+            "{tool}"
+        );
+    }
 }
 
 /// The vehicle list has two items, and no row holds the number 2.
@@ -771,6 +882,8 @@ async fn a_list_length_counts_only_the_list_named_next_to_it() {
         ("2개월 전에 등록됐습니다.", false),
         ("2 대비 높습니다.", false),
         ("임무 2개가 있습니다.", false),
+        ("기체 2대비 높습니다.", false),
+        ("vehicle 2", false),
     ];
     for (answer, passes) in cases {
         server.script(

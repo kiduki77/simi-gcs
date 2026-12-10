@@ -251,6 +251,28 @@
               "reason"
             ],
             "type": "object"
+          },
+          {
+            "description": "`{{...}}` tokens, as written inside the braces, that name no vehicle a row of this turn\nholds, or are not `vehicle:N`.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unknown_vehicles"
+                ],
+                "type": "string"
+              },
+              "vehicles": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "vehicles",
+              "reason"
+            ],
+            "type": "object"
           }
         ]
       },
