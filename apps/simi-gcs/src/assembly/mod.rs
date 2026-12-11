@@ -170,6 +170,13 @@ pub fn assemble(
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
+    let survey_runs =
+        ops_mission::survey::fleet_run::SurveyRuns::new(Arc::new(terrain.clone()), None);
+    let roads: Arc<dyn ops_mission::road_zones::RoadData> =
+        Arc::new(ops_mission::road_zones::KeptRoads {
+            packages: world_packages.clone(),
+            spatial: spatial.clone(),
+        });
     let audit = platform::audit::routes(store.clone());
     let history = platform::audit::vehicle_history_routes(store.clone());
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
@@ -209,6 +216,7 @@ pub fn assemble(
                     spatial: spatial.subscribe(),
                     video: video.subscribe(),
                     basemap: basemap.subscribe(),
+                    survey_runs: survey_runs.subscribe(),
                     param_fetches: params.subscribe(),
                     calibrations: calibrations.subscribe(),
                     retrievals: retrievals.subscribe(),
@@ -286,6 +294,8 @@ pub fn assemble(
         .nest(OPS_API, terrain::follow_routes(terrain))
         .nest(OPS_API, spatial::routes(&spatial))
         .nest(OPS_API, basemap::routes(basemap))
+        .nest(OPS_API, ops_mission::survey::fleet_run::routes(survey_runs))
+        .nest(OPS_API, ops_mission::road_zones::routes(roads))
         .nest(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),

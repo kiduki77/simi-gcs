@@ -1152,6 +1152,162 @@
           }
         ]
       },
+      "FleetApproach": {
+        "description": "The closest two vehicles come.",
+        "properties": {
+          "a": {
+            "type": "string"
+          },
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "b": {
+            "type": "string"
+          },
+          "conflict": {
+            "type": "boolean"
+          },
+          "horizontal_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "horizontal_m",
+          "vertical_m",
+          "at",
+          "conflict"
+        ],
+        "type": "object"
+      },
+      "FleetBoundaryTiming": {
+        "description": "Two vehicles whose survey stretches come within the horizontal minimum, separated in time.",
+        "properties": {
+          "first": {
+            "description": "Index of the vehicle that passes first.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "second": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "worst_gap_s": {
+            "description": "The gap left at worst: flight times off by 30 % and launches 120 s apart.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first",
+          "second",
+          "worst_gap_s",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "FleetChecks": {
+        "properties": {
+          "approaches": {
+            "description": "Each pair of vehicles' closest approach, closest first.",
+            "items": {
+              "$ref": "#/components/schemas/FleetApproach"
+            },
+            "type": "array"
+          },
+          "boundary_timings": {
+            "items": {
+              "$ref": "#/components/schemas/FleetBoundaryTiming"
+            },
+            "type": "array"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/FleetCoverage"
+          },
+          "horizontal_margin_m": {
+            "description": "The least horizontal gap between two vehicles' paths outside 50 m of the homes. `null`\nfor one vehicle.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "outside_area_m": {
+            "description": "Survey route length more than 1 m outside the area.",
+            "format": "double",
+            "type": "number"
+          },
+          "soft_zone_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "approaches",
+          "boundary_timings",
+          "coverage",
+          "outside_area_m",
+          "soft_zone_m"
+        ],
+        "type": "object"
+      },
+      "FleetCoverage": {
+        "properties": {
+          "multi_view_pct": {
+            "description": "Area samples seen by at least five photos.",
+            "format": "double",
+            "type": "number"
+          },
+          "photos": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seen_once_pct": {
+            "description": "Area samples seen by at least one photo.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "seen_once_pct",
+          "multi_view_pct",
+          "photos"
+        ],
+        "type": "object"
+      },
+      "FleetFlightPoint": {
+        "description": "A point of a vehicle's flight, altitude above its home.",
+        "properties": {
+          "alt_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "lat_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon_deg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat_deg",
+          "lon_deg",
+          "alt_m"
+        ],
+        "type": "object"
+      },
       "FleetMessage": {
         "description": "Fleet changes, sent when they happen and once when a client connects.",
         "oneOf": [
@@ -1256,6 +1412,317 @@
         "required": [
           "teams",
           "unassigned"
+        ],
+        "type": "object"
+      },
+      "FleetRejection": {
+        "description": "A refusal and the facts that explain it.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/FleetRejectionCode"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ],
+        "type": "object"
+      },
+      "FleetRejectionCode": {
+        "description": "Why no plan came out.",
+        "enum": [
+          "survey_request_invalid",
+          "survey_vehicle_count",
+          "survey_homes_too_close",
+          "survey_home_too_far",
+          "survey_area_invalid",
+          "survey_zone_invalid",
+          "survey_area_all_excluded",
+          "survey_altitude_out_of_range",
+          "survey_camera_invalid",
+          "survey_transit_layers_short",
+          "survey_no_allocation",
+          "survey_no_feasible_plan",
+          "survey_boundary_time_gap_short",
+          "survey_battery_exceeded",
+          "survey_terrain_incomplete",
+          "survey_terrain_clearance",
+          "survey_terrain_ceiling",
+          "survey_cross_pass_items",
+          "survey_cross_pass_conflict"
+        ],
+        "type": "string"
+      },
+      "FleetSurveyPlan": {
+        "description": "A checked automatic survey plan.",
+        "properties": {
+          "alt_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "candidates_considered": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/FleetChecks"
+          },
+          "cruise_speed_ms": {
+            "description": "The speed the times assume; the plan sets it before the survey (PX4's default 5 m/s took\ntwice as long as a 10 m/s plan).",
+            "format": "double",
+            "type": "number"
+          },
+          "engine_version": {
+            "type": "string"
+          },
+          "fastest_feasible_s": {
+            "description": "The fastest plan that passed every check, before the separation objective chose.",
+            "format": "double",
+            "type": "number"
+          },
+          "gsd_m_per_px": {
+            "format": "double",
+            "type": "number"
+          },
+          "input_hash": {
+            "description": "SHA-256 of the engine version, the request and the terrain window.",
+            "type": "string"
+          },
+          "landing_order": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "launch_order": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "launch_spread_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "line_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "makespan_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "sweep_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "terrain": {
+            "$ref": "#/components/schemas/FleetTerrainCheck"
+          },
+          "time_separated_boundary": {
+            "description": "The operator must launch every vehicle within `launch_spread_s` of the first.",
+            "type": "boolean"
+          },
+          "trigger_distance_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/FleetVehiclePlan"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine_version",
+          "input_hash",
+          "sweep_deg",
+          "alt_m",
+          "line_spacing_m",
+          "trigger_distance_m",
+          "gsd_m_per_px",
+          "line_count",
+          "makespan_s",
+          "fastest_feasible_s",
+          "launch_order",
+          "landing_order",
+          "candidates_considered",
+          "time_separated_boundary",
+          "launch_spread_s",
+          "cruise_speed_ms",
+          "terrain",
+          "vehicles",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "FleetTerrainCheck": {
+        "description": "Whether the plan was checked against the ground. Unchecked is never reported as clear: the\nplan then assumes flat ground and says so.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "checked"
+                ],
+                "type": "string"
+              },
+              "min_clearance_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "source": {
+                "type": "string"
+              },
+              "surface_kind": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "surface_kind",
+              "min_clearance_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "not_checked"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/FleetTerrainGap"
+              }
+            },
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FleetTerrainGap": {
+        "description": "Why the plan was not checked against the ground.",
+        "enum": [
+          "no_data",
+          "too_large"
+        ],
+        "type": "string"
+      },
+      "FleetVehiclePlan": {
+        "description": "One vehicle's share.",
+        "properties": {
+          "basis": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyBasis",
+                "description": "What the survey was planned to achieve. `null` for a search or an expanding square."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cells": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_line": {
+            "description": "The sweep lines it flies, from 1. An expanding square puts the spiral piece (from the\ninside, 1) in both.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "flight_path": {
+            "description": "Home to home, altitudes above this vehicle's home.",
+            "items": {
+              "$ref": "#/components/schemas/FleetFlightPoint"
+            },
+            "type": "array"
+          },
+          "flight_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "home_offset_m": {
+            "description": "Its home's ground above the first vehicle's home's ground; 0 without terrain.",
+            "format": "double",
+            "type": "number"
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_line": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layer_m": {
+            "description": "Its transit layer above its home.",
+            "format": "double",
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rally": {
+            "$ref": "#/components/schemas/PlanPoint",
+            "description": "The line end nearest its home."
+          },
+          "slope_in": {
+            "description": "Whether it leaves and rejoins the layer on a slope rather than straight up and down.",
+            "type": "boolean"
+          },
+          "slope_out": {
+            "type": "boolean"
+          },
+          "soft_zone_m": {
+            "description": "Length flown inside avoid zones.",
+            "format": "double",
+            "type": "number"
+          },
+          "survey_length_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "survey_route": {
+            "description": "The survey stretch at the survey altitude.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "index",
+          "name",
+          "first_line",
+          "last_line",
+          "cells",
+          "layer_m",
+          "slope_in",
+          "slope_out",
+          "flight_s",
+          "survey_length_m",
+          "soft_zone_m",
+          "survey_route",
+          "flight_path",
+          "rally",
+          "home_offset_m"
         ],
         "type": "object"
       },
@@ -1399,6 +1866,13 @@
             "type": "object"
           }
         ]
+      },
+      "Georeferencing": {
+        "enum": [
+          "gcp",
+          "rtk_no_gcp"
+        ],
+        "type": "string"
       },
       "GimbalPointing": {
         "oneOf": [
@@ -2996,6 +3470,26 @@
             "type": "object"
           },
           {
+            "description": "The newest automatic survey run, after it moved.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SurveyRun",
+                "description": "The newest automatic survey run, after it moved."
+              },
+              "type": {
+                "enum": [
+                  "survey_run"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "description": "One vehicle's parameter fetch, after it moved.",
             "properties": {
               "data": {
@@ -3487,6 +3981,25 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "PlanPoint": {
+        "additionalProperties": false,
+        "description": "A WGS84 position.",
+        "properties": {
+          "lat_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon_deg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat_deg",
+          "lon_deg"
+        ],
         "type": "object"
       },
       "Position": {
@@ -4347,6 +4860,207 @@
             "type": "object"
           }
         ]
+      },
+      "SurveyBasis": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyCamera"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "front_overlap": {
+            "format": "double",
+            "type": "number"
+          },
+          "georeferencing": {
+            "$ref": "#/components/schemas/Georeferencing"
+          },
+          "gimbal_pitch_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "line_first": {
+            "description": "The lines this plan flies, from 1, inclusive.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_last": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_total": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "side_overlap": {
+            "format": "double",
+            "type": "number"
+          },
+          "survey_id": {
+            "type": "string"
+          },
+          "target_gsd_m_per_px": {
+            "format": "double",
+            "type": "number"
+          },
+          "trigger_distance_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "survey_id",
+          "target_gsd_m_per_px",
+          "front_overlap",
+          "side_overlap",
+          "gimbal_pitch_deg",
+          "trigger_distance_m",
+          "line_first",
+          "line_last",
+          "line_total",
+          "georeferencing"
+        ],
+        "type": "object"
+      },
+      "SurveyCamera": {
+        "additionalProperties": false,
+        "properties": {
+          "focal_length_mm": {
+            "format": "double",
+            "type": "number"
+          },
+          "image_height_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "image_width_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "sensor_height_mm": {
+            "format": "double",
+            "type": "number"
+          },
+          "sensor_width_mm": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "sensor_width_mm",
+          "sensor_height_mm",
+          "focal_length_mm",
+          "image_width_px",
+          "image_height_px"
+        ],
+        "type": "object"
+      },
+      "SurveyRun": {
+        "description": "One automatic survey run.",
+        "properties": {
+          "cancel_requested": {
+            "description": "Asked to stop; the workers stop at their next check.",
+            "type": "boolean"
+          },
+          "done": {
+            "description": "Progress within the stage.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FleetSurveyPlan",
+                "description": "Set when `done`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rejection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FleetRejection",
+                "description": "Set when `rejected`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stage": {
+            "$ref": "#/components/schemas/SurveyRunStage"
+          },
+          "started_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SurveyRunStatus"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "stage",
+          "done",
+          "total",
+          "started_at",
+          "cancel_requested"
+        ],
+        "type": "object"
+      },
+      "SurveyRunStage": {
+        "description": "Where a run is.",
+        "enum": [
+          "input",
+          "terrain",
+          "search",
+          "check",
+          "coverage"
+        ],
+        "type": "string"
+      },
+      "SurveyRunStatus": {
+        "enum": [
+          "running",
+          "done",
+          "rejected",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
       },
       "SwitchReason": {
         "enum": [

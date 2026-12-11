@@ -12,7 +12,8 @@
 //! `fleet` `config_job`, and the newest run over many vehicles (spec FLT-20) as `fleet` `run`,
 //! once on connect and again whenever it moves. The newest V-World layer fetch job (spec MIS-36)
 //! goes out as `ops` `spatial_fetch` the same way, the newest basemap download (spec MIS-31) as
-//! `ops` `basemap_download`, and the video stream list (spec OPS-21) as `ops` `video_streams`,
+//! `ops` `basemap_download`, the newest automatic survey run (spec MIS-12) as `ops` `survey_run`,
+//! and the video stream list (spec OPS-21) as `ops` `video_streams`,
 //! which MediaMTX's supervisor changes only when a stream did.
 //! Each vehicle's parameter fetch (spec FLT-28) goes out as `ops` `param_fetch` whenever it
 //! moves, and every vehicle's once on connect. Each sortie retrieval job (spec REC-18) goes out as
@@ -41,6 +42,7 @@ use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_mission::basemap::BasemapDownload;
+use ops_mission::survey::fleet_run::SurveyRun;
 use ops_mission::vworld::SpatialFetch;
 use ops_records::cache::CacheFill;
 use ops_records::check::ArchiveCheckProgress;
@@ -114,6 +116,8 @@ pub enum OpsMessage {
     VideoStreams(VideoStreams),
     /// The newest basemap download, after it moved.
     BasemapDownload(BasemapDownload),
+    /// The newest automatic survey run, after it moved.
+    SurveyRun(SurveyRun),
     /// One vehicle's parameter fetch, after it moved.
     ParamFetch(ParamFetchView),
     /// One vehicle's newest calibration session, after it moved, at most 4 times a second.
@@ -199,6 +203,7 @@ struct Frames {
     spatial: watch::Receiver<Option<SpatialFetch>>,
     video: watch::Receiver<VideoStreams>,
     basemap: watch::Receiver<Option<BasemapDownload>>,
+    survey_runs: watch::Receiver<Option<SurveyRun>>,
     param_fetches: watch::Receiver<params::Book>,
     calibrations: watch::Receiver<CalibrationViews>,
     retrievals: watch::Receiver<RetrievalBook>,
@@ -218,6 +223,7 @@ pub struct Feeds {
     pub spatial: watch::Receiver<Option<SpatialFetch>>,
     pub video: watch::Receiver<VideoStreams>,
     pub basemap: watch::Receiver<Option<BasemapDownload>>,
+    pub survey_runs: watch::Receiver<Option<SurveyRun>>,
     pub param_fetches: watch::Receiver<params::Book>,
     pub calibrations: watch::Receiver<CalibrationViews>,
     pub retrievals: watch::Receiver<RetrievalBook>,
@@ -253,6 +259,7 @@ pub fn routes(
         spatial: feeds.spatial,
         video: feeds.video,
         basemap: feeds.basemap,
+        survey_runs: feeds.survey_runs,
         param_fetches: feeds.param_fetches,
         calibrations: feeds.calibrations,
         retrievals: feeds.retrievals,
@@ -607,6 +614,15 @@ fn basemap_messages(
     })
 }
 
+/// The newest automatic survey run on connect and after each move.
+fn survey_run_messages(
+    runs: watch::Receiver<Option<SurveyRun>>,
+) -> impl Stream<Item = Message> + Unpin {
+    latest_messages(runs, |run| {
+        GcsStreamMessage::Ops(OpsMessage::SurveyRun(run.clone()))
+    })
+}
+
 /// The value on connect and after each change, while there is one.
 fn latest_messages<T: Send + Sync + 'static>(
     mut latest: watch::Receiver<Option<T>>,
@@ -743,6 +759,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         spatial,
         video,
         basemap,
+        survey_runs,
         mut param_fetches,
         mut calibrations,
         mut retrievals,
@@ -809,17 +826,20 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                                                 stream::select(
                                                     retrieval_messages(retrievals),
                                                     stream::select(
-                                                        video_messages(video),
+                                                        survey_run_messages(survey_runs),
                                                         stream::select(
-                                                            deletion_messages(deletions),
+                                                            video_messages(video),
                                                             stream::select(
-                                                                throttled_messages(
-                                                                    archive_check,
-                                                                    archive_check_message,
-                                                                ),
-                                                                throttled_messages(
-                                                                    cache_fill,
-                                                                    cache_fill_message,
+                                                                deletion_messages(deletions),
+                                                                stream::select(
+                                                                    throttled_messages(
+                                                                        archive_check,
+                                                                        archive_check_message,
+                                                                    ),
+                                                                    throttled_messages(
+                                                                        cache_fill,
+                                                                        cache_fill_message,
+                                                                    ),
                                                                 ),
                                                             ),
                                                         ),
@@ -996,6 +1016,8 @@ pub(crate) mod tests {
         std::mem::forget(video_tx);
         let (basemap_tx, basemap) = watch::channel(None);
         std::mem::forget(basemap_tx);
+        let (survey_tx, survey_runs) = watch::channel(None);
+        std::mem::forget(survey_tx);
         let (fetches_tx, param_fetches) = watch::channel(params::Book::default());
         std::mem::forget(fetches_tx);
         let (calibrations_tx, calibrations) = watch::channel(CalibrationViews::new());
@@ -1019,6 +1041,7 @@ pub(crate) mod tests {
             spatial,
             video,
             basemap,
+            survey_runs,
             param_fetches,
             calibrations,
             retrievals,
@@ -1387,6 +1410,42 @@ pub(crate) mod tests {
         downloads.send_replace(Some(download(32)));
         let moved = next_of(&mut connection, "ops").await;
         assert_eq!(moved["data"]["data"]["fetched"], 32);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_survey_run_goes_out_as_ops_on_connect_and_each_move() {
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let run = |done| SurveyRun {
+            id: "a1".to_owned(),
+            status: ops_mission::survey::fleet_run::SurveyRunStatus::Running,
+            stage: ops_mission::survey::fleet::SurveyRunStage::Search,
+            done,
+            total: 40,
+            started_at: 0,
+            finished_at: None,
+            cancel_requested: false,
+            rejection: None,
+            plan: None,
+        };
+        let (runs, runs_rx) = watch::channel(Some(run(1)));
+        let mut connection = connection(Frames {
+            survey_runs: runs_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_of(&mut connection, "ops").await;
+        assert_eq!(first["data"]["type"], "survey_run");
+        assert_eq!(first["data"]["data"]["id"], "a1");
+        assert_eq!(first["data"]["data"]["stage"], "search");
+
+        runs.send_replace(Some(run(12)));
+        let moved = next_of(&mut connection, "ops").await;
+        assert_eq!(moved["data"]["data"]["done"], 12);
     }
 
     #[tokio::test(start_paused = true)]
