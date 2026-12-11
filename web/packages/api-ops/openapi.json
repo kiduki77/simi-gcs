@@ -1922,6 +1922,17 @@
         "additionalProperties": false,
         "description": "A corridor survey: passes parallel to `geometry.centerline`, flown back and forth.",
         "properties": {
+          "basis": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyBasis",
+                "description": "What the corridor was planned to achieve. `null` for a hand-made or replanned corridor."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capture": {
             "$ref": "#/components/schemas/SurveyCapture"
           },
@@ -1984,6 +1995,10 @@
           "pattern": {
             "$ref": "#/components/schemas/SurveyPattern"
           },
+          "survey_id": {
+            "description": "Names the survey in the plan's basis.",
+            "type": "string"
+          },
           "width_m": {
             "description": "Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.",
             "format": "double",
@@ -1991,6 +2006,7 @@
           }
         },
         "required": [
+          "survey_id",
           "centerline",
           "width_m",
           "alt_frame",

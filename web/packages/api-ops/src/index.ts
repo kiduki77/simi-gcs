@@ -2070,6 +2070,7 @@ export interface components {
         };
         /** @description A corridor survey: passes parallel to `geometry.centerline`, flown back and forth. */
         CorridorIntent: {
+            basis?: components["schemas"]["SurveyBasis"] | null;
             capture: components["schemas"]["SurveyCapture"];
             geometry: components["schemas"]["CorridorGeometry"];
             path?: components["schemas"]["CorridorPath"] | null;
@@ -2086,6 +2087,8 @@ export interface components {
             /** @description The line as drawn, from its start. Flight starts on the first pass at this end. */
             centerline: components["schemas"]["PlanPoint"][];
             pattern: components["schemas"]["SurveyPattern"];
+            /** @description Names the survey in the plan's basis. */
+            survey_id: string;
             /**
              * Format: double
              * @description Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.
