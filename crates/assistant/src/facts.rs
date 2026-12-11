@@ -328,7 +328,7 @@ impl ToolRows {
 
 /// An RFC 6901 pointer as its unescaped segments. `None` when it is not one: it does not start
 /// with `/`, or a `~` is not `~0` or `~1`.
-fn parse_pointer(path: &str) -> Option<Vec<String>> {
+pub(crate) fn parse_pointer(path: &str) -> Option<Vec<String>> {
     if path.is_empty() {
         return Some(Vec::new());
     }
@@ -353,7 +353,7 @@ fn parse_pointer(path: &str) -> Option<Vec<String>> {
 }
 
 /// The pointer re-encoded from the segments it found, never the model's spelling.
-fn canonical_pointer(segments: &[String]) -> String {
+pub(crate) fn canonical_pointer(segments: &[String]) -> String {
     segments
         .iter()
         .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1")))
@@ -433,7 +433,7 @@ impl<'a> Leaf<'a> {
 }
 
 /// An array index as RFC 6901 writes it: digits, no leading zero.
-fn array_index(segment: &str) -> Option<usize> {
+pub(crate) fn array_index(segment: &str) -> Option<usize> {
     let digits = !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit());
     let leading_zero = segment.len() > 1 && segment.starts_with('0');
     (digits && !leading_zero)

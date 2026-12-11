@@ -36,7 +36,8 @@ use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL}
 use fleet_config::{ConfigJob, ConfigJobs, Run};
 use fleet_registry::readiness::FleetReadiness;
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
-use fleet_setup::params::{self, ParamFetchView, Params};
+use fleet_setup::calibration::{CalibrationView, CalibrationViews};
+use fleet_setup::params::{self, PROGRESS_EVERY, ParamFetchView, Params};
 use futures_util::stream::{self, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
@@ -119,6 +120,8 @@ pub enum OpsMessage {
     SurveyRun(SurveyRun),
     /// One vehicle's parameter fetch, after it moved.
     ParamFetch(ParamFetchView),
+    /// One vehicle's newest calibration session, after it moved, at most 4 times a second.
+    Calibration(CalibrationView),
 }
 
 /// Every vehicle's readiness, by sysid.
@@ -202,6 +205,7 @@ struct Frames {
     basemap: watch::Receiver<Option<BasemapDownload>>,
     survey_runs: watch::Receiver<Option<SurveyRun>>,
     param_fetches: watch::Receiver<params::Book>,
+    calibrations: watch::Receiver<CalibrationViews>,
     retrievals: watch::Receiver<RetrievalBook>,
     deletions: watch::Receiver<DeletionBook>,
     archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
@@ -221,6 +225,7 @@ pub struct Feeds {
     pub basemap: watch::Receiver<Option<BasemapDownload>>,
     pub survey_runs: watch::Receiver<Option<SurveyRun>>,
     pub param_fetches: watch::Receiver<params::Book>,
+    pub calibrations: watch::Receiver<CalibrationViews>,
     pub retrievals: watch::Receiver<RetrievalBook>,
     pub deletions: watch::Receiver<DeletionBook>,
     pub archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
@@ -256,6 +261,7 @@ pub fn routes(
         basemap: feeds.basemap,
         survey_runs: feeds.survey_runs,
         param_fetches: feeds.param_fetches,
+        calibrations: feeds.calibrations,
         retrievals: feeds.retrievals,
         deletions: feeds.deletions,
         archive_check: feeds.archive_check,
@@ -494,6 +500,36 @@ fn param_fetch_messages(
     Box::pin(batches.flatten())
 }
 
+/// Each vehicle's session that differs from the one this connection last sent for it, at most
+/// every [`PROGRESS_EVERY`]. A burst of progress collapses into its newest view.
+fn calibration_messages(
+    views: watch::Receiver<CalibrationViews>,
+) -> impl Stream<Item = Message> + Unpin {
+    let sent: BTreeMap<u8, CalibrationView> = BTreeMap::new();
+    let batches = stream::unfold(
+        (views, sent, false),
+        |(mut views, mut sent, wait)| async move {
+            if wait {
+                tokio::time::sleep(PROGRESS_EVERY).await;
+            }
+            views.changed().await.ok()?;
+            let mut batch = Vec::new();
+            for view in views.borrow_and_update().values() {
+                if sent.get(&view.sysid) != Some(view) {
+                    sent.insert(view.sysid, view.clone());
+                    let text = serde_json::to_string(&GcsStreamMessage::Ops(
+                        OpsMessage::Calibration(view.clone()),
+                    ))
+                    .expect("a calibration view serializes");
+                    batch.push(Message::Text(text.into()));
+                }
+            }
+            Some((stream::iter(batch), (views, sent, true)))
+        },
+    );
+    Box::pin(batches.flatten())
+}
+
 /// What a connection last sent of a retrieval job.
 type SentRetrieval = (RetrievalState, Option<RetrievalReason>, u64, i64);
 
@@ -725,6 +761,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         basemap,
         survey_runs,
         mut param_fetches,
+        mut calibrations,
         mut retrievals,
         deletions,
         archive_check,
@@ -737,6 +774,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
     fleet_readiness.mark_changed();
     config_jobs.mark_changed();
     param_fetches.mark_changed();
+    calibrations.mark_changed();
     retrievals.mark_changed();
     let snapshots = stream::unfold(snapshot, |mut snapshot| async move {
         snapshot.changed().await.ok()?;
@@ -784,21 +822,24 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                                         stream::select(
                                             param_fetch_messages(param_fetches),
                                             stream::select(
-                                                retrieval_messages(retrievals),
+                                                calibration_messages(calibrations),
                                                 stream::select(
-                                                    survey_run_messages(survey_runs),
+                                                    retrieval_messages(retrievals),
                                                     stream::select(
-                                                        video_messages(video),
+                                                        survey_run_messages(survey_runs),
                                                         stream::select(
-                                                            deletion_messages(deletions),
+                                                            video_messages(video),
                                                             stream::select(
-                                                                throttled_messages(
-                                                                    archive_check,
-                                                                    archive_check_message,
-                                                                ),
-                                                                throttled_messages(
-                                                                    cache_fill,
-                                                                    cache_fill_message,
+                                                                deletion_messages(deletions),
+                                                                stream::select(
+                                                                    throttled_messages(
+                                                                        archive_check,
+                                                                        archive_check_message,
+                                                                    ),
+                                                                    throttled_messages(
+                                                                        cache_fill,
+                                                                        cache_fill_message,
+                                                                    ),
                                                                 ),
                                                             ),
                                                         ),
@@ -979,6 +1020,8 @@ pub(crate) mod tests {
         std::mem::forget(survey_tx);
         let (fetches_tx, param_fetches) = watch::channel(params::Book::default());
         std::mem::forget(fetches_tx);
+        let (calibrations_tx, calibrations) = watch::channel(CalibrationViews::new());
+        std::mem::forget(calibrations_tx);
         let (retrievals_tx, retrievals) = watch::channel(RetrievalBook::new());
         std::mem::forget(retrievals_tx);
         let (deletions_tx, deletions) = watch::channel(DeletionBook::default());
@@ -1000,6 +1043,7 @@ pub(crate) mod tests {
             basemap,
             survey_runs,
             param_fetches,
+            calibrations,
             retrievals,
             deletions,
             archive_check,
@@ -1402,6 +1446,60 @@ pub(crate) mod tests {
         runs.send_replace(Some(run(12)));
         let moved = next_of(&mut connection, "ops").await;
         assert_eq!(moved["data"]["data"]["done"], 12);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_calibration_goes_out_as_ops_on_connect_and_its_newest_view_after_a_burst() {
+        use fleet_setup::calibration::{CalibrationKind, CalibrationState, RebootAdvice};
+        use fleet_setup::params::ParamFirmware;
+
+        let fleet = fleet_of([]);
+        let frames = spawn_frames(
+            &fleet,
+            unregistered(),
+            no_alerts(),
+            Reader::new(Arc::new(TokioClock)),
+        );
+        let view = |progress_pct| CalibrationView {
+            id: 5,
+            sysid: 2,
+            kind: CalibrationKind::Gyro,
+            firmware: ParamFirmware::Px4,
+            state: CalibrationState::Running,
+            interrupted_reason: None,
+            note: None,
+            started_at: 0,
+            ended_at: None,
+            deadline_at: 120_000,
+            progress_pct,
+            compasses: Vec::new(),
+            rc_channels: Vec::new(),
+            messages: Vec::new(),
+            vehicle_said: None,
+            reboot: RebootAdvice::None,
+            rc_input_restored: None,
+        };
+        let sysid = Sysid::new(2).unwrap();
+        let (views, views_rx) = watch::channel(CalibrationViews::from([(sysid, view(None))]));
+        let mut connection = connection(Frames {
+            calibrations: views_rx,
+            ..only(frames, no_fences())
+        });
+        let first = next_of(&mut connection, "ops").await;
+        assert_eq!(first["data"]["type"], "calibration");
+        assert_eq!(first["data"]["data"]["id"], 5);
+        assert_eq!(first["data"]["data"]["state"], "running");
+
+        for pct in [10, 20, 30] {
+            views.send_modify(|views| {
+                views.insert(sysid, view(Some(pct)));
+            });
+        }
+        let moved = next_of(&mut connection, "ops").await;
+        assert_eq!(
+            moved["data"]["data"]["progress_pct"], 30,
+            "one message with the newest view"
+        );
     }
 
     #[tokio::test]
@@ -1916,8 +2014,8 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        let (_cache, filler) =
-            crate::assembly::records::sortie_cache(&store, dir.path(), &registry, &ops)
+        let (cache, filler) =
+            crate::assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops)
                 .await
                 .unwrap();
         let (router, _) = assemble(
@@ -1972,6 +2070,7 @@ pub(crate) mod tests {
                 )
                 .await
                 .unwrap(),
+                derived_cache: &cache,
             },
             dir.path(),
             AllowedHosts::new(&[]),
