@@ -779,6 +779,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Held sorties, newest first, then those without a time. */
+        get: operations["list_sorties"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/calendar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sortie counts and flight seconds per local day of a month. */
+        get: operations["sortie_calendar"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/delete": {
         parameters: {
             query?: never;
@@ -853,6 +887,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The precomputed map tracks of up to 50 sorties. */
+        get: operations["sortie_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
         parameters: {
             query?: never;
@@ -860,7 +911,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** One held sortie and the sorties it is compared with. */
+        get: operations["sortie_view"];
         put?: never;
         post?: never;
         /**
@@ -1794,6 +1846,17 @@ export interface components {
         CacheRebuildRequest: {
             keys?: components["schemas"]["SortieKeyRef"][] | null;
         };
+        CalendarDay: {
+            /** Format: int64 */
+            count: number;
+            /** @description `YYYY-MM-DD`, local. */
+            day: string;
+            /**
+             * Format: int64
+             * @description The day's summed arm-to-disarm milliseconds, rounded to whole seconds.
+             */
+            flight_s: number;
+        };
         Capture: {
             /** Format: int64 */
             bytes: number;
@@ -2087,6 +2150,18 @@ export interface components {
             motor?: number | null;
             /** @enum {string} */
             verb: "motor_stop";
+        };
+        /** @description A sortie named in `with`. `key` is `device_id/sortie_id` in its one spelling. */
+        CompareEntry: {
+            key: string;
+            /** @enum {string} */
+            state: "missing";
+        } | {
+            key: string;
+            reach: components["schemas"]["Reach"];
+            sortie: components["schemas"]["SortieSummary"];
+            /** @enum {string} */
+            state: "held";
         };
         /** @enum {string} */
         ConfirmedBy: "ack" | "telemetry";
@@ -2885,6 +2960,27 @@ export interface components {
         } | {
             /** @enum {string} */
             code: "listing_invalid";
+        };
+        /** @description A sortie's map track at its held generation. */
+        MapTrack: {
+            /** @description `[lat, lon]` of the first located sample. */
+            arm?: number[] | null;
+            bounds?: components["schemas"]["TrackBounds"] | null;
+            end?: components["schemas"]["TrackEnd"] | null;
+            /** Format: int64 */
+            generation: number;
+            /** Format: double */
+            max_alt_rel_m?: number | null;
+            /** @description `[lat, lon]` of every `stride`-th located sample, at most 1000. */
+            points: number[][];
+            position: components["schemas"]["TrackPosition"];
+            /** Format: int32 */
+            stride: number;
+            /**
+             * Format: int64
+             * @description Located samples before thinning.
+             */
+            total: number;
         };
         /** @description What MediaMTX sends (`authMethod: http`). */
         MediaAuthRequest: {
@@ -3734,6 +3830,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description Whether a compared sortie stays in the group: it must chain within 500 m of the first placed
+         *     sortie of the group, the viewed one first.
+         * @enum {string}
+         */
+        Reach: "chosen" | "too_far" | "no_position" | "not_ready";
         /** @description Why one read gave nothing. */
         ReadFailure: {
             /** @enum {string} */
@@ -4049,6 +4151,23 @@ export interface components {
             release_state?: components["schemas"]["SortieReleaseState"] | null;
             sortie_id: string;
         };
+        /** @description One month's sorties by local start day, or `unavailable` when the index could not be read. */
+        SortieCalendar: {
+            /** @description Only days with a sortie, in order. */
+            days: components["schemas"]["CalendarDay"][];
+            /** @description `YYYY-MM`. */
+            month: string;
+            /** @enum {string} */
+            storage: "ok";
+            /**
+             * Format: int64
+             * @description Matching sorties without an arm time, which no day can hold.
+             */
+            undated: number;
+        } | {
+            /** @enum {string} */
+            storage: "unavailable";
+        };
         /** @description One key of a batch delete. */
         SortieDeleteKey: {
             device_id: string;
@@ -4124,6 +4243,22 @@ export interface components {
             device_id: string;
             sortie_id: string;
         };
+        /** @description A page of held sorties, or `unavailable` when the index could not be read. */
+        SortiePage: {
+            items: components["schemas"]["SortieSummary"][];
+            /** @description Pass as `cursor` for the next page. `None` when this page is the last. */
+            next_cursor?: string | null;
+            /** @enum {string} */
+            storage: "ok";
+            /**
+             * Format: int64
+             * @description Every match, not only this page.
+             */
+            total: number;
+        } | {
+            /** @enum {string} */
+            storage: "unavailable";
+        };
         SortieProblem: {
             device_id: string;
             /** Format: int64 */
@@ -4182,6 +4317,47 @@ export interface components {
         SortieReleaseState: "pending" | "released" | "unknown" | "refused";
         /** @enum {string} */
         SortieReleaseVehicleReason: "released_by_gcs" | "disk_floor" | "unknown";
+        /** @description A held sortie in a list. */
+        SortieSummary: {
+            archive_state: components["schemas"]["ArchiveState"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds, only when the vehicle stamped it on GPS UTC.
+             */
+            armed_at_ms?: number | null;
+            device_id: string;
+            /** Format: int64 */
+            disarmed_at_ms?: number | null;
+            end_reason: components["schemas"]["EndReason"];
+            /**
+             * Format: int64
+             * @description Whole seconds from arm to disarm, when both are stamped and the disarm is not earlier.
+             */
+            flight_s?: number | null;
+            /** Format: int64 */
+            generation: number;
+            holding: components["schemas"]["Holding"];
+            origin: components["schemas"]["RecordOrigin"];
+            sortie_id: string;
+            /** Format: int32 */
+            sysid?: number | null;
+        };
+        /** @description The tracks of the named sorties, or `unavailable` when the index or the cache could not be read. */
+        SortieTracks: {
+            /** @enum {string} */
+            storage: "ok";
+            /** @description One per distinct key, in request order. */
+            tracks: components["schemas"]["TrackEntry"][];
+        } | {
+            /** @enum {string} */
+            storage: "unavailable";
+        };
+        /** @description One held sortie and the sorties compared with it. */
+        SortieView: {
+            sortie: components["schemas"]["SortieSummary"];
+            /** @description One per distinct `with` key other than the sortie itself, in request order. */
+            with: components["schemas"]["CompareEntry"][];
+        };
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
@@ -4413,6 +4589,49 @@ export interface components {
         TerrainSurface: "dsm" | "dtm";
         /** @enum {string} */
         TileLayer: "base" | "satellite";
+        /** @description The box around every located sample, including those the thinning dropped. */
+        TrackBounds: {
+            /** Format: double */
+            east: number;
+            /** Format: double */
+            north: number;
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
+        };
+        /** @description The last located sample, unthinned. */
+        TrackEnd: {
+            kind: components["schemas"]["TrackEndKind"];
+            /** @description `[lat, lon]`. */
+            point: number[];
+        };
+        /**
+         * @description How the track ends. Only a disarm the vehicle saw is a landing; any other end is the last
+         *     sample, which may be where the link was lost (spec REC-03).
+         * @enum {string}
+         */
+        TrackEndKind: "disarm" | "last_sample";
+        /** @description One sortie's track. `key` is `device_id/sortie_id` in its one spelling. */
+        TrackEntry: {
+            key: string;
+            /** @enum {string} */
+            state: "ready";
+            track: components["schemas"]["MapTrack"];
+        } | {
+            key: string;
+            /** @enum {string} */
+            state: "not_ready";
+        } | {
+            key: string;
+            /** @enum {string} */
+            state: "missing";
+        };
+        /**
+         * @description Whether the sortie's position channel is in the archive.
+         * @enum {string}
+         */
+        TrackPosition: "held" | "not_held";
         /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
@@ -6908,6 +7127,116 @@ export interface operations {
             };
         };
     };
+    list_sorties: {
+        parameters: {
+            query?: {
+                /** @description First local day, `YYYY-MM-DD`. Needs `tz_offset_minutes`. */
+                from?: string;
+                /** @description Last local day, `YYYY-MM-DD`, inclusive. Needs `tz_offset_minutes`. */
+                to?: string;
+                /** @description Minutes east of UTC of the local days, -720 to 840. */
+                tz_offset_minutes?: number;
+                /** @description Comma-separated sysids, 1 to 250. */
+                sysid?: string;
+                origin?: "real" | "sim";
+                /** @description The `next_cursor` of the page before. */
+                cursor?: string;
+                /** @description 1 to 500. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortiePage"];
+                };
+            };
+            /** @description invalid_query or bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_calendar: {
+        parameters: {
+            query: {
+                /** @description `YYYY-MM`. */
+                month: string;
+                /** @description Minutes east of UTC of the local days, -720 to 840. */
+                tz_offset_minutes?: number;
+                /** @description Comma-separated sysids, 1 to 250. */
+                sysid?: string;
+                origin?: "real" | "sim";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieCalendar"];
+                };
+            };
+            /** @description invalid_query or bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     delete_sorties: {
         parameters: {
             query?: never;
@@ -7138,6 +7467,117 @@ export interface operations {
             };
             /** @description archive_signature_invalid, archive_invalid, archive_version_unsupported or archive_corrupt */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_tracks: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated `device_id/sortie_id`, at most 50 distinct. */
+                keys?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieTracks"];
+                };
+            };
+            /** @description sortie_keys_empty, sortie_keys_too_many or invalid_sortie_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_view: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated `device_id/sortie_id` to compare with, at most 11 distinct. */
+                with?: string;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieView"];
+                };
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_keys_too_many or invalid_sortie_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
