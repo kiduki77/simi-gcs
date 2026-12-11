@@ -155,9 +155,10 @@ class HostileGen:
         return out
 
 
-def body(centerline: list[tuple[float, float]], width: float, pattern: dict[str, Any]) -> dict[str, Any]:
-    return {"centerline": [point(lon, lat) for lon, lat in centerline], "width_m": width, "alt_frame": "relative",
-            "pattern": pattern}
+def body(survey_id: str, centerline: list[tuple[float, float]], width: float,
+         pattern: dict[str, Any]) -> dict[str, Any]:
+    return {"survey_id": survey_id, "centerline": [point(lon, lat) for lon, lat in centerline], "width_m": width,
+            "alt_frame": "relative", "pattern": pattern}
 
 
 def corridor_request(mission_id: str, centerline: list[tuple[float, float]], width: float,
@@ -200,8 +201,9 @@ def cases(gen: Gen, old: Old) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
 
     def add(category: str, centerline: list[tuple[float, float]], width: float, pattern: dict[str, Any]) -> None:
-        out.append({"category": category, "input": body(centerline, width, pattern),
-                    "result": plan(old, f"corridor-{len(out) + 1}", centerline, width, pattern)})
+        survey_id = f"corridor-{len(out) + 1}"
+        out.append({"category": category, "input": body(survey_id, centerline, width, pattern),
+                    "result": plan(old, survey_id, centerline, width, pattern)})
 
     for category, count, widths in CATEGORIES:
         for _ in range(count):

@@ -95,6 +95,12 @@ pub struct Domains<'a> {
     pub retrievals: &'a ops_records::Retrievals,
     /// Why each vehicle's last landing sortie was not auto-retrieved.
     pub landing: &'a tokio::sync::watch::Receiver<ops_records::auto::LandingBook>,
+    /// Sortie deletion from the archive.
+    pub deletions: &'a ops_records::delete::Deletions,
+    /// Archive checks and orphan removal.
+    pub archive_checks: &'a ops_records::check::ArchiveChecks,
+    /// The derived sortie cache's filler.
+    pub sortie_cache: &'a ops_records::cache::FillerHandle,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
 }
@@ -131,6 +137,9 @@ pub fn assemble(
         world_packages,
         retrievals,
         landing,
+        deletions,
+        archive_checks,
+        sortie_cache,
         video,
         basemap,
     } = *domains;
@@ -196,6 +205,9 @@ pub fn assemble(
                     param_fetches: params.subscribe(),
                     calibrations: calibrations.subscribe(),
                     retrievals: retrievals.subscribe(),
+                    deletions: deletions.book(),
+                    archive_check: archive_checks.subscribe(),
+                    cache_fill: sortie_cache.progress(),
                 },
             ),
         )
@@ -295,6 +307,12 @@ pub fn assemble(
         .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::release_routes(retrievals.clone()))
+        .nest(OPS_API, ops_records::deletion_routes(deletions.clone()))
+        .nest(
+            OPS_API,
+            ops_records::archive_check_routes(archive_checks.clone()),
+        )
+        .nest(OPS_API, ops_records::cache_routes(sortie_cache.clone()))
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))

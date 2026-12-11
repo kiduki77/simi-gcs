@@ -188,6 +188,60 @@
         ],
         "type": "object"
       },
+      "PreferenceErrorCode": {
+        "enum": [
+          "invalid_value",
+          "out_of_range"
+        ],
+        "type": "string"
+      },
+      "PreferenceField": {
+        "enum": [
+          "language",
+          "theme",
+          "basemap",
+          "start_location"
+        ],
+        "type": "string"
+      },
+      "PreferenceFieldError": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/PreferenceErrorCode"
+          },
+          "field": {
+            "$ref": "#/components/schemas/PreferenceField"
+          }
+        },
+        "required": [
+          "field",
+          "code"
+        ],
+        "type": "object"
+      },
+      "PreferenceFieldErrors": {
+        "description": "The `params` of a 422 `invalid_preferences` envelope, in field order.",
+        "properties": {
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/PreferenceFieldError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "errors"
+        ],
+        "type": "object"
+      },
+      "PreferredBasemap": {
+        "description": "The layer the map opens with.",
+        "enum": [
+          "base",
+          "satellite"
+        ],
+        "type": "string"
+      },
       "SignupField": {
         "enum": [
           "username",
@@ -241,6 +295,39 @@
           "contact"
         ],
         "type": "object"
+      },
+      "StartLocation": {
+        "additionalProperties": false,
+        "description": "WGS84 degrees, bounds inclusive.",
+        "properties": {
+          "lat": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat",
+          "lon"
+        ],
+        "type": "object"
+      },
+      "UiLanguage": {
+        "enum": [
+          "ko",
+          "en"
+        ],
+        "type": "string"
+      },
+      "UiTheme": {
+        "enum": [
+          "dark",
+          "light"
+        ],
+        "type": "string"
       },
       "User": {
         "description": "An account as the admin sees it.",
@@ -315,6 +402,65 @@
         "required": [
           "role"
         ],
+        "type": "object"
+      },
+      "UserPreferences": {
+        "description": "The caller's preferences. Every key is always present.",
+        "properties": {
+          "basemap": {
+            "$ref": "#/components/schemas/PreferredBasemap"
+          },
+          "language": {
+            "$ref": "#/components/schemas/UiLanguage"
+          },
+          "start_location": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StartLocation",
+                "description": "`null` until the operator saves one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "theme": {
+            "$ref": "#/components/schemas/UiTheme"
+          }
+        },
+        "required": [
+          "language",
+          "theme",
+          "basemap",
+          "start_location"
+        ],
+        "type": "object"
+      },
+      "UserPreferencesPatch": {
+        "additionalProperties": false,
+        "description": "The PATCH body as the API documents it. Only the named keys change. The\nserver parses the body itself, because this type cannot tell an absent\n`start_location` (kept) from `null` (cleared).",
+        "properties": {
+          "basemap": {
+            "$ref": "#/components/schemas/PreferredBasemap"
+          },
+          "language": {
+            "$ref": "#/components/schemas/UiLanguage"
+          },
+          "start_location": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StartLocation",
+                "description": "`null` clears the saved location."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "theme": {
+            "$ref": "#/components/schemas/UiTheme"
+          }
+        },
         "type": "object"
       }
     },
@@ -589,6 +735,108 @@
           }
         ],
         "summary": "Changes the caller's password and clears `must_change`. The caller's\nother sessions end; this one goes on. Wrong current passwords count\ntoward the same limits as failed logins."
+      }
+    },
+    "/api/auth/v1/me/preferences": {
+      "get": {
+        "operationId": "get_preferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferences"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The caller's preferences, or the defaults when they never saved any."
+      },
+      "patch": {
+        "operationId": "patch_preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserPreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceFieldErrors"
+                }
+              }
+            },
+            "description": "`invalid_preferences`; `params` holds the field errors"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Changes the named fields and answers the saved whole. A body with any\nbad field saves nothing. The audit row names the fields, never their\nvalues."
       }
     },
     "/api/auth/v1/signup": {

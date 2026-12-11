@@ -4,12 +4,22 @@
 - 비공개 저장소라 GitHub Actions 시간이 한정되어 있다. 그래서 운영체제마다 도는 때가 다르다.
   - Ubuntu 작업은 모든 PR과 `main` push에서 돈다.
   - Windows 작업도 모든 PR, `main` push, 매일 밤(03:00 KST), 수동 실행(`workflow_dispatch`)에서 돈다. 저장소가 공개라 Actions 시간 제한이 없다.
-- `rust.yml`의 단계는 checkout, `rust-toolchain.toml`에 고정한 toolchain 설치, `Swatinem/rust-cache` 캐시, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`다. `deny` 작업은 Ubuntu에서만 `cargo deny check`를 돌린다.
+- `rust.yml`의 단계는 checkout, `rust-toolchain.toml`에 고정한 toolchain 설치, `Swatinem/rust-cache` 캐시, `cargo-nextest` 설치, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace --profile ci`, `cargo test --workspace --doc`다. `deny` 작업은 Ubuntu에서만 `cargo deny check`를 돌린다.
+  - nextest는 시험 바이너리를 하나씩 돌리지 않고 모든 시험을 한꺼번에 나눠 돈다. doctest는 돌리지 않아서 `--doc` 단계를 따로 둔다.
+  - `.config/nextest.toml`의 `ci` 프로필은 실패한 시험을 한 번 다시 돈다. 다시 돌려 통과한 시험은 `flaky tests` 단계가 작업 요약과 경고 주석에 이름을 적는다. 두 번 다 실패하면 작업이 실패한다. 이름이 찍힌 시험은 이슈로 남긴다.
+  - 첫 실패에서 멈추지 않는다(`fail-fast = false`). 한 번 돌려서 실패한 시험을 모두 본다.
+  - 디버그 정보는 줄 표만 남긴다(`CARGO_PROFILE_DEV_DEBUG=line-tables-only`). 패닉의 파일과 줄은 그대로 나오고 캐시가 10%쯤 작아진다.
+  - `ops-mission`의 시험 빌드만 최적화한다(`Cargo.toml`의 `[profile.test.package.ops-mission]`). 지형 시험이 최적화 없이는 workspace 시험 CPU 시간의 3분의 1을 쓴다.
+- `Swatinem/rust-cache`는 `main`에서 돈 작업만 저장한다(`save-if`). PR이 저장한 캐시는 그 PR만 쓰면서 10 GB 저장소에서 `main`의 캐시와 SITL 이미지 층 캐시를 밀어낸다.
 - `parity.yml`은 Ubuntu에서 `pytest parity -m "not needs_old_repo"`를 돈다. 옛 저장소가 있어야 하는 시험에는 `needs_old_repo` 표식을 붙인다. CI에는 옛 저장소가 없어서 뺀다.
 - `vectors.yml`은 Ubuntu에서 `vectors-sync` 작업 하나를 돈다. `crates/simi-wire/vectors/`의 드론 벡터 파일 sha256을 `parity/pins.toml`의 `[vectors]`와 맞춰 보고, `float_repr.py` 덤프를 다시 돌려 커밋한 `parity/fixtures/wire/float_repr.json`과 바이트를 비교한다. 옛 저장소의 고정 커밋과 비교하는 일은 옛 저장소가 있는 PC에서 `python parity/check_vectors.py --sources`로 한다.
 - `graph.yml`은 Ubuntu에서만 돌고 작업이 셋이다. `graph`는 `cargo xtask graph`로 `parity/crate_graph.toml` 밖의 crate 의존을 실패로 내고, `plan-coverage`는 `check_plan_coverage.py`와 `build_spec_index.py --check`로 명세와 계획의 어긋남을 잡고, `gen-drift`는 `web/`에서 `pnpm install`을 한 뒤 `cargo xtask gen`과 `git diff --exit-code`로 생성물이 커밋과 같은지 본다.
 - `web.yml`은 `web/`에서 돈다. 단계는 checkout, `packageManager`에 고정한 pnpm 설치, `pnpm-lock.yaml` 기준 캐시를 둔 Node 24, `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`다. 운영체제 조건은 `rust.yml`과 같다.
-- `sitl-e2e.yml`은 Ubuntu에서 `parity/e2e/runner.py`로 SITL 시나리오를 돈다. 스택은 `SIMI_SITL_STACKS`가 고른다. 지금은 `ardupilot`, `px4`, `swarm`, `video`, `agent`, `px4-companion`이다. skip과 xfail은 실패로 센다.
+- `sitl-e2e.yml`은 Ubuntu에서 `parity/e2e/runner.py`로 SITL 시나리오를 돈다.
+  - 모든 PR에서 workflow가 뜨고 `changes` 작업이 시나리오를 돌릴지 정한다. `parity/e2e/affected.py`가 PR이 바꾼 경로를 읽는다. 시나리오가 닿을 수 없는 변경이면 `ubuntu` 작업이 건너뜀(skipped)으로 끝난다. 작업 요약에 돌리거나 건너뛴 까닭을 한 줄 적는다.
+  - 돌리는 경로는 SITL 입력(`parity/e2e/`, `parity/sitl/`, `parity/observer/`, `parity/pins.toml`, `parity/requirements.txt`, 이 workflow), workspace 설정(`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`), 운영 crate다. 운영 crate는 workspace 멤버 가운데 `assistant`, `catalog`, `sim-api`, `xtask`를 뺀 전부다. 새 crate는 처음부터 운영 crate로 센다. 멤버 안의 `tests/`, `benches/`, `*.md`는 라이브러리와 예제에 들어가지 않아서 세지 않는다.
+  - 운영 crate가 뺀 crate에 기대기 시작하면 `parity/e2e/test_affected.py`가 실패한다. 그때는 그 crate를 뺀 목록에서 지운다.
+  - 매일 밤과 수동 실행은 경로와 상관없이 돈다. 스택은 `SIMI_SITL_STACKS`가 고른다. 지금은 `ardupilot`, `px4`, `swarm`, `video`, `agent`, `px4-companion`이다. skip과 xfail은 실패로 센다.
   - `agent`와 `px4-companion`은 비공개 미러 `kiduki77/dx-sky_drone`에서 이미지를 빌드한다. 원본은 회사 저장소 `synctechno/dx-sky_drone`이고 CI가 읽을 수 없어 미러를 둔다. 작업은 `parity/pins.toml`의 `drone_repo`와 `drone_commit`을 읽고, 그 커밋을 `actions/checkout`으로 받아 `SIMI_DRONE_REPO`에 둔다. 읽기 전용 deploy key를 비밀값 `DRONE_DEPLOY_KEY`로 쓴다. 비밀값이 없으면 건너뛰지 않고 실패한다. `drone_commit`을 옮길 때는 그 커밋을 미러에 먼저 올린다. YAML에는 커밋을 적지 않는다.
   - 받기 전에 `git ls-remote`로 저장소를 읽을 수 있는지 본다. 읽을 수 없으면 저장소와 고정 커밋을 적은 오류로 작업이 실패한다. 건너뛰지 않는다.
   - 동반 이미지와 PX4 이미지는 buildx와 GitHub Actions 캐시(scope `dx-sky-drone`, `dx-sky-px4`)로 먼저 빌드한다. 하네스와 compose가 같은 builder에서 다시 빌드하므로 층을 그대로 쓴다. 층 캐시는 내용으로 찾으므로 고정 커밋을 옮기면 바뀐 층만 다시 빌드한다. PX4를 처음 빌드하면 30분쯤 걸려서 작업 제한 시간을 90분으로 둔다.

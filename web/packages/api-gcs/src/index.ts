@@ -66,6 +66,24 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description What the stream sends of a running check. */
+        ArchiveCheckProgress: {
+            /** Format: int64 */
+            bytes_hashed: number;
+            /** Format: int64 */
+            bytes_total: number;
+            deferred_by: number[];
+            depth: components["schemas"]["CheckDepth"];
+            found: components["schemas"]["CheckCounts"];
+            /** Format: int64 */
+            id: number;
+            restored_marker: boolean;
+            /** Format: int64 */
+            sorties_checked: number;
+            /** Format: int64 */
+            sorties_total: number;
+            state: components["schemas"]["CheckState"];
+        };
         /**
          * @description An arm or disarm ACK shows at once; the next telemetry wins.
          * @enum {string}
@@ -112,6 +130,27 @@ export interface components {
              */
             total: number;
         };
+        CacheFill: {
+            /** Format: int64 */
+            cleared_at_ms?: number | null;
+            deferred_by: number[];
+            /**
+             * Format: int64
+             * @description Derived since the last clear or start.
+             */
+            derived: number;
+            /**
+             * Format: int64
+             * @description Failed since the last clear or start.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description (sortie, step) pairs the filler still lacks.
+             */
+            pending: number;
+            state: components["schemas"]["FillState"];
+        };
         /** @description One device that beaconed. */
         Candidate: {
             device_id: string;
@@ -141,6 +180,28 @@ export interface components {
             /** @description Another paired device holds the sysid this one beacons (spec A-15). */
             sysid_taken_by?: string | null;
         };
+        CheckCounts: {
+            /**
+             * Format: int64
+             * @description Rows that changed between the read and the write. Nothing was written for them.
+             */
+            changed: number;
+            /** Format: int64 */
+            files_missing: number;
+            /** Format: int64 */
+            hash_mismatch: number;
+            /**
+             * Format: int64
+             * @description Chosen keys the archive does not hold.
+             */
+            not_held: number;
+            /** Format: int64 */
+            ok: number;
+        };
+        /** @enum {string} */
+        CheckDepth: "quick" | "full";
+        /** @enum {string} */
+        CheckState: "running" | "deferred" | "done" | "cancelled" | "failed";
         CheckView: components["schemas"]["OutcomeView"] & {
             /** @description What the operator can do next. `null` when there is no one thing to do. */
             hint_code?: string | null;
@@ -274,6 +335,11 @@ export interface components {
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";
+        /**
+         * @description Where the filler is, for `GET /archive/cache` and the stream.
+         * @enum {string}
+         */
+        FillState: "idle" | "filling" | "deferred";
         /** @enum {string} */
         Firmware: "px4" | "ardupilot";
         /** @description MAVLink GPS_FIX_TYPE. `other` carries a value newer than this list. */
@@ -945,6 +1011,21 @@ export interface components {
             data: components["schemas"]["RetrievalProgress"];
             /** @enum {string} */
             type: "retrieval_progress";
+        } | {
+            /** @description A sortie an admin deleted from the archive, once per connection. */
+            data: components["schemas"]["SortieDeleted"];
+            /** @enum {string} */
+            type: "sortie_deleted";
+        } | {
+            /** @description A running archive check, at most every `FRAME_EVERY`, and once with its final state. */
+            data: components["schemas"]["ArchiveCheckProgress"];
+            /** @enum {string} */
+            type: "archive_check";
+        } | {
+            /** @description The derived cache fill, on change, at most every `FRAME_EVERY`. */
+            data: components["schemas"]["CacheFill"];
+            /** @enum {string} */
+            type: "cache_fill";
         };
         /** @description A retrieval job as the routes and the stream show it. */
         RetrievalJob: {
@@ -991,7 +1072,7 @@ export interface components {
          * @description Why a job is not running.
          * @enum {string}
          */
-        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle";
+        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle" | "sortie_deleted";
         /** @enum {string} */
         RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
         /**
@@ -1065,6 +1146,15 @@ export interface components {
         SigningAction: "stage" | "enforce" | "relax" | "rotate" | "rotate_compromised";
         /** @description A random UUID, so an id is never reused after a delete. */
         SiteProfileId: string;
+        /** @description A deleted sortie, as the app stream sends it. */
+        SortieDeleted: {
+            device_id: string;
+            /** Format: int64 */
+            generation: number;
+            sortie_id: string;
+            /** Format: int32 */
+            sysid?: number | null;
+        };
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {

@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write as _};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +20,7 @@ use super::book::{Change, Epoch};
 use super::jobs::{directory_generations, load, prune, to_i64};
 use super::{
     ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, SlotGuard, Stop,
-    blocked, unnamed_generations,
+    blocked,
 };
 use crate::RecordsError;
 use crate::index::{self, PutError, SortieFile};
@@ -44,23 +45,24 @@ fn free(slot: &Slot) {
 /// Fetches and verifies every file, and commits the job's `verified` transition with the index row
 /// and the files. Whatever stops it short is written as the job's state, unless a person cancelled
 /// it. Returns the job as the store now holds it, for the caller to publish; the sortie's slot is
-/// free by then.
+/// free by then. `superseded` is the generation of the open job this job's start replaced.
 pub(super) async fn run(
     inner: &Arc<Inner>,
     mut job: Job,
     attempt: &Attempt,
     guard: SlotGuard,
+    superseded: Option<NonZeroU64>,
 ) -> Option<RetrievalJob> {
     let slot: Slot = Arc::new(Mutex::new(Some(guard)));
     let fetched = fetch_all(inner, &job, attempt).await;
     let now = unix_ms(SystemTime::now());
     let staging = inner.staging(job.id);
     let (state, reason, received) = match fetched {
-        Ok(received) => match commit(inner, &job, now, Arc::clone(&slot)).await {
+        Ok(received) => match commit(inner, &job, now, Arc::clone(&slot), superseded).await {
             Ok(Committed::Indexed { replaced }) => {
                 (inner.parts.on_indexed)();
-                // Only a new generation leaves work after the commit, so a sortie retrieved at one
-                // generation frees its slot as soon as the store says verified.
+                // Only a replaced generation leaves work after the commit, so a sortie retrieved at
+                // one generation frees its slot as soon as the store says verified.
                 if !replaced.is_empty() {
                     let _ = tokio::task::spawn_blocking(move || {
                         for dir in &replaced {
@@ -171,9 +173,12 @@ async fn stopped_by_cancel(
 /// How a commit ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Committed {
-    /// Indexed. `replaced` is every generation directory of the sortie that neither the index nor
-    /// an open job names now, for any spelling of the key a volume that folds case shares it
-    /// with. It is removed after the commit.
+    /// Indexed. `replaced` holds the directory of the generation the index named before this
+    /// commit and, unless the restore marker exists, of the generation of the open job this job's
+    /// start superseded: each only when it differs from the new one, exists, and neither the index
+    /// nor an open job names it now for any spelling of the key a volume that folds case shares
+    /// it with. It is removed after the commit. Any other unnamed generation is left for the
+    /// startup sweep or a person.
     Indexed { replaced: Vec<PathBuf> },
     /// The job is no longer running, as when it was cancelled. Nothing was written or moved.
     NotRunning,
@@ -193,6 +198,7 @@ pub(super) async fn commit(
     job: &Job,
     now: i64,
     slot: Slot,
+    superseded: Option<NonZeroU64>,
 ) -> Result<Committed, StoreError> {
     let entry = job.index_entry();
     let (id, total, key, generation) = (job.id, job.total_bytes, job.key.clone(), job.generation);
@@ -202,11 +208,14 @@ pub(super) async fn commit(
         inner.parts.archive.generation_dir(&job.key, job.generation),
         inner.parts.archive.sortie_dir(&job.key),
     );
+    let archive = inner.parts.archive.clone();
     inner
         .parts
         .store
         .write(Durability::Critical, move |tx| {
-            if let Some(held) = index::get(tx, &key)? {
+            let held = index::get(tx, &key)?;
+            let previous = held.as_ref().map(|held| held.row.generation);
+            if let Some(held) = held {
                 if held.row.generation > generation {
                     return Ok(Committed::HeldNewer);
                 }
@@ -245,7 +254,18 @@ pub(super) async fn commit(
             publish_files(&files, &staging, &generation_dir)?;
             // Every verified file has moved out, so a commit that still fails loses nothing here.
             remove_dir_if_present(&staging);
-            let replaced = unnamed_generations(&sortie_dir, &kept);
+            let mut evidence: Vec<NonZeroU64> = previous.into_iter().collect();
+            if !archive.restored() {
+                evidence.extend(superseded);
+            }
+            evidence.sort_unstable();
+            evidence.dedup();
+            let replaced: Vec<PathBuf> = evidence
+                .into_iter()
+                .filter(|old| *old != generation && !kept.contains(old))
+                .map(|old| sortie_dir.join(index::generation_dir_name(old)))
+                .filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_dir()))
+                .collect();
             if replaced.is_empty() {
                 free(&slot);
             }
