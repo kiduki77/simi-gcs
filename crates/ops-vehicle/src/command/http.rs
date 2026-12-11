@@ -2,8 +2,9 @@
 //! by `verb`. Any field the verb does not have is refused with 400, `source` included, because
 //! only the server says where a command came from (spec A-22). A value out of its range is 400
 //! `invalid_param` naming the field. Takeoff, goto and change_altitude above the altitude limit
-//! need `altitude_permit`, an approval number the audit row keeps (spec C-9). The answer is a [`CommandAccepted`] only when the vehicle
-//! accepted the command; every other result is an error code, ambiguity included.
+//! need `altitude_permit`, an approval number the audit row keeps (spec C-9). The answer is a
+//! [`CommandAccepted`] only when the vehicle accepted the command; every other result is an error
+//! code, ambiguity included.
 
 use axum::Json;
 use axum::body::Bytes;

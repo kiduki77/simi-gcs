@@ -548,7 +548,7 @@ pub(crate) fn spacing_m(a: LonLat, b: LonLat, resolution_m: f64) -> f64 {
 
 /// About how many terrain cells the straight line from `a` to `b` crosses. A cell spans as many
 /// degrees east-west as north-south, where it is `resolution_m` long.
-pub(crate) fn cells_between(a: LonLat, b: LonLat, resolution_m: f64) -> usize {
+fn cells_between(a: LonLat, b: LonLat, resolution_m: f64) -> usize {
     let degrees = (b.lat - a.lat).abs() + (b.lon - a.lon).abs();
     (degrees.to_radians() * EARTH_RADIUS_M / resolution_m).ceil() as usize + 2
 }
@@ -561,7 +561,7 @@ pub(crate) fn ground_m(a: LonLat, b: LonLat) -> f64 {
     EARTH_RADIUS_M * north.hypot(east)
 }
 
-pub(crate) fn lonlat(p: PlanPoint) -> LonLat {
+fn lonlat(p: PlanPoint) -> LonLat {
     LonLat {
         lon: p.lon_deg,
         lat: p.lat_deg,

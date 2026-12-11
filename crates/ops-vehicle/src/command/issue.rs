@@ -537,9 +537,9 @@ impl Commander {
             .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
-    /// Spec C-9, A-26. The limit an altitude command is judged by, read again for every
-    /// validation and only outside the vehicle's turn: the settings read may wait on the store.
-    /// Every other command never reads it.
+    /// Spec C-9, A-26. The limit an altitude command is judged by, read anew before it is judged
+    /// and only outside the vehicle's turn: the settings read may wait on the store. Every other
+    /// command never reads it.
     async fn ceiling(&self, command: &Command) -> Ceiling {
         if command.altitude().is_none() {
             return Ceiling::NotRead;
