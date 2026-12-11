@@ -28,7 +28,7 @@ concurrency:
 jobs:
   ubuntu:
     runs-on: ubuntu-latest
-    # A drone_commit move compiles PX4 from source once, about half an hour; later runs hit the cache.
+    # A drone_commit or drone_px4_version move compiles PX4 from source once, about half an hour; later runs hit the cache.
     timeout-minutes: 90
     env:
       SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion,companion-container
@@ -51,6 +51,7 @@ jobs:
           print(f"repo={pins['drone_repo']}")
           print(f"commit={pins['drone_commit']}")
           print(f"tag={pins['drone_commit'][:12]}")
+          print(f"px4={pins['drone_px4_version']}")
           EOF
       # actions/checkout would fail after its retries with a bare "repository not found". This names the pin too.
       # The drone source is a private mirror (the upstream company repo has no CI access).
@@ -101,6 +102,7 @@ jobs:
         with:
           context: dx-sky_drone
           file: dx-sky_drone/Dockerfile.px4
+          build-args: PX4_VERSION=${{ steps.drone.outputs.px4 }}
           tags: dx-sky-px4:${{ steps.drone.outputs.tag }}
           load: true
           cache-from: type=gha,scope=dx-sky-px4
