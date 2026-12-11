@@ -7,10 +7,12 @@ pub mod sections;
 pub(crate) mod write;
 mod write_http;
 
+pub(crate) use fetch::Current;
 pub use fetch::{
     AUTO_RETRY_AFTER, Book, FetchFailure, FetchRefusal, FetchState, PROGRESS_EVERY, Param,
     ParamList, Params, VehicleParams,
 };
+pub(crate) use http::number;
 pub use http::{
     ParamFetchFailure, ParamFetchState, ParamFetchView, ParamFirmware, ParamListView,
     ParamMetadataChoice, ParamRow, ParamTypeName, ParamsError, VehicleParamsView,
