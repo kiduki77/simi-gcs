@@ -607,9 +607,17 @@ async fn check_reports_heartbeat_port() {
             let heartbeat = [
                 0xFD, 9, 0, 0, sequence, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             ];
-            let _ = socket
-                .send_to(&heartbeat, ("127.0.0.1", ports.mavlink))
-                .await;
+            // On Windows a send before the check binds draws an ICMP port unreachable, and the
+            // next send_to returns it as ConnectionReset without sending, which reads as loss.
+            for _ in 0..3 {
+                if socket
+                    .send_to(&heartbeat, ("127.0.0.1", ports.mavlink))
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });

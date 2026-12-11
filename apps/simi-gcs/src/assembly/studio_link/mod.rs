@@ -33,6 +33,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use axum::serve::Listener as _;
 use serde::{Deserialize, Serialize};
 use simi_http::{
     Actor, Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, EventKind,
@@ -43,6 +44,7 @@ use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 use check::{CheckReport, SlotPorts};
+use super::platform::listener::Connections;
 pub use tls::{Fingerprint, StudioListener, StudioPeer};
 
 use pair::{CodeSlot, ProofKey, Side};
@@ -176,18 +178,24 @@ impl StudioLink {
     }
 }
 
-/// Serves the studio-link router until `shutdown` resolves.
+/// Serves the studio-link router over HTTP/1.1 until `shutdown` resolves, then drains the
+/// connections as the main listener does.
 pub async fn serve(
     router: Router,
-    listener: StudioListener,
+    mut listener: StudioListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<StudioPeer>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
+    let connections = Connections::new();
+    tokio::pin!(shutdown);
+    loop {
+        let (io, peer) = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = &mut shutdown => break,
+        };
+        connections.spawn(io, peer, router.clone());
+    }
+    connections.drain().await;
+    Ok(())
 }
 
 /// Refusals the studio-link routes make.
