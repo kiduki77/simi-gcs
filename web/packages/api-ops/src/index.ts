@@ -1426,6 +1426,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/mission/safety": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pushes the safety profile alone, with the operator's link-loss choice. The push runs to its
+         *     end even when the caller goes away.
+         */
+        post: operations["push_vehicle_safety"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/mission/safety/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The vehicle's safety values now, the suggestion, and what a push would write. Writes nothing. */
+        post: operations["preview_vehicle_safety"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/onboard-fence": {
         parameters: {
             query?: never;
@@ -1595,6 +1632,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description A warning the upload request acknowledges in `ack_warnings`.
+         * @enum {string}
+         */
+        AckWarning: "mission_end_ignores_link_loss" | "rtl_fence_not_judged" | "rtl_hover_forever";
         AcknowledgeAlert: {
             code: components["schemas"]["AlertCode"];
         };
@@ -1656,6 +1698,36 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        /** @description `flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent. */
+        AppliedBuild: {
+            custom_version: string;
+            /** Format: int32 */
+            sw_version: number;
+        };
+        AppliedFence: {
+            action: components["schemas"]["FenceAction"];
+            names: string[];
+            wrote: boolean;
+        };
+        AppliedLinkLoss: {
+            choice: components["schemas"]["LinkLossChoice"];
+            confirm?: components["schemas"]["ConfirmLinkLoss"] | null;
+            /** @description The vehicle's link-loss values as read before the push, decoded. */
+            vehicle: components["schemas"]["CurrentLinkLoss"];
+        };
+        AppliedParam: {
+            compared: components["schemas"]["Compared"];
+            fields: components["schemas"]["SafetyField"][];
+            name: string;
+            previous: components["schemas"]["ExactValue"];
+            value: components["schemas"]["ExactValue"];
+            wrote: boolean;
+        };
+        AppliedRally: {
+            previous: components["schemas"]["RallyPoint"][];
+            value: components["schemas"]["RallyPoint"][];
+            wrote: boolean;
+        };
         ArchiveCheck: {
             /** Format: int64 */
             bytes_hashed: number;
@@ -1868,6 +1940,14 @@ export interface components {
             path: string;
             /** @description Oldest first. */
             regions: components["schemas"]["BasemapRegion"][];
+        };
+        BatteryReserve: {
+            action: components["schemas"]["ReserveAction"];
+            /**
+             * Format: int32
+             * @description 5..=50 % of the capacity left.
+             */
+            min_percent: number;
         };
         /** @description A lon/lat box in EPSG:4326 degrees. */
         Bbox: {
@@ -2224,6 +2304,23 @@ export interface components {
             /** @enum {string} */
             state: "held";
         };
+        /** @description The part of a value the read-back and the start check compare. */
+        Compared: {
+            /** @enum {string} */
+            kind: "whole";
+        } | {
+            /** @enum {string} */
+            kind: "bits";
+            /** Format: int32 */
+            owned: number;
+            /** Format: int32 */
+            recorded: number;
+        };
+        /**
+         * @description Repeats `off` or `keep_vehicle` to confirm it.
+         * @enum {string}
+         */
+        ConfirmLinkLoss: "off" | "keep_vehicle";
         /** @enum {string} */
         ConfirmedBy: "ack" | "telemetry";
         /**
@@ -2284,6 +2381,28 @@ export interface components {
             folder?: string | null;
             /** @description Its `name` is the mission's name. */
             plan: components["schemas"]["MissionPlan"];
+        };
+        /** @description The vehicle's link-loss values as one of the five choices, or as they are. */
+        CurrentLinkLoss: {
+            /** @enum {string} */
+            kind: "choice";
+            value: components["schemas"]["LinkLossChoice"];
+        } | {
+            /** @enum {string} */
+            kind: "vehicle_specific";
+            value: {
+                params: components["schemas"]["RawParam"][];
+            };
+        };
+        CurrentSafety: {
+            battery: components["schemas"]["RawParam"][];
+            fence_action?: components["schemas"]["RawParam"] | null;
+            gcs_sysid?: components["schemas"]["RawParam"] | null;
+            link_loss: components["schemas"]["CurrentLinkLoss"];
+            rally: components["schemas"]["RallyPoint"][];
+            rc: components["schemas"]["RcState"];
+            /** Format: double */
+            rtl_alt_m?: number | null;
         };
         /** @description `GET /api/v1/capabilities`: its headline fields, and the whole document as declared. */
         Declarations: {
@@ -2427,7 +2546,7 @@ export interface components {
          * @description The `kind` column and the `kind` filter.
          * @enum {string}
          */
-        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found";
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
         EventPage: {
             /** @description Newest first. */
             events: components["schemas"]["RecordedEvent"][];
@@ -2436,6 +2555,15 @@ export interface components {
              * @description Pass as `before` for the next older page. `None` when this page is the last.
              */
             next_before?: number | null;
+        };
+        /**
+         * @description A parameter value written exactly (`"i4537"`, or `"f"` and the float32 bits in hex) and as a
+         *     number.
+         */
+        ExactValue: {
+            exact: string;
+            /** Format: double */
+            value: number;
         };
         /** @description Which media to include. Every other file of each sortie is always included. */
         ExportMedia: {
@@ -2470,6 +2598,11 @@ export interface components {
             source_updated_at?: number | null;
             status: components["schemas"]["FetchStatus"];
         };
+        /**
+         * @description What the onboard fence does on a breach. The same four as G2-17.
+         * @enum {string}
+         */
+        FenceAction: "report" | "rtl" | "land" | "brake";
         /** @enum {string} */
         FenceBlockName: "path_crosses" | "short_move" | "toward_breach" | "outside_area";
         /**
@@ -2562,6 +2695,11 @@ export interface components {
         FillState: "idle" | "filling" | "deferred";
         /** @enum {string} */
         Firmware: "px4" | "ardupilot";
+        /**
+         * @description The firmware a record or response names: `"ardupilot"` or `"px4"`.
+         * @enum {string}
+         */
+        FirmwareName: "ardupilot" | "px4";
         /** @description The MAV_CMD numbers one firmware accepts in a mission. */
         FirmwareSupport: {
             commands: number[];
@@ -3149,6 +3287,38 @@ export interface components {
             port: number;
             /** @enum {string} */
             transport: "tcp_client";
+        };
+        /** @description What the vehicle does when the GCS link is lost for `gcs_timeout_s` (5..=120). */
+        LinkLossChoice: {
+            /** @enum {string} */
+            action: "rtl";
+            /** Format: int32 */
+            gcs_timeout_s: number;
+        } | {
+            /** @enum {string} */
+            action: "land";
+            /** Format: int32 */
+            gcs_timeout_s: number;
+        } | {
+            /** @enum {string} */
+            action: "continue";
+            /** Format: int32 */
+            gcs_timeout_s: number;
+        } | {
+            /** @enum {string} */
+            action: "off";
+        } | {
+            /** @enum {string} */
+            action: "keep_vehicle";
+        };
+        /** @description A link-loss behaviour the screen may fill in first. Never `off` or `keep_vehicle`. */
+        LinkLossPrefill: {
+            action: components["schemas"]["PrefillAction"];
+            /**
+             * Format: int32
+             * @description 5..=120 s.
+             */
+            gcs_timeout_s: number;
         };
         /** @enum {string} */
         LinkOriginName: "fixed" | "manual" | "discovered" | "registry" | "sim";
@@ -3892,6 +4062,7 @@ export interface components {
             /** Format: int64 */
             order: number;
             phase: components["schemas"]["PadPhase"];
+            resume_refused?: components["schemas"]["UnverifiedKind"] | null;
             waiting_for?: components["schemas"]["PadBlocker"] | null;
         };
         /** @enum {string} */
@@ -3985,7 +4156,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "too_many_rally_points" | "rally_alt_not_whole";
         PlanLane: {
             id: string;
             name: string;
@@ -3997,6 +4168,12 @@ export interface components {
             lat_deg: number;
             /** Format: double */
             lon_deg: number;
+        };
+        /** @description A saved plan by library key and revision. */
+        PlanRef: {
+            library_key: string;
+            /** Format: int32 */
+            revision: number;
         };
         /** @description One entry of a slot. `id` is unique in the plan and is what a jump names. */
         PlanStep: {
@@ -4020,6 +4197,12 @@ export interface components {
             intent: components["schemas"]["SurveyIntent"];
             lines: components["schemas"]["SurveyLines"];
         };
+        PlannedWrite: {
+            current: components["schemas"]["ExactValue"];
+            fields: components["schemas"]["SafetyField"][];
+            name: string;
+            wanted: components["schemas"]["ExactValue"];
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -4033,6 +4216,8 @@ export interface components {
             position: components["schemas"]["Position"];
             source: components["schemas"]["SourceKind"];
         };
+        /** @enum {string} */
+        PrefillAction: "rtl" | "land" | "continue";
         PreviewHome: {
             /**
              * Format: double
@@ -4055,6 +4240,10 @@ export interface components {
             command: number;
             slot: components["schemas"]["SlotRef"];
             step_index: number;
+        };
+        PreviewWarning: {
+            ack_required: boolean;
+            warning: components["schemas"]["SafetyWarning"];
         };
         PutFence: {
             /** @description `null` or left out for every vehicle; otherwise a non-empty list of sysids. */
@@ -4131,6 +4320,33 @@ export interface components {
             points: unknown[];
             /** Format: int32 */
             version: number;
+        };
+        RallyPoint: {
+            /**
+             * Format: double
+             * @description Above home.
+             */
+            alt_m: number;
+            at: components["schemas"]["PlanPoint"];
+        };
+        /** @description One parameter as read, for responses and records. */
+        RawParam: {
+            name: string;
+            value: components["schemas"]["ExactValue"];
+        };
+        RcState: {
+            /** @enum {string} */
+            state: "enforced";
+        } | {
+            params: components["schemas"]["RawParam"][];
+            /** @enum {string} */
+            state: "not_enforced";
+        } | {
+            param: string;
+            /** @enum {string} */
+            state: "unavailable";
+            /** Format: int64 */
+            value: number;
         };
         /**
          * @description Whether a compared sortie stays in the group: it must chain within 500 m of the first placed
@@ -4241,6 +4457,8 @@ export interface components {
             index: number;
             reason: components["schemas"]["OfferRejection"];
         };
+        /** @enum {string} */
+        ReserveAction: "rtl" | "land";
         /** @description A retrieval job as the routes and the stream show it. */
         RetrievalJob: {
             /** Format: int64 */
@@ -4293,6 +4511,16 @@ export interface components {
          * @enum {string}
          */
         RetrievalTrigger: "manual" | "landing";
+        ReturnTarget: {
+            at: components["schemas"]["PlanPoint"];
+            kind: components["schemas"]["TargetKind"];
+            /** Format: double */
+            return_alt_m: number;
+        };
+        /** @description Every place the firmware may return to. A superset: which one it picks is not modelled. */
+        ReturnTargets: {
+            candidates: components["schemas"]["ReturnTarget"][];
+        };
         RevertMission: {
             /**
              * Format: int32
@@ -4348,11 +4576,101 @@ export interface components {
             /** @description The survey area ring as drawn, not closed, 3 to 200 points. */
             area: components["schemas"]["PlanPoint"][];
         };
+        /** @description What a push left on the vehicle, for the upload record, the verification and the response. */
+        SafetyApplied: {
+            fence?: components["schemas"]["AppliedFence"] | null;
+            firmware: components["schemas"]["FirmwareName"];
+            /** @description The build from the AUTOPILOT_VERSION frame prepare read (R20). */
+            firmware_build: components["schemas"]["AppliedBuild"];
+            /** @description `"4.6.3"`. A push never runs without the version. */
+            firmware_version: string;
+            /**
+             * Format: int64
+             * @description For information only: unique within one server run.
+             */
+            link_epoch: number;
+            link_loss: components["schemas"]["AppliedLinkLoss"];
+            params: components["schemas"]["AppliedParam"][];
+            /**
+             * @description Names only read, with the values the judgment used. The final read-back found them
+             *     unchanged.
+             */
+            premises: components["schemas"]["RawParam"][];
+            rally: components["schemas"]["AppliedRally"];
+            /** Format: int64 */
+            verified_at_ms: number;
+            warnings: components["schemas"]["SafetyWarning"][];
+        };
         /**
-         * @description Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it
-         *     as fields, so a version 1 document reads as "nothing set".
+         * @description The field of the profile, or the always-on RC row, a row serves.
+         * @enum {string}
          */
-        SafetyProfile: Record<string, unknown>;
+        SafetyField: "rtl_alt" | "gcs_link_loss" | "rc_loss" | "battery";
+        /** @description What the preview route answers. */
+        SafetyPreview: {
+            /** @description The choice `writes` were planned for: the request's, or the suggestion when it gave none. */
+            choice: components["schemas"]["LinkLossChoice"];
+            current: components["schemas"]["CurrentSafety"];
+            firmware: components["schemas"]["FirmwareName"];
+            suggested: components["schemas"]["Suggested"];
+            targets: components["schemas"]["ReturnTargets"];
+            warnings: components["schemas"]["PreviewWarning"][];
+            writes: components["schemas"]["PlannedWrite"][];
+        };
+        SafetyPreviewRequest: {
+            lane?: string | null;
+            link_loss?: components["schemas"]["LinkLossChoice"] | null;
+            plan?: components["schemas"]["PlanRef"] | null;
+        };
+        /**
+         * @description Per-mission safety settings (spec MIS-38). Every field may be unset, so a version 1 document
+         *     written as `{}` reads as "nothing set".
+         */
+        SafetyProfile: {
+            battery?: components["schemas"]["BatteryReserve"] | null;
+            fence_action?: components["schemas"]["FenceAction"] | null;
+            link_loss?: components["schemas"]["LinkLossPrefill"] | null;
+            /** @description Empty keeps the vehicle's rally points. */
+            rally?: components["schemas"]["RallyPoint"][];
+            /**
+             * Format: double
+             * @description Above home, 2..=3000 m.
+             */
+            rtl_alt_m?: number | null;
+        };
+        SafetyPushRequest: {
+            /** @description The warnings the operator acknowledged, as the mission upload takes them (M7, M8). */
+            ack_warnings?: components["schemas"]["AckWarning"][];
+            confirm_link_loss?: components["schemas"]["ConfirmLinkLoss"] | null;
+            link_loss: components["schemas"]["LinkLossChoice"] | null;
+            profile: components["schemas"]["SafetyProfile"];
+        };
+        SafetyWarning: {
+            /** @enum {string} */
+            code: "mission_end_ignores_link_loss";
+            end_step: string;
+        } | {
+            /** @enum {string} */
+            code: "no_gcs_failsafe";
+        } | {
+            /** @enum {string} */
+            code: "gcs_failsafe_inert";
+        } | {
+            /** @enum {string} */
+            code: "rc_receiver_failsafe_flag_ignored";
+        } | {
+            /** @enum {string} */
+            code: "mission_on_vehicle";
+        } | {
+            /** @enum {string} */
+            code: "rtl_fence_not_judged";
+        } | {
+            /** @enum {string} */
+            code: "rtl_hover_forever";
+            param: string;
+            /** Format: double */
+            value: number;
+        };
         SearchHit: {
             /** @description The road address of a place, or the parcel address of an address. */
             address?: string | null;
@@ -4753,6 +5071,16 @@ export interface components {
             reason: string;
             status: components["schemas"]["HealthStatus"];
         };
+        /** @description The preview's suggestion. A prefill, so never an operator choice. */
+        Suggested: {
+            choice: components["schemas"]["LinkLossPrefill"];
+            source: components["schemas"]["SuggestedFrom"];
+        };
+        /**
+         * @description Where the preview's suggestion came from.
+         * @enum {string}
+         */
+        SuggestedFrom: "plan" | "builtin";
         SurveyBasis: {
             camera?: components["schemas"]["SurveyCamera"] | null;
             /** Format: double */
@@ -4917,6 +5245,18 @@ export interface components {
         };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
+        TargetKind: {
+            /** @enum {string} */
+            kind: "home";
+        } | {
+            index: number;
+            /** @enum {string} */
+            kind: "rally";
+        } | {
+            /** @enum {string} */
+            kind: "mission_landing";
+            step: number;
+        };
         TelemetrySource: {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
@@ -4989,6 +5329,11 @@ export interface components {
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
         UnknownElevation: "void" | "no_coverage" | "offline" | "fallback_off" | "unreadable";
+        /**
+         * @description Why the safety check refused a mission entry (spec C-8).
+         * @enum {string}
+         */
+        UnverifiedKind: "never_pushed" | "differs" | "board_changed" | "unreadable" | "timeout" | "busy" | "battery_monitor_unsuitable";
         UpdateMission: {
             /**
              * Format: int32
@@ -5992,7 +6337,7 @@ export interface operations {
                 from?: number;
                 /** @description Unix milliseconds, exclusive. */
                 to?: number;
-                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found";
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
                 sysid?: number;
                 /** @description Only events older than this id. */
                 before?: number;
@@ -9304,6 +9649,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessagePage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    push_vehicle_safety: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SafetyPushRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyApplied"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_vehicle_safety: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SafetyPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyPreview"];
                 };
             };
             /** @description ErrorEnvelope */

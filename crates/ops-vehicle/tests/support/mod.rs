@@ -9,7 +9,8 @@ use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
     EarlierCopies, IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState,
     LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Priority, QueuedBy,
-    RouteSummary, SendError, Stamp, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    RouteSummary, SafetyVerify, SendError, Stamp, Sysid, TargetComponent, UnverifiedCause,
+    VehicleSnapshot, VehicleStates, VerifyReuse,
 };
 use ops_vehicle::fence::FenceSet;
 use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
@@ -19,7 +20,7 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MavModeFlag, MavType,
 };
 use simi_mavlink::{MavCommand, ParamType, Target, Wire};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 pub const L1: LinkId = LinkId::new(1);
 pub const L2: LinkId = LinkId::new(2);
@@ -606,14 +607,83 @@ impl LinkControl for FakeControl {
     }
 }
 
-/// The issuer over `rig`'s fleet and `link`, judged by a read registry with no fences.
+/// One call of the mission entry check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verified {
+    pub sysid: Sysid,
+    pub reuse: VerifyReuse,
+}
+
+/// A mission entry check that records each call and answers with the next scripted result, a
+/// pass once the script runs out. While held, every call waits for `release`.
+#[derive(Clone, Default)]
+pub struct FakeSafety {
+    calls: Arc<Mutex<Vec<Verified>>>,
+    answers: Arc<Mutex<VecDeque<Result<(), UnverifiedCause>>>>,
+    held: Arc<Mutex<Option<Arc<Notify>>>>,
+}
+
+impl FakeSafety {
+    pub fn answer(&self, result: Result<(), UnverifiedCause>) {
+        self.answers.lock().unwrap().push_back(result);
+    }
+
+    /// Every later answer is `result`.
+    pub fn always(&self, result: Result<(), UnverifiedCause>) {
+        let mut answers = self.answers.lock().unwrap();
+        answers.clear();
+        answers.extend(std::iter::repeat_n(result, 10_000));
+    }
+
+    /// Later calls wait until the returned notify is notified.
+    pub fn hold(&self) -> Arc<Notify> {
+        let release = Arc::new(Notify::new());
+        *self.held.lock().unwrap() = Some(Arc::clone(&release));
+        release
+    }
+
+    pub fn calls(&self) -> Vec<Verified> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl SafetyVerify for FakeSafety {
+    fn verify(
+        &self,
+        sysid: Sysid,
+        reuse: VerifyReuse,
+    ) -> BoxFuture<'_, Result<(), UnverifiedCause>> {
+        self.calls.lock().unwrap().push(Verified { sysid, reuse });
+        let answer = self.answers.lock().unwrap().pop_front().unwrap_or(Ok(()));
+        let held = self.held.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(release) = held {
+                release.notified().await;
+            }
+            answer
+        })
+    }
+}
+
+/// The issuer over `rig`'s fleet and `link`, judged by a read registry with no fences. Every
+/// mission entry check passes.
 pub fn commander(rig: &Rig, link: &FakeControl, log_yield: Option<Arc<dyn LogYield>>) -> Commander {
+    commander_safety(rig, link, log_yield, &FakeSafety::default())
+}
+
+pub fn commander_safety(
+    rig: &Rig,
+    link: &FakeControl,
+    log_yield: Option<Arc<dyn LogYield>>,
+    safety: &FakeSafety,
+) -> Commander {
     let no_fences = Fences::Loaded(Arc::new(FenceSet::default()));
     Commander::new(
         rig.fleet.clone(),
         Arc::new(link.clone()),
         watch::Sender::new(no_fences).subscribe(),
         log_yield,
+        Arc::new(safety.clone()),
     )
 }
 

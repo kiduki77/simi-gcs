@@ -6,6 +6,7 @@ pub mod health;
 pub mod install_token;
 pub mod listener;
 pub mod network;
+pub mod retention;
 pub mod settings;
 pub mod system_check;
 pub mod vworld;

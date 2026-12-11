@@ -415,6 +415,25 @@ impl OnboardFences {
         .await
     }
 
+    /// Whether the vehicle holds exactly what an upload of `names` with `action` would leave: the
+    /// same items, the fence on, the same action. Reads only; the record is not touched.
+    pub async fn holds(
+        &self,
+        sysid: Sysid,
+        names: Vec<FenceName>,
+        action: BreachAction,
+    ) -> Result<bool, OnboardError> {
+        let inner = &self.inner;
+        let firmware = inner.firmware(sysid)?;
+        let names: BTreeSet<FenceName> = names.into_iter().collect();
+        let fences = inner.selected(sysid, &names)?;
+        let polygons: Vec<FencePolygon> = fences.iter().map(|fence| polygon(fence)).collect();
+        let planned = fence_codec::encode(&polygons).map_err(MissionError::Codec)?;
+        let _turn = inner.turn(sysid)?;
+        let readback = inner.read_back(firmware, sysid).await?;
+        Ok(readback.holds(SetHash::planned(&planned), action))
+    }
+
     /// Reads the fence and its parameters back and compares them with the record. A match
     /// refreshes the record; a mismatch removes it.
     pub async fn verify(&self, sysid: Sysid, actor: Actor) -> Result<Verification, OnboardError> {

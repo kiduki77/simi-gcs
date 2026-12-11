@@ -12,6 +12,7 @@ pub mod ops;
 pub mod platform;
 pub mod records;
 pub mod roi_preview;
+mod safety;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -87,6 +88,8 @@ pub struct Domains<'a> {
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
     pub health: &'a platform::health::Health,
+    /// Retention runs, storage usage and the disk-low notice.
+    pub retention: &'a platform::retention::Retention,
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
@@ -135,6 +138,7 @@ pub fn assemble(
         ops,
         studio_link,
         health,
+        retention,
         host,
         first_run,
         terrain,
@@ -188,6 +192,13 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
+    let safety = safety::routes(
+        ops,
+        store.clone(),
+        library.clone(),
+        params.clone(),
+        param_writes.clone(),
+    );
     let calibrations = fleet_setup::calibration::Calibrations::new(
         param_writes.clone(),
         ops.guard.clone(),
@@ -300,6 +311,7 @@ pub fn assemble(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
         )
+        .nest(OPS_API, safety)
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),
@@ -337,6 +349,7 @@ pub fn assemble(
         )
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
+        .nest(PLATFORM_API, platform::retention::routes(retention.clone()))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())

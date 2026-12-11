@@ -25,7 +25,7 @@
 
 ### 적용 위치
 
-- 지금 `guard.rs`(`:56-87`)에 `GuardSite` 30개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 34개가 된다. `OnboardFenceUpload`는 결정(2026-12-09)으로 G2-17이 더했다. `MissionSafetyPush`는 결정(2026-12-09 셋째)으로 G4-22가 더한다. `FieldAnalysis`는 월드 엔진 계획(사용자 승인 2026-12-09)으로 G6-20이 더한다. `SortieRelease`는 결정(2026-12-10)으로 G6-03이 더해 35개가 된다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
+- 지금 `guard.rs`(`:56-93`)에 `GuardSite` 30개가 있다. 결정(2026-12-08)으로 6개가 늘고(`AiActivate`, `ListenerLostHold`, `BackgroundDefer`, `SigningRelax`, `SigningRotate`, `SigningRotateResume`), `AiRollout`과 `SetupWizardReset`이 빠져 34개가 된다. `OnboardFenceUpload`는 결정(2026-12-09)으로 G2-17이 더했다. `MissionSafetyPush`는 결정(2026-12-09 셋째)으로 G4-22가 더한다. `FieldAnalysis`는 월드 엔진 계획(사용자 승인 2026-12-09)으로 G6-20이 더한다. `SortieRelease`는 결정(2026-12-10)으로 G6-03이 더했다. 그래서 `FieldAnalysis`가 들어오기 전인 지금은 36개다. 새 위치는 그 위치를 부르는 PR이 `guard.rs`의 `guard_sites!`에 더한다. 아래 표의 PR 칸이 그 PR이다. 정책은 enum이 정한다. 호출부 동작(거부, 보류, 미룸, 재확인)은 그 판정을 받아 호출부가 하는 일이다.
 - 옛 위치 칸은 그 작업의 옛 코드와 옛 판정이다. "검사 없음"이면 새 판이 처음 막는다.
 
 | `GuardSite` | 작업 | 정책 | 호출부 동작 | 옛 위치와 옛 판정 | 시험 | PR |

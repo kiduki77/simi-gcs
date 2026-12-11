@@ -318,6 +318,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The policy per class, the last run, why runs are blocked, and the storage usage. */
+        get: operations["get_retention"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/retention/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a run now. */
+        post: operations["run_retention"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/service-tokens": {
         parameters: {
             query?: never;
@@ -522,6 +556,10 @@ export interface components {
         };
         /** @enum {string} */
         AuditResult: "accepted" | "rejected" | "result_unknown";
+        /** @description Backups, exports, restore and retention. G8 adds its backup fields beside `retention`. */
+        BackupSettings: {
+            retention: components["schemas"]["RetentionSettings"];
+        };
         /**
          * @description What a check found. Each code has one sentence in each screen catalog.
          * @enum {string}
@@ -538,6 +576,14 @@ export interface components {
          * @enum {string}
          */
         CheckStatus: "ok" | "warning" | "failed";
+        ClassDeletion: {
+            class: components["schemas"]["RetentionClass"];
+            /** Format: int64 */
+            cutoff_ms?: number | null;
+            /** Format: int64 */
+            rows: number;
+            skipped: boolean;
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -748,6 +794,72 @@ export interface components {
              */
             vehicle_actors: number;
         };
+        /** @enum {string} */
+        RetentionClass: "flight_events" | "audit_events" | "sorties" | "data_lineage";
+        RetentionClassView: {
+            adjustable: boolean;
+            class: components["schemas"]["RetentionClass"];
+            /** Format: int32 */
+            default_days?: number | null;
+            /**
+             * Format: int32
+             * @description `null` keeps forever.
+             */
+            keep_days?: number | null;
+            /** Format: int32 */
+            max_days?: number | null;
+            /** Format: int32 */
+            min_days?: number | null;
+        };
+        /** @enum {string} */
+        RetentionDeferral: "backup_missing" | "backup_due" | "backup_in_future" | "backup_running";
+        /** @enum {string} */
+        RetentionOutcome: "running" | "done" | "deferred" | "failed" | "interrupted";
+        RetentionRun: {
+            actor?: string | null;
+            /** Format: int32 */
+            attempts: number;
+            deferred?: components["schemas"]["RetentionDeferral"] | null;
+            deleted: components["schemas"]["ClassDeletion"][];
+            /** Format: int64 */
+            finished_at_ms?: number | null;
+            /** Format: int64 */
+            id: number;
+            outcome: components["schemas"]["RetentionOutcome"];
+            /** Format: int64 */
+            started_at_ms: number;
+            trigger: components["schemas"]["RetentionTrigger"];
+        };
+        /** @description Read by every retention run at its start and by every disk-low check. */
+        RetentionSettings: {
+            /**
+             * Format: int32
+             * @description Audit rows older than this many days are deleted. 365 to 3650; `null` keeps them forever.
+             */
+            audit_events_days: number | null;
+            /**
+             * Format: int32
+             * @description A notice is raised when the volume that holds `var` has less free space. 1 to 1024.
+             */
+            disk_low_below_gib: number;
+            /**
+             * Format: int32
+             * @description GCS events and vehicle messages older than this many days are deleted, except those inside
+             *     a held sortie's flight. 90 to 3650; `null` keeps them forever. Required, so leaving it out
+             *     never means forever.
+             */
+            flight_events_days: number | null;
+        };
+        RetentionStatus: {
+            blocked?: components["schemas"]["RetentionDeferral"] | null;
+            classes: components["schemas"]["RetentionClassView"][];
+            last_run?: components["schemas"]["RetentionRun"] | null;
+            /** Format: int64 */
+            next_due_at_ms?: number | null;
+            storage: components["schemas"]["StorageUsage"];
+        };
+        /** @enum {string} */
+        RetentionTrigger: "schedule" | "person";
         /**
          * @description What a response may say about a stored secret: that it exists, which change it is, and when
          *     it was set.
@@ -802,7 +914,7 @@ export interface components {
             /** @enum {string} */
             section: "assistant";
         } | {
-            doc: components["schemas"]["NoSettingsYet"];
+            doc: components["schemas"]["BackupSettings"];
             /** @enum {string} */
             section: "backup";
         } | {
@@ -873,6 +985,27 @@ export interface components {
             base_version: number;
             /** @description Its `section` must be the one in the path. */
             settings: components["schemas"]["SectionSettings"];
+        };
+        StorageArea: {
+            area: components["schemas"]["StorageAreaName"];
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            files: number;
+        };
+        /** @enum {string} */
+        StorageAreaName: "sorties" | "sortie_cache" | "database" | "models" | "terrain" | "world_packages" | "basemap";
+        StorageUsage: {
+            areas: components["schemas"]["StorageArea"][];
+            disk_low?: boolean | null;
+            /** Format: int64 */
+            disk_low_below_bytes: number;
+            /** Format: int64 */
+            free_bytes?: number | null;
+            /** Format: int64 */
+            measured_at_ms: number;
+            /** Format: int64 */
+            total_bytes?: number | null;
         };
         SystemCheckReport: {
             checks: components["schemas"]["CheckResult"][];
@@ -1738,6 +1871,94 @@ export interface operations {
                 };
             };
             /** @description `adapters_unavailable`: the OS did not list them */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_retention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionStatus"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_retention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionRun"];
+                };
+            };
+            /** @description `retention_running`; `retention_deferred` with `params.reason` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;

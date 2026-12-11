@@ -134,7 +134,7 @@ sections! {
     /// AI assistant providers and per-task models.
     Assistant(NoSettingsYet) owned_by "assistant" for ["G7-01", "G7-07"];
     /// Backups, exports, restore, retention.
-    Backup(NoSettingsYet) owned_by "simi-gcs" for ["G8-01", "G8-02", "G8-03", "G6-10"];
+    Backup(BackupSettings) owned_by "simi-gcs" for ["G8-01", "G8-02", "G8-03", "G6-10"];
     /// The audit log.
     Audit(NoSettingsYet) owned_by "simi-gcs" for ["G3-07"];
     /// System check, GCS health, metrics.
@@ -293,6 +293,84 @@ impl SettingsDoc for VideoSettings {
                 )])
             }
             _ => Ok(self),
+        }
+    }
+}
+
+/// Backups, exports, restore and retention. G8 adds its backup fields beside `retention`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSettings {
+    pub retention: RetentionSettings,
+}
+
+impl SettingsDoc for BackupSettings {
+    fn validate(self) -> Result<Self, Vec<SettingsFieldError>> {
+        let retention = &self.retention;
+        let mut errors = Vec::new();
+        let mut bound = |field: &str, value: Option<u32>, range: std::ops::RangeInclusive<u32>| {
+            if value.is_some_and(|value| !range.contains(&value)) {
+                errors.push(
+                    SettingsFieldError::new(field, SettingsFieldErrorCode::OutOfRange)
+                        .with("min", *range.start())
+                        .with("max", *range.end()),
+                );
+            }
+        };
+        bound(
+            "retention.flight_events_days",
+            retention.flight_events_days,
+            FLIGHT_EVENTS_DAYS,
+        );
+        bound(
+            "retention.audit_events_days",
+            retention.audit_events_days,
+            AUDIT_EVENTS_DAYS,
+        );
+        bound(
+            "retention.disk_low_below_gib",
+            Some(retention.disk_low_below_gib),
+            DISK_LOW_BELOW_GIB,
+        );
+        if errors.is_empty() {
+            Ok(self)
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+pub const FLIGHT_EVENTS_DAYS: std::ops::RangeInclusive<u32> = 90..=3650;
+pub const DEFAULT_FLIGHT_EVENTS_DAYS: u32 = 365;
+pub const AUDIT_EVENTS_DAYS: std::ops::RangeInclusive<u32> = 365..=3650;
+pub const DEFAULT_AUDIT_EVENTS_DAYS: u32 = 1095;
+pub const DISK_LOW_BELOW_GIB: std::ops::RangeInclusive<u32> = 1..=1024;
+pub const DEFAULT_DISK_LOW_BELOW_GIB: u32 = 20;
+
+/// Read by every retention run at its start and by every disk-low check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionSettings {
+    /// GCS events and vehicle messages older than this many days are deleted, except those inside
+    /// a held sortie's flight. 90 to 3650; `null` keeps them forever. Required, so leaving it out
+    /// never means forever.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    pub flight_events_days: Option<u32>,
+    /// Audit rows older than this many days are deleted. 365 to 3650; `null` keeps them forever.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    pub audit_events_days: Option<u32>,
+    /// A notice is raised when the volume that holds `var` has less free space. 1 to 1024.
+    pub disk_low_below_gib: u32,
+}
+
+impl Default for RetentionSettings {
+    fn default() -> Self {
+        RetentionSettings {
+            flight_events_days: Some(DEFAULT_FLIGHT_EVENTS_DAYS),
+            audit_events_days: Some(DEFAULT_AUDIT_EVENTS_DAYS),
+            disk_low_below_gib: DEFAULT_DISK_LOW_BELOW_GIB,
         }
     }
 }
@@ -758,6 +836,33 @@ mod tests {
 
     const PLAN: &str = include_str!("../../../../../docs/plan/simi-gcs.md");
     const WORKSPACE: &str = include_str!("../../../../../Cargo.toml");
+
+    #[test]
+    fn retention_contract_requires_every_field() {
+        let schema = serde_json::to_value(<RetentionSettings as utoipa::PartialSchema>::schema())
+            .expect("the schema serializes");
+        let required: HashSet<&str> = schema["required"]
+            .as_array()
+            .expect("a required list")
+            .iter()
+            .map(|field| field.as_str().expect("a field name"))
+            .collect();
+        assert_eq!(
+            required,
+            HashSet::from([
+                "flight_events_days",
+                "audit_events_days",
+                "disk_low_below_gib"
+            ]),
+        );
+        let omitted = serde_json::from_value::<RetentionSettings>(json!({
+            "audit_events_days": null, "disk_low_below_gib": 20,
+        }));
+        assert!(
+            omitted.is_err(),
+            "the server rejects what the contract requires"
+        );
+    }
 
     #[test]
     fn the_assistant_reads_only_listed_sections() {

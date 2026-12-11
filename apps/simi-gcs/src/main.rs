@@ -27,6 +27,7 @@ use crate::assembly::platform::first_run::{
 };
 use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
+use crate::assembly::platform::retention::{Retention, RetentionParts};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
 use crate::assembly::sim_host::{SimHost, SimHostParts, SimMedia};
 use crate::assembly::studio_link::{self, StudioLink};
@@ -152,6 +153,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::settings::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
+            assembly::platform::retention::MIGRATIONS,
         ])
         .await?;
     let catalog = Catalog::new(store.clone());
@@ -301,6 +303,13 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         assembly::platform::settings::Settings::new(store.clone()),
     )
     .await?;
+    let retention = Retention::open(RetentionParts::product(
+        store.clone(),
+        &var,
+        ops.recorder.clone(),
+    ))
+    .await?;
+    retention.spawn_monitor();
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -325,6 +334,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops: &ops,
             studio_link: &link,
             health: &health,
+            retention: &retention,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
@@ -408,6 +418,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let _ = task.await;
     }
     transfer_task.abort();
+    retention.stop().await;
     ops.recorder.flush().await;
     records_tasks.stop().await;
     filler.stop().await;
@@ -627,6 +638,7 @@ async fn print_openapi() -> Result<(), Error> {
             ops_records::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
+            assembly::platform::retention::MIGRATIONS,
         ])
         .await?;
     // The sweep at open reads the models table, so it opens after the migrations.
@@ -730,6 +742,12 @@ async fn print_openapi() -> Result<(), Error> {
             .await?;
     let (sortie_cache, filler) =
         assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
+    let retention = Retention::open(RetentionParts::product(
+        store.clone(),
+        dir.path(),
+        ops.recorder.clone(),
+    ))
+    .await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -756,6 +774,7 @@ async fn print_openapi() -> Result<(), Error> {
                 Arc::new(accounts.clone()),
                 None,
             ),
+            retention: &retention,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
@@ -780,6 +799,7 @@ async fn print_openapi() -> Result<(), Error> {
         AllowedHosts::new(&[]),
     );
     drop(router);
+    retention.stop().await;
     filler.stop().await;
     sortie_cache.close().await?;
     basemap.close().await?;

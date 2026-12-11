@@ -1,0 +1,673 @@
+# G4-22 parameter classification (S-ALL). Read by every_parameter_is_classified.
+# Rules = the non-exempt rows of safety_table.tsv (premise or written) + every row below.
+# Every name of tests/fixtures/<release>-params.txt matches exactly one rule.
+# Pattern: a name with at most one {a..b} (integers) or {A..G} (one letter) range, or a prefix ending in '*'.
+# exempt: near the judged behaviour; the reason says why it cannot make the vehicle act otherwise than
+#   judged, or names the accepted residual risk (design 3, residual risks).
+# out_of_scope: neither selects nor parameterizes an RTL, fence, landing or failsafe response or a
+#   motor stop, nor feeds a value the GCS judges. The reason says which of these it is.
+# releases	pattern	class	reason
+#
+# ArduCopter. Rows the design 4.12 exempt table already lists.
+copter-4.5,copter-4.6,copter-4.7	TERRAIN_*	exempt	Used only with RTL_ALT_TYPE = 1 (4.6.3 mode_rtl.cpp:416-431). The RTL_ALT_TYPE premise allows {0}.
+copter-4.5,copter-4.6	WPNAV_RFND_USE	exempt	Rangefinder terrain following; used only with terrain altitude, which the RTL_ALT_TYPE premise refuses.
+copter-4.7	WP_RFND_USE	exempt	4.7 spelling of WPNAV_RFND_USE (AC_WPNav.cpp:65 group rename). Same reason.
+copter-4.5,copter-4.6,copter-4.7	RALLY_LIMIT_KM	exempt	Whatever the firmware picks, ReturnTargets judges home and every rally point (N1, L14).
+copter-4.5,copter-4.6,copter-4.7	RALLY_INCL_HOME	exempt	Whatever the firmware picks, ReturnTargets judges home and every rally point (N1, L14).
+copter-4.5,copter-4.6	RTL_SPEED	exempt	Return speed only. Path and altitude are unchanged.
+copter-4.7	RTL_SPEED_MS	exempt	4.7 spelling of RTL_SPEED. Return speed only.
+copter-4.5,copter-4.6,copter-4.7	RTL_LOIT_TIME	exempt	Time over the destination before the descent. Path and altitude are unchanged.
+copter-4.5,copter-4.6,copter-4.7	RTL_OPTIONS	exempt	Heading options only (ignore pilot yaw). Path and altitude are unchanged.
+copter-4.5,copter-4.6,copter-4.7	AVOID_*	exempt	AC_Avoid acts in pilot and Guided modes only, not in RTL or Auto waypoint flight (4.6.3 mode_guided.cpp:820).
+copter-4.5,copter-4.6,copter-4.7	OA_BR_*	exempt	Unused while the OA_TYPE premise allows {0}.
+copter-4.5,copter-4.6,copter-4.7	OA_DB_*	exempt	Unused while the OA_TYPE premise allows {0}.
+copter-4.5,copter-4.6,copter-4.7	OA_MARGIN_MAX	exempt	Unused while the OA_TYPE premise allows {0}.
+copter-4.5,copter-4.6,copter-4.7	OA_OPTIONS	exempt	Unused while the OA_TYPE premise allows {0}.
+copter-4.5,copter-4.6,copter-4.7	SRTL_*	exempt	SmartRTL retraces positions the vehicle itself flew and ends at home like RTL. Battery actions 3 and 4 may pick it (V3-B4); its accuracy and point budget do not move it off the flown track.
+copter-4.7	FENCE_MARGIN_XY	exempt	Horizontal margin used by avoidance only. Breach and return altitude are unchanged.
+copter-4.7	FENCE_NTF_FREQ	exempt	Breach notification rate only.
+copter-4.5,copter-4.6,copter-4.7	RC_OVERRIDE_TIME	exempt	Simi sends no RC override. Another GCS's override is residual (design 3).
+copter-4.5,copter-4.6	SYSID_ENFORCE	exempt	Decides only whether commands are accepted. T21 already requires our sysid.
+copter-4.7	MAV_OPTIONS	exempt	bit0 is the 4.7 spelling of SYSID_ENFORCE (GCS.h:1226-1227); other bits change stream handling only.
+copter-4.5,copter-4.6,copter-4.7	BATT_ARM_VOLT	exempt	Arming condition only. No effect in flight.
+copter-4.5,copter-4.6,copter-4.7	BATT_ARM_MAH	exempt	Arming condition only. No effect in flight.
+copter-4.5,copter-4.6,copter-4.7	FS_EKF_ACTION	exempt	Estimator failsafe, outside the judged link, RC and battery failsafes. Residual (design 3). No Terminate value (Land, AltHold).
+copter-4.5,copter-4.6,copter-4.7	FS_EKF_FILT	exempt	Input of the FS_EKF_ACTION failsafe. Residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	FS_EKF_THRESH	exempt	Input of the FS_EKF_ACTION failsafe. Residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	FS_DR_ENABLE	exempt	Dead-reckoning failsafe on position loss. Residual (design 3). No Terminate value.
+copter-4.5,copter-4.6,copter-4.7	FS_DR_TIMEOUT	exempt	Input of the FS_DR_ENABLE failsafe. Residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	FS_VIBE_ENABLE	exempt	Switches the altitude controller on high vibration. No mode change. Residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	FS_CRASH_CHECK	exempt	Disarms after a detected crash (abnormal attitude). Residual (design 3), the abnormal-state class.
+copter-4.5,copter-4.6,copter-4.7	AVD_*	exempt	ADS-B avoidance failsafe. Residual (design 3). No Terminate value.
+copter-4.5,copter-4.6,copter-4.7	FLTMODE{1..6}	exempt	RC mode switch. Residual (V12, verification 2 N1).
+copter-4.5,copter-4.6,copter-4.7	FLTMODE_CH	exempt	RC mode switch channel. Residual (V12).
+copter-4.5,copter-4.6,copter-4.7	RC{1..16}_OPTION	exempt	RC aux switch functions (RTL, motor stop, disarm, fence). Pilot input, residual (V12).
+copter-4.7	THR_KILL_*	exempt	Lua applet throttle_kill.lua: an aux switch that stops the motors. Pilot input, residual (V12) and the SCR_ENABLE residual.
+#
+# ArduCopter. New exempt rows (revision 6).
+copter-4.5,copter-4.6,copter-4.7	AFS_AMSL_*	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_DUAL_LOSS	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_GCS_TIMEOUT	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_GEOFENCE	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_HB_PIN	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_MAN_PIN	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_MAX_*	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_OPTIONS	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_QNH_PRESSURE	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_RC*	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_TERM*	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	AFS_WP_*	exempt	Advanced failsafe. Every path returns at once when AFS_ENABLE = 0 (4.6.3 AP_AdvancedFailsafe.cpp:188, :349, :366, :404, :430). AFS_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	CHUTE_ALT_MIN	exempt	Gates the loss-of-control release (crash_check.cpp parachute_check). That release is the FS_CRASH_CHECK residual. The sink-rate release is judged through the CHUTE_CRT_SINK premise.
+copter-4.5,copter-4.6,copter-4.7	CHUTE_DELAY_MS	exempt	Delay between disarm and release. Acts only after a release.
+copter-4.5,copter-4.6,copter-4.7	CHUTE_OPTIONS	exempt	bit0 keeps the servo open, bit1 skips the disarm. Acts only after a release.
+copter-4.5,copter-4.6,copter-4.7	CHUTE_SERVO_ON	exempt	Release output value. Acts only after a release.
+copter-4.5,copter-4.6,copter-4.7	CHUTE_SERVO_OFF	exempt	Release output value. Acts only after a release.
+copter-4.5,copter-4.6,copter-4.7	CHUTE_TYPE	exempt	Release output (relay or servo). Acts only after a release.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_AMP_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_ARM_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_CAPACITY	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_CRT_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_CURR_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_ESC_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_FL_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_FS_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_I2C_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_LOW_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_MAX_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_OPTIONS	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_SERIAL_NUM	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_SHUNT	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_SUM_MASK	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_VLT_OFFSET	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT{A..G}_VOLT_*	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.7	BATT{A..G}_CHANNEL	exempt	Battery instances 10 to 16. Off while the BATTn_MONITOR premise allows {0} (Q23); an off instance raises no failsafe.
+copter-4.5,copter-4.6,copter-4.7	BATT_AMP_*	exempt	Current sensing calibration. The GCS claim is "when the vehicle's own estimate reaches p %" (verification 3 N1).
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_AMP_*	exempt	Current sensing calibration of instance n. Same reason as BATT_AMP_*.
+copter-4.5,copter-4.6,copter-4.7	BATT_CURR_*	exempt	Current sensing calibration and pin. Estimation input (verification 3 N1).
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_CURR_*	exempt	Same reason as BATT_CURR_*.
+copter-4.5,copter-4.6,copter-4.7	BATT_VOLT_*	exempt	Voltage sensing calibration and pin. Estimation input (verification 3 N1).
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_VOLT_*	exempt	Same reason as BATT_VOLT_*.
+copter-4.5,copter-4.6,copter-4.7	BATT_VLT_OFFSET	exempt	Voltage sensing offset. Estimation input (verification 3 N1).
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_VLT_OFFSET	exempt	Same reason as BATT_VLT_OFFSET.
+copter-4.5,copter-4.6,copter-4.7	BATT_SHUNT	exempt	Shunt resistance of a current monitor. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_SHUNT	exempt	Same reason as BATT_SHUNT.
+copter-4.5,copter-4.6,copter-4.7	BATT_SUM_MASK	exempt	Instances a sum monitor adds. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_SUM_MASK	exempt	Same reason as BATT_SUM_MASK.
+copter-4.5,copter-4.6,copter-4.7	BATT_SERIAL_NUM	exempt	Smart battery identity. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_SERIAL_NUM	exempt	Same reason as BATT_SERIAL_NUM.
+copter-4.5,copter-4.6,copter-4.7	BATT_I2C_*	exempt	Bus address of an I2C monitor. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_I2C_*	exempt	Same reason as BATT_I2C_*.
+copter-4.5,copter-4.6,copter-4.7	BATT_MAX_*	exempt	Rated range of an analog or ESC monitor. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_MAX_*	exempt	Same reason as BATT_MAX_*.
+copter-4.5,copter-4.6,copter-4.7	BATT_FL_*	exempt	Fuel-level monitor calibration (monitor types 11, 24, 27). Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_FL_*	exempt	Same reason as BATT_FL_*.
+copter-4.5,copter-4.6,copter-4.7	BATT_ESC_*	exempt	ESC telemetry sources of an ESC monitor. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_ESC_*	exempt	Same reason as BATT_ESC_*.
+copter-4.7	BATT_CHANNEL	exempt	Analog channel of a monitor (4.7). Estimation input.
+copter-4.7	BATT{2..9}_CHANNEL	exempt	Same reason as BATT_CHANNEL.
+copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_ARM_*	exempt	Arming condition of instance n. No effect in flight.
+copter-4.5,copter-4.6,copter-4.7	DISARM_DELAY	exempt	Auto disarm only with the rotor at ground idle and landed (motors.cpp auto_disarm_check: spool state and land_complete).
+copter-4.5,copter-4.6,copter-4.7	PILOT_THR_BHV	exempt	bit1 lets high pilot throttle cancel a landing (pilot input, residual V12). bit2 disarms on land detection, which is the ground state.
+copter-4.5,copter-4.6,copter-4.7	ARMING_*	exempt	Pre-arm and arming checks, evaluated before arming. ARMING_RUDDER also allows a stick disarm: in auto-throttle modes only when landed (motors.cpp arm_motors_check), in manual modes as pilot input, residual (V12).
+copter-4.5,copter-4.6,copter-4.7	FLTMODE_GCSBLOCK	exempt	Blocks only GCS-commanded mode changes (mode.cpp:272); failsafe and RC mode changes still pass (AP_Vehicle.cpp:154). The vehicle refuses a blocked GCS command with an ACK, which the command path shows.
+copter-4.5,copter-4.6,copter-4.7	BTN_*	exempt	Physical buttons mapped to aux functions (RTL, motor stop, disarm). Pilot input, residual (V12).
+copter-4.5,copter-4.6,copter-4.7	SCR_*	exempt	Lua scripting. A running script can change modes, parameters and disarm. Residual (verification 3 N2), listed with the switch residual.
+copter-4.5,copter-4.6,copter-4.7	LAND_*	exempt	Landing descent speeds, low-altitude switch point and pilot reposition. The descent still ends on the ground at the same spot.
+copter-4.5,copter-4.6,copter-4.7	PLND_*	exempt	Precision landing. Moves the final descent toward a target seen under the vehicle. The judged return line and altitude are unchanged. PLND_ALT_CUTOFF is a plane_precland.lua name under the same prefix.
+copter-4.5,copter-4.6,copter-4.7	PLDP_*	exempt	Payload place mission item only. Simi plans carry none.
+copter-4.5,copter-4.6,copter-4.7	MIS_*	exempt	Mission storage and restart options. The mission is G4-09's judgement; Land is a mission end (plan.rs:388-391).
+copter-4.5,copter-4.6	SYSID_THISMAV	exempt	Vehicle identity. A change makes it another fleet member (V6a).
+copter-4.7	MAV_SYSID	exempt	4.7 spelling of SYSID_THISMAV. Same reason.
+copter-4.5,copter-4.6,copter-4.7	RCMAP_ROLL	exempt	Pilot stick map. RC loss compares the throttle channel only (RCMAP_THROTTLE premise).
+copter-4.5,copter-4.6,copter-4.7	RCMAP_PITCH	exempt	Pilot stick map. RC loss compares the throttle channel only.
+copter-4.5,copter-4.6,copter-4.7	RCMAP_YAW	exempt	Pilot stick map. RC loss compares the throttle channel only.
+copter-4.5,copter-4.6,copter-4.7	RC{1..16}_TRIM	exempt	Not used by the raw-PWM RC loss compare (verification 3, checked and sound).
+copter-4.5,copter-4.6,copter-4.7	RC{1..16}_REVERSED	exempt	Not used by the raw-PWM RC loss compare (verification 3).
+copter-4.5,copter-4.6,copter-4.7	RC{1..16}_DZ	exempt	Not used by the raw-PWM RC loss compare (verification 3).
+copter-4.5,copter-4.6,copter-4.7	RC_PROTOCOLS	exempt	Receiver protocols decoded. A disabled protocol reads as no RC, which raises the RC failsafe.
+copter-4.5,copter-4.6,copter-4.7	TMODE_ACTION{1..6}	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	TMODE_FLAGS	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	TMODE_LEFT*	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	TMODE_LOAD_*	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	TMODE_MODE{1..2}	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	TMODE_RIGHT	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	TMODE_T*	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	TMODE_V*	exempt	Toy mode, compiled out by default (config.h TOY_MODE_ENABLED 0). Every path returns when TMODE_ENABLE = 0 (toy_mode.cpp:189). TMODE_ENABLE is a premise allowing {0} (Q24).
+copter-4.5,copter-4.6,copter-4.7	GEN_*	exempt	Generator. Its failsafe reaches the vehicle through a battery instance of a generator monitor type (AP_Generator.cpp:138-144), whose actions are premises.
+copter-4.5,copter-4.6,copter-4.7	EK2_*	exempt	Estimator. The GCS judges in the vehicle's own frame; estimator faults are the FS_EKF residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	EK3_*	exempt	Estimator, including the position and height sources. Same reason as EK2_*.
+copter-4.5,copter-4.6,copter-4.7	AHRS_*	exempt	Attitude and position estimate setup. Same reason as EK2_*. In 4.7 AHRS_ORIG_* are ahrs-set-origin.lua names (SCR_ENABLE residual).
+copter-4.5,copter-4.6,copter-4.7	INS*	exempt	Inertial sensors and their filters. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	COMPASS_*	exempt	Compass setup. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BARO*	exempt	Barometer setup. Estimation input; home-relative altitude comes from it.
+copter-4.5,copter-4.6,copter-4.7	GPS*	exempt	GNSS setup. Estimation input. GPS_HDOP_GOOD is an arming threshold.
+copter-4.5,copter-4.6,copter-4.7	FLOW_*	exempt	Optical flow setup. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	VISO_*	exempt	Visual odometry setup. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	BCN_*	exempt	Beacon positioning setup. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	EAHRS*	exempt	External AHRS setup. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	RNGFND*	exempt	Rangefinder setup. Used by terrain following (refused by RTL_ALT_TYPE), surface tracking in pilot modes, the landing speed switch and the land detector (4.6.3 land_detector.cpp:132). A false landed state is the accepted land-detector residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	PRX*	exempt	Proximity sensors. Used only by AC_Avoid and OA, both exempt above.
+copter-4.5,copter-4.6,copter-4.7	SURFTRAK_*	exempt	Rangefinder surface tracking in pilot altitude modes. Not used by RTL with RTL_ALT_TYPE = 0.
+copter-4.5,copter-4.6,copter-4.7	WVANE_*	exempt	Weathervaning changes heading only (AC_WeatherVane). Path and altitude are unchanged.
+copter-4.5,copter-4.6	WPNAV_TER_MARGIN	exempt	Terrain-following margin. Used only with terrain altitude, refused by RTL_ALT_TYPE.
+copter-4.7	WP_TER_MARGIN	exempt	4.7 spelling of WPNAV_TER_MARGIN. Same reason.
+copter-4.5,copter-4.6,copter-4.7	DID_*	exempt	Remote ID. Arming checks only; no in-flight failsafe action in ArduPilot.
+copter-4.5,copter-4.6,copter-4.7	BRD_SAFETY*	exempt	Safety switch. A physical button on the airframe. Residual (V12).
+copter-4.5,copter-4.6,copter-4.7	H_*	out_of_scope	TradHeli build only (ArduCopter-heli). The product accepts multirotor frames only (G4-18).
+copter-4.5,copter-4.6,copter-4.7	IM_*	out_of_scope	TradHeli input manager. TradHeli build only (G4-18).
+copter-4.5,copter-4.6,copter-4.7	AROT_*	out_of_scope	TradHeli autorotation. TradHeli build only (G4-18).
+#
+# ArduCopter. Lua applet parameters. They exist only while that script runs (SCR_ENABLE residual above).
+copter-4.5,copter-4.6,copter-4.7	AEROM_*	exempt	Lua applet plane_aerobatics.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	TRIK_*	exempt	Lua applet plane_aerobatics.lua. SCR_ENABLE residual.
+copter-4.7	ALAND_*	exempt	Lua applet UniversalAutoLand.lua. SCR_ENABLE residual.
+copter-4.6,copter-4.7	ARM_*	exempt	Lua applet arming-checks.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	BATT_ANX_*	exempt	Lua driver BattMon_ANX.lua. SCR_ENABLE residual.
+copter-4.7	BATT_IDX	exempt	Lua driver VSPeak_flow_meter.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	BATT_SOC*	exempt	Lua applet BattEstimate.lua (resets the remaining charge). SCR_ENABLE residual.
+copter-4.7	BTAG_*	exempt	Lua applet BatteryTag.lua. SCR_ENABLE residual.
+copter-4.7	CFACT	exempt	Lua driver VSPeak_flow_meter.lua. SCR_ENABLE residual.
+copter-4.7	ENABLE	exempt	Lua driver VSPeak_flow_meter.lua. SCR_ENABLE residual.
+copter-4.7	MODE	exempt	Lua driver VSPeak_flow_meter.lua. SCR_ENABLE residual.
+copter-4.7	PORT	exempt	Lua driver VSPeak_flow_meter.lua. SCR_ENABLE residual.
+copter-4.6,copter-4.7	CGA_*	exempt	Lua applet x-quad-cg-allocation.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	DIST_*	exempt	Lua applet plane_precland.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	DJIR_*	exempt	Lua driver mount-djirs2-driver.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	DR_*	exempt	Lua applet copter-deadreckon-home.lua (flies home on GPS loss). SCR_ENABLE residual.
+copter-4.6,copter-4.7	EFI_2K_*	exempt	Lua driver EFI_NMEA2k.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	EFI_DLA*	exempt	Lua drivers EFI_DLA.lua, EFI_DLA64.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	EFI_H6K_*	exempt	Lua driver EFI_Halo6000.lua. SCR_ENABLE residual.
+copter-4.7	EFI_HFE_*	exempt	Lua driver EFI_HFE.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	EFI_INF_*	exempt	Lua driver INF_Inject.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	EFI_SP_*	exempt	Lua driver EFI_SkyPower.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	EFI_SVF_*	exempt	Lua driver Generator_SVFFI.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	ESC_HW_*	exempt	Lua driver Hobbywing_DataLink.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	ESRC_*	exempt	Lua applet ahrs-source-extnav-optflow.lua (switches estimator sources). SCR_ENABLE residual.
+copter-4.7	FOLLP_*	exempt	Lua applet plane_follow.lua. SCR_ENABLE residual.
+copter-4.7	FOLT_*	exempt	Lua applet follow-target-send.lua. SCR_ENABLE residual.
+copter-4.7	LTE_*	exempt	Lua driver LTE_modem.lua. SCR_ENABLE residual.
+copter-4.7	PARAM_*	exempt	Lua applet param-lockdown.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	POI_*	exempt	Lua applet mount-poi.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	PREV_*	exempt	Lua applet revert_param.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	QUIK_*	exempt	Lua applet VTOL-quicktune.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	RCK_*	exempt	Lua driver RockBlock.lua. SCR_ENABLE residual.
+copter-4.7	RK9_*	exempt	Lua driver RockBlock-9704.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	RTUN_*	exempt	Lua applet rover-quicktune.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	SHIP_*	exempt	Lua applet plane_ship_landing.lua. SCR_ENABLE residual.
+copter-4.6,copter-4.7	SLUP_*	exempt	Lua applet copter-slung-payload.lua. SCR_ENABLE residual.
+copter-4.6,copter-4.7	TA_*	exempt	Lua applet quadplane_terrain_avoid.lua. SCR_ENABLE residual.
+copter-4.6,copter-4.7	TERR_*	exempt	Lua applet copter_terrain_brake.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	TOFSENSE_*	exempt	Lua drivers TOFSense-M_CAN.lua, TOFSense-M_Serial.lua. SCR_ENABLE residual.
+copter-4.7	TRQL_*	exempt	Lua driver torqeedo-torqlink.lua. SCR_ENABLE residual.
+copter-4.6,copter-4.7	UM_*	exempt	Lua driver UltraMotion.lua. SCR_ENABLE residual.
+copter-4.6,copter-4.7	VID1_*	exempt	Lua applet video-stream-information.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6	VIEP_*	exempt	Lua driver mount-viewpro-driver.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	WEB_*	exempt	Lua applet net_webserver.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	WINCH_RATE_*	exempt	Lua applet winch-control.lua. SCR_ENABLE residual.
+copter-4.5,copter-4.6,copter-4.7	WINCH_RC_*	exempt	Lua applet winch-control.lua. SCR_ENABLE residual.
+#
+# ArduCopter. Out-of-scope groups and remaining exempt rows.
+copter-4.5,copter-4.6,copter-4.7	TUNE*	exempt	RC knob that retunes a gain in flight. Pilot input, residual (V12).
+copter-4.5,copter-4.6,copter-4.7	CUST_ROT*	exempt	Custom sensor orientation. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	GND_EFFECT_COMP	exempt	Barometer ground-effect compensation near the ground. Estimation input.
+copter-4.5,copter-4.6,copter-4.7	ACRO_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	CIRCLE_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	LOIT_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	PHLD_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	FHLD_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	ZIGZ_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	THROW_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	FOLL_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	SID_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	AUTOTUNE_*	out_of_scope	Tuning of a flight mode the GCS neither enters nor judges (the judged modes are Auto, RTL, Land and the failsafe modes).
+copter-4.5,copter-4.6,copter-4.7	GUID_*	out_of_scope	Guided mode target timeout and options. Guided is not a judged mode; RC loss in Guided is the written FS_OPTIONS bit2 behaviour.
+copter-4.5,copter-4.6,copter-4.7	ATC_A*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	ATC_H*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	ATC_I*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.6,copter-4.7	ATC_L*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	ATC_P*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	ATC_R*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6	ATC_S*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	ATC_THR_G*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	ATC_THR_MIX_MA*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	PSC_*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor.
+copter-4.5,copter-4.6,copter-4.7	CC*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor. CC_TYPE swaps the attitude controller.
+copter-4.5,copter-4.6,copter-4.7	FILT*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor. Notch filters.
+copter-4.5,copter-4.6,copter-4.7	FFT_*	out_of_scope	Control-loop tuning. Same effect in every flight mode; it selects no response and stops no motor. In-flight FFT for the harmonic notch.
+copter-4.5,copter-4.6	ANGLE_MAX	out_of_scope	Lean angle limit. Speed, acceleration and jerk limits. They change how fast the vehicle flies the judged line, not the line, the destination, the altitude or the cap (verification 3 N2).
+copter-4.5,copter-4.6,copter-4.7	MOT_*	out_of_scope	Motor output scaling and tuning. Same in every flight mode; MOT_SAFE_DISARM and MOT_SAFE_TIME act only while disarmed. No event stops the motors through these names.
+copter-4.5,copter-4.6,copter-4.7	THR_DZ	out_of_scope	Pilot stick feel and pilot-mode limits. Not used by Auto, RTL or Land.
+copter-4.5,copter-4.6,copter-4.7	PILOT_ACC*	out_of_scope	Pilot stick feel and pilot-mode limits. Not used by Auto, RTL or Land.
+copter-4.5,copter-4.6,copter-4.7	PILOT_SP*	out_of_scope	Pilot stick feel and pilot-mode limits. Not used by Auto, RTL or Land.
+copter-4.5,copter-4.6,copter-4.7	PILOT_THR_FILT	out_of_scope	Pilot stick feel and pilot-mode limits. Not used by Auto, RTL or Land.
+copter-4.5,copter-4.6,copter-4.7	PILOT_TK*	out_of_scope	Pilot takeoff altitude. Takeoff only.
+copter-4.5,copter-4.6,copter-4.7	PILOT_Y_*	out_of_scope	Pilot stick feel and pilot-mode limits. Not used by Auto, RTL or Land.
+copter-4.5,copter-4.6,copter-4.7	SIMPLE	out_of_scope	Pilot stick feel and pilot-mode limits. Not used by Auto, RTL or Land.
+copter-4.5,copter-4.6,copter-4.7	SUPER_SIMPLE	out_of_scope	Pilot stick feel and pilot-mode limits. Not used by Auto, RTL or Land.
+copter-4.5,copter-4.6,copter-4.7	RC_SPEED	out_of_scope	ESC update rate. Airframe setup.
+copter-4.5,copter-4.6	WPNAV_ACCEL*	out_of_scope	Speed, acceleration and jerk limits. They change how fast the vehicle flies the judged line, not the line, the destination, the altitude or the cap (verification 3 N2).
+copter-4.5,copter-4.6	WPNAV_JERK	out_of_scope	Speed, acceleration and jerk limits. They change how fast the vehicle flies the judged line, not the line, the destination, the altitude or the cap (verification 3 N2).
+copter-4.5,copter-4.6	WPNAV_SPEED*	out_of_scope	Speed, acceleration and jerk limits. They change how fast the vehicle flies the judged line, not the line, the destination, the altitude or the cap (verification 3 N2).
+copter-4.7	WP_ACC*	out_of_scope	Speed, acceleration and jerk limits. They change how fast the vehicle flies the judged line, not the line, the destination, the altitude or the cap (verification 3 N2).
+copter-4.7	WP_JERK	out_of_scope	Speed, acceleration and jerk limits. They change how fast the vehicle flies the judged line, not the line, the destination, the altitude or the cap (verification 3 N2).
+copter-4.7	WP_SPD*	out_of_scope	Speed, acceleration and jerk limits. They change how fast the vehicle flies the judged line, not the line, the destination, the altitude or the cap (verification 3 N2).
+copter-4.5,copter-4.6,copter-4.7	WP_NAVALT_MIN	out_of_scope	Altitude before horizontal navigation in a takeoff. Takeoff only.
+copter-4.5,copter-4.6,copter-4.7	WP_YAW_BEHAVIOR	out_of_scope	Heading during waypoint flight. Path and altitude are unchanged.
+copter-4.5,copter-4.6,copter-4.7	AUTO_OPTIONS	out_of_scope	Auto-mode arming and takeoff options. Pre-flight only.
+copter-4.5,copter-4.6,copter-4.7	TKOFF_*	out_of_scope	Takeoff throttle ramp. Takeoff only.
+copter-4.5,copter-4.6,copter-4.7	INITIAL_MODE	out_of_scope	Mode at boot. Pre-flight only.
+copter-4.5,copter-4.6,copter-4.7	ESC_CALIBRATION	out_of_scope	ESC calibration at boot. Pre-flight only.
+copter-4.5,copter-4.6,copter-4.7	FRAME_*	out_of_scope	Frame class and motor layout. Airframe setup, applied at boot.
+copter-4.5,copter-4.6,copter-4.7	FLIGHT_OPTIONS	out_of_scope	Thrust-loss and yaw-imbalance checks warn and boost; no mode change.
+copter-4.5,copter-4.6,copter-4.7	DEV_OPTIONS	out_of_scope	Developer options for ADS-B handling and HUD altitude. No flight response.
+copter-4.7	FSTRATE_*	out_of_scope	Fast-rate attitude thread. Scheduling only.
+copter-4.5,copter-4.6,copter-4.7	SCHED_*	out_of_scope	Main loop rate and scheduler debug. Scheduling only.
+copter-4.5,copter-4.6,copter-4.7	FORMAT_VERSION	out_of_scope	Parameter storage format.
+copter-4.5,copter-4.6,copter-4.7	SERVO*	out_of_scope	Output channel assignment, ranges and ESC protocols. Airframe setup. SERVO_RC_FS_MSK holds pass-through servos on RC loss; motors are not pass-through.
+copter-4.5,copter-4.6,copter-4.7	RELAY*	out_of_scope	Relay outputs. They change on a command, a switch or a parachute release (CHUTE_* premise), never on their own.
+copter-4.5,copter-4.6,copter-4.7	CAN_*	out_of_scope	CAN bus and DroneCAN or PiccoloCAN driver setup. Airframe setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_ALT_CONFIG	out_of_scope	Board alternate pin configuration. Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_BOOT_DELAY	out_of_scope	Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_HEAT_*	out_of_scope	IMU heater control. Board setup.
+copter-4.7	BRD_IDLE_STATS	out_of_scope	Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_IO_*	out_of_scope	IO coprocessor setup. Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_OPTIONS	out_of_scope	Board options (watchdog, debug pins). Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_PWM_VOLT_SEL	out_of_scope	Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_RADIO*	out_of_scope	On-board RC radio setup. A lost receiver raises the RC failsafe.
+copter-4.5,copter-4.6,copter-4.7	BRD_RTC_*	out_of_scope	Real-time clock source. Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_SBUS_OUT	out_of_scope	Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_SD_*	out_of_scope	SD storage sizes for fence and mission. The readback compares what was stored.
+copter-4.5,copter-4.6,copter-4.7	BRD_SER*	out_of_scope	Serial flow control and board serial number. Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_TYPE	out_of_scope	Board setup.
+copter-4.5,copter-4.6,copter-4.7	BRD_VBUS_MIN	out_of_scope	Pre-arm board voltage check. Pre-flight only.
+copter-4.5,copter-4.6,copter-4.7	BRD_VSERVO_MIN	out_of_scope	Pre-arm servo rail check. Pre-flight only.
+copter-4.5,copter-4.6,copter-4.7	SERIAL*	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6	SR{0..6}_*	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.7	MAV{1..32}_*	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.7	MAV_TELEM_DELAY	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6	TELEM_DELAY	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6,copter-4.7	GCS_PID_MASK	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6,copter-4.7	NET_*	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6,copter-4.7	DDS*	exempt	ROS 2 DDS interface. External control interface. Its client can switch modes, arm and disarm like another GCS. Residual, the same class as another GCS (verification 3 N3) and scripts.
+copter-4.5,copter-4.6,copter-4.7	MSP_*	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6,copter-4.7	NMEA_*	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6,copter-4.7	FRSKY_*	out_of_scope	Telemetry link transport and stream setup. A dead link raises the GCS failsafe, whose action the GCS writes.
+copter-4.5,copter-4.6,copter-4.7	RSSI_*	out_of_scope	RC signal strength report. Reporting only.
+copter-4.5,copter-4.6,copter-4.7	ESC_TLM_MAV_OFS	out_of_scope	ESC telemetry report offset. Reporting only.
+copter-4.5,copter-4.6,copter-4.7	KDE_*	out_of_scope	ESC telemetry setup. Reporting only.
+copter-4.5,copter-4.6,copter-4.7	RPM*	out_of_scope	RPM sensors for the harmonic notch and reports.
+copter-4.5,copter-4.6,copter-4.7	EFI_COEF*	out_of_scope	Combustion engine fuel calibration. Not a multirotor electric drive.
+copter-4.5,copter-4.6,copter-4.7	EFI_FUEL_DENS	out_of_scope	Combustion engine fuel calibration.
+copter-4.5,copter-4.6,copter-4.7	EFI_THRLIN_*	out_of_scope	Combustion engine throttle linearisation.
+copter-4.5,copter-4.6,copter-4.7	EFI_TYPE	out_of_scope	Combustion engine interface type.
+copter-4.5,copter-4.6,copter-4.7	ADSB_*	out_of_scope	ADS-B transceiver setup. The avoidance response is AVD_* (residual).
+copter-4.5,copter-4.6,copter-4.7	AIS_*	out_of_scope	Marine AIS receiver. Reporting only.
+copter-4.5,copter-4.6,copter-4.7	ARSPD*	out_of_scope	Airspeed sensors. Fixed-wing use; at most an estimation input on a multirotor.
+copter-4.5,copter-4.6,copter-4.7	CAM*	out_of_scope	Camera trigger and control. CAM1_THERM_* (4.6, 4.7) are camera-change-setting.lua names.
+copter-4.5,copter-4.6,copter-4.7	MNT*	out_of_scope	Gimbal mount. No flight response.
+copter-4.5,copter-4.6,copter-4.7	VTX_*	out_of_scope	Video transmitter. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD1*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD2*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD3*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD4*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD5_C*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD5_E*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD5_S*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD6_C*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD6_E*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD6_S*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	OSD_*	out_of_scope	On-screen display. No flight response.
+copter-4.5,copter-4.6,copter-4.7	NTF_*	out_of_scope	LEDs, buzzer and displays. No flight response.
+copter-4.5,copter-4.6,copter-4.7	LOG_*	out_of_scope	Onboard logging. No flight response.
+copter-4.5,copter-4.6,copter-4.7	STAT_*	out_of_scope	Flight statistics counters.
+copter-4.5,copter-4.6,copter-4.7	TEMP*	out_of_scope	Temperature sensors and logging. No flight response.
+copter-4.5,copter-4.6,copter-4.7	TCAL_*	out_of_scope	Barometer temperature calibration learning. Estimation input calibration.
+copter-4.5,copter-4.6,copter-4.7	GRIP_*	out_of_scope	Gripper payload. No flight response.
+copter-4.5,copter-4.6,copter-4.7	WINCH_OPTIONS	out_of_scope	Winch payload. No flight response.
+copter-4.5,copter-4.6,copter-4.7	WINCH_POS_P	out_of_scope	Winch payload. No flight response.
+copter-4.5,copter-4.6,copter-4.7	WINCH_TYPE	out_of_scope	Winch payload. No flight response.
+copter-4.5,copter-4.6,copter-4.7	SPRAY_*	out_of_scope	Sprayer payload. No flight response.
+copter-4.5,copter-4.6,copter-4.7	LGR_D*	out_of_scope	Landing gear servo. It deploys or retracts the gear; the flight path is unchanged.
+copter-4.5,copter-4.6,copter-4.7	LGR_E*	out_of_scope	Landing gear servo. It deploys or retracts the gear; the flight path is unchanged.
+copter-4.5,copter-4.6,copter-4.7	LGR_O*	out_of_scope	Landing gear servo. It deploys or retracts the gear; the flight path is unchanged.
+copter-4.5,copter-4.6,copter-4.7	LGR_R*	out_of_scope	Landing gear servo. It deploys or retracts the gear; the flight path is unchanged.
+copter-4.5,copter-4.6,copter-4.7	LGR_S*	out_of_scope	Landing gear servo. It deploys or retracts the gear; the flight path is unchanged.
+copter-4.5,copter-4.6,copter-4.7	SIM_*	out_of_scope	SITL simulation only. A real vehicle has none of these names.
+#
+# ArduCopter. Revision 7 (design review 7 R7-B1, R7-B2, D2): names carved out of the groups above.
+copter-4.5,copter-4.6,copter-4.7	LGR_WOW_PIN	exempt	Weight-on-wheels input of the land detector (4.6.3 land_detector.cpp:105-110, :137, :143). A wrong pin or polarity delays or blocks the landed state and the auto disarm: the accepted land-detector residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	LGR_WOW_POL	exempt	Weight-on-wheels input of the land detector (4.6.3 land_detector.cpp:105-110, :137, :143). A wrong pin or polarity delays or blocks the landed state and the auto disarm: the accepted land-detector residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	ATC_THR_MIX_MIN	exempt	The land detector needs the throttle mix at this minimum for the landed state (AC_AttitudeControl_Multi.h:76, 4.6.3 land_detector.cpp:94, :143), which leads to the disarm in Land and RTL: the accepted land-detector residual (design 3).
+copter-4.5,copter-4.6,copter-4.7	OSD5_PARAM*	exempt	OSD parameter menu: a pilot can change any parameter in flight. Pilot input, residual (V12), like TUNE* and PX4 RC_MAP_PARAM*.
+copter-4.5,copter-4.6,copter-4.7	OSD6_PARAM*	exempt	OSD parameter menu: a pilot can change any parameter in flight. Pilot input, residual (V12), like TUNE* and PX4 RC_MAP_PARAM*.
+#
+# PX4 1.18.
+px4-1.18	RTL_PLD_MD	exempt	Precision landing phase at the destination. The return line is unchanged.
+px4-1.18	RTL_LOITER_RAD	exempt	Fixed-wing and VTOL loiter radius. Multirotor only (G4-18).
+px4-1.18	RTL_APPR_FORCE	exempt	VTOL approach requirement. Multirotor only (G4-18).
+px4-1.18	RTL_TIME_FACTOR	exempt	Used only by COM_LOW_BAT_ACT = 3. The upload writes 2 or 5.
+px4-1.18	RTL_TIME_MARGIN	exempt	Used only by COM_LOW_BAT_ACT = 3. The upload writes 2 or 5.
+px4-1.18	NAV_MIN_GND_DIST	exempt	Keeps the vehicle from descending; it never lowers the return.
+px4-1.18	NAV_MIN_LTR_ALT	exempt	Minimum altitude of a Loiter entered without one (navigator_params.yaml:113-120). It only raises the link-loss Hold.
+px4-1.18	GF_SOURCE	exempt	Position source for the geofence check. Where a breach happens is unchanged.
+px4-1.18	BAT{1..3}_CAPACITY	exempt	Estimation input. The GCS claim is "when the vehicle's own estimate reaches p %".
+px4-1.18	BAT{1..3}_V_EMPTY	exempt	Estimation input. Same reason as BAT1_CAPACITY.
+px4-1.18	BAT{1..3}_V_CHARGED	exempt	Estimation input. Same reason as BAT1_CAPACITY.
+px4-1.18	BAT{1..3}_N_CELLS	exempt	Estimation input. Same reason as BAT1_CAPACITY.
+px4-1.18	BAT{1..3}_R_INTERNAL	exempt	Estimation input. Same reason as BAT1_CAPACITY.
+px4-1.18	BAT{1..3}_I_OVERWRITE	exempt	Estimation input. Same reason as BAT1_CAPACITY.
+px4-1.18	BAT_AVRG_CURRENT	exempt	Estimation input. Same reason as BAT1_CAPACITY.
+px4-1.18	COM_OBL_RC_ACT	exempt	Offboard-loss failsafe. Acts only in Offboard mode; Simi sends no offboard setpoints.
+px4-1.18	COM_OF_LOSS_T	exempt	Offboard-loss timeout. Acts only in Offboard mode.
+px4-1.18	COM_HOME_EN	exempt	Home comes from what the vehicle reports (R8).
+px4-1.18	COM_HOME_IN_AIR	exempt	Home comes from what the vehicle reports (R8).
+px4-1.18	COM_FLT_TIME_MAX	exempt	Maximum flight time failsafe, outside the judged link, RC and battery failsafes. Residual (design 3).
+px4-1.18	COM_ACT_FAIL_ACT	exempt	Actuator failure failsafe (values up to 4 Terminate). Triggered only by a detected motor failure, the abnormal-state class like FS_CRASH_CHECK. Residual (design 3, open question R6-3).
+px4-1.18	COM_QC_ACT	exempt	VTOL quadchute action. Multirotor only (G4-18).
+px4-1.18	NAV_TRAFF_AVOID	exempt	Traffic avoidance failsafe. Residual (design 3). No Terminate value.
+px4-1.18	COM_POS_FS_EPH	exempt	Position estimate failsafe threshold. Residual (design 3).
+px4-1.18	COM_VEL_FS_EVH	exempt	Velocity estimate failsafe threshold. Residual (design 3).
+px4-1.18	COM_HLDL_LOSS_T	exempt	High-latency (Iridium) link only (Commander.cpp:2902-2938).
+px4-1.18	COM_POS_LOW_EPH	exempt	Threshold of the COM_POS_LOW_ACT failsafe. Its Terminate value is refused (Q26); the rest is residual (design 3).
+px4-1.18	COM_WIND_MAX	exempt	Threshold of the COM_WIND_MAX_ACT failsafe. Its Terminate value is refused (Q26); the rest is residual (design 3).
+px4-1.18	COM_WIND_WARN	exempt	High-wind warning threshold. Warning only.
+px4-1.18	NAV_TRAFF_A_*	exempt	Thresholds of the NAV_TRAFF_AVOID failsafe. Residual (design 3).
+px4-1.18	NAV_TRAFF_COLL_T	exempt	Threshold of the NAV_TRAFF_AVOID failsafe. Residual (design 3).
+px4-1.18	COM_PARACHUTE	exempt	Parachute-health failsafe (0..4: none, warning, error, Return, Land; no Terminate, commander_params.yaml:484-498). Residual (design 3).
+px4-1.18	COM_ARM_BAT_MIN	exempt	Arming threshold. A vehicle armed at a low battery warning keeps the battery failsafe as Warning (failsafe.cpp:640-642). Residual (design 3, review 6 N2).
+px4-1.18	COM_ARMABLE	exempt	Arming permission. Pre-flight only.
+px4-1.18	COM_ARM_AUTH_*	exempt	Arming authorization. Pre-flight only.
+px4-1.18	COM_ARM_CHK_ESCS	exempt	ESC telemetry arming check. Pre-flight only.
+px4-1.18	COM_ARM_HFLT_CHK	exempt	Hardfault arming check. Pre-flight only.
+px4-1.18	COM_ARM_IMU_*	exempt	IMU consistency arming check. Pre-flight only.
+px4-1.18	COM_ARM_MAG_*	exempt	Magnetometer arming check. Pre-flight only.
+px4-1.18	COM_ARM_MIS_REQ	exempt	Mission-required arming check. Pre-flight only.
+px4-1.18	COM_ARM_ON_BOOT	exempt	Arm at boot. Pre-flight only.
+px4-1.18	COM_ARM_SWISBTN	exempt	Arm switch type. Pilot input, residual (V12).
+px4-1.18	COM_ARM_TRAFF	exempt	Traffic system arming check. Pre-flight only.
+px4-1.18	COM_ARM_WO_GPS	exempt	Arming without GNSS. Pre-flight only.
+px4-1.18	COM_POWER_COUNT	exempt	Required power modules for arming. Pre-flight only.
+px4-1.18	COM_FORCE_SAFETY	exempt	Safety switch state at disarm. Pre-flight only.
+px4-1.18	COM_PREARM_MODE	exempt	Pre-arm output state. Pre-flight only.
+px4-1.18	COM_CPU_MAX	exempt	Health check. It blocks arming; in flight it reports (cpuResourceCheck.cpp:91).
+px4-1.18	COM_RAM_MAX	exempt	Health check. It blocks arming; in flight it reports (cpuResourceCheck.cpp:111).
+px4-1.18	COM_CC_TEMP_WARN	exempt	Companion computer temperature warning. Warning only.
+px4-1.18	COM_DISARM_LAND	exempt	Auto disarm after the land detector reports landed. Ground state; land detector faults are residual (design 3).
+px4-1.18	COM_DISARM_PRFLT	exempt	Auto disarm before takeoff. Pre-flight only.
+px4-1.18	COM_SPOOLUP_TIME	exempt	Disarm on ESC or battery fault only during spool-up after arming (failsafe.cpp:670-677). On the ground.
+px4-1.18	COM_FLTMODE*	exempt	RC mode switch and boot mode. Pilot input, residual (V12, verification 3 N2).
+px4-1.18	COM_MODE{0..7}_HASH	exempt	External (ROS 2) mode registration. An external component can replace a mode, the same class as a script. Residual (design 3).
+px4-1.18	COM_MODE_ARM_CHK	exempt	Arming without the mode requirement checks. Pre-flight only.
+px4-1.18	COM_THROW_*	exempt	Throw launch. Takeoff only.
+px4-1.18	CBRK_FLIGHTTERM	exempt	With the breaker off, the failure detector (attitude, altitude loss, external ATS) terminates instead of warning (failsafe.cpp:685-692). Abnormal-state class, residual (design 3, open question R6-3). Its magic value disables termination, so refusing it would be unsafe.
+px4-1.18	CBRK_IO_SAFETY	exempt	Safety switch presence (Safety.cpp:46). A physical button on the airframe. Residual (V12).
+px4-1.18	CBRK_USB_CHK	exempt	USB arming check breaker (systemCheck.cpp:58). Pre-flight only.
+px4-1.18	CBRK_VTOLARMING	exempt	VTOL arming check breaker (systemCheck.cpp:137). Pre-flight only.
+px4-1.18	CBRK_UAVCAN_FW	exempt	UAVCAN firmware arming check breaker (systemCheck.cpp:167). Pre-flight only.
+px4-1.18	CBRK_BUZZER	out_of_scope	Disables tunes (ToneAlarm.cpp:83). Notification only.
+px4-1.18	FD_*	exempt	Failure detector (attitude limits, altitude loss, external ATS, imbalance, actuator failure). Abnormal-state class; Terminate needs CBRK_FLIGHTTERM off. Residual (design 3).
+px4-1.18	MOTFAIL_*	exempt	Motor failure detection inputs of COM_ACT_FAIL_ACT. Residual (design 3).
+px4-1.18	LND_*	exempt	Land detector flight-time limits. Land detector faults are residual (design 3).
+px4-1.18	LNDMC_*	exempt	Multicopter land detector thresholds. A false landed state can disarm through COM_DISARM_LAND. Residual (design 3).
+px4-1.18	MPC_LAND_*	exempt	Landing descent speeds, slow-down altitudes and pilot nudge radius. The descent still ends on the ground at the same spot. MPC_LAND_SPEED also sets the land detector's descent threshold (MulticopterLandDetector.cpp:81-82): a false landed state is the accepted land-detector residual (design 3).
+px4-1.18	PLD_*	exempt	Precision landing search and approach. Used only with RTL_PLD_MD or a precision-land mission item.
+px4-1.18	VTE_*	exempt	Vision target estimator for precision landing. Same reason as PLD_*.
+px4-1.18	LTEST_*	exempt	Landing target estimator for precision landing. Same reason as PLD_*.
+px4-1.18	MIS_*	exempt	Mission takeoff, yaw and command options. The mission is G4-09's judgement.
+px4-1.18	SYS_FAILURE_EN	exempt	Allows failure-injection commands. Acts only on an explicit command; Simi sends none.
+px4-1.18	SYS_HAS_*	exempt	Sensor presence requirements. They gate health checks and the GNSS and position failsafes, which are residual (design 3).
+px4-1.18	MAV_SYS_ID	exempt	Vehicle identity. A change makes it another fleet member (V6a).
+px4-1.18	MAV_HB_FORW_EN	exempt	Heartbeat forwarding. Another GCS-type heartbeat keeps the data link alive (Commander.cpp:2949-2961). Residual (verification 3 N3).
+px4-1.18	MAN_ARM_GESTURE	exempt	Stick arm and disarm gesture. Pilot input, residual (V12).
+px4-1.18	MAN_KILL_GEST_T	exempt	Stick kill gesture. Pilot input, residual (V12).
+px4-1.18	MAN_OVERRIDE_SPD	exempt	Stick override of auto modes. Pilot input, residual (V12).
+px4-1.18	MAN_DEADZONE	exempt	Stick deadzone. Pilot input.
+px4-1.18	RC_MAP_ROLL	exempt	Pilot stick map. The RC loss check uses the failsafe or throttle channel only (Q21).
+px4-1.18	RC_MAP_PITCH	exempt	Pilot stick map. Same reason as RC_MAP_ROLL.
+px4-1.18	RC_MAP_YAW	exempt	Pilot stick map. Same reason as RC_MAP_ROLL.
+px4-1.18	RC_MAP_ARM_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_GEAR_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_KILL_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_LOITER_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_MODE_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_OFFB_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_PAY_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_RETURN_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_TERM_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_TRANS_SW	exempt	RC switch (arm, gear, kill, loiter, mode, offboard, payload, return, termination, transition). Pilot input, residual (V12, verification 3 N2).
+px4-1.18	RC_MAP_AUX*	exempt	RC pass-through channels. Pilot input.
+px4-1.18	RC_MAP_PARAM*	exempt	RC knobs that change parameters in flight. Pilot input, residual (V12).
+px4-1.18	RC_MAP_ENG_MOT	exempt	RC engine and motor switch. Pilot input, residual (V12).
+px4-1.18	RC_MAP_FLAPS	exempt	RC flaps channel. Fixed-wing; pilot input.
+px4-1.18	RC_MAP_FLTMODE	exempt	RC mode channel. Pilot input, residual (V12).
+px4-1.18	RC_MAP_FLTM_BTN	exempt	RC mode buttons. Pilot input, residual (V12).
+px4-1.18	RC_ARMSWITCH_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_ENG_MOT_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_GEAR_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_KILLSWITCH_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_LOITER_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_OFFB_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_PAYLOAD_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_RETURN_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_TRANS_TH	exempt	RC switch thresholds. Pilot input, residual (V12).
+px4-1.18	RC_PAYLOAD_MIDTH	exempt	RC payload switch threshold. Pilot input.
+px4-1.18	RC{1..18}_REV	exempt	Not used by the raw-PWM RC loss check (rc_update.cpp:423-432, verification 3).
+px4-1.18	RC{1..18}_TRIM	exempt	Not used by the raw-PWM RC loss check (verification 3).
+px4-1.18	RC_CHAN_CNT	exempt	0 only invalidates RC, which raises the RC failsafe (verification 3).
+px4-1.18	RC_INPUT_PROTO	exempt	Receiver protocol. A wrong one reads as no RC, which raises the RC failsafe.
+px4-1.18	RC_CRSF_PRT_CFG	exempt	Receiver serial port. A wrong one reads as no RC, which raises the RC failsafe.
+px4-1.18	RC_DSM_PRT_CFG	exempt	Receiver serial port. A wrong one reads as no RC, which raises the RC failsafe.
+px4-1.18	RC_GHST_PRT_CFG	exempt	Receiver serial port. A wrong one reads as no RC, which raises the RC failsafe.
+px4-1.18	RC_SBUS_PRT_CFG	exempt	Receiver serial port. A wrong one reads as no RC, which raises the RC failsafe.
+px4-1.18	RC_PORT_CONFIG	exempt	Receiver serial port. A wrong one reads as no RC, which raises the RC failsafe.
+px4-1.18	RC_RSSI_PWM_*	out_of_scope	RC signal strength report. Reporting only.
+px4-1.18	RC_CRSF_TEL_EN	out_of_scope	Receiver telemetry. Reporting only.
+px4-1.18	RC_GHST_TEL_EN	out_of_scope	Receiver telemetry. Reporting only.
+px4-1.18	BAT1_C_MULT	exempt	Current calibration. Estimation input.
+px4-1.18	BAT1_SMBUS_MODEL	exempt	Smart battery model. Estimation input.
+px4-1.18	BAT{1..2}_A_PER_V	exempt	Current calibration. Estimation input.
+px4-1.18	BAT{1..2}_I_FILT	exempt	Current filter. Estimation input.
+px4-1.18	BAT{1..2}_V_CHANNEL	exempt	Voltage channel. Estimation input.
+px4-1.18	BAT{1..2}_V_DIV	exempt	Voltage divider. Estimation input.
+px4-1.18	BAT{1..2}_V_FILT	exempt	Voltage filter. Estimation input.
+px4-1.18	BAT_V_OFFS_CURR	exempt	Voltage offset of the current sensor. Estimation input.
+px4-1.18	BATMON_A*	exempt	SMBus battery monitor driver. Estimation input.
+px4-1.18	INA*	exempt	INA power monitor drivers. Estimation input.
+px4-1.18	VOXLPM_*	exempt	VOXL power monitor shunts. Estimation input.
+px4-1.18	EKF2_*	exempt	Estimator. The GCS judges in the vehicle's own frame; estimator faults are residual (design 3).
+px4-1.18	ATT_*	exempt	Attitude estimator. Same reason as EKF2_*.
+px4-1.18	LPE_*	exempt	Local position estimator. Same reason as EKF2_*.
+px4-1.18	HTE_*	exempt	Hover thrust estimator. Same reason as EKF2_*.
+px4-1.18	MBE_*	exempt	Magnetometer bias estimator. Same reason as EKF2_*.
+px4-1.18	CAL_*	exempt	Sensor calibration. Estimation input.
+px4-1.18	SENS_A*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_B*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_C*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_D*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_A*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_BAR*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_E*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_G*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_IR*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_L*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_M*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_P*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_S*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_T*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EN_V*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_EX*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_F*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_G*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_I*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_L*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_M*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_O*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_S*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_T*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_U*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	SENS_V*	exempt	Sensor drivers and setup, including the analog battery driver. Estimation input.
+px4-1.18	IMU_*	exempt	IMU filters and rates. Estimation input.
+px4-1.18	GPS_*	exempt	GNSS receiver setup. Estimation input.
+px4-1.18	SEP_*	exempt	Septentrio GNSS setup. Estimation input.
+px4-1.18	UWB_*	exempt	UWB positioning. Estimation input.
+px4-1.18	VN_*	exempt	VectorNav INS. Estimation input.
+px4-1.18	MS_*	exempt	MicroStrain INS. Estimation input.
+px4-1.18	SBG_*	exempt	SBG INS. Estimation input.
+px4-1.18	ILABS_*	exempt	InertialLabs INS. Estimation input.
+px4-1.18	BMM350_*	exempt	Magnetometer driver. Estimation input.
+px4-1.18	PCF8583_*	exempt	Distance sensor driver. Estimation input.
+px4-1.18	SF1XX_*	exempt	Lightware distance sensor drivers. Estimation input.
+px4-1.18	SF45_*	exempt	Lightware distance sensor drivers. Estimation input.
+px4-1.18	GRF_*	exempt	Distance sensor driver. Estimation input.
+px4-1.18	TC_*	exempt	Sensor thermal compensation. Estimation input.
+px4-1.18	SCH16T_*	exempt	IMU driver filters. Estimation input.
+px4-1.18	PPS_*	exempt	GNSS time pulse capture. Estimation input.
+px4-1.18	ASPD_*	out_of_scope	Airspeed validator. Fixed-wing use.
+px4-1.18	CP_*	out_of_scope	Collision prevention. Used only by the manual position flight task (FlightTaskManualPosition.hpp, StickAccelerationXY.hpp).
+px4-1.18	MPC_ALT_MODE	out_of_scope	Terrain-relative altitude for the manual altitude task only (FlightTaskManualAltitude.cpp).
+px4-1.18	MPC_ACC_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_AUTO_NUDGING	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_HOLD_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_JERK_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_MAN_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_POS_MODE	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_THR_C*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_THR_MA*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_THR_X*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_TILTMAX_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_TKO_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_VEL*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_XY_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_YAW*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MPC_Z_*	out_of_scope	Multicopter position control tuning, speed and acceleration limits. They change how fast the judged line is flown, not the line, the destination or the altitude.
+px4-1.18	MC_*	out_of_scope	Multicopter attitude and rate control tuning and acro and slow modes. Same effect in every mode; no response is selected.
+px4-1.18	THR_MDL_FAC	out_of_scope	Thrust curve model. Control tuning.
+px4-1.18	TRIM_*	out_of_scope	Attitude trims. Control tuning.
+px4-1.18	WV_*	out_of_scope	Weathervane. Heading only.
+px4-1.18	CA_*	out_of_scope	Control allocation and airframe geometry. Airframe setup; CA_FAILURE_MODE reallocates after a motor failure (residual class).
+px4-1.18	PWM_*	out_of_scope	PWM output functions, ranges, failsafe values and board output voltage (PWM_VOLT_SEL, PWM_LEVEL_CONT from boards/*/pwm_voltage). Airframe setup; FAIL values apply only after a termination.
+px4-1.18	PCA9685_*	out_of_scope	PCA9685 output driver. Airframe setup.
+px4-1.18	DSHOT_*	out_of_scope	DShot ESC setup. Airframe setup.
+px4-1.18	UAVCAN_B*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_E*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_L*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_N*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_P*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_R*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_A*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_BAR*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_BT*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_D*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_F*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_G*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_H*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_I*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_M*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SUB_R*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_SV*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UAVCAN_T*	out_of_scope	UAVCAN bus, ESC and servo outputs, and sensor subscriptions. Airframe setup.
+px4-1.18	UCAN1_A*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	UCAN1_E*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	UCAN1_F*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	UCAN1_G*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	UCAN1_L*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	UCAN1_R*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	UCAN1_S*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	UCAN1_U*	out_of_scope	UAVCAN v1 setup. Airframe setup.
+px4-1.18	CYPHAL_*	out_of_scope	Cyphal bus setup. Airframe setup.
+px4-1.18	CANNODE_*	out_of_scope	CAN node setup. Airframe setup.
+px4-1.18	TAP_*	out_of_scope	TAP ESC outputs. Airframe setup.
+px4-1.18	VOXL_ESC_*	out_of_scope	VOXL ESC driver. Airframe setup.
+px4-1.18	VOXL2_*	out_of_scope	VOXL IO outputs. Airframe setup.
+px4-1.18	VTQ_*	out_of_scope	Vertiq ESC driver. Airframe setup; its disarm behaviour follows the vehicle's disarm.
+px4-1.18	VERTIQ_*	out_of_scope	Vertiq IO port. Airframe setup.
+px4-1.18	RBCLW_*	out_of_scope	Roboclaw motor driver. Rover airframe.
+px4-1.18	EMM_*	out_of_scope	Hiwonder EMM output driver. Airframe setup.
+px4-1.18	HIWONDER_*	out_of_scope	Hiwonder EMM driver enable. Airframe setup.
+px4-1.18	MODALAI_*	out_of_scope	ModalAI board configuration. Board setup.
+px4-1.18	COM_FLIGHT_UUID	out_of_scope	Flight counter for logs.
+px4-1.18	SYS_AUTOSTART	out_of_scope	Airframe selection at boot. Airframe setup.
+px4-1.18	SYS_AUTOCONFIG	out_of_scope	Reset to airframe defaults at boot. Pre-flight only.
+px4-1.18	SYS_BL_UPDATE	out_of_scope	Bootloader update at boot.
+px4-1.18	SYS_CAL_*	out_of_scope	Calibration temperature limits. Pre-flight calibration.
+px4-1.18	SYS_DM_BACKEND	out_of_scope	Mission storage backend. The readback compares what was stored.
+px4-1.18	SYS_FAC_CAL_MODE	out_of_scope	Factory calibration storage.
+px4-1.18	SYS_HF_MAV	out_of_scope	High-frequency MAVLink test.
+px4-1.18	SYS_HITL	out_of_scope	Hardware-in-the-loop simulation.
+px4-1.18	SYS_PARAM_VER	out_of_scope	Parameter storage version.
+px4-1.18	SYS_RGB_MAXBRT	out_of_scope	LED brightness.
+px4-1.18	SYS_STCK_EN	out_of_scope	Stack check.
+px4-1.18	SYS_USB_AUTO	out_of_scope	USB MAVLink start.
+px4-1.18	SYS_VEHICLE_RESP	out_of_scope	Responsiveness tuning. Control tuning.
+px4-1.18	NAV_FORCE_VT	out_of_scope	VTOL takeoff and land. Multirotor only (G4-18).
+px4-1.18	NAV_FW_*	out_of_scope	Fixed-wing navigation radii. Multirotor only (G4-18).
+px4-1.18	NAV_LOITER_RAD	out_of_scope	Fixed-wing loiter radius. Multirotor only (G4-18).
+px4-1.18	FW_*	out_of_scope	Fixed-wing control. Multirotor only (G4-18).
+px4-1.18	VT_*	out_of_scope	VTOL control. Multirotor only (G4-18).
+px4-1.18	VTO_*	out_of_scope	VTOL takeoff. Multirotor only (G4-18).
+px4-1.18	RWTO_*	out_of_scope	Runway takeoff. Fixed-wing only (G4-18).
+px4-1.18	NPFG_*	out_of_scope	Fixed-wing path following. Multirotor only (G4-18).
+px4-1.18	LNDFW_*	out_of_scope	Fixed-wing land detector. Multirotor only (G4-18).
+px4-1.18	RA_*	out_of_scope	Rover Ackermann. Multirotor only (G4-18).
+px4-1.18	RD_*	out_of_scope	Rover differential. Multirotor only (G4-18).
+px4-1.18	RM_*	out_of_scope	Rover mecanum. Multirotor only (G4-18).
+px4-1.18	RO_*	out_of_scope	Rover control. Multirotor only (G4-18).
+px4-1.18	PP_*	out_of_scope	Rover pure pursuit. Multirotor only (G4-18).
+px4-1.18	SC_*	out_of_scope	Spacecraft control. Multirotor only (G4-18).
+px4-1.18	SPC_*	out_of_scope	Spacecraft position control. Multirotor only (G4-18).
+px4-1.18	UUV_*	out_of_scope	Underwater vehicle control. Multirotor only (G4-18).
+px4-1.18	ICE_*	out_of_scope	Combustion engine control. Not an electric multirotor drive.
+px4-1.18	SIH_*	out_of_scope	Simulation in hardware only.
+px4-1.18	SIM_*	out_of_scope	Simulation only.
+px4-1.18	TEST_*	out_of_scope	Test parameters.
+px4-1.18	MAV_{0..2}_*	exempt	MAVLink instance link setup. MAV_n_FORWARD relays another GCS heartbeat, which keeps the data link alive (Commander.cpp:2949-2961). Residual (verification 3 N3), like MAV_HB_FORW_EN.
+px4-1.18	MAV_COMP_ID	out_of_scope	MAVLink component id. Link setup.
+px4-1.18	MAV_FWDEXTSP	out_of_scope	Forwarding of external setpoints. Link setup.
+px4-1.18	MAV_HASH_CHK_EN	out_of_scope	Parameter hash check. Link setup.
+px4-1.18	MAV_PROTO_VER	out_of_scope	MAVLink protocol version. Link setup.
+px4-1.18	MAV_RADIO_TOUT	out_of_scope	Radio status timeout. Link setup.
+px4-1.18	MAV_SIK_RADIO_ID	out_of_scope	SiK radio id. Link setup.
+px4-1.18	MAV_S_M*	out_of_scope	Secondary instance link setup.
+px4-1.18	MAV_TYPE	exempt	Sets the vehicle type at runtime (Commander.cpp:1925-1946), which switches the navigator's fixed-wing branches. A non-multirotor value is refused at start by the A-7 profile gate (simi-mavlink profile.rs:33, :96; ops-vehicle command/validate.rs:404-410).
+px4-1.18	MAV_USEHILGPS	out_of_scope	HIL GNSS. Simulation only.
+px4-1.18	SER_*	out_of_scope	Serial port baud rates. Link and sensor setup.
+px4-1.18	UXRCE_*	exempt	uXRCE-DDS client (ROS 2). External control interface. Its client can switch modes, arm and disarm like another GCS. Residual, the same class as another GCS (verification 3 N3) and scripts.
+px4-1.18	ZENOH_*	exempt	Zenoh bridge (ROS 2). External control interface. Its client can switch modes, arm and disarm like another GCS. Residual, the same class as another GCS (verification 3 N3) and scripts.
+px4-1.18	USB_*	out_of_scope	USB MAVLink mode. Link setup.
+px4-1.18	TEL_*	out_of_scope	Telemetry protocols. Reporting only.
+px4-1.18	ISBD_*	out_of_scope	Iridium SBD driver. Link setup; its loss timeout is COM_HLDL_LOSS_T.
+px4-1.18	PASSTHRU_*	out_of_scope	Serial pass-through. Link setup.
+px4-1.18	MSP_*	out_of_scope	MSP OSD. Reporting only.
+px4-1.18	OSD_*	out_of_scope	On-screen display. Reporting only.
+px4-1.18	VTX_*	out_of_scope	Video transmitter. No flight response.
+px4-1.18	ADSB_*	out_of_scope	ADS-B transponder setup. The avoidance response is NAV_TRAFF_AVOID (residual).
+px4-1.18	MXS_*	out_of_scope	Transponder driver setup. Reporting only.
+px4-1.18	SDLOG_*	out_of_scope	Logging. No flight response.
+px4-1.18	CAM_*	out_of_scope	Camera capture. No flight response.
+px4-1.18	TRIG_*	out_of_scope	Camera trigger. No flight response.
+px4-1.18	MNT_*	out_of_scope	Gimbal mount. No flight response.
+px4-1.18	PD_*	out_of_scope	Payload deliverer (gripper). No flight response.
+px4-1.18	FLW_*	out_of_scope	Follow-target mode. A mode the GCS neither enters nor judges.
+px4-1.18	RPM_*	out_of_scope	RPM capture. Reporting and notch input.
+px4-1.18	ADC_*	out_of_scope	ADC driver setup.
+px4-1.18	HEATER{1..3}_*	out_of_scope	IMU heater. Board setup.
+px4-1.18	ESC_*	out_of_scope	ESC firmware versions and temperature warning. Reporting only.
+px4-1.18	EV_*	out_of_scope	Event tunes. Notification only.
+px4-1.18	WEIGHT_*	out_of_scope	Vehicle weight for reporting and tuning.
+px4-1.18	SLNK_*	out_of_scope	Crazyflie syslink radio (boards/bitcraze/crazyflie/syslink). Board link setup.
+#
+# PX4. Revision 7 (design review 7 R7-B1, R7-B2, D2): names carved out of the groups above.
+px4-1.18	SENS_EN_INA220	exempt	Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	SENS_EN_INA226	exempt	Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	SENS_EN_INA228	exempt	Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	SENS_EN_INA238	exempt	Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	SENS_EN_BATT	exempt	Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	BATMON_DRIVER_EN	exempt	Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	UAVCAN_SUB_BAT	exempt	CAN battery subscription (uavcan_params.yaml:169-175). Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	UCAN1_BMS_BP_SUB	exempt	UAVCAN v1 battery subscription. Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	UCAN1_BMS_BS_SUB	exempt	UAVCAN v1 battery subscription. Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	UCAN1_BMS_ES_SUB	exempt	UAVCAN v1 battery subscription. Starts a battery driver. With it off no battery reports a remaining percentage, so the battery failsafe never fires; Q32 and Q33 refuse a battery reserve then, at prepare and at the start check (R7-B1).
+px4-1.18	MPC_THR_MIN	exempt	Ground-contact and maybe-landed thresholds of the land detector (MulticopterLandDetector.cpp:78-80, :225-232, :274-276). A false landed state can disarm through COM_DISARM_LAND: the accepted land-detector residual, like LNDMC_* (design 3).
+px4-1.18	MPC_THR_HOVER	exempt	Ground-contact and maybe-landed thresholds of the land detector (MulticopterLandDetector.cpp:78-80, :225-232, :274-276). A false landed state can disarm through COM_DISARM_LAND: the accepted land-detector residual, like LNDMC_* (design 3).
+px4-1.18	MPC_MANTHR_MIN	exempt	Ground-contact and maybe-landed thresholds of the land detector (MulticopterLandDetector.cpp:78-80, :225-232, :274-276). A false landed state can disarm through COM_DISARM_LAND: the accepted land-detector residual, like LNDMC_* (design 3).
+px4-1.18	MAV_S_FORWARD	exempt	Starts the secondary MAVLink instance with forwarding (-f, modules/mavlink/module.yaml:236-244), like MAV_n_FORWARD. Another GCS heartbeat can keep the data link alive: the accepted other-GCS residual (verification 3 N3, design 3).

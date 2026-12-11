@@ -31,7 +31,12 @@ use crate::validate::{Checks, PlanIssue, validate};
 
 pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
     "ops_mission",
-    ["0001_missions", "0002_spatial", "0003_world_packages"]
+    [
+        "0001_missions",
+        "0002_spatial",
+        "0003_world_packages",
+        "0004_mission_safety"
+    ]
 );
 
 const CREATE: EventKind = EventKind::setting("ops.mission.create");
