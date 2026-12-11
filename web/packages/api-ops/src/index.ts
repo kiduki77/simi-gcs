@@ -41,6 +41,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/archive/cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the derived cache fill is. */
+        get: operations["cache_fill"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/archive/cache/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Empties the derived cache, or the rows of chosen sorties, and fills it again. Readers keep
+         *     answering meanwhile.
+         */
+        post: operations["rebuild_cache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/archive/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The running check, else the latest since start. */
+        get: operations["latest_check"];
+        put?: never;
+        /** Starts a check. Admins only. */
+        post: operations["start_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/archive/check/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancels the running check. What it already wrote stays. */
+        post: operations["cancel_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/archive/orphans/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Removes orphans the latest finished archive-scope check listed, with a reason. Admins only. */
+        post: operations["remove_orphans"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/archive/usage": {
         parameters: {
             query?: never;
@@ -690,6 +779,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deletes up to 200 held sorties with one reason, answering each. */
+        post: operations["delete_sorties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/deletion-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Held sorties older than `older_than_days`, oldest first, without those being retrieved. */
+        get: operations["deletion_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a held sortie with a reason. Admins only. A sortie whose vehicle original was released,
+         *     or may have been, needs `confirm_last_copy`.
+         */
+        delete: operations["delete_sortie"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/release": {
         parameters: {
             query?: never;
@@ -1320,6 +1463,11 @@ export interface components {
             fence: string;
             requested: components["schemas"]["Position"];
         };
+        /**
+         * @description What the age of a deletion candidate is counted from.
+         * @enum {string}
+         */
+        AgeBasis: "disarmed" | "armed" | "indexed";
         /** @description `dxsky_agent.models.HealthReport`. */
         AgentHealth: {
             agent_version: string;
@@ -1355,6 +1503,51 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        ArchiveCheck: {
+            /** Format: int64 */
+            bytes_hashed: number;
+            /** Format: int64 */
+            bytes_total: number;
+            deferred_by: number[];
+            depth: components["schemas"]["CheckDepth"];
+            error?: string | null;
+            /** Format: int64 */
+            finished_at_ms?: number | null;
+            found: components["schemas"]["CheckCounts"];
+            /**
+             * Format: int64
+             * @description Counts from 1 in each process.
+             */
+            id: number;
+            /** Format: int64 */
+            orphan_bytes: number;
+            /** Format: int64 */
+            orphan_count: number;
+            /** @description At most [`MAX_ORPHANS`]. */
+            orphans: components["schemas"]["OrphanEntry"][];
+            /** Format: int64 */
+            problem_sorties: number;
+            /** @description At most [`MAX_PROBLEM_SORTIES`]. */
+            problems: components["schemas"]["SortieProblem"][];
+            restored_marker: boolean;
+            scope: components["schemas"]["CheckScope"];
+            /** Format: int64 */
+            sorties_checked: number;
+            /** Format: int64 */
+            sorties_total: number;
+            /** Format: int64 */
+            started_at_ms: number;
+            state: components["schemas"]["CheckState"];
+        };
+        /** @description `POST /archive/check`. No `keys` checks the whole archive and walks it for orphans. */
+        ArchiveCheckRequest: {
+            depth?: components["schemas"]["CheckDepth"] | null;
+            keys?: components["schemas"]["SortieKeyRef"][] | null;
+        };
+        /** @description The running check, else the latest since start. */
+        ArchiveCheckView: {
+            check?: components["schemas"]["ArchiveCheck"] | null;
+        };
         /**
          * @description What the last archive check found on disk for the sortie.
          * @enum {string}
@@ -1536,6 +1729,31 @@ export interface components {
         };
         /** @enum {string} */
         BreachActionName: "report" | "rtl" | "land" | "brake";
+        CacheFill: {
+            /** Format: int64 */
+            cleared_at_ms?: number | null;
+            deferred_by: number[];
+            /**
+             * Format: int64
+             * @description Derived since the last clear or start.
+             */
+            derived: number;
+            /**
+             * Format: int64
+             * @description Failed since the last clear or start.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description (sortie, step) pairs the filler still lacks.
+             */
+            pending: number;
+            state: components["schemas"]["FillState"];
+        };
+        /** @description `POST /archive/cache/rebuild`. No `keys` means the whole cache. */
+        CacheRebuildRequest: {
+            keys?: components["schemas"]["SortieKeyRef"][] | null;
+        };
         Capture: {
             /** Format: int64 */
             bytes: number;
@@ -1632,6 +1850,30 @@ export interface components {
             /** @description At most [`MAX_CHANNELS`] entries, one per channel pattern. */
             channels: components["schemas"]["ChannelRate"][];
         };
+        CheckCounts: {
+            /**
+             * Format: int64
+             * @description Rows that changed between the read and the write. Nothing was written for them.
+             */
+            changed: number;
+            /** Format: int64 */
+            files_missing: number;
+            /** Format: int64 */
+            hash_mismatch: number;
+            /**
+             * Format: int64
+             * @description Chosen keys the archive does not hold.
+             */
+            not_held: number;
+            /** Format: int64 */
+            ok: number;
+        };
+        /** @enum {string} */
+        CheckDepth: "quick" | "full";
+        /** @enum {string} */
+        CheckScope: "archive" | "chosen";
+        /** @enum {string} */
+        CheckState: "running" | "deferred" | "done" | "cancelled" | "failed";
         CheckView: components["schemas"]["OutcomeView"] & {
             /** @description What the operator can do next. `null` when there is no one thing to do. */
             hint_code?: string | null;
@@ -1885,6 +2127,36 @@ export interface components {
             /** @enum {string} */
             status: "unavailable";
         };
+        /**
+         * @description Why one key of a batch was not deleted.
+         * @enum {string}
+         */
+        DeleteRefusal: "sortie_not_held" | "retrieval_in_progress" | "release_in_progress" | "sortie_deletion_in_progress" | "last_copy_unconfirmed" | "sortie_changed" | "internal_error";
+        DeletionCandidate: {
+            age_basis: components["schemas"]["AgeBasis"];
+            /** Format: int64 */
+            aged_at_ms: number;
+            archive: components["schemas"]["ArchiveState"];
+            /** Format: int64 */
+            bytes: number;
+            device_id: string;
+            /** Format: int64 */
+            file_count: number;
+            holding: components["schemas"]["Holding"];
+            origin: components["schemas"]["RecordOrigin"];
+            release_state?: components["schemas"]["SortieReleaseState"] | null;
+            sortie_id: string;
+            /** Format: int32 */
+            sysid?: number | null;
+        };
+        /** @description Oldest first. */
+        DeletionCandidates: {
+            candidates: components["schemas"]["DeletionCandidate"][];
+            /** @description Pass as `cursor` for the next page. `null` on the last page. */
+            next_cursor?: string | null;
+        };
+        /** @enum {string} */
+        DeletionOutcome: "deleted" | "already_deleted";
         Diagnostics: {
             declarations: components["schemas"]["DeclarationsReading"];
             device_id: string;
@@ -1976,7 +2248,7 @@ export interface components {
          * @description The `kind` column and the `kind` filter.
          * @enum {string}
          */
-        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted";
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found";
         EventPage: {
             /** @description Newest first. */
             events: components["schemas"]["RecordedEvent"][];
@@ -2093,6 +2365,17 @@ export interface components {
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";
+        FileProblem: {
+            path: string;
+            problem: components["schemas"]["FileProblemKind"];
+        };
+        /** @enum {string} */
+        FileProblemKind: "missing" | "size" | "hash" | "unreadable";
+        /**
+         * @description Where the filler is, for `GET /archive/cache` and the stream.
+         * @enum {string}
+         */
+        FillState: "idle" | "filling" | "deferred";
         /** @enum {string} */
         Firmware: "px4" | "ardupilot";
         /** @description The MAV_CMD numbers one firmware accepts in a mission. */
@@ -2231,6 +2514,11 @@ export interface components {
         HealthStatus: "ok" | "degraded" | "failed" | "unknown" | "disabled";
         /** @enum {string} */
         HeightDatum: "egm2008";
+        /**
+         * @description Whether the GCS took every file the vehicle offered at the held generation, or chose some.
+         * @enum {string}
+         */
+        Holding: "all" | "some";
         /** @description The altitude is above mean sea level. */
         Home: {
             /** Format: double */
@@ -3078,6 +3366,36 @@ export interface components {
             verified_at_ms: number;
             verified_by: string;
         };
+        OrphanEntry: {
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            files: number;
+            kind: components["schemas"]["OrphanKind"];
+            /** @description Relative to the archive root, `/`-separated. */
+            path: string;
+            why: components["schemas"]["OrphanReason"];
+        };
+        /** @enum {string} */
+        OrphanKind: "file" | "directory" | "link";
+        /** @enum {string} */
+        OrphanOutcome: "removed" | "gone" | "not_listed" | "not_orphan" | "failed";
+        /** @enum {string} */
+        OrphanReason: "unnamed_generation" | "unnamed_file" | "stale_partial" | "unknown_entry";
+        OrphanRemoval: {
+            results: components["schemas"]["OrphanRemoveResult"][];
+        };
+        /** @description `POST /archive/orphans/remove`. */
+        OrphanRemoveRequest: {
+            paths?: string[];
+            reason?: string;
+        };
+        OrphanRemoveResult: {
+            /** Format: int64 */
+            bytes: number;
+            outcome: components["schemas"]["OrphanOutcome"];
+            path: string;
+        };
         /** @description `unknown` is never a pass. */
         OutcomeView: {
             /** @enum {string} */
@@ -3505,7 +3823,7 @@ export interface components {
          * @description Why a job is not running.
          * @enum {string}
          */
-        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle";
+        RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle" | "sortie_deleted";
         /** @enum {string} */
         RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
         /**
@@ -3650,6 +3968,61 @@ export interface components {
             /** @enum {string} */
             kind: "tail";
         };
+        /** @description `POST /sorties/delete`. `confirm_last_copy` applies to every key. */
+        SortieBatchDeleteRequest: {
+            confirm_last_copy?: boolean;
+            keys?: components["schemas"]["SortieDeleteKey"][];
+            reason?: string;
+        };
+        /** @description In request order, a repeated key once at its first position. */
+        SortieBatchDeletion: {
+            results: components["schemas"]["SortieBatchResult"][];
+        };
+        /**
+         * @description Exactly one of `deletion` and `refusal` is set. `release_state` is set with
+         *     `last_copy_unconfirmed`.
+         */
+        SortieBatchResult: {
+            deletion?: components["schemas"]["SortieDeletion"] | null;
+            device_id: string;
+            refusal?: components["schemas"]["DeleteRefusal"] | null;
+            release_state?: components["schemas"]["SortieReleaseState"] | null;
+            sortie_id: string;
+        };
+        /** @description One key of a batch delete. */
+        SortieDeleteKey: {
+            device_id: string;
+            /** Format: int64 */
+            generation?: number | null;
+            sortie_id: string;
+        };
+        /** @description `DELETE /sorties/{device_id}/{sortie_id}`. */
+        SortieDeleteRequest: {
+            /** @description Required when the vehicle original was released, or may have been. */
+            confirm_last_copy?: boolean;
+            /**
+             * Format: int64
+             * @description The generation the caller means. Another held generation answers `sortie_changed`.
+             */
+            generation?: number | null;
+            /** @description Missing reads as empty, which answers `invalid_reason`. */
+            reason?: string;
+        };
+        SortieDeletion: {
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            deleted_at_ms: number;
+            device_id: string;
+            /** Format: int64 */
+            file_count: number;
+            /** Format: int64 */
+            generation: number;
+            last_copy_confirmed: boolean;
+            outcome: components["schemas"]["DeletionOutcome"];
+            release_state?: components["schemas"]["SortieReleaseState"] | null;
+            sortie_id: string;
+        };
         /**
          * @description A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256
          *     in lowercase hex, and its size.
@@ -3660,6 +4033,25 @@ export interface components {
             path: string;
             role: string;
             sha256: string;
+        };
+        /** @description A sortie key as a request names it. It may not parse. */
+        SortieKeyRef: {
+            device_id: string;
+            sortie_id: string;
+        };
+        SortieProblem: {
+            device_id: string;
+            /** Format: int64 */
+            file_problem_count: number;
+            /** @description At most [`MAX_FILE_PROBLEMS`]. */
+            files: components["schemas"]["FileProblem"][];
+            /** Format: int64 */
+            generation: number;
+            release_state?: components["schemas"]["SortieReleaseState"] | null;
+            sortie_id: string;
+            state: components["schemas"]["ArchiveState"];
+            /** Format: int32 */
+            sysid?: number | null;
         };
         /** @description One release attempt, as stored. */
         SortieRelease: {
@@ -4331,6 +4723,275 @@ export interface operations {
             };
         };
     };
+    cache_fill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheFill"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rebuild_cache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CacheRebuildRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheFill"];
+                };
+            };
+            /** @description too_many_sorties */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    latest_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveCheckView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveCheckRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveCheck"];
+                };
+            };
+            /** @description too_many_sorties */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description archive_check_running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveCheck"];
+                };
+            };
+            /** @description archive_check_not_running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_orphans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrphanRemoveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrphanRemoval"];
+                };
+            };
+            /** @description invalid_reason or too_many_paths */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     archive_usage: {
         parameters: {
             query?: never;
@@ -4674,7 +5335,7 @@ export interface operations {
                 from?: number;
                 /** @description Unix milliseconds, exclusive. */
                 to?: number;
-                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted";
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found";
                 sysid?: number;
                 /** @description Only events older than this id. */
                 before?: number;
@@ -6162,6 +6823,175 @@ export interface operations {
             };
         };
     };
+    delete_sorties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SortieBatchDeleteRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieBatchDeletion"];
+                };
+            };
+            /** @description invalid_reason, no_sorties_chosen or too_many_sorties */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    deletion_candidates: {
+        parameters: {
+            query?: {
+                /** @description 1 to 3650, default 365. */
+                older_than_days?: number;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletionCandidates"];
+                };
+            };
+            /** @description invalid_query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_sortie: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SortieDeleteRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieDeletion"];
+                };
+            };
+            /** @description invalid_reason */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description internal_error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     release_sortie: {
         parameters: {
             query?: never;
@@ -6193,7 +7023,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description vehicle_armed, retrieval_in_progress, release_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere */
+            /** @description vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7479,7 +8309,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
+            /** @description vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
             409: {
                 headers: {
                     [name: string]: unknown;
