@@ -155,6 +155,18 @@ fn the_vworld_key_never_leaves_the_secrets_file() {
     ));
     assert_eq!(tested, json!({ "outcome": "no_key", "http_status": null }));
 
+    // The store writer may commit the last audit result after its response arrived, and
+    // dropping the server kills the process, so wait for that commit first.
+    let db = root.path().join("var/gcs.db");
+    for _ in 0..200 {
+        if rusqlite_rows(&db)
+            .iter()
+            .all(|(_, result)| result != "result_unknown")
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     drop(server);
     let mut leaked = Vec::new();
     for dir in ["var", "logs"] {
@@ -169,9 +181,8 @@ fn the_vworld_key_never_leaves_the_secrets_file() {
         }
     }
     assert!(leaked.is_empty(), "the key is in {leaked:?}");
-    let db = rusqlite_rows(&root.path().join("var/gcs.db"));
     assert_eq!(
-        db,
+        rusqlite_rows(&db),
         [
             ("platform.vworld_key.put".to_owned(), "rejected".to_owned()),
             ("platform.vworld_key.put".to_owned(), "accepted".to_owned()),
