@@ -60,7 +60,10 @@ use utoipa::ToSchema;
 pub use clock::{Clock, ManualClock};
 pub use error::AuthError;
 pub use local::{LocalResetError, reset_password_locally};
-pub use preferences::{PreferredBasemap, StartLocation, UiLanguage, UiTheme, UserPreferences};
+pub use preferences::{
+    PreferenceErrorCode, PreferenceField, PreferenceFieldError, PreferenceFieldErrors,
+    PreferredBasemap, StartLocation, UiLanguage, UiTheme, UserPreferences, UserPreferencesPatch,
+};
 pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me, PasswordChange};
 pub use signup::{FieldError, FieldErrorCode, SignupField, SignupFieldErrors, SignupRequest};
 pub use users::{PasswordReset, PendingSignup, SignupNotice, User, UserDirectory, UserPatch};
