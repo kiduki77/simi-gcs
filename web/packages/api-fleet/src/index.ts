@@ -671,6 +671,46 @@ export interface paths {
         patch: operations["patch_vehicle"];
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/calibrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a calibration of a disarmed vehicle. An ArduCopter gyro, level or accelerometer start
+         *     comes back already `succeeded` or `failed`, because the vehicle answers after the work.
+         */
+        post: operations["start_calibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/calibrations/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ends a running session. The answer claims no more than the vehicle said: a PX4 session stays
+         *     `running` until the vehicle reports the cancel.
+         */
+        post: operations["cancel_calibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/config": {
         parameters: {
             query?: never;
@@ -983,6 +1023,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/rc-calibration/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes the RC ranges a running RC session measured, with the newest sample as trim, and ends
+         *     the session.
+         */
+        post: operations["apply_rc_calibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/reboot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reboots a disarmed vehicle's autopilot. A running calibration session ends first. Afterwards
+         *     the parameter list is gone until it is fetched again from the restarted vehicle.
+         */
+        post: operations["reboot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/site-profile": {
         parameters: {
             query?: never;
@@ -1197,6 +1277,43 @@ export interface components {
             /** Format: double */
             right_m: number;
         };
+        /** @enum {string} */
+        CalibrationKind: "gyro" | "level" | "accel" | "compass" | "rc";
+        /** @enum {string} */
+        CalibrationNote: "may_still_calibrate" | "result_may_be_applied";
+        CalibrationStartBody: {
+            kind: components["schemas"]["CalibrationKind"];
+        };
+        /** @enum {string} */
+        CalibrationState: "running" | "succeeded" | "failed" | "cancelled" | "unanswered" | "rejected" | "link_lost" | "interrupted" | "ended_by_reboot";
+        CalibrationView: {
+            compasses: components["schemas"]["CompassView"][];
+            /** Format: int64 */
+            deadline_at: number;
+            /** Format: int64 */
+            ended_at?: number | null;
+            firmware: components["schemas"]["ParamFirmware"];
+            /** Format: int64 */
+            id: number;
+            /** @description The guard's reason when `state` is `interrupted`. */
+            interrupted_reason?: string | null;
+            kind: components["schemas"]["CalibrationKind"];
+            /** @description The vehicle's STATUSTEXT lines since the start, newest last, at most 60. */
+            messages: string[];
+            note?: components["schemas"]["CalibrationNote"] | null;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            rc_channels: components["schemas"]["RcChannelView"][];
+            /** @description `None` when the vehicle cannot confirm it. */
+            rc_input_restored?: boolean | null;
+            reboot: components["schemas"]["RebootAdvice"];
+            /** Format: int64 */
+            started_at: number;
+            state: components["schemas"]["CalibrationState"];
+            /** Format: int32 */
+            sysid: number;
+            vehicle_said?: string | null;
+        };
         CandidateVisibility: {
             hidden: boolean;
         };
@@ -1214,6 +1331,16 @@ export interface components {
                 [key: string]: string[];
             };
             services?: string[];
+        };
+        CompassView: {
+            /** Format: float */
+            fitness?: number | null;
+            /** Format: int32 */
+            id: number;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            /** @description The vehicle's MAG_CAL_STATUS without its prefix, such as `success` or `failed_radius`. */
+            status?: string | null;
         };
         /** @enum {string} */
         CompatibilityAsked: "reached" | "unreachable" | "timed_out" | "not_asked";
@@ -2512,6 +2639,61 @@ export interface components {
             /** @description The token of the preview being confirmed. */
             token: string;
         };
+        /** @description What an RC apply wrote. Every row carries the value it replaced. */
+        RcApplied: {
+            outcome: components["schemas"]["RcApplyOutcome"];
+            /** @description In write order: by channel, then MIN, MAX, TRIM. */
+            rows: components["schemas"]["RcRow"][];
+            skipped: components["schemas"]["RcSkipped"][];
+        };
+        RcApplyBody: {
+            /** Format: int64 */
+            session_id: number;
+        };
+        /** @enum {string} */
+        RcApplyOutcome: "applied" | "stopped";
+        RcChannelView: {
+            /** Format: int32 */
+            channel: number;
+            /** Format: int32 */
+            current: number;
+            /** Format: int32 */
+            max: number;
+            /** Format: int32 */
+            min: number;
+        };
+        RcRow: {
+            /** Format: int32 */
+            channel: number;
+            name: string;
+            outcome: components["schemas"]["RcRowOutcome"];
+            /** Format: double */
+            previous: number;
+            /** Format: double */
+            read_back?: number | null;
+            /** Format: double */
+            value: number;
+        };
+        /** @enum {string} */
+        RcRowOutcome: "written" | "rejected" | "unknown" | "not_attempted";
+        /** @enum {string} */
+        RcSkipReason: "no_travel" | "out_of_range" | "parameter_missing";
+        RcSkipped: {
+            /** Format: int32 */
+            channel: number;
+            reason: components["schemas"]["RcSkipReason"];
+        };
+        RebootAccepted: {
+            outcome: components["schemas"]["RebootOutcome"];
+        };
+        /** @enum {string} */
+        RebootAdvice: "none" | "advised" | "required";
+        RebootBody: {
+            /** @description The operator states that the vehicle's links drop while it restarts. */
+            link_drop_acknowledged: boolean;
+        };
+        /** @enum {string} */
+        RebootOutcome: "accepted";
         /** @enum {string} */
         RegionMode: "include" | "exclude";
         RegistryList: {
@@ -5622,6 +5804,89 @@ export interface operations {
             };
         };
     };
+    start_calibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalibrationStartBody"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_calibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     config_status: {
         parameters: {
             query?: never;
@@ -6362,6 +6627,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProvisioningPreview"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_rc_calibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RcApplyBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RcApplied"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reboot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebootBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RebootAccepted"];
                 };
             };
             /** @description ErrorEnvelope */

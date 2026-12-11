@@ -14,8 +14,8 @@ pub mod profile;
 pub use mavlink;
 
 pub use encode::{
-    CommandAltitude, CommandInt, CommandLong, GlobalPoint, HomeUnknown, MavCommand, MotorTest,
-    Target, Unsupported, Wire, Yaw,
+    CalibrationSensor, CommandAltitude, CommandInt, CommandLong, GlobalPoint, HomeUnknown,
+    MavCommand, MotorTest, Target, Unsupported, Wire, Yaw,
 };
 pub use fence_codec::{FenceKind, FencePolygon, Vertex};
 pub use keyring::{SigningKey, SigningStream, SigningTimestamps, VersionedKey};

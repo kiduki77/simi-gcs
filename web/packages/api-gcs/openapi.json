@@ -277,6 +277,149 @@
         ],
         "type": "object"
       },
+      "CalibrationKind": {
+        "enum": [
+          "gyro",
+          "level",
+          "accel",
+          "compass",
+          "rc"
+        ],
+        "type": "string"
+      },
+      "CalibrationNote": {
+        "enum": [
+          "may_still_calibrate",
+          "result_may_be_applied"
+        ],
+        "type": "string"
+      },
+      "CalibrationState": {
+        "enum": [
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "unanswered",
+          "rejected",
+          "link_lost",
+          "interrupted",
+          "ended_by_reboot"
+        ],
+        "type": "string"
+      },
+      "CalibrationView": {
+        "properties": {
+          "compasses": {
+            "items": {
+              "$ref": "#/components/schemas/CompassView"
+            },
+            "type": "array"
+          },
+          "deadline_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/ParamFirmware"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interrupted_reason": {
+            "description": "The guard's reason when `state` is `interrupted`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CalibrationKind"
+          },
+          "messages": {
+            "description": "The vehicle's STATUSTEXT lines since the start, newest last, at most 60.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "note": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progress_pct": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rc_channels": {
+            "items": {
+              "$ref": "#/components/schemas/RcChannelView"
+            },
+            "type": "array"
+          },
+          "rc_input_restored": {
+            "description": "`None` when the vehicle cannot confirm it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reboot": {
+            "$ref": "#/components/schemas/RebootAdvice"
+          },
+          "started_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CalibrationState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vehicle_said": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "sysid",
+          "kind",
+          "firmware",
+          "state",
+          "started_at",
+          "deadline_at",
+          "compasses",
+          "rc_channels",
+          "messages",
+          "reboot"
+        ],
+        "type": "object"
+      },
       "Candidate": {
         "description": "One device that beaconed.",
         "properties": {
@@ -436,6 +579,41 @@
             "type": "object"
           }
         ]
+      },
+      "CompassView": {
+        "properties": {
+          "fitness": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "progress_pct": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "The vehicle's MAG_CAL_STATUS without its prefix, such as `success` or `failed_radius`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
       },
       "ConfigJob": {
         "allOf": [
@@ -2836,6 +3014,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "One vehicle's newest calibration session, after it moved, at most 4 times a second.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/CalibrationView",
+                "description": "One vehicle's newest calibration session, after it moved, at most 4 times a second."
+              },
+              "type": {
+                "enum": [
+                  "calibration"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -3259,6 +3457,13 @@
         ],
         "type": "object"
       },
+      "ParamFirmware": {
+        "enum": [
+          "ardupilot",
+          "px4"
+        ],
+        "type": "string"
+      },
       "Pending": {
         "properties": {
           "land_here": {
@@ -3356,6 +3561,37 @@
         },
         "type": "object"
       },
+      "RcChannelView": {
+        "properties": {
+          "channel": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channel",
+          "min",
+          "max",
+          "current"
+        ],
+        "type": "object"
+      },
       "ReadinessList": {
         "description": "Every vehicle's readiness, by sysid.",
         "properties": {
@@ -3403,6 +3639,14 @@
           "checks"
         ],
         "type": "object"
+      },
+      "RebootAdvice": {
+        "enum": [
+          "none",
+          "advised",
+          "required"
+        ],
+        "type": "string"
       },
       "RecordsMessage": {
         "description": "Flight record jobs, sent when they move.",
