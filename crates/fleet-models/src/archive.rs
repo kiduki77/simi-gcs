@@ -10,9 +10,8 @@ use simi_store::rusqlite::params;
 use utoipa::ToSchema;
 
 use crate::approval::{Action, Approval, ModelOpenJob, Step, transition};
-use crate::compat::{STALE_AFTER, holding_slot};
+use crate::compat::{Holding, STALE_AFTER, holding, observed_age};
 use crate::error::ModelsError;
-use crate::ports::Observed;
 use crate::{FleetModels, Model, actor_name, now_ms, read_model};
 
 /// Per vehicle and overall budget of the fan-out a delete makes.
@@ -141,21 +140,16 @@ impl FleetModels {
         let mut stale = BTreeSet::new();
         let mut unpaired = BTreeSet::new();
         for (vehicle, _) in &vehicles {
-            match &vehicle.observed {
-                Observed::NoCompanion => {
-                    unpaired.insert(vehicle.sysid);
+            let set = match holding(&vehicle.observed, sha256) {
+                Holding::NoCompanion => &mut unpaired,
+                Holding::Unknown => &mut unobserved,
+                Holding::Held(_) => &mut in_use,
+                Holding::NotHeld if observed_age(&vehicle.observed) > Some(STALE_AFTER) => {
+                    &mut stale
                 }
-                Observed::Never | Observed::AgentTooOld { .. } | Observed::Unreadable { .. } => {
-                    unobserved.insert(vehicle.sysid);
-                }
-                Observed::Seen { report, age, .. } => {
-                    if holding_slot(report, sha256).is_some() {
-                        in_use.insert(vehicle.sysid);
-                    } else if *age > STALE_AFTER {
-                        stale.insert(vehicle.sysid);
-                    }
-                }
-            }
+                Holding::NotHeld => continue,
+            };
+            set.insert(vehicle.sysid);
         }
         if !in_use.is_empty() {
             return Err(ModelsError::ModelInUse {

@@ -86,6 +86,36 @@ pub(crate) fn holding_slot(
         })
 }
 
+/// What a vehicle's last facts say about one model's bytes on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// No paired companion: it cannot hold a model from this GCS.
+    NoCompanion,
+    /// No usable facts: never reached, an agent without the route, an unreadable answer, or a
+    /// report whose AI block is missing or of another schema major.
+    Unknown,
+    Held(Held),
+    NotHeld,
+}
+
+/// Delete and usage read the facts the way the judge does: a report that says nothing usable
+/// about AI slots is unknown, never "not holding".
+pub(crate) fn holding(observed: &Observed, sha256: &str) -> Holding {
+    match observed {
+        Observed::NoCompanion => Holding::NoCompanion,
+        Observed::Never | Observed::AgentTooOld { .. } | Observed::Unreadable { .. } => {
+            Holding::Unknown
+        }
+        Observed::Seen { report, .. } => match &report.ai {
+            Some(ai) if ai.understood() => match holding_slot(report, sha256) {
+                Some((held, _)) => Holding::Held(held),
+                None => Holding::NotHeld,
+            },
+            _ => Holding::Unknown,
+        },
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Held {
     Active,

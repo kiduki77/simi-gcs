@@ -7,12 +7,12 @@ use simi_store::Durability;
 use simi_store::rusqlite::{self, Row, params};
 use utoipa::ToSchema;
 
-use crate::compat::{Held, STALE_AFTER, holding_slot};
+use crate::compat::{Held, Holding, STALE_AFTER, holding, observed_age};
 use crate::error::ModelsError;
 use crate::evidence::{
     EvidenceRow, ModelEvidence, RowSource, TrustMap, evidence_verdict, evidence_views, read_rows,
 };
-use crate::ports::{Observed, OpenJob, VehicleAi};
+use crate::ports::{OpenJob, VehicleAi};
 use crate::{FleetModels, Model, actor_name, now_ms, read_model};
 
 /// The stored approval. `Revoked` is reachable only from `Approved`.
@@ -496,28 +496,23 @@ pub(crate) fn usage(
     };
     for vehicle in vehicles.unwrap_or_default() {
         let sysid = vehicle.sysid;
-        match &vehicle.observed {
-            Observed::NoCompanion => usage.unpaired_sysids.push(sysid),
-            Observed::Never | Observed::AgentTooOld { .. } | Observed::Unreadable { .. } => {
-                usage.unknown_sysids.push(sysid);
-            }
-            Observed::Seen { report, age, .. } => {
-                if *age > STALE_AFTER {
-                    usage.stale_sysids.push(sysid);
-                }
-                match holding_slot(report, sha256) {
-                    Some((Held::Active, _)) => {
-                        usage.active_sysids.push(sysid);
-                        if revoked {
-                            usage.rollback_recommended.push(sysid);
-                        }
-                    }
-                    Some((Held::Previous | Held::Staging, _)) => {
-                        usage.installed_sysids.push(sysid);
-                    }
-                    None => {}
+        let held = holding(&vehicle.observed, sha256);
+        if matches!(held, Holding::Held(_) | Holding::NotHeld)
+            && observed_age(&vehicle.observed) > Some(STALE_AFTER)
+        {
+            usage.stale_sysids.push(sysid);
+        }
+        match held {
+            Holding::NoCompanion => usage.unpaired_sysids.push(sysid),
+            Holding::Unknown => usage.unknown_sysids.push(sysid),
+            Holding::Held(Held::Active) => {
+                usage.active_sysids.push(sysid);
+                if revoked {
+                    usage.rollback_recommended.push(sysid);
                 }
             }
+            Holding::Held(Held::Previous | Held::Staging) => usage.installed_sysids.push(sysid),
+            Holding::NotHeld => {}
         }
     }
     usage
