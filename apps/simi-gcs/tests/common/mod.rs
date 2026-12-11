@@ -165,3 +165,33 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// Signs up `name`, approves it as an operator with the `admin` session, and logs in as it.
+pub fn operator_session(server: &Server, admin: &str, name: &str) -> String {
+    let password = "operator password 1234";
+    let signup =
+        serde_json::json!({ "username": name, "password": password, "name": name, "contact": "x" });
+    let asked = call(
+        server,
+        "POST",
+        "/api/auth/v1/signup",
+        None,
+        &signup.to_string(),
+    );
+    assert_eq!(asked.status, 201, "{}", asked.body);
+    let directory = json(&call(server, "GET", "/api/auth/v1/users", Some(admin), ""));
+    let id = directory["signup_requests"][0]["id"].as_i64().unwrap();
+    let path = format!("/api/auth/v1/signup-requests/{id}/approve");
+    let approved = call(server, "POST", &path, Some(admin), "");
+    assert_eq!(approved.status, 201, "{}", approved.body);
+    let login = serde_json::json!({ "username": name, "password": password });
+    let reply = call(
+        server,
+        "POST",
+        "/api/auth/v1/login",
+        None,
+        &login.to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    reply.cookie.unwrap()
+}
