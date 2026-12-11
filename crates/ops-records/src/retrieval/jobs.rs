@@ -46,11 +46,13 @@ fn landing_resumes(state: RetrievalState, reason: Option<RetrievalReason>) -> bo
     }
 }
 
-/// Whether a person started, widened or cancelled any job of the sortie, at any generation.
+/// Whether a person started, widened or cancelled any job of the sortie, at any generation, or
+/// deleted it from the archive.
 pub(super) fn person_owned(conn: &Connection, key: &SortieKey) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM retrieval_jobs WHERE device_id = ?1 AND sortie_id = ?2
-             AND (trigger = 'manual' OR state = 'cancelled'))",
+             AND (trigger = 'manual' OR state = 'cancelled'))
+         OR EXISTS (SELECT 1 FROM sortie_deletions WHERE device_id = ?1 AND sortie_id = ?2)",
         params![key.device.as_str(), key.sortie.as_str()],
         |row| row.get(0),
     )?)
@@ -59,7 +61,7 @@ pub(super) fn person_owned(conn: &Connection, key: &SortieKey) -> Result<bool, S
 /// Resumes the sortie's open job when it is for the offered generation and files, or replaces it
 /// with a new one. The job fetches what was asked, what the open job fetches, and what the index
 /// already holds of this generation, so the index row it writes loses nothing. The id of the open
-/// job it superseded goes with it. A generation older than the indexed one is refused: its job
+/// job it superseded and its generation go with it. A generation older than the indexed one is refused: its job
 /// would replace the archive's newer files with older ones.
 ///
 /// A resume writes the starter's sysid, as the device may have been paired anew, and a person's
@@ -159,7 +161,7 @@ pub(super) fn plan_job(
                     params![old.id, now, reason.as_str()],
                 )
                 .map_err(StoreError::from)?;
-                superseded = Some(old.id);
+                superseded = Some((old.id, old.generation));
             }
             tx.execute(
                 "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
@@ -222,8 +224,9 @@ pub(super) fn directory_generations(
 const PERSON_OWNED: &str = "SELECT MAX(id) FROM retrieval_jobs
     WHERE trigger = 'manual' OR state = 'cancelled' GROUP BY device_id, sortie_id";
 
-/// Drops finished jobs past the newest [`KEEP_FINISHED`] and older than [`KEEP_FINISHED_MS`]. The
-/// newest person-owned row of each sortie stays and does not count.
+/// Drops finished jobs past the newest [`KEEP_FINISHED`] by id and older than [`KEEP_FINISHED_MS`].
+/// Ids only grow, so a clock stepped back never ranks a new job below old ones. The newest
+/// person-owned row of each sortie stays and does not count.
 pub(super) fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
     tx.execute(
         &format!(
@@ -232,7 +235,7 @@ pub(super) fn prune(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
                  AND (updated_at_ms < ?1
                      OR id NOT IN (SELECT id FROM retrieval_jobs WHERE state NOT IN {OPEN_STATES}
                          AND id NOT IN ({PERSON_OWNED})
-                         ORDER BY updated_at_ms DESC, id DESC LIMIT ?2))"
+                         ORDER BY id DESC LIMIT ?2))"
         ),
         params![now - KEEP_FINISHED_MS, KEEP_FINISHED],
     )?;
@@ -307,6 +310,38 @@ pub(super) fn close_landing(
         return Ok(None);
     }
     load(tx, id)
+}
+
+/// Cancels every open job of the sortie for its deletion, and returns them as stored now.
+pub(super) fn cancel_for_deletion(
+    tx: &Transaction<'_>,
+    key: &SortieKey,
+    now: i64,
+) -> Result<Vec<Job>, StoreError> {
+    let mut statement = tx.prepare(&format!(
+        "{SELECT_JOBS} WHERE device_id = ?1 AND sortie_id = ?2 AND state IN {OPEN_STATES}"
+    ))?;
+    let rows = statement.query_map(params![key.device.as_str(), key.sortie.as_str()], job_row)?;
+    let mut open = Vec::new();
+    for row in rows {
+        open.push(row??);
+    }
+    let mut cancelled = Vec::new();
+    for mut job in open {
+        tx.execute(
+            "UPDATE retrieval_jobs SET state = 'cancelled', reason = ?2, updated_at_ms = ?3
+                 WHERE id = ?1",
+            params![job.id, RetrievalReason::SortieDeleted.as_str(), now],
+        )?;
+        job.state = RetrievalState::Cancelled;
+        job.reason = Some(RetrievalReason::SortieDeleted);
+        job.updated_at_ms = now;
+        cancelled.push(job);
+    }
+    if !cancelled.is_empty() {
+        prune(tx, now)?;
+    }
+    Ok(cancelled)
 }
 
 /// Every job a person can still resume.
