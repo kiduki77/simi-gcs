@@ -340,6 +340,8 @@ pub enum ReturnModel {
         rtl_alt_m: f64,
         cone_slope: Option<f64>,
         fence_alt_max_m: Option<f64>,
+        /// `RTL_CLIMB_MIN` in metres, 0 or more: the least a return climbs above its start.
+        climb_min_m: f64,
     },
     Px4 {
         return_alt_m: f64,

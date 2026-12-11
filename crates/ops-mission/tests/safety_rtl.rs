@@ -173,6 +173,7 @@ fn ardupilot(
         rtl_alt_m,
         cone_slope,
         fence_alt_max_m: None,
+        climb_min_m: 0.0,
     };
     effective(model, rtl_alt_m, rally)
 }

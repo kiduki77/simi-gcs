@@ -2,6 +2,7 @@
 //! snapshots, link control, and `ArmedGuard`, the one place that decides whether a maintenance or
 //! write operation may touch a vehicle (spec appendix B).
 
+pub mod altitude;
 pub mod command;
 pub mod fence;
 pub mod guard;
@@ -14,6 +15,7 @@ pub mod safety;
 pub mod time;
 pub mod vehicle;
 
+pub use altitude::{AglLimit, AltitudeLimit, LimitUnreadable};
 pub use command::{
     Availabilities, Availability, FenceName, FieldGroup, ParamFault, RejectReason, Verb,
 };

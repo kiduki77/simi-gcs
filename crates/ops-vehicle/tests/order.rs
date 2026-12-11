@@ -123,6 +123,7 @@ fn fenced_commander(rig: &Rig, link: &FakeControl) -> Commander {
         rig.fences.subscribe(),
         None,
         Arc::new(FakeSafety::default()),
+        Arc::new(FakeAltitude::default()),
     )
 }
 

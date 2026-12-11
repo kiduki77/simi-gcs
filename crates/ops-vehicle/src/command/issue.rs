@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ops_api::{
-    Armed, EarlierCopies, Firmware, GimbalPointing, LinkControl, PadOrderId, QueuedBy,
-    RejectReason, SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
-    Verb, VerifyReuse,
+    AltitudeLimit, Armed, EarlierCopies, Firmware, GimbalPointing, LinkControl, PadOrderId,
+    QueuedBy, RejectReason, SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot,
+    VehicleStates, Verb, VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
@@ -143,6 +143,11 @@ pub struct Commander {
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
     safety: Arc<dyn SafetyVerify>,
+    #[expect(
+        dead_code,
+        reason = "G4-36 reads the limit between an altitude verb's two holds"
+    )]
+    altitude: Arc<dyn AltitudeLimit>,
     lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
@@ -197,12 +202,14 @@ where
 impl Commander {
     /// `log_yield` is `None` until a companion can be asked; ArduPilot arms then go out at once.
     /// `safety` checks a mission entry against the last verified safety push (spec C-8).
+    /// `altitude` is the limit takeoff, goto and change_altitude are judged against (spec C-9).
     pub fn new(
         fleet: Fleet,
         link: Arc<dyn LinkControl>,
         fences: watch::Receiver<Fences>,
         log_yield: Option<Arc<dyn LogYield>>,
         safety: Arc<dyn SafetyVerify>,
+        altitude: Arc<dyn AltitudeLimit>,
     ) -> Self {
         Self {
             fleet,
@@ -210,6 +217,7 @@ impl Commander {
             fences,
             log_yield,
             safety,
+            altitude,
             lanes: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),

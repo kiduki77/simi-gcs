@@ -445,6 +445,7 @@ pub(crate) fn return_model(
             rtl_alt_m,
             cone_slope: real_of(read, "RTL_CONE_SLOPE"),
             fence_alt_max_m: fence_cap_m(read, profile),
+            climb_min_m: 0.0,
         },
         Firmware::Px4 => ReturnModel::Px4 {
             return_alt_m: rtl_alt_m,
