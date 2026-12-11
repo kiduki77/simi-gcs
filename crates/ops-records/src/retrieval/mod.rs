@@ -197,10 +197,12 @@ pub enum RetrievalReason {
     TaskFailed,
     /// A listing that read no longer offers the sortie of this landing job.
     NotOnVehicle,
+    /// An admin deleted the sortie from the archive while this job was open.
+    SortieDeleted,
 }
 
 impl RetrievalReason {
-    const ALL: [RetrievalReason; 16] = [
+    const ALL: [RetrievalReason; 17] = [
         RetrievalReason::GcsRestarted,
         RetrievalReason::CompanionUnreachable,
         RetrievalReason::ResponseForged,
@@ -217,6 +219,7 @@ impl RetrievalReason {
         RetrievalReason::NewerGeneration,
         RetrievalReason::TaskFailed,
         RetrievalReason::NotOnVehicle,
+        RetrievalReason::SortieDeleted,
     ];
 
     fn as_str(self) -> &'static str {
@@ -237,6 +240,7 @@ impl RetrievalReason {
             RetrievalReason::NewerGeneration => "newer_generation",
             RetrievalReason::TaskFailed => "task_failed",
             RetrievalReason::NotOnVehicle => "not_on_vehicle",
+            RetrievalReason::SortieDeleted => "sortie_deleted",
         }
     }
 
@@ -317,6 +321,8 @@ pub struct RetrievalParts {
     pub releases: Arc<dyn CompanionReleasePort>,
     /// Called after a sortie is indexed, as to wake the cache filler.
     pub on_indexed: Arc<dyn Fn() + Send + Sync>,
+    /// Called after a deletion committed, as to wake the cache filler.
+    pub on_deleted: Arc<dyn Fn() + Send + Sync>,
     /// [`CHUNK_BYTES`], or smaller in tests.
     pub chunk_bytes: u64,
 }
@@ -368,6 +374,7 @@ struct Running {
 pub(crate) enum SlotHolder {
     Retrieval,
     Release,
+    Deletion,
 }
 
 /// Why [`Inner::reserve`] refused. `Held(Retrieval)` answers `retrieval_in_progress`,
@@ -384,6 +391,7 @@ impl From<Refused> for RecordsError {
         match refused {
             Refused::Held(SlotHolder::Retrieval) => RecordsError::RetrievalInProgress,
             Refused::Held(SlotHolder::Release) => RecordsError::ReleaseInProgress,
+            Refused::Held(SlotHolder::Deletion) => RecordsError::SortieDeletionInProgress,
             Refused::Closed => RecordsError::Storage,
         }
     }
@@ -1540,6 +1548,7 @@ mod tests {
             files: Arc::new(Unused),
             releases: Arc::new(Unused),
             on_indexed: Arc::new(|| {}),
+            on_deleted: Arc::new(|| {}),
             chunk_bytes: CHUNK_BYTES,
         })
         .await

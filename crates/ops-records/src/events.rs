@@ -88,6 +88,13 @@ pub enum EventKind {
     VideoServerRestarted {
         restarts: u32,
     },
+    /// An archive check found problem sorties or orphans.
+    ArchiveProblemsFound {
+        depth: crate::check::CheckDepth,
+        files_missing: u64,
+        hash_mismatch: u64,
+        orphans: u64,
+    },
 }
 
 /// The `kind` column and the `kind` filter.
@@ -103,10 +110,11 @@ pub enum EventKindName {
     EventsDropped,
     MessagesDropped,
     VideoServerRestarted,
+    ArchiveProblemsFound,
 }
 
 impl EventKindName {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
@@ -116,6 +124,7 @@ impl EventKindName {
         Self::EventsDropped,
         Self::MessagesDropped,
         Self::VideoServerRestarted,
+        Self::ArchiveProblemsFound,
     ];
 
     fn as_str(self) -> &'static str {
@@ -129,6 +138,7 @@ impl EventKindName {
             Self::EventsDropped => "events_dropped",
             Self::MessagesDropped => "messages_dropped",
             Self::VideoServerRestarted => "video_server_restarted",
+            Self::ArchiveProblemsFound => "archive_problems_found",
         }
     }
 
@@ -149,6 +159,7 @@ impl EventKind {
             Self::EventsDropped { .. } => EventKindName::EventsDropped,
             Self::MessagesDropped { .. } => EventKindName::MessagesDropped,
             Self::VideoServerRestarted { .. } => EventKindName::VideoServerRestarted,
+            Self::ArchiveProblemsFound { .. } => EventKindName::ArchiveProblemsFound,
         }
     }
 
@@ -194,6 +205,17 @@ impl EventKind {
                 json!({ "count": count })
             }
             Self::VideoServerRestarted { restarts } => json!({ "restarts": restarts }),
+            Self::ArchiveProblemsFound {
+                depth,
+                files_missing,
+                hash_mismatch,
+                orphans,
+            } => json!({
+                "depth": depth,
+                "files_missing": files_missing,
+                "hash_mismatch": hash_mismatch,
+                "orphans": orphans,
+            }),
         }
     }
 }

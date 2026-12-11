@@ -13,13 +13,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
 use ops_api::{ArmedGuard, Blocker, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet};
+use serde::{Deserialize, Serialize};
 use simi_store::rusqlite::{Connection, Transaction, params};
 use simi_store::{Durability, Store, StoreError};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
+use utoipa::ToSchema;
 
-use crate::index::{self, Archive, IndexedSortie};
+use crate::RecordsError;
+use crate::index::{self, Archive, IndexedSortie, SortieKey, SortieKeyRef};
 
 pub const CACHE_FILE: &str = "sortie-cache.db";
 /// How often a deferred fill asks the guard again. Vehicle state has no event for "all landed".
@@ -64,6 +70,36 @@ pub trait DerivedStep: Send + Sync + 'static {
     /// Reads `sortie`'s files under `dir` and returns the write that replaces this step's rows for
     /// it, deleting any rows of an older generation first. Runs on a blocking thread.
     fn derive(&self, sortie: &IndexedSortie, dir: &Path) -> Result<CacheWrite, DeriveError>;
+    /// Deletes this step's rows for `key`, at any generation.
+    fn forget(&self, tx: &Transaction<'_>, key: &SortieKey) -> Result<(), StoreError>;
+}
+
+/// Where the filler is, for `GET /archive/cache` and the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FillState {
+    Idle,
+    Filling,
+    Deferred,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CacheFill {
+    pub state: FillState,
+    /// (sortie, step) pairs the filler still lacks.
+    pub pending: u64,
+    /// Derived since the last clear or start.
+    pub derived: u64,
+    /// Failed since the last clear or start.
+    pub failed: u64,
+    pub deferred_by: Vec<u8>,
+    pub cleared_at_ms: Option<i64>,
+}
+
+/// `POST /archive/cache/rebuild`. No `keys` means the whole cache.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct CacheRebuildRequest {
+    pub keys: Option<Vec<SortieKeyRef>>,
 }
 
 /// Why a step could not derive a sortie. The filler logs it and tries again on a later pass.
@@ -325,6 +361,13 @@ pub struct FillerTask {
 }
 
 impl FillerTask {
+    /// A cloneable handle for the routes: wake, progress and rebuild.
+    pub fn handle(&self) -> FillerHandle {
+        FillerHandle {
+            wake: Arc::clone(&self.wake),
+        }
+    }
+
     /// Asks for a pass now, as after a sortie was indexed.
     pub fn wake(&self) {
         self.wake.notify_one();
@@ -340,6 +383,54 @@ impl FillerTask {
         self.task.abort();
         let _ = self.task.await;
     }
+}
+
+/// The routes' handle on the running filler. Cheap to clone.
+#[derive(Clone)]
+pub struct FillerHandle {
+    wake: Arc<Notify>,
+}
+
+impl FillerHandle {
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// The fill's progress, changed as it moves.
+    pub fn progress(&self) -> watch::Receiver<CacheFill> {
+        todo!("G6-10a: FillerHandle::progress")
+    }
+
+    /// Forgets the rows of `keys`, or of every sortie, then wakes the filler.
+    pub async fn rebuild(&self, keys: Option<Vec<SortieKey>>) -> Result<CacheFill, StoreError> {
+        let _ = keys;
+        todo!("G6-10a: FillerHandle::rebuild")
+    }
+}
+
+/// Empties the derived cache, or the rows of chosen sorties, and fills it again. Readers keep
+/// answering meanwhile.
+#[utoipa::path(post, path = "/archive/cache/rebuild",
+    request_body = CacheRebuildRequest,
+    responses(
+        (status = 202, body = CacheFill),
+        (status = 400, description = "too_many_sorties"),
+    ))]
+pub(crate) async fn rebuild_cache(
+    State(filler): State<FillerHandle>,
+    Json(request): Json<CacheRebuildRequest>,
+) -> Result<(StatusCode, Json<CacheFill>), RecordsError> {
+    let _ = (filler, request);
+    todo!("G6-10a: POST /archive/cache/rebuild")
+}
+
+/// Where the derived cache fill is.
+#[utoipa::path(get, path = "/archive/cache", responses((status = 200, body = CacheFill)))]
+pub(crate) async fn cache_fill(
+    State(filler): State<FillerHandle>,
+) -> Result<Json<CacheFill>, RecordsError> {
+    let _ = filler;
+    todo!("G6-10a: GET /archive/cache")
 }
 
 type Mark = (String, String, String);

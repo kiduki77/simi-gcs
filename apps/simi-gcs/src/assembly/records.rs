@@ -76,6 +76,7 @@ pub async fn retrievals(
         listings: port.clone(),
         files: port.clone(),
         releases: port,
+        on_deleted: Arc::clone(&on_indexed),
         on_indexed,
         chunk_bytes: CHUNK_BYTES,
     })
@@ -1010,6 +1011,7 @@ mod tests {
             files: companion.clone(),
             releases: companion.clone(),
             on_indexed: Arc::new(|| {}),
+            on_deleted: Arc::new(|| {}),
             chunk_bytes: CHUNK_BYTES,
         })
         .await
