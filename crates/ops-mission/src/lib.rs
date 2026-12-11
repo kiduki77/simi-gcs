@@ -34,6 +34,7 @@ pub mod library;
 pub mod library_http;
 pub mod plan;
 pub mod qgc;
+pub mod road_zones;
 pub mod separation;
 pub mod shapes;
 pub mod support;
