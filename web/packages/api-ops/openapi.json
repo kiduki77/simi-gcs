@@ -1,6 +1,15 @@
 {
   "components": {
     "schemas": {
+      "AckWarning": {
+        "description": "A warning the upload request acknowledges in `ack_warnings`.",
+        "enum": [
+          "mission_end_ignores_link_loss",
+          "rtl_fence_not_judged",
+          "rtl_hover_forever"
+        ],
+        "type": "string"
+      },
       "AcknowledgeAlert": {
         "additionalProperties": false,
         "properties": {
@@ -206,6 +215,132 @@
           "terrain"
         ],
         "type": "string"
+      },
+      "AppliedBuild": {
+        "description": "`flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent.",
+        "properties": {
+          "custom_version": {
+            "type": "string"
+          },
+          "sw_version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sw_version",
+          "custom_version"
+        ],
+        "type": "object"
+      },
+      "AppliedFence": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/FenceAction"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "wrote": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "names",
+          "action",
+          "wrote"
+        ],
+        "type": "object"
+      },
+      "AppliedLinkLoss": {
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/LinkLossChoice"
+          },
+          "confirm": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConfirmLinkLoss"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vehicle": {
+            "$ref": "#/components/schemas/CurrentLinkLoss",
+            "description": "The vehicle's link-loss values as read before the push, decoded."
+          }
+        },
+        "required": [
+          "choice",
+          "vehicle"
+        ],
+        "type": "object"
+      },
+      "AppliedParam": {
+        "properties": {
+          "compared": {
+            "$ref": "#/components/schemas/Compared"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/SafetyField"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/ExactValue"
+          },
+          "value": {
+            "$ref": "#/components/schemas/ExactValue"
+          },
+          "wrote": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "fields",
+          "previous",
+          "value",
+          "wrote",
+          "compared"
+        ],
+        "type": "object"
+      },
+      "AppliedRally": {
+        "properties": {
+          "previous": {
+            "items": {
+              "$ref": "#/components/schemas/RallyPoint"
+            },
+            "type": "array"
+          },
+          "value": {
+            "items": {
+              "$ref": "#/components/schemas/RallyPoint"
+            },
+            "type": "array"
+          },
+          "wrote": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "previous",
+          "value",
+          "wrote"
+        ],
+        "type": "object"
       },
       "ArchiveCheck": {
         "properties": {
@@ -753,6 +888,25 @@
           "file_bytes",
           "max_bytes",
           "regions"
+        ],
+        "type": "object"
+      },
+      "BatteryReserve": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ReserveAction"
+          },
+          "min_percent": {
+            "description": "5..=50 % of the capacity left.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "min_percent",
+          "action"
         ],
         "type": "object"
       },
@@ -1946,6 +2100,60 @@
           }
         ]
       },
+      "Compared": {
+        "description": "The part of a value the read-back and the start check compare.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "whole"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The bits the push owns and the bits it recorded without owning.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "bits"
+                ],
+                "type": "string"
+              },
+              "owned": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "recorded": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "owned",
+              "recorded",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ConfirmLinkLoss": {
+        "description": "Repeats `off` or `keep_vehicle` to confirm it.",
+        "enum": [
+          "off",
+          "keep_vehicle"
+        ],
+        "type": "string"
+      },
       "ConfirmedBy": {
         "enum": [
           "ack",
@@ -2151,6 +2359,114 @@
         },
         "required": [
           "plan"
+        ],
+        "type": "object"
+      },
+      "CurrentLinkLoss": {
+        "description": "The vehicle's link-loss values as one of the five choices, or as they are.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "choice"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/LinkLossChoice"
+              }
+            },
+            "required": [
+              "value",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "vehicle_specific"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "properties": {
+                  "params": {
+                    "items": {
+                      "$ref": "#/components/schemas/RawParam"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "params"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CurrentSafety": {
+        "properties": {
+          "battery": {
+            "items": {
+              "$ref": "#/components/schemas/RawParam"
+            },
+            "type": "array"
+          },
+          "fence_action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RawParam"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gcs_sysid": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RawParam"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "link_loss": {
+            "$ref": "#/components/schemas/CurrentLinkLoss"
+          },
+          "rally": {
+            "items": {
+              "$ref": "#/components/schemas/RallyPoint"
+            },
+            "type": "array"
+          },
+          "rc": {
+            "$ref": "#/components/schemas/RcState"
+          },
+          "rtl_alt_m": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "link_loss",
+          "rc",
+          "battery",
+          "rally"
         ],
         "type": "object"
       },
@@ -2677,6 +2993,23 @@
         ],
         "type": "object"
       },
+      "ExactValue": {
+        "description": "A parameter value written exactly (`\"i4537\"`, or `\"f\"` and the float32 bits in hex) and as a\nnumber.",
+        "properties": {
+          "exact": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "exact",
+          "value"
+        ],
+        "type": "object"
+      },
       "ExportMedia": {
         "description": "Which media to include. Every other file of each sortie is always included.",
         "properties": {
@@ -2773,6 +3106,16 @@
           "freshness"
         ],
         "type": "object"
+      },
+      "FenceAction": {
+        "description": "What the onboard fence does on a breach. The same four as G2-17.",
+        "enum": [
+          "report",
+          "rtl",
+          "land",
+          "brake"
+        ],
+        "type": "string"
       },
       "FenceBlockName": {
         "enum": [
@@ -3085,6 +3428,14 @@
         "enum": [
           "px4",
           "ardupilot"
+        ],
+        "type": "string"
+      },
+      "FirmwareName": {
+        "description": "The firmware a record or response names: `\"ardupilot\"` or `\"px4\"`.",
+        "enum": [
+          "ardupilot",
+          "px4"
         ],
         "type": "string"
       },
@@ -4844,6 +5195,122 @@
             "type": "object"
           }
         ]
+      },
+      "LinkLossChoice": {
+        "description": "What the vehicle does when the GCS link is lost for `gcs_timeout_s` (5..=120).",
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "rtl"
+                ],
+                "type": "string"
+              },
+              "gcs_timeout_s": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "gcs_timeout_s",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "land"
+                ],
+                "type": "string"
+              },
+              "gcs_timeout_s": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "gcs_timeout_s",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Keeps flying the mission; outside it, returns.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "continue"
+                ],
+                "type": "string"
+              },
+              "gcs_timeout_s": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "gcs_timeout_s",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No GCS link-loss failsafe. A struct variant, so an unknown field is refused.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Leaves the vehicle's values as they are, recorded and compared.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "keep_vehicle"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LinkLossPrefill": {
+        "additionalProperties": false,
+        "description": "A link-loss behaviour the screen may fill in first. Never `off` or `keep_vehicle`.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PrefillAction"
+          },
+          "gcs_timeout_s": {
+            "description": "5..=120 s.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "gcs_timeout_s"
+        ],
+        "type": "object"
       },
       "LinkOriginName": {
         "enum": [
@@ -7409,6 +7876,17 @@
           "phase": {
             "$ref": "#/components/schemas/PadPhase"
           },
+          "resume_refused": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnverifiedKind",
+                "description": "Why the safety check refused the order's last resume of this vehicle (spec C-8).\n`never_pushed`, `differs` and `board_changed` stop the order's resumes until the operator\ncommands the vehicle; the others are tried again after 5 s. The vehicle stays held."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "waiting_for": {
             "oneOf": [
               {
@@ -7728,7 +8206,10 @@
           "share_disjoint",
           "airspace_prohibited",
           "airspace_advisory",
-          "airspace_unverified"
+          "airspace_unverified",
+          "rtl_below_terrain",
+          "too_many_rally_points",
+          "rally_alt_not_whole"
         ],
         "type": "string"
       },
@@ -7771,6 +8252,25 @@
         "required": [
           "lat_deg",
           "lon_deg"
+        ],
+        "type": "object"
+      },
+      "PlanRef": {
+        "additionalProperties": false,
+        "description": "A saved plan by library key and revision.",
+        "properties": {
+          "library_key": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "library_key",
+          "revision"
         ],
         "type": "object"
       },
@@ -7847,6 +8347,33 @@
         ],
         "type": "object"
       },
+      "PlannedWrite": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/ExactValue"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/SafetyField"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "wanted": {
+            "$ref": "#/components/schemas/ExactValue"
+          }
+        },
+        "required": [
+          "name",
+          "fields",
+          "current",
+          "wanted"
+        ],
+        "type": "object"
+      },
       "Position": {
         "description": "WGS84 degrees.",
         "properties": {
@@ -7894,6 +8421,14 @@
           "source"
         ],
         "type": "object"
+      },
+      "PrefillAction": {
+        "enum": [
+          "rtl",
+          "land",
+          "continue"
+        ],
+        "type": "string"
       },
       "PreviewHome": {
         "additionalProperties": false,
@@ -7957,6 +8492,21 @@
           "slot",
           "step_index",
           "added"
+        ],
+        "type": "object"
+      },
+      "PreviewWarning": {
+        "properties": {
+          "ack_required": {
+            "type": "boolean"
+          },
+          "warning": {
+            "$ref": "#/components/schemas/SafetyWarning"
+          }
+        },
+        "required": [
+          "warning",
+          "ack_required"
         ],
         "type": "object"
       },
@@ -8229,6 +8779,102 @@
           "version"
         ],
         "type": "object"
+      },
+      "RallyPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "alt_m": {
+            "description": "Above home.",
+            "format": "double",
+            "type": "number"
+          },
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "at",
+          "alt_m"
+        ],
+        "type": "object"
+      },
+      "RawParam": {
+        "description": "One parameter as read, for responses and records.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/ExactValue"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "RcState": {
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "enforced"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "params": {
+                "items": {
+                  "$ref": "#/components/schemas/RawParam"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "not_enforced"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "params",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "param": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "param",
+              "value",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "Reach": {
         "description": "Whether a compared sortie stays in the group: it must chain within 500 m of the first placed\nsortie of the group, the viewed one first.",
@@ -8565,6 +9211,13 @@
         ],
         "type": "object"
       },
+      "ReserveAction": {
+        "enum": [
+          "rtl",
+          "land"
+        ],
+        "type": "string"
+      },
       "RetrievalJob": {
         "description": "A retrieval job as the routes and the stream show it.",
         "properties": {
@@ -8712,6 +9365,41 @@
         ],
         "type": "string"
       },
+      "ReturnTarget": {
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TargetKind"
+          },
+          "return_alt_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "at",
+          "return_alt_m"
+        ],
+        "type": "object"
+      },
+      "ReturnTargets": {
+        "description": "Every place the firmware may return to. A superset: which one it picks is not modelled.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ReturnTarget"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidates"
+        ],
+        "type": "object"
+      },
       "RevertMission": {
         "additionalProperties": false,
         "properties": {
@@ -8855,10 +9543,377 @@
         ],
         "type": "object"
       },
+      "SafetyApplied": {
+        "description": "What a push left on the vehicle, for the upload record, the verification and the response.",
+        "properties": {
+          "fence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppliedFence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/FirmwareName"
+          },
+          "firmware_build": {
+            "$ref": "#/components/schemas/AppliedBuild",
+            "description": "The build from the AUTOPILOT_VERSION frame prepare read (R20)."
+          },
+          "firmware_version": {
+            "description": "`\"4.6.3\"`. A push never runs without the version.",
+            "type": "string"
+          },
+          "link_epoch": {
+            "description": "For information only: unique within one server run.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "link_loss": {
+            "$ref": "#/components/schemas/AppliedLinkLoss"
+          },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/AppliedParam"
+            },
+            "type": "array"
+          },
+          "premises": {
+            "description": "Names only read, with the values the judgment used. The final read-back found them\nunchanged.",
+            "items": {
+              "$ref": "#/components/schemas/RawParam"
+            },
+            "type": "array"
+          },
+          "rally": {
+            "$ref": "#/components/schemas/AppliedRally"
+          },
+          "verified_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/SafetyWarning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "firmware",
+          "firmware_version",
+          "firmware_build",
+          "link_epoch",
+          "params",
+          "link_loss",
+          "premises",
+          "rally",
+          "warnings",
+          "verified_at_ms"
+        ],
+        "type": "object"
+      },
+      "SafetyField": {
+        "description": "The field of the profile, or the always-on RC row, a row serves.",
+        "enum": [
+          "rtl_alt",
+          "gcs_link_loss",
+          "rc_loss",
+          "battery"
+        ],
+        "type": "string"
+      },
+      "SafetyPreview": {
+        "description": "What the preview route answers.",
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/LinkLossChoice",
+            "description": "The choice `writes` were planned for: the request's, or the suggestion when it gave none."
+          },
+          "current": {
+            "$ref": "#/components/schemas/CurrentSafety"
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/FirmwareName"
+          },
+          "suggested": {
+            "$ref": "#/components/schemas/Suggested"
+          },
+          "targets": {
+            "$ref": "#/components/schemas/ReturnTargets"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewWarning"
+            },
+            "type": "array"
+          },
+          "writes": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedWrite"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "firmware",
+          "current",
+          "suggested",
+          "choice",
+          "writes",
+          "warnings",
+          "targets"
+        ],
+        "type": "object"
+      },
+      "SafetyPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "lane": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link_loss": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkLossChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "SafetyProfile": {
         "additionalProperties": false,
-        "description": "Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it\nas fields, so a version 1 document reads as \"nothing set\".",
+        "description": "Per-mission safety settings (spec MIS-38). Every field may be unset, so a version 1 document\nwritten as `{}` reads as \"nothing set\".",
+        "properties": {
+          "battery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BatteryReserve"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fence_action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FenceAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "link_loss": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkLossPrefill",
+                "description": "What the upload screen fills in first. The upload request carries the operator's choice."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rally": {
+            "description": "Empty keeps the vehicle's rally points.",
+            "items": {
+              "$ref": "#/components/schemas/RallyPoint"
+            },
+            "type": "array"
+          },
+          "rtl_alt_m": {
+            "description": "Above home, 2..=3000 m.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
         "type": "object"
+      },
+      "SafetyPushRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ack_warnings": {
+            "description": "The warnings the operator acknowledged, as the mission upload takes them (M7, M8).",
+            "items": {
+              "$ref": "#/components/schemas/AckWarning"
+            },
+            "type": "array"
+          },
+          "confirm_link_loss": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConfirmLinkLoss"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "link_loss": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkLossChoice",
+                "description": "Missing or `null` is 422 `link_loss_required`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile": {
+            "$ref": "#/components/schemas/SafetyProfile"
+          }
+        },
+        "required": [
+          "profile",
+          "link_loss"
+        ],
+        "type": "object"
+      },
+      "SafetyWarning": {
+        "oneOf": [
+          {
+            "description": "The mission ends where the link-loss settings ignore a lost GCS link for good. Needs the\noperator's acknowledgement.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "mission_end_ignores_link_loss"
+                ],
+                "type": "string"
+              },
+              "end_step": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "end_step",
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "no_gcs_failsafe"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "gcs_failsafe_inert"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "rc_receiver_failsafe_flag_ignored"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A safety-only push while the vehicle holds a mission: that mission was not judged against\nthese values.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "mission_on_vehicle"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A fence that can turn on may cut a return this check does not judge (H1 to H5). Needs the\noperator's acknowledgement.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "rtl_fence_not_judged"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A return hovers instead of landing until a battery failsafe lands it (M1 to M8). Needs the\noperator's acknowledgement.",
+            "properties": {
+              "code": {
+                "enum": [
+                  "rtl_hover_forever"
+                ],
+                "type": "string"
+              },
+              "param": {
+                "type": "string"
+              },
+              "value": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "param",
+              "value",
+              "code"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SearchHit": {
         "properties": {
@@ -10172,6 +11227,30 @@
         ],
         "type": "object"
       },
+      "Suggested": {
+        "description": "The preview's suggestion. A prefill, so never an operator choice.",
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/LinkLossPrefill"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SuggestedFrom"
+          }
+        },
+        "required": [
+          "choice",
+          "source"
+        ],
+        "type": "object"
+      },
+      "SuggestedFrom": {
+        "description": "Where the preview's suggestion came from.",
+        "enum": [
+          "plan",
+          "builtin"
+        ],
+        "type": "string"
+      },
       "SurveyBasis": {
         "additionalProperties": false,
         "properties": {
@@ -10696,6 +11775,62 @@
         ],
         "type": "string"
       },
+      "TargetKind": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "home"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "index": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "rally"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "index",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "mission_landing"
+                ],
+                "type": "string"
+              },
+              "step": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "step",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "TelemetrySource": {
         "properties": {
           "current": {
@@ -10922,6 +12057,19 @@
           "offline",
           "fallback_off",
           "unreadable"
+        ],
+        "type": "string"
+      },
+      "UnverifiedKind": {
+        "description": "Why the safety check refused a mission entry (spec C-8).",
+        "enum": [
+          "never_pushed",
+          "differs",
+          "board_changed",
+          "unreadable",
+          "timeout",
+          "busy",
+          "battery_monitor_unsuitable"
         ],
         "type": "string"
       },
@@ -17125,6 +18273,134 @@
           }
         ],
         "summary": "A vehicle's STATUSTEXT lines, newest first."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/mission/safety": {
+      "post": {
+        "operationId": "push_vehicle_safety",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SafetyPushRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyApplied"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Pushes the safety profile alone, with the operator's link-loss choice. The push runs to its\nend even when the caller goes away."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/mission/safety/preview": {
+      "post": {
+        "operationId": "preview_vehicle_safety",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SafetyPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The vehicle's safety values now, the suggestion, and what a push would write. Writes nothing."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/onboard-fence": {

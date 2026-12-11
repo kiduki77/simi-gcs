@@ -12,6 +12,7 @@ pub mod ops;
 pub mod platform;
 pub mod records;
 pub mod roi_preview;
+mod safety;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -191,6 +192,13 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
+    let safety = safety::routes(
+        ops,
+        store.clone(),
+        library.clone(),
+        params.clone(),
+        param_writes.clone(),
+    );
     let calibrations = fleet_setup::calibration::Calibrations::new(
         param_writes.clone(),
         ops.guard.clone(),
@@ -303,6 +311,7 @@ pub fn assemble(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
         )
+        .nest(OPS_API, safety)
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),

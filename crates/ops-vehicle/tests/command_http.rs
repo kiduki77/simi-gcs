@@ -113,6 +113,93 @@ async fn a05_unparsed_request_during_the_ack_cancels_land_here() {
     assert_eq!(lands(&link), 0);
 }
 
+async fn router_with(commander: &ops_vehicle::Commander) -> (axum::Router, TempDir) {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
+        .nest(
+            "/api/ops/v1",
+            ops_vehicle::command::http::routes(commander.clone()),
+        )
+        .into_parts();
+    (router, dir)
+}
+
+async fn post_command(router: &axum::Router, body: &str) -> (StatusCode, serde_json::Value) {
+    let request = Request::post("/api/ops/v1/vehicles/1/commands")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// G4-22 V2, V4: a start the safety check refuses is 409 `safety_unverified` with its cause.
+#[tokio::test]
+async fn unverified_start_is_safety_unverified() {
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let (router, _dir) = router_with(&commander).await;
+    rig.identity(1, IdentityState::Ok);
+    let _pulse = rig.pulse(L1, 1, GUIDED);
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(HOME_LAT_E7));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    safety.answer(Err(ops_api::UnverifiedCause::Differs {
+        name: ops_api::ParamName::new("RTL_ALT").unwrap(),
+    }));
+    let (status, body) = post_command(&router, r#"{"verb":"mission_start"}"#).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "safety_unverified");
+    assert_eq!(body["params"]["cause"], "differs");
+    assert_eq!(body["params"]["name"], "RTL_ALT");
+
+    safety.answer(Err(ops_api::UnverifiedCause::NeverPushed));
+    let (status, body) = post_command(&router, r#"{"verb":"mission_start"}"#).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["params"]["cause"], "never_pushed");
+    assert!(link.sent().is_empty());
+}
+
+/// G4-22 V14: a start overtaken while its check ran is 409 `overtaken`.
+#[tokio::test]
+async fn start_overtaken_while_checked_is_overtaken() {
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let release = safety.hold();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let (router, _dir) = router_with(&commander).await;
+    rig.identity(1, IdentityState::Ok);
+    let _pulse = rig.pulse(L1, 1, GUIDED);
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(HOME_LAT_E7));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let start = tokio::spawn({
+        let router = router.clone();
+        async move { post_command(&router, r#"{"verb":"mission_start"}"#).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    commander
+        .issue(sysid(1), ops_vehicle::Command::Rtl, CommandSource::Operator)
+        .await
+        .unwrap();
+    release.notify_one();
+    let (status, body) = start.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "overtaken");
+}
+
 const LOITER: u32 = 5;
 
 /// The `outcome` the audit row of each command request carries, in order.

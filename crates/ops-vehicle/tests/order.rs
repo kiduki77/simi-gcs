@@ -122,6 +122,7 @@ fn fenced_commander(rig: &Rig, link: &FakeControl) -> Commander {
         Arc::new(link.clone()),
         rig.fences.subscribe(),
         None,
+        Arc::new(FakeSafety::default()),
     )
 }
 

@@ -16,7 +16,7 @@ use ops_api::{
     ParamName, ParamReading, Sysid, VehicleSnapshot, VehicleStates,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavMessage;
-use simi_mavlink::{Firmware, FirmwareVersion, ParamType, ParamValue, Profile};
+use simi_mavlink::{Firmware, FirmwareBuild, FirmwareVersion, ParamType, ParamValue, Profile};
 use tokio::sync::{broadcast, watch};
 use tokio::time::MissedTickBehavior;
 
@@ -38,8 +38,9 @@ pub struct VehicleParams {
     pub list: Option<Arc<ParamList>>,
     /// An automatic fetch the route was not ready for starts again no sooner than this.
     auto_retry_at: Option<Instant>,
-    /// The firmware version the autopilot last reported in this epoch.
-    version: Option<FirmwareVersion>,
+    /// The firmware version and build the autopilot last reported in this epoch, from one
+    /// AUTOPILOT_VERSION frame.
+    version: Option<(FirmwareVersion, FirmwareBuild)>,
 }
 
 impl VehicleParams {
@@ -220,6 +221,29 @@ impl Params {
         start(&self.inner, sysid, Trigger::Admin)
     }
 
+    /// The list of the epoch the fleet shows now, with that epoch. Refused while a fetch replaces
+    /// it.
+    pub fn list_now(&self, sysid: Sysid) -> Result<(LinkEpoch, Arc<ParamList>), NoCurrentList> {
+        self.current(sysid)
+            .map(|current| (current.epoch, current.list))
+    }
+
+    /// The version and build the autopilot last reported in the epoch the fleet shows now, with
+    /// that epoch. They are there before a list is fetched, and gone once the epoch ends.
+    pub fn firmware_version(
+        &self,
+        sysid: Sysid,
+    ) -> Option<(LinkEpoch, FirmwareVersion, FirmwareBuild)> {
+        let vehicle = self.inner.states.snapshot(sysid)?;
+        let book = self.inner.book.borrow();
+        let entry = book.vehicles.get(&sysid)?;
+        if entry.epoch != vehicle.link_epoch {
+            return None;
+        }
+        let (version, build) = entry.version?;
+        Some((entry.epoch, version, build))
+    }
+
     pub(crate) fn link(&self) -> &Arc<dyn LinkControl> {
         &self.inner.link
     }
@@ -301,7 +325,7 @@ pub(crate) struct Current {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NoCurrentList {
+pub enum NoCurrentList {
     UnknownVehicle,
     NotLoaded,
     Fetching,
@@ -414,7 +438,8 @@ async fn run(
         }
         match result {
             Ok(readings) => {
-                let list = list(firmware, entry.version, now, readings);
+                let version = entry.version.map(|(version, _)| version);
+                let list = list(firmware, version, now, readings);
                 entry.fetch = FetchState::Fetched {
                     at: now,
                     count: u16::try_from(list.params.len()).unwrap_or(u16::MAX),
@@ -531,7 +556,7 @@ async fn follow_fleet(
     }
 }
 
-fn autopilot_version(frame: &MavlinkFrame) -> Option<(Sysid, FirmwareVersion)> {
+fn autopilot_version(frame: &MavlinkFrame) -> Option<(Sysid, (FirmwareVersion, FirmwareBuild))> {
     let MavMessage::AUTOPILOT_VERSION(data) = &frame.message else {
         return None;
     };
@@ -539,7 +564,9 @@ fn autopilot_version(frame: &MavlinkFrame) -> Option<(Sysid, FirmwareVersion)> {
         return None;
     }
     let sysid = Sysid::new(u8::try_from(frame.header.system_id).ok()?)?;
-    Some((sysid, FirmwareVersion::from_autopilot_version(data)?))
+    let version = FirmwareVersion::from_autopilot_version(data)?;
+    let build = FirmwareBuild::from_autopilot_version(data)?;
+    Some((sysid, (version, build)))
 }
 
 fn reconcile(inner: &Arc<Inner>, fleet: &FleetSnapshot) {
