@@ -22,7 +22,7 @@ use simi_http::BoxFuture;
 use simi_store::Store;
 use tokio::sync::watch;
 
-use super::platform::settings::Settings;
+use super::platform::settings::{SectionSettings, Settings, SettingsSection};
 use super::safety::safety_links;
 use crate::config::PortRange;
 
@@ -361,9 +361,22 @@ impl SettingsAltitudeLimit {
 }
 
 impl AltitudeLimit for SettingsAltitudeLimit {
+    /// Unreadable settings are no limit, never a made-up one.
     fn max_agl(&self) -> BoxFuture<'_, Result<AglLimit, LimitUnreadable>> {
-        let _ = &self.settings;
-        todo!("G4-36: read map.altitude.default_max_agl_m")
+        Box::pin(async {
+            match self.settings.read(SettingsSection::Map).await {
+                Ok(view) => match view.settings {
+                    SectionSettings::Map(map) => {
+                        AglLimit::new(map.altitude.default_max_agl_m).ok_or(LimitUnreadable)
+                    }
+                    _ => unreachable!("the map section reads as map settings"),
+                },
+                Err(error) => {
+                    tracing::warn!(?error, "map settings unreadable; no altitude limit known");
+                    Err(LimitUnreadable)
+                }
+            }
+        })
     }
 }
 
