@@ -593,6 +593,21 @@ async fn print_openapi() -> Result<(), Error> {
         },
     );
     let catalog = Catalog::new(store.clone());
+    store
+        .migrate(&[
+            assistant::MIGRATIONS,
+            fleet_config::MIGRATIONS,
+            fleet_deploy::MIGRATIONS,
+            fleet_models::MIGRATIONS,
+            fleet_registry::MIGRATIONS,
+            ops_link::MIGRATIONS,
+            ops_mission::MIGRATIONS,
+            ops_records::MIGRATIONS,
+            ops_vehicle::fence::MIGRATIONS,
+            assembly::platform::first_run::MIGRATIONS,
+        ])
+        .await?;
+    // The sweep at open reads the models table, so it opens after the migrations.
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
@@ -602,19 +617,6 @@ async fn print_openapi() -> Result<(), Error> {
         assembly::models::unavailable_ports(),
     )
     .await?;
-    store
-        .migrate(&[
-            assistant::MIGRATIONS,
-            fleet_config::MIGRATIONS,
-            fleet_deploy::MIGRATIONS,
-            fleet_registry::MIGRATIONS,
-            ops_link::MIGRATIONS,
-            ops_mission::MIGRATIONS,
-            ops_records::MIGRATIONS,
-            ops_vehicle::fence::MIGRATIONS,
-            assembly::platform::first_run::MIGRATIONS,
-        ])
-        .await?;
     let registry = Registry::open(store.clone()).await?;
     let secrets = simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json"))?;
     let profiles = Profiles::open(store.clone(), secrets.clone()).await?;

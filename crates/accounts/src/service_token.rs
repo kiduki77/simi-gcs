@@ -226,8 +226,20 @@ impl Accounts {
 
     /// The name of a live service token pinned to the certificate with this fingerprint
     /// (lowercase hex sha256 of its DER): not revoked and not expired.
-    pub async fn live_studio(&self, _fingerprint_hex: &str) -> Result<Option<String>, AuthError> {
-        todo!("G5-22: Accounts::live_studio")
+    pub async fn live_studio(&self, fingerprint_hex: &str) -> Result<Option<String>, AuthError> {
+        let now_ms = unix_ms(self.inner.clock.wall());
+        let fingerprint = fingerprint_hex.to_owned();
+        let tokens = self
+            .inner
+            .store
+            .read(move |conn| pinned_to(conn, &fingerprint))
+            .await?;
+        Ok(tokens
+            .into_iter()
+            .find(|token| {
+                token.revoked_at_ms.is_none() && token.expires_at_ms.is_none_or(|at| at > now_ms)
+            })
+            .map(|token| token.name))
     }
 
     async fn live_token(&self, hash: TokenHash) -> Result<Option<ServiceToken>, AuthError> {
@@ -363,6 +375,14 @@ fn by_id(conn: &Connection, id: i64) -> Result<Option<ServiceToken>, AuthError> 
             token,
         )
         .optional()?)
+}
+
+fn pinned_to(conn: &Connection, peer_fingerprint: &str) -> Result<Vec<ServiceToken>, AuthError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM service_tokens WHERE peer_fingerprint = ?1 ORDER BY id DESC"
+    ))?;
+    let rows = statement.query_map([peer_fingerprint], token)?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn all(conn: &Connection) -> Result<Vec<ServiceToken>, AuthError> {

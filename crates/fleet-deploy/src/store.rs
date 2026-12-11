@@ -116,10 +116,25 @@ pub fn busy(conn: &Connection, sysids: &[Sysid]) -> Result<Vec<Sysid>, StoreErro
 /// Jobs not yet finished (`queued`, `dispatching`, `running`) whose artifacts include one with
 /// this sha256.
 pub fn open_jobs_with_artifact(
-    _conn: &Connection,
-    _sha256: &str,
+    conn: &Connection,
+    sha256: &str,
 ) -> Result<Vec<(JobId, RolloutId, Sysid)>, StoreError> {
-    todo!("G5-22: store::open_jobs_with_artifact")
+    let mut statement = conn.prepare(
+        "SELECT DISTINCT jobs.id, jobs.rollout_id, jobs.sysid
+         FROM jobs, json_each(jobs.artifacts)
+         WHERE jobs.state IN ('queued', 'dispatching', 'running')
+           AND json_extract(json_each.value, '$.sha256') = ?1
+         ORDER BY jobs.created_at, jobs.id",
+    )?;
+    let rows = statement.query_map([sha256], |row| {
+        let sysid: u8 = row.get(2)?;
+        Ok((
+            JobId::from_db(row.get(0)?),
+            RolloutId::from_db(row.get(1)?),
+            Sysid::new(sysid).ok_or_else(|| conversion(2, "sysid 0".into()))?,
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub fn insert_rollout(

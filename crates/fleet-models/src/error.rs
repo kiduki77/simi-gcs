@@ -205,6 +205,12 @@ impl From<StoreError> for ModelsError {
     }
 }
 
+impl From<simi_store::rusqlite::Error> for ModelsError {
+    fn from(error: simi_store::rusqlite::Error) -> Self {
+        ModelsError::from(StoreError::from(error))
+    }
+}
+
 impl std::fmt::Display for ModelsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.code())
