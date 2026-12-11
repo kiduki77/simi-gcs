@@ -813,6 +813,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exports held sorties to one signed `.simisortie` file, streamed. Every chosen sortie stays
+         *     reserved until the stream ends, drops, or its client reads nothing for 60 s.
+         */
+        post: operations["export_sorties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imports a `.simisortie` file. Nothing is published before the signature and every entry
+         *     verified; each sortie then commits on its own and answers its outcome.
+         */
+        post: operations["import_sorties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
         parameters: {
             query?: never;
@@ -2261,6 +2301,11 @@ export interface components {
              */
             next_before?: number | null;
         };
+        /** @description Which media to include. Every other file of each sortie is always included. */
+        ExportMedia: {
+            photos: boolean;
+            video: boolean;
+        };
         FeatureList: {
             features: components["schemas"]["FeatureView"][];
             /** Format: int32 */
@@ -2561,6 +2606,16 @@ export interface components {
              * @description A `.simiworld` archive of profile `gcs`.
              */
             file: string;
+        };
+        /** @enum {string} */
+        ImportOutcome: "indexed" | "replaced" | "repaired" | "unchanged" | "refused";
+        ImportRefusal: {
+            code: string;
+            params: Record<string, unknown>;
+        };
+        ImportSigner: {
+            fingerprint: string;
+            trust: components["schemas"]["SignerTrust"];
         };
         Imported: {
             mission: components["schemas"]["Mission"];
@@ -3959,6 +4014,8 @@ export interface components {
         };
         /** @enum {string} */
         ShapeKind: "polygon" | "polyline" | "point";
+        /** @enum {string} */
+        SignerTrust: "own" | "accepted";
         /** @description Where a step sits in the plan. */
         SlotRef: {
             /** @enum {string} */
@@ -4026,6 +4083,12 @@ export interface components {
             release_state?: components["schemas"]["SortieReleaseState"] | null;
             sortie_id: string;
         };
+        /** @description `POST /sorties/export`. */
+        SortieExportRequest: {
+            /** @description 1 to 200 held sorties. */
+            keys: components["schemas"]["SortieKeyRef"][];
+            media: components["schemas"]["ExportMedia"];
+        };
         /**
          * @description A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256
          *     in lowercase hex, and its size.
@@ -4036,6 +4099,25 @@ export interface components {
             path: string;
             role: string;
             sha256: string;
+        };
+        SortieImport: {
+            /** @description sha256 of the uploaded file, lowercase hex. */
+            archive_sha256: string;
+            results: components["schemas"]["SortieImportResult"][];
+            signer: components["schemas"]["ImportSigner"];
+        };
+        SortieImportResult: {
+            device_id: string;
+            /**
+             * Format: int64
+             * @description Files of the archive a held generation does not hold and that were not added.
+             */
+            files_not_added: number;
+            /** Format: int64 */
+            generation: number;
+            outcome: components["schemas"]["ImportOutcome"];
+            refusal?: components["schemas"]["ImportRefusal"] | null;
+            sortie_id: string;
         };
         /** @description A sortie key as a request names it. It may not parse. */
         SortieKeyRef: {
@@ -6923,6 +7005,164 @@ export interface operations {
             };
         };
     };
+    export_sorties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SortieExportRequest"];
+            };
+        };
+        responses: {
+            /** @description The archive */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": unknown;
+                };
+            };
+            /** @description no_sorties_chosen, too_many_sorties or sortie_export_too_large */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_held with device_id and sortie_id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_verified, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress or sortie_import_in_progress, each with device_id and sortie_id */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_sorties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The certificate fingerprint of a signer that is not this GCS, which an admin accepts. */
+                accept_signer: string | null;
+                /** @description Imports a sortie this GCS deleted. */
+                include_deleted: boolean;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieImport"];
+                };
+            };
+            /** @description upload_incomplete */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description accept_signer named by an operator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description upload_timeout */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description archive_signer_unknown, archive_import_running or gcs_storage_insufficient */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no Content-Length */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description archive_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description archive_signature_invalid, archive_invalid, archive_version_unsupported or archive_corrupt */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     delete_sortie: {
         parameters: {
             query?: never;
@@ -6961,7 +7201,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed */
+            /** @description retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, last_copy_unconfirmed or sortie_changed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7026,7 +7266,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere */
+            /** @description vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8312,7 +8552,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
+            /** @description vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -1897,6 +1897,14 @@ pub(crate) mod tests {
                     &ops,
                 ),
                 sortie_cache: &filler.handle(),
+                sortie_archives: &crate::assembly::records::sortie_archives(
+                    &retrievals,
+                    dir.path(),
+                    &registry,
+                    &Catalog::new(store.clone()),
+                )
+                .await
+                .unwrap(),
                 video: &crate::assembly::video::start(
                     dir.path(),
                     &crate::config::GcsConfig::default(),

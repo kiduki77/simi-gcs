@@ -2601,6 +2601,22 @@
         ],
         "type": "object"
       },
+      "ExportMedia": {
+        "description": "Which media to include. Every other file of each sortie is always included.",
+        "properties": {
+          "photos": {
+            "type": "boolean"
+          },
+          "video": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "photos",
+          "video"
+        ],
+        "type": "object"
+      },
       "FeatureList": {
         "properties": {
           "features": {
@@ -3633,6 +3649,46 @@
         },
         "required": [
           "file"
+        ],
+        "type": "object"
+      },
+      "ImportOutcome": {
+        "enum": [
+          "indexed",
+          "replaced",
+          "repaired",
+          "unchanged",
+          "refused"
+        ],
+        "type": "string"
+      },
+      "ImportRefusal": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ],
+        "type": "object"
+      },
+      "ImportSigner": {
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "trust": {
+            "$ref": "#/components/schemas/SignerTrust"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "trust"
         ],
         "type": "object"
       },
@@ -8234,6 +8290,13 @@
         ],
         "type": "string"
       },
+      "SignerTrust": {
+        "enum": [
+          "own",
+          "accepted"
+        ],
+        "type": "string"
+      },
       "SlotRef": {
         "description": "Where a step sits in the plan.",
         "oneOf": [
@@ -8467,6 +8530,26 @@
         ],
         "type": "object"
       },
+      "SortieExportRequest": {
+        "description": "`POST /sorties/export`.",
+        "properties": {
+          "keys": {
+            "description": "1 to 200 held sorties.",
+            "items": {
+              "$ref": "#/components/schemas/SortieKeyRef"
+            },
+            "type": "array"
+          },
+          "media": {
+            "$ref": "#/components/schemas/ExportMedia"
+          }
+        },
+        "required": [
+          "keys",
+          "media"
+        ],
+        "type": "object"
+      },
       "SortieFile": {
         "description": "A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256\nin lowercase hex, and its size.",
         "properties": {
@@ -8490,6 +8573,71 @@
           "role",
           "sha256",
           "bytes"
+        ],
+        "type": "object"
+      },
+      "SortieImport": {
+        "properties": {
+          "archive_sha256": {
+            "description": "sha256 of the uploaded file, lowercase hex.",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SortieImportResult"
+            },
+            "type": "array"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/ImportSigner"
+          }
+        },
+        "required": [
+          "archive_sha256",
+          "signer",
+          "results"
+        ],
+        "type": "object"
+      },
+      "SortieImportResult": {
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "files_not_added": {
+            "description": "Files of the archive a held generation does not hold and that were not added.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ImportOutcome"
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "generation",
+          "outcome",
+          "files_not_added"
         ],
         "type": "object"
       },
@@ -13426,6 +13574,165 @@
         "summary": "Held sorties older than `older_than_days`, oldest first, without those being retrieved."
       }
     },
+    "/api/ops/v1/sorties/export": {
+      "post": {
+        "operationId": "export_sorties",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SortieExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "The archive"
+          },
+          "400": {
+            "description": "no_sorties_chosen, too_many_sorties or sortie_export_too_large"
+          },
+          "404": {
+            "description": "sortie_not_held with device_id and sortie_id"
+          },
+          "409": {
+            "description": "sortie_not_verified, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress or sortie_import_in_progress, each with device_id and sortie_id"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Exports held sorties to one signed `.simisortie` file, streamed. Every chosen sortie stays\nreserved until the stream ends, drops, or its client reads nothing for 60 s."
+      }
+    },
+    "/api/ops/v1/sorties/import": {
+      "post": {
+        "operationId": "import_sorties",
+        "parameters": [
+          {
+            "description": "The certificate fingerprint of a signer that is not this GCS, which an admin accepts.",
+            "in": "path",
+            "name": "accept_signer",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Imports a sortie this GCS deleted.",
+            "in": "path",
+            "name": "include_deleted",
+            "required": true,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieImport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "upload_incomplete"
+          },
+          "403": {
+            "description": "accept_signer named by an operator"
+          },
+          "408": {
+            "description": "upload_timeout"
+          },
+          "409": {
+            "description": "archive_signer_unknown, archive_import_running or gcs_storage_insufficient"
+          },
+          "411": {
+            "description": "no Content-Length"
+          },
+          "413": {
+            "description": "archive_too_large"
+          },
+          "422": {
+            "description": "archive_signature_invalid, archive_invalid, archive_version_unsupported or archive_corrupt"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Imports a `.simisortie` file. Nothing is published before the signature and every entry\nverified; each sortie then commits on its own and answers its outcome."
+      }
+    },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
       "delete": {
         "operationId": "delete_sortie",
@@ -13474,7 +13781,7 @@
             "description": "sortie_not_held"
           },
           "409": {
-            "description": "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed"
+            "description": "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, last_copy_unconfirmed or sortie_changed"
           },
           "4XX": {
             "content": {
@@ -13553,7 +13860,7 @@
             "description": "sortie_not_held, device_not_paired or sortie_not_on_vehicle"
           },
           "409": {
-            "description": "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"
+            "description": "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"
           },
           "4XX": {
             "content": {
@@ -15212,7 +15519,7 @@
             "description": "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"
           },
           "409": {
-            "description": "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
+            "description": "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
           },
           "4XX": {
             "content": {

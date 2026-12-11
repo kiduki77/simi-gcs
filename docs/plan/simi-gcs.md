@@ -1629,6 +1629,8 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **의존.** G6-10, G5-22
 - **만든다.** `record-api/src/archive.rs`(`ArchiveManifest`. zip 안에 `sortie.json`, `events.jsonl`, `channels/*.jsonl`, 고른 미디어, GCS 사건, 비행한 계획, 카메라 사양 사본, origin, sha256 목록, 형식 판), `ops-records/src/archive_io.rs`(들여오기는 멱등). `POST /api/ops/v1/sorties/export`(`{ keys, media }`), `POST /sorties/import`.
 - 사진별 촬영 기록 `captures.jsonl`과 보정 파일 `calibration/*.json`은 G6-18이 더하고 형식 판을 올린다.
+- 형식은 `record-api/FORMAT.md`의 소티 보관 묶음 절이다. 기체 파일은 경로 그대로 `files/` 아래에 담고, GCS 사건은 `gcs_events.jsonl`, 카메라는 `cameras.json`(내보낼 때 달린 것), 비행한 계획은 `flown_plan.json`이다. 비행한 계획은 G4-09가 올린 기록을 남기기 전까지 `unavailable`이다.
+- 들여오기는 서명자를 본다. 다른 GCS가 서명한 묶음은 관리자가 `accept_signer`로 지문을 적어 다시 올린다. 지운 소티는 `include_deleted=true`일 때만 다시 들어온다. 들여온 소티의 맥락은 `sortie_context`(이전 0009)에 남아 다시 내보낼 때 그대로 나간다.
 - **검증.** 안전·계약. `archive_roundtrip_identical`, `import_idempotent`, 형식 시험 파일 `record-api/tests/fixtures/minimal.simisortie`(Studio가 같은 파일을 쓴다).
 - **끝.** 내보낸 아카이브를 다른 GCS에 들이면 같은 상세와 판정이 나온다.
 

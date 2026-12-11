@@ -26,7 +26,7 @@ async fn send(gcs: &Gcs, request: Request<Body>) -> (StatusCode, Option<String>,
     (status, disposition, body.to_vec())
 }
 
-fn export_request(keys: Value) -> Request<Body> {
+fn export_request(keys: &Value) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri(format!("{PREFIX}/sorties/export"))
@@ -73,14 +73,14 @@ async fn hold_one(gcs: &Gcs) {
 #[tokio::test]
 async fn an_export_names_between_one_and_two_hundred_sorties() {
     let gcs = gcs().await;
-    let (status, _, body) = send(&gcs, export_request(json!([]))).await;
+    let (status, _, body) = send(&gcs, export_request(&json!([]))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(code(&body), "no_sorties_chosen");
 
     let keys: Vec<Value> = (0..=200)
         .map(|at| json!({"device_id": DEVICE, "sortie_id": format!("3-20261208T{at:06}Z")}))
         .collect();
-    let (status, _, body) = send(&gcs, export_request(json!(keys))).await;
+    let (status, _, body) = send(&gcs, export_request(&json!(keys))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(code(&body), "too_many_sorties");
 }
@@ -91,18 +91,22 @@ async fn an_export_is_a_named_download_listing_the_mounted_cameras() {
     hold_one(&gcs).await;
     let (status, disposition, body) = send(
         &gcs,
-        export_request(json!([{"device_id": DEVICE, "sortie_id": S1}])),
+        export_request(&json!([{"device_id": DEVICE, "sortie_id": S1}])),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let disposition = disposition.expect("a content-disposition header");
     assert!(
-        disposition.starts_with("attachment; filename=\"sorties-") && disposition.ends_with(".simisortie\""),
+        disposition.starts_with("attachment; filename=\"sorties-")
+            && disposition.ends_with(".simisortie\""),
         "{disposition}"
     );
     let mut opened = archive::open(Cursor::new(body)).unwrap();
     let sortie = &opened.sorties[0];
-    assert_eq!(sortie.context.cameras.status, archive::ContextStatus::Included);
+    assert_eq!(
+        sortie.context.cameras.status,
+        archive::ContextStatus::Included
+    );
     assert_eq!(
         sortie.context.flown_plan.status,
         archive::ContextStatus::Unavailable,

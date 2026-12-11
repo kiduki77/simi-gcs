@@ -671,12 +671,6 @@ fn plan(inputs: &ArchiveInputs) -> Result<Vec<Planned<'_>>, InvalidReason> {
     Ok(planned)
 }
 
-/// The entry count and the summed signed bytes [`write`] would list, or why it would refuse.
-pub fn measure(inputs: &ArchiveInputs) -> Result<(usize, u64), InvalidReason> {
-    let planned = plan(inputs)?;
-    Ok((planned.len(), planned.iter().map(|entry| entry.bytes).sum()))
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignatureFile {
