@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "tokio"] }
 base64 = "0.22"
+design-api = { path = "../design-api" }
 hex = "0.4.3"
 ops-api = { path = "../ops-api" }
 serde = { version = "1", features = ["derive"] }
