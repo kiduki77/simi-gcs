@@ -17,6 +17,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep file:line in panics for a fraction of full debuginfo's link time and cache size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   ubuntu:
@@ -55,6 +57,9 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    env:
+      # rust-lld links the ~200 test binaries faster than MSVC link.exe.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps: *rust-steps
 
   deny:
