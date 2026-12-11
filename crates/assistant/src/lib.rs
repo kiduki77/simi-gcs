@@ -3,9 +3,11 @@
 //!
 //! The assistant reaches nothing on its own. A provider gets the question, the conversation so
 //! far, the turn's evidence rows, and for the length of the turn an MCP credential for the `Read`
-//! tools. Every tool call is a request through the server's own router as the operator, and its
-//! result becomes evidence rows the answer cites by address. Approval cards arrive with G7-03.
+//! and card tools. Every `Read` call is a request through the server's own router as the
+//! operator, and its result becomes evidence rows the answer cites by address. A card tool's call
+//! only drafts an approval card; nothing is written until its owner approves it (G7-03).
 
+mod cards;
 mod error;
 mod evidence;
 mod facts;
@@ -32,6 +34,10 @@ use simi_store::{Durability, Store, StoreError};
 use time::{OffsetDateTime, UtcOffset};
 use utoipa::ToSchema;
 
+pub use cards::{
+    AssistantCard, CARD_TTL, CardBasis, CardOutcome, CardRequest, CardRole, CardState, CardStep,
+    CardStepOutcome, MAX_BASIS_PER_CARD, MAX_CARDS_PER_TURN, MAX_REQUESTS_PER_CARD, StaleReason,
+};
 pub use error::AssistantError;
 pub use evidence::{AnswerPart, DroppedPart, EvidenceGuess, EvidenceProblem, EvidenceRow};
 pub use facts::{FactCard, FactFreshness, FactQuantity, FactValue, is_instant_key};
@@ -119,6 +125,8 @@ struct Inner {
     /// Running turns that may call tools, by the SHA-256 of their MCP credential, so looking one
     /// up compares no secret byte by byte.
     grants: Mutex<HashMap<CredentialKey, Arc<tools::Grant>>>,
+    /// Set once this process recovered cut-off cards and pruned old ones.
+    cards_ready: tokio::sync::OnceCell<()>,
 }
 
 type CredentialKey = [u8; 32];
@@ -172,6 +180,7 @@ impl Assistant {
                 toolbox: OnceLock::new(),
                 vehicles: OnceLock::new(),
                 grants: Mutex::new(HashMap::new()),
+                cards_ready: tokio::sync::OnceCell::new(),
             }),
         }
     }
@@ -352,7 +361,8 @@ impl Assistant {
     }
 
     /// One turn for `caller`. When a tool call finds the caller's session ended, the
-    /// conversation is closed and the turn answers [`AssistantError::SessionEnded`].
+    /// conversation is closed and the turn answers [`AssistantError::SessionEnded`]. The cards
+    /// the turn drafted are stored only when it answers.
     pub async fn turn(
         &self,
         caller: Caller,
@@ -390,6 +400,7 @@ impl Assistant {
                 next_checks: Vec::new(),
                 dropped: Vec::new(),
                 evidence: turn_rows,
+                cards: Vec::new(),
             });
         }
         let settings = self.settings().await?;
@@ -422,7 +433,7 @@ impl Assistant {
                 .answer(provider_request, key),
         )
         .await;
-        let results = match grant {
+        let (results, drafts) = match grant {
             Some((guard, grant, _)) => {
                 drop(guard);
                 if grant.session_ended() {
@@ -431,9 +442,9 @@ impl Assistant {
                     }
                     return Err(AssistantError::SessionEnded);
                 }
-                grant.results()
+                (grant.results(), grant.take_drafts())
             }
-            None => Vec::new(),
+            None => (Vec::new(), Vec::new()),
         };
         let answer = answer
             .map_err(|_| AssistantError::TurnTimeout(provider))?
@@ -442,6 +453,7 @@ impl Assistant {
                 ProviderFailure::RateLimited => AssistantError::RateLimited(provider),
                 ProviderFailure::BadAnswer => AssistantError::OutputRejected(provider),
             })?;
+        let cards = self.store_drafts(user_id, drafts).await?;
         let checked = evidence::check(
             answer.answer,
             &facts::FactSource {
@@ -472,6 +484,7 @@ impl Assistant {
             next_checks: checked.next_checks,
             dropped: checked.dropped,
             evidence,
+            cards,
         })
     }
 

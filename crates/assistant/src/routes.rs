@@ -1,5 +1,6 @@
-//! `/api/assistant/v1`. Nothing here is offered to the assistant as a write: a turn, a key, or a
-//! setting change is never something it may propose, and the MCP endpoint is not a tool.
+//! `/api/assistant/v1`. Nothing here is offered to the assistant as a write: a turn, a key, a
+//! setting change, or a card's approval is never something it may propose, and the MCP endpoint
+//! is not a tool.
 
 use std::net::SocketAddr;
 
@@ -15,6 +16,7 @@ use simi_http::{
 use simi_secrets::{Secret, SecretInfo};
 use utoipa::ToSchema;
 
+use crate::cards::CardOutcome;
 use crate::error::AssistantError;
 use crate::settings::{AssistantSettings, ProviderId};
 use crate::turn::{TurnReply, TurnRequest};
@@ -112,16 +114,20 @@ async fn post_turn(
 }
 
 /// Run an approval card the caller drafted: re-read its basis, then send each request through
-/// its own route as the caller, in order, at most once.
+/// its own route as the caller, in order, at most once. A request that fails stops the card.
 #[utoipa::path(post, path = "/cards/{card_id}/approve", params(("card_id" = String, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = CardOutcome)))]
 async fn approve_card(
-    _actor: Actor,
-    State(_assistant): State<Assistant>,
-    _headers: HeaderMap,
-    Path(_card_id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    todo!("G7-03 approve")
+    actor: Actor,
+    State(assistant): State<Assistant>,
+    headers: HeaderMap,
+    Path(card_id): Path<String>,
+) -> Result<Json<CardOutcome>, ApiError> {
+    let id = user_id(&actor)?;
+    let session = simi_http::session_cookie(&headers)
+        .map(|value| Secret::new(value.to_owned()))
+        .ok_or(HttpError::Unauthorized)?;
+    Ok(Json(assistant.approve(id, session, &card_id).await?))
 }
 
 /// The JSON-RPC body is a short message; tool arguments are a few short values.
