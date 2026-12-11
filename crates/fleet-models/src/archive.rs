@@ -12,6 +12,8 @@ use utoipa::ToSchema;
 use crate::approval::{Action, Approval, ModelOpenJob, Step, transition};
 use crate::compat::{Holding, STALE_AFTER, holding, observed_age};
 use crate::error::ModelsError;
+use crate::seams::Point;
+use crate::settings::{Located, StoreState};
 use crate::{FleetModels, Model, actor_name, now_ms, read_model};
 
 /// Per vehicle and overall budget of the fan-out a delete makes.
@@ -63,6 +65,49 @@ pub(crate) struct DeleteAudit {
 }
 
 impl FleetModels {
+    /// Removes a deleted model's blob and its pending name. The pending name stays, and the
+    /// answer is `true`, when the store is unavailable or the remove did not happen: the blob
+    /// is swept when the store is used again.
+    async fn remove_deleted_blob(
+        &self,
+        sha256: &str,
+        located: &Located,
+        state: StoreState,
+    ) -> bool {
+        if state != StoreState::Available {
+            return true;
+        }
+        let removed = match tokio::fs::remove_file(self.blob_path_in(&located.root, sha256)).await {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.still_available(located).await
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a deleted model's blob stays until the store is swept");
+                false
+            }
+        };
+        if !removed {
+            return true;
+        }
+        let sha = sha256.to_owned();
+        let cleaned = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute("DELETE FROM model_blob_pending WHERE sha256 = ?1", [&sha])?;
+                Ok::<_, ModelsError>(())
+            })
+            .await;
+        if cleaned.is_err() {
+            tracing::warn!(
+                sha256,
+                "a removed blob's pending name stays until the next sweep"
+            );
+        }
+        false
+    }
+
     pub(crate) async fn archive(
         &self,
         sha256: &str,
@@ -162,6 +207,12 @@ impl FleetModels {
             });
         }
 
+        let _store_use = self.store_user().await?;
+        let location = self.location();
+        let located = Located {
+            root: location.path,
+            generation: location.generation,
+        };
         let _blobs = self.inner.blobs.lock().await;
         let sha = sha256.to_owned();
         let audit = self
@@ -181,6 +232,12 @@ impl FleetModels {
                     "DELETE FROM models WHERE sha256 = ?1 AND archived_at IS NOT NULL",
                     [&sha],
                 )?;
+                tx.execute(
+                    "INSERT INTO model_blob_pending (sha256, reason, recorded_at) \
+                     VALUES (?1, 'delete', ?2) \
+                     ON CONFLICT (sha256) DO UPDATE SET reason = 'delete'",
+                    params![sha, now_ms()],
+                )?;
                 Ok::<_, ModelsError>(DeleteAudit {
                     approval_state: match lifecycle.approval {
                         Approval::Pending => "pending",
@@ -191,14 +248,13 @@ impl FleetModels {
                 })
             })
             .await?;
-        let files_deferred = match tokio::fs::remove_file(self.blob_path(sha256)).await {
-            Ok(()) => false,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => {
-                tracing::warn!(%error, "a deleted model's blob stays until the next start");
-                true
-            }
-        };
+        self.point(Point::DeleteCommitted {
+            sha256: sha256.to_owned(),
+        })
+        .await;
+        let files_deferred = self
+            .remove_deleted_blob(sha256, &located, location.state)
+            .await;
         Ok((
             ModelDeleted {
                 sha256: sha256.to_owned(),

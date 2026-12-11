@@ -1268,3 +1268,1016 @@ async fn a_profile_naming_a_deleted_model_refuses_its_next_edit() {
     assert_eq!(refused["code"], "unknown_model");
     assert_eq!(refused["params"], json!({ "model": sha256 }));
 }
+
+use fleet_models::seams::FsEvent;
+use fleet_models::{FleetModels, Seams};
+use http_body_util::BodyExt as _;
+
+use crate::assembly::platform::listener::{self, MAX_CONNECTIONS, WatchedListener};
+
+const MIB: usize = 1024 * 1024;
+
+/// The stream harness's admin password, so `login` works on a [`Seamed`] app too.
+const ADMIN_PASSWORD: &str = "correct horse battery";
+
+fn file_path(sha256: &str) -> String {
+    format!("/api/fleet/v1/models/{sha256}/file")
+}
+
+/// A model of `len` bytes that the `.pt` sniff accepts, other bytes for each `n`.
+fn big_model(n: u32, len: usize) -> Vec<u8> {
+    let mut data = [b"PK\x03\x04".as_slice(), format!("pytorch-{n}").as_bytes()].concat();
+    let mut fill = n.wrapping_mul(2_654_435_761);
+    while data.len() < len {
+        fill = fill.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        data.push(fill.to_le_bytes()[2]);
+    }
+    data.truncate(len);
+    data
+}
+
+/// Writes `byte` over the file at `path` at `offset`, keeping its length.
+fn overwrite_byte(path: &std::path::Path, offset: u64, byte: u8) {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.write_all(&[byte]).unwrap();
+    file.sync_all().unwrap();
+}
+
+/// `listener::serve` on a 127.0.0.1 socket until [`OnSocket::stop`].
+struct OnSocket {
+    addr: SocketAddr,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    serve: tokio::task::JoinHandle<()>,
+}
+
+impl OnSocket {
+    async fn start(router: Router) -> OnSocket {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        let (watched, _lost) = WatchedListener::new(tcp, MAX_CONNECTIONS);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let serve = tokio::spawn(listener::serve(watched, router, async move {
+            let _ = stopped.await;
+        }));
+        OnSocket {
+            addr,
+            stop: Some(stop),
+            serve,
+        }
+    }
+
+    /// Fires the stop.
+    fn stop(&mut self) {
+        self.stop.take().unwrap().send(()).unwrap();
+    }
+}
+
+/// A `GET` over a fresh connection to `addr`, with the response body unread.
+async fn get_over_socket(
+    addr: SocketAddr,
+    path: &str,
+    cookie: &str,
+) -> hyper::Response<hyper::body::Incoming> {
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tcp))
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(header::HOST, "localhost")
+        .header(header::COOKIE, cookie)
+        .body(http_body_util::Empty::<axum::body::Bytes>::new())
+        .unwrap();
+    sender
+        .send_request(request)
+        .await
+        .expect("the server answers with a head")
+}
+
+/// The next data frame's length. Panics at an end or an error.
+async fn first_data(body: &mut hyper::body::Incoming) -> u64 {
+    loop {
+        let frame = body
+            .frame()
+            .await
+            .expect("a data frame, not the end")
+            .expect("a data frame, not an error");
+        if let Some(data) = frame.data_ref() {
+            return u64::try_from(data.len()).unwrap();
+        }
+    }
+}
+
+/// Reads `body` to its end: the bytes that came, and how it ended.
+async fn read_to_end(body: &mut hyper::body::Incoming) -> (u64, Result<(), hyper::Error>) {
+    let mut bytes = 0;
+    loop {
+        match body.frame().await {
+            None => return (bytes, Ok(())),
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    bytes += u64::try_from(data.len()).unwrap();
+                }
+            }
+            Some(Err(error)) => return (bytes, Err(error)),
+        }
+    }
+}
+
+/// A download's head over a real socket: 200, the model's length, no chunked encoding.
+fn assert_length_delimited(
+    case: &str,
+    response: &hyper::Response<hyper::body::Incoming>,
+    size: u64,
+) {
+    assert_eq!(response.status(), StatusCode::OK, "{case}");
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .map(|value| value.to_str().unwrap()),
+        Some(size.to_string().as_str()),
+        "{case}: an explicit Content-Length"
+    );
+    assert!(
+        response.headers().get(header::TRANSFER_ENCODING).is_none(),
+        "{case}: no Transfer-Encoding"
+    );
+}
+
+/// A body that ended short of its `Content-Length` because the server closed the connection:
+/// hyper's length decoder reports that as an `UnexpectedEof` io error. A reset is not a close.
+fn assert_cut(case: &str, received: u64, end: &Result<(), hyper::Error>, size: u64) {
+    match end {
+        Ok(()) => panic!("{case}: the body ended cleanly after {received} of {size} bytes"),
+        Err(error) => assert!(
+            std::error::Error::source(error)
+                .and_then(|source| source.downcast_ref::<std::io::Error>())
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof),
+            "{case}: the connection closed short of Content-Length, got {error:?}"
+        ),
+    }
+    assert!(
+        received < size,
+        "{case}: {received} of {size} bytes, never all"
+    );
+}
+
+/// Approves `sha256` on a passing record from a Studio paired for the occasion.
+async fn approve_on_a_paired_studio(served: &Served, cookie: &str, sha256: &str, size: u64) {
+    let studio = StudioKey::new();
+    pair_studio(served, "lab studio", &studio.fingerprint_hex()).await;
+    let (status, evidence) = send(
+        &served.router,
+        "POST",
+        &format!("/api/fleet/v1/models/{sha256}/validation-records"),
+        cookie,
+        "application/octet-stream",
+        studio.sign(&passing(sha256, size)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{evidence}");
+    let (status, _, view) = call(
+        &served.router,
+        "GET",
+        &format!("/api/fleet/v1/models/{sha256}/approval"),
+        Some(cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let (status, _, approved) = call(
+        &served.router,
+        "POST",
+        &format!("/api/fleet/v1/models/{sha256}/approve"),
+        Some(cookie),
+        Some(json!({
+            "basis": "standard",
+            "approval_token": view["approval_token"],
+            "reason": "Studio simulation passed",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+}
+
+/// A `GET` through the router with `cookie`: the status and the body bytes.
+async fn get_bytes(router: &Router, path: &str, cookie: &str) -> (StatusCode, axum::body::Bytes) {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(header::HOST, "localhost")
+        .header(header::COOKIE, cookie)
+        .extension(ConnectInfo(FROM.parse::<SocketAddr>().unwrap()))
+        .body(Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, bytes)
+}
+
+/// The model routes behind real `accounts` sessions, with `FleetModels` opened on test seams.
+/// `serve_with` assembles the whole app but opens `FleetModels` without seams.
+struct Seamed {
+    router: Router,
+    models: FleetModels,
+    cookie: String,
+    store: Store,
+    accounts: Accounts,
+    dir: TempDir,
+}
+
+async fn open_seamed_models(
+    store: &Store,
+    accounts: &Accounts,
+    root: &std::path::Path,
+    seams: Seams,
+) -> FleetModels {
+    let mut ports = unavailable_ports();
+    ports.signers = Arc::new(StudioSigners(accounts.clone()));
+    ports.deployments = Arc::new(DeployJobs(store.clone()));
+    FleetModels::open_with_seams(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: root.join("default-store"),
+            max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
+        },
+        ports,
+        seams,
+    )
+    .await
+    .unwrap()
+}
+
+fn seamed_router(store: &Store, accounts: &Accounts, models: &FleetModels) -> Router {
+    Api::new(ApiContext::new(store.clone(), Arc::new(accounts.clone())))
+        .nest(crate::assembly::AUTH_API, accounts.routes())
+        .nest(crate::assembly::FLEET_API, models.routes())
+        .into_parts()
+        .0
+}
+
+async fn seamed(seams: Seams) -> Seamed {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store
+        .migrate(&[
+            simi_http::MIGRATIONS,
+            accounts::MIGRATIONS,
+            fleet_deploy::MIGRATIONS,
+            fleet_models::MIGRATIONS,
+            fleet_registry::MIGRATIONS,
+        ])
+        .await
+        .unwrap();
+    let install_token = dir.path().join("install-token");
+    crate::install_token::ensure(&install_token).unwrap();
+    let accounts = Accounts::new(
+        store.clone(),
+        accounts::Config {
+            install_token: install_token.clone(),
+            secure_cookie: false,
+            resync_every: accounts::RESYNC_EVERY,
+        },
+    );
+    let models = open_seamed_models(&store, &accounts, dir.path(), seams).await;
+    let router = seamed_router(&store, &accounts, &models);
+    let token = std::fs::read_to_string(&install_token).unwrap();
+    let (status, _, body) = call(
+        &router,
+        "POST",
+        "/api/auth/v1/first-admin",
+        None,
+        Some(json!({
+            "username": "admin",
+            "password": ADMIN_PASSWORD,
+            "install_token": token.trim(),
+        })),
+    )
+    .await;
+    assert!(status.is_success(), "first admin: {status} {body}");
+    let cookie = login(&router).await;
+    Seamed {
+        router,
+        models,
+        cookie,
+        store,
+        accounts,
+        dir,
+    }
+}
+
+impl Seamed {
+    /// A new `FleetModels` on the same database and default store, as a process restart opens
+    /// it. The old one is dropped; sessions carry over.
+    async fn reopen(self, seams: Seams) -> Seamed {
+        let Seamed {
+            router,
+            models,
+            cookie,
+            store,
+            accounts,
+            dir,
+        } = self;
+        drop(router);
+        drop(models);
+        let models = open_seamed_models(&store, &accounts, dir.path(), seams).await;
+        Seamed {
+            router: seamed_router(&store, &accounts, &models),
+            models,
+            cookie,
+            store,
+            accounts,
+            dir,
+        }
+    }
+
+    async fn ai_settings(&self) -> Value {
+        let (status, _, view) = call(
+            &self.router,
+            "GET",
+            "/api/fleet/v1/ai-settings",
+            Some(&self.cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        view
+    }
+
+    async fn move_store(&self, target: &std::path::Path) -> (StatusCode, Value) {
+        let (status, _, view) = call(
+            &self.router,
+            "PUT",
+            "/api/fleet/v1/ai-settings/model-store",
+            Some(&self.cookie),
+            Some(json!({ "path": target.to_str().unwrap(), "discard_missing": false })),
+        )
+        .await;
+        (status, view)
+    }
+
+    /// The view once the running move has left `copying`.
+    async fn move_ended(&self) -> Value {
+        loop {
+            let view = self.ai_settings().await;
+            if view["model_store"]["move"]["state"] != "copying" {
+                return view;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// `(result, outcome)` of each audit row of `kind`, oldest first.
+    async fn audit(&self, kind: &str) -> Vec<(String, Value)> {
+        self.store
+            .write(simi_store::Durability::Normal, |_| {
+                Ok::<_, simi_store::StoreError>(())
+            })
+            .await
+            .unwrap();
+        let kind = kind.to_owned();
+        self.store
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT result, params_json FROM audit_events WHERE kind = ?1 ORDER BY id",
+                )?;
+                let rows = statement
+                    .query_map([kind], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, simi_store::StoreError>(rows)
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(result, params)| {
+                let params: Value = serde_json::from_str(&params).unwrap();
+                (result, params["outcome"].clone())
+            })
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn package_requires_session() {
+    let served = served().await;
+    let cookie = login(&served.router).await;
+    let bytes = onnx_model(1);
+    let model = upload(&served.router, &cookie, "det-1.onnx", &bytes, "person").await;
+    let path = file_path(model["sha256"].as_str().unwrap());
+
+    let (status, _, body) = call(&served.router, "GET", &path, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(
+        body["code"], "unauthorized",
+        "an error envelope, no model bytes"
+    );
+
+    let studio = StudioKey::new();
+    let issued = served
+        .accounts
+        .issue_service_token(
+            &harness_admin(&served),
+            NewServiceToken {
+                name: "lab studio".to_owned(),
+                scope: TokenScope::SimAttach,
+                peer_fingerprint: studio.fingerprint_hex(),
+            },
+        )
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("GET")
+        .uri(&path)
+        .header(header::HOST, "localhost")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", issued.secret.expose()),
+        )
+        .extension(ConnectInfo(FROM.parse::<SocketAddr>().unwrap()))
+        .body(Body::empty())
+        .unwrap();
+    let response = served.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap_or(Value::Null);
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a live Studio token on a session route: {body}"
+    );
+    assert_eq!(body["code"], "forbidden");
+
+    let (status, _, signed_up) = call(
+        &served.router,
+        "POST",
+        "/api/auth/v1/signup",
+        None,
+        Some(json!({
+            "username": "pilot",
+            "password": "pilot password 1",
+            "name": "Pilot",
+            "contact": "pilot@example.invalid",
+        })),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {signed_up}");
+    let request_id: i64 = gcs_db(&served)
+        .query_row(
+            "SELECT id FROM signup_requests WHERE username = 'pilot'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, _, user) = call(
+        &served.router,
+        "POST",
+        &format!("/api/auth/v1/signup-requests/{request_id}/approve"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{user}");
+    let (status, _, reset) = call(
+        &served.router,
+        "POST",
+        &format!("/api/auth/v1/users/{}/reset-password", user["id"]),
+        Some(&cookie),
+        Some(json!({ "password": "temporary password 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{reset}");
+    let (status, must_change, me) = call(
+        &served.router,
+        "POST",
+        "/api/auth/v1/login",
+        None,
+        Some(json!({ "username": "pilot", "password": "temporary password 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let must_change = must_change.expect("a session cookie");
+    let (status, _, body) = call(&served.router, "GET", &path, Some(&must_change), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "password_change_required");
+
+    let (status, downloaded) = get_bytes(&served.router, &path, &cookie).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the same route serves a live session"
+    );
+    assert_eq!(downloaded.as_ref(), bytes.as_slice());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cuts_close_the_connection_over_a_real_socket() {
+    let served = served().await;
+    let cookie = login(&served.router).await;
+    let server = OnSocket::start(served.router.clone()).await;
+
+    let changed = big_model(1, MIB);
+    let size = u64::try_from(changed.len()).unwrap();
+    let model = upload(&served.router, &cookie, "changed.pt", &changed, "person").await;
+    let sha256 = model["sha256"].as_str().unwrap().to_owned();
+    let blob = served
+        .models
+        .gate(&sha256, Target::Sim)
+        .await
+        .expect("a live pending model goes to a sim vehicle")
+        .path;
+    let offset = size / 2;
+    overwrite_byte(&blob, offset, !changed[usize::try_from(offset).unwrap()]);
+    let mut response = get_over_socket(server.addr, &file_path(&sha256), &cookie).await;
+    assert_length_delimited("changed byte", &response, size);
+    let (received, end) = read_to_end(response.body_mut()).await;
+    assert_cut("changed byte", received, &end, size);
+
+    let revoked = big_model(2, 32 * MIB);
+    let size = u64::try_from(revoked.len()).unwrap();
+    let model = upload(&served.router, &cookie, "revoked.pt", &revoked, "person").await;
+    let sha256 = model["sha256"].as_str().unwrap().to_owned();
+    approve_on_a_paired_studio(&served, &cookie, &sha256, size).await;
+    let mut response = get_over_socket(server.addr, &file_path(&sha256), &cookie).await;
+    assert_length_delimited("revoke", &response, size);
+    let first = first_data(response.body_mut()).await;
+    let (status, _, body) = call(
+        &served.router,
+        "POST",
+        &format!("/api/fleet/v1/models/{sha256}/revoke"),
+        Some(&cookie),
+        Some(json!({ "reason": "field report" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (rest, end) = read_to_end(response.body_mut()).await;
+    assert_cut("revoke", first + rest, &end, size);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_cuts_downloads_in_flight() {
+    let served = served().await;
+    let cookie = login(&served.router).await;
+    let data = big_model(3, 32 * MIB);
+    let size = u64::try_from(data.len()).unwrap();
+    let model = upload(&served.router, &cookie, "large.pt", &data, "person").await;
+    let path = file_path(model["sha256"].as_str().unwrap());
+    let mut server = OnSocket::start(served.router.clone()).await;
+
+    let mut reading = get_over_socket(server.addr, &path, &cookie).await;
+    let mut paused = get_over_socket(server.addr, &path, &cookie).await;
+    assert_length_delimited("reading client", &reading, size);
+    assert_length_delimited("paused client", &paused, size);
+    let reading_first = first_data(reading.body_mut()).await;
+    let paused_first = first_data(paused.body_mut()).await;
+
+    served.models.shutdown();
+    let (rest, end) = read_to_end(reading.body_mut()).await;
+    assert_cut(
+        "a client that keeps reading, cut by shutdown() before the listener stops",
+        reading_first + rest,
+        &end,
+        size,
+    );
+
+    server.stop();
+    (&mut server.serve)
+        .await
+        .expect("serve returns although a client stopped reading");
+    let (rest, end) = read_to_end(paused.body_mut()).await;
+    assert_cut(
+        "a client that stopped reading",
+        paused_first + rest,
+        &end,
+        size,
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_with_download_and_settings_routes_builds() {
+    let served = served().await;
+    let (status, _, document) = call(
+        &served.router,
+        "GET",
+        "/api/gcs/v1/openapi.json",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let admin_write = |method: &'static str, path: &'static str, kind: &'static str| {
+        (
+            method,
+            path,
+            Role::Admin,
+            Some(kind),
+            AssistantClass::Forbidden,
+        )
+    };
+    let expected = [
+        (
+            "get",
+            "/api/fleet/v1/models/{sha256}/file",
+            Role::Operator,
+            None,
+            AssistantClass::Forbidden,
+        ),
+        (
+            "get",
+            "/api/fleet/v1/ai-settings",
+            Role::Operator,
+            None,
+            AssistantClass::Forbidden,
+        ),
+        admin_write(
+            "put",
+            "/api/fleet/v1/ai-settings/thresholds",
+            "fleet.ai_settings.thresholds",
+        ),
+        admin_write(
+            "put",
+            "/api/fleet/v1/ai-settings/model-store",
+            "fleet.ai_settings.model_store",
+        ),
+        admin_write(
+            "post",
+            "/api/fleet/v1/ai-settings/model-store/adopt",
+            "fleet.ai_settings.model_store_adopt",
+        ),
+        (
+            "get",
+            "/api/fleet/v1/model-record-signers",
+            Role::Admin,
+            None,
+            AssistantClass::Read,
+        ),
+        admin_write(
+            "post",
+            "/api/fleet/v1/model-record-signers",
+            "fleet.models.record_signer_add",
+        ),
+        admin_write(
+            "delete",
+            "/api/fleet/v1/model-record-signers/{fingerprint}",
+            "fleet.models.record_signer_remove",
+        ),
+    ];
+    for (method, path, ..) in &expected {
+        assert!(
+            document["paths"][path][method].is_object(),
+            "the served OpenAPI document has {method} {path}"
+        );
+    }
+    assert!(
+        document["paths"]["/api/fleet/v1/models/{sha256}/file"]["get"]["responses"]["200"]
+            ["content"]["application/octet-stream"]
+            .is_object(),
+        "the download answers application/octet-stream"
+    );
+
+    let store = Store::open(&served.dir.path().join("routes.db")).unwrap();
+    let api = Api::new(ApiContext::new(store, Arc::new(served.accounts.clone())))
+        .nest(crate::assembly::FLEET_API, served.models.routes());
+    let routes: Vec<_> = api.routes().collect();
+    for (method, path, role, kind, assistant) in expected {
+        let route = routes
+            .iter()
+            .find(|route| route.method.as_str().eq_ignore_ascii_case(method) && route.path == path)
+            .unwrap_or_else(|| panic!("{method} {path} is registered"));
+        assert_eq!(route.auth, Auth::Session(role), "{method} {path}");
+        assert_eq!(route.assistant, assistant, "{method} {path}");
+        match (kind, route.audit) {
+            (Some(kind), Audit::Audited(event)) => {
+                assert_eq!(event.name(), kind, "{method} {path}");
+            }
+            (None, Audit::NotAudited(_)) => {}
+            (kind, audit) => panic!("{method} {path}: expected {kind:?}, got {audit:?}"),
+        }
+    }
+    for route in &routes {
+        let reads = matches!(route.method.as_str(), "GET" | "HEAD");
+        assert!(
+            reads
+                || !matches!(
+                    route.assistant,
+                    AssistantClass::Read | AssistantClass::ReadWithin { .. }
+                ),
+            "{} {} writes and is not an assistant read",
+            route.method,
+            route.path
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_session_downloads_and_the_trust_list_changes_the_check() {
+    let served = served().await;
+    let cookie = login(&served.router).await;
+    let bytes = onnx_model(2);
+    let model = upload(&served.router, &cookie, "det-2.onnx", &bytes, "person").await;
+    let sha256 = model["sha256"].as_str().unwrap().to_owned();
+    let size = model["size"].as_u64().unwrap();
+
+    let (status, downloaded) = get_bytes(&served.router, &file_path(&sha256), &cookie).await;
+    assert_eq!(status, StatusCode::OK, "the admin's session downloads");
+    assert_eq!(
+        downloaded.as_ref(),
+        bytes.as_slice(),
+        "the bytes as uploaded"
+    );
+
+    let studio = StudioKey::new();
+    let fingerprint = studio.fingerprint_hex();
+    let record = studio.sign(&passing(&sha256, size));
+    let records = format!("/api/fleet/v1/models/{sha256}/validation-records");
+    let (status, refused) = send(
+        &served.router,
+        "POST",
+        &records,
+        &cookie,
+        "application/octet-stream",
+        record.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["code"], "validation_record_signer_untrusted");
+    assert_eq!(
+        refused["params"],
+        json!({ "signer_fingerprint": fingerprint })
+    );
+
+    let (status, _, added) = call(
+        &served.router,
+        "POST",
+        "/api/fleet/v1/model-record-signers",
+        Some(&cookie),
+        Some(json!({ "name": "field studio", "fingerprint": fingerprint })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{added}");
+    assert_eq!(added["created"], true);
+    let (status, imported) = send(
+        &served.router,
+        "POST",
+        &records,
+        &cookie,
+        "application/octet-stream",
+        record,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    assert_eq!(
+        imported["signer"],
+        json!({
+            "fingerprint": fingerprint,
+            "paired_name": null,
+            "listed_name": "field studio",
+            "trusted": true,
+        })
+    );
+    assert_eq!(imported["counts"], true);
+    let approval = format!("/api/fleet/v1/models/{sha256}/approval");
+    let (status, _, view) = call(&served.router, "GET", &approval, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["options"]["can_approve"], true,
+        "the listed record counts: {view}"
+    );
+
+    let (status, _, removed) = call(
+        &served.router,
+        "DELETE",
+        &format!("/api/fleet/v1/model-record-signers/{fingerprint}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    let (status, _, view) = call(&served.router, "GET", &approval, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["evidence"][0]["signer"],
+        json!({ "fingerprint": fingerprint, "paired_name": null, "trusted": false })
+    );
+    assert_eq!(
+        view["evidence"][0]["counts"], false,
+        "the record stops counting"
+    );
+    assert_eq!(view["options"]["can_approve"], false, "{view}");
+}
+
+/// Counts the move's buffer writes and holds the copying thread on the second until released.
+#[derive(Default)]
+struct HeldBuffer {
+    written: AtomicUsize,
+    held: tokio::sync::Notify,
+    released: Mutex<bool>,
+    wake: std::sync::Condvar,
+}
+
+impl HeldBuffer {
+    fn seams(self: &Arc<HeldBuffer>) -> Seams {
+        let buffers = Arc::clone(self);
+        Seams {
+            point: None,
+            fs: Some(Arc::new(move |event: FsEvent<'_>| {
+                if let FsEvent::MoveWrite { .. } = event
+                    && buffers.written.fetch_add(1, Ordering::SeqCst) + 1 == 2
+                {
+                    buffers.held.notify_one();
+                    let mut released = buffers.released.lock().unwrap();
+                    while !*released {
+                        released = buffers.wake.wait(released).unwrap();
+                    }
+                }
+                Ok(())
+            })),
+        }
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.wake.notify_all();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_stops_a_move() {
+    let buffers = Arc::new(HeldBuffer::default());
+    let app = seamed(buffers.seams()).await;
+    let data = big_model(4, 4 * MIB);
+    let model = upload(&app.router, &app.cookie, "large.pt", &data, "person").await;
+    let sha256 = model["sha256"].as_str().unwrap().to_owned();
+    let before = app.ai_settings().await["model_store"].clone();
+    let target = app.dir.path().join("moved-store");
+
+    let (status, view) = app.move_store(&target).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    buffers.held.notified().await;
+    app.models.shutdown();
+    buffers.release();
+
+    let app = app.reopen(Seams::default()).await;
+    let view = app.ai_settings().await;
+    assert_eq!(
+        view["model_store"]["path"], before["path"],
+        "the setting still names the old store"
+    );
+    assert_eq!(view["model_store"]["default"], true);
+    assert_eq!(view["model_store"]["previous_path"], Value::Null);
+
+    let (status, view) = app.move_store(&target).await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "the stopped target resumes: {view}"
+    );
+    let view = app.move_ended().await;
+    assert_eq!(view["model_store"]["move"]["state"], "done", "{view}");
+    assert_eq!(view["model_store"]["path"], target.to_str().unwrap());
+    let moved = app
+        .models
+        .gate(&sha256, Target::Sim)
+        .await
+        .expect("the model is served from the new store");
+    assert!(
+        moved
+            .path
+            .canonicalize()
+            .unwrap()
+            .starts_with(target.canonicalize().unwrap()),
+        "{}",
+        moved.path.display()
+    );
+    assert_eq!(std::fs::read(&moved.path).unwrap(), data);
+    assert!(
+        buffers.written.load(Ordering::SeqCst) <= 2,
+        "the stopped copy wrote no buffer after the one in progress"
+    );
+
+    let rows = app.audit("fleet.ai_settings.model_store").await;
+    let (result, outcome) = &rows[0];
+    assert!(
+        result == "result_unknown" || (result == "rejected" && outcome["reason"] == "stopped"),
+        "the stopped move is closed rejected `stopped` or left unknown: {result} {outcome}"
+    );
+}
+
+/// Blocks the marker check, the free-space read and the blob read forever once armed, as a
+/// hung network share does, and reports each step it holds.
+struct HungShare {
+    armed: std::sync::atomic::AtomicBool,
+    held: tokio::sync::watch::Sender<Vec<&'static str>>,
+}
+
+impl HungShare {
+    fn new() -> Arc<HungShare> {
+        Arc::new(HungShare {
+            armed: std::sync::atomic::AtomicBool::new(false),
+            held: tokio::sync::watch::channel(Vec::new()).0,
+        })
+    }
+
+    fn seams(self: &Arc<HungShare>) -> Seams {
+        let share = Arc::clone(self);
+        Seams {
+            point: None,
+            fs: Some(Arc::new(move |event: FsEvent<'_>| {
+                if !share.armed.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                let step = match event {
+                    FsEvent::MarkerCheck { .. } => "marker check",
+                    FsEvent::FreeSpace { .. } => "free space",
+                    FsEvent::BlobRead { .. } => "blob read",
+                    _ => return Ok(()),
+                };
+                share.held.send_modify(|held| held.push(step));
+                loop {
+                    std::thread::park();
+                }
+            })),
+        }
+    }
+}
+
+#[test]
+fn a_hung_share_does_not_hold_the_process_exit() {
+    let (exited, exit) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::run(async {
+            let share = HungShare::new();
+            let app = seamed(share.seams()).await;
+            let on_share = big_model(5, 2 * MIB);
+            let model = upload(&app.router, &app.cookie, "on-share.pt", &on_share, "person").await;
+            let streamed = model["sha256"].as_str().unwrap().to_owned();
+            let model = upload(
+                &app.router,
+                &app.cookie,
+                "gone.onnx",
+                &onnx_model(5),
+                "person",
+            )
+            .await;
+            let gone = model["sha256"].as_str().unwrap().to_owned();
+            let gone_blob = app.models.gate(&gone, Target::Sim).await.unwrap().path;
+            let mut server = OnSocket::start(app.router.clone()).await;
+            share.armed.store(true, Ordering::SeqCst);
+
+            let download = get_over_socket(server.addr, &file_path(&streamed), &app.cookie).await;
+            assert_eq!(download.status(), StatusCode::OK);
+            std::fs::remove_file(&gone_blob).unwrap();
+            let gone_path = file_path(&gone);
+            let (view, missing) = tokio::join!(
+                call(
+                    &app.router,
+                    "GET",
+                    "/api/fleet/v1/ai-settings",
+                    Some(&app.cookie),
+                    None
+                ),
+                call(&app.router, "GET", &gone_path, Some(&app.cookie), None),
+            );
+            assert_eq!(
+                view.0,
+                StatusCode::OK,
+                "the view answers without free space"
+            );
+            assert_ne!(missing.0, StatusCode::OK, "the missing blob is not served");
+            let mut held = share.held.subscribe();
+            held.wait_for(|held| {
+                ["marker check", "free space", "blob read"]
+                    .iter()
+                    .all(|step| held.contains(step))
+            })
+            .await
+            .expect("a marker check, a free-space read and a blob read hang");
+
+            server.stop();
+            app.models.shutdown();
+            (&mut server.serve)
+                .await
+                .expect("serve returns although blocking reads hang on the share");
+            drop(download);
+            app.store.close().await.unwrap();
+        });
+        exited.send(()).unwrap();
+    });
+    exit.recv()
+        .expect("the runtime exits although blocking threads hang on the share");
+}
