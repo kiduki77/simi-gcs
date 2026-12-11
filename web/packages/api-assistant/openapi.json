@@ -51,6 +51,47 @@
           }
         ]
       },
+      "AssistantCard": {
+        "properties": {
+          "basis": {
+            "items": {
+              "$ref": "#/components/schemas/CardBasis"
+            },
+            "type": "array"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expires_at_ms": {
+            "description": "Approving at or after this instant answers `card_expired`.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "128 random bits in hex.",
+            "type": "string"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/CardRequest"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CardState"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "created_at_ms",
+          "expires_at_ms",
+          "requests",
+          "basis"
+        ],
+        "type": "object"
+      },
       "AssistantSettings": {
         "additionalProperties": false,
         "description": "The whole of the assistant's settings. A write replaces all of it.",
@@ -67,6 +108,159 @@
           "routes"
         ],
         "type": "object"
+      },
+      "CardBasis": {
+        "description": "One value the card relies on, as the turn read it.",
+        "properties": {
+          "path": {
+            "description": "A JSON Pointer into the row.",
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "value": {
+            "description": "The cited JSON value, of any type."
+          }
+        },
+        "required": [
+          "source_id",
+          "path",
+          "value"
+        ],
+        "type": "object"
+      },
+      "CardOutcome": {
+        "description": "What approving a card did.",
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/AssistantCard"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/CardStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "card",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "CardRequest": {
+        "description": "One request of a card, as approving it sends it.",
+        "properties": {
+          "body": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "What the route does, from its documentation.",
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CardRole",
+                "description": "The role the route needs; `None` when any session may call it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tool": {
+            "description": "The card tool that drafted it.",
+            "type": "string"
+          },
+          "uri": {
+            "description": "The path with its arguments filled in, and its query.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "method",
+          "uri",
+          "description"
+        ],
+        "type": "object"
+      },
+      "CardRole": {
+        "description": "The role a session needs for a card's request.",
+        "enum": [
+          "operator",
+          "admin"
+        ],
+        "type": "string"
+      },
+      "CardState": {
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "failed",
+          "stale",
+          "expired",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "CardStep": {
+        "description": "How one request of an approved card ended.",
+        "properties": {
+          "body": {
+            "description": "The route's answer, when it is a JSON object of at most 64 KiB.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "The route's error code, for a failed request.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CardStepOutcome"
+          },
+          "status": {
+            "description": "The route's status, for a request that was answered.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "CardStepOutcome": {
+        "enum": [
+          "applied",
+          "failed",
+          "skipped",
+          "unknown"
+        ],
+        "type": "string"
       },
       "DroppedPart": {
         "properties": {
@@ -816,6 +1010,13 @@
           "answered_by": {
             "$ref": "#/components/schemas/AnsweredBy"
           },
+          "cards": {
+            "description": "The approval cards this turn drafted, pending until their owner approves them. They show\neven when the check hid the reply.",
+            "items": {
+              "$ref": "#/components/schemas/AssistantCard"
+            },
+            "type": "array"
+          },
           "conversation_id": {
             "type": "string"
           },
@@ -894,7 +1095,8 @@
           "guesses",
           "next_checks",
           "dropped",
-          "evidence"
+          "evidence",
+          "cards"
         ],
         "type": "object"
       },
@@ -946,6 +1148,58 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/assistant/v1/cards/{card_id}/approve": {
+      "post": {
+        "operationId": "approve_card",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "card_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardOutcome"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Run an approval card the caller drafted: re-read its basis, then send each request through\nits own route as the caller, in order, at most once. A request that fails stops the card."
+      }
+    },
     "/api/assistant/v1/conversations/{conversation_id}": {
       "delete": {
         "operationId": "close_conversation",
