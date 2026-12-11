@@ -81,6 +81,21 @@ pub enum Missing {
 pub enum Allow {
     Any,
     OneOf(&'static [i64]),
+    /// Every value but these.
+    NoneOf(&'static [i64]),
+    /// No value above this one.
+    AtMost(i64),
+}
+
+impl Allow {
+    pub fn admits(self, value: f64) -> bool {
+        match self {
+            Allow::Any => true,
+            Allow::OneOf(values) => values.iter().any(|allowed| *allowed as f64 == value),
+            Allow::NoneOf(values) => values.iter().all(|refused| *refused as f64 != value),
+            Allow::AtMost(limit) => value <= limit as f64,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +162,20 @@ impl Source {
     const fn allow(self, values: &'static [i64]) -> Source {
         Source {
             allow: Allow::OneOf(values),
+            ..self
+        }
+    }
+
+    const fn refuse(self, values: &'static [i64]) -> Source {
+        Source {
+            allow: Allow::NoneOf(values),
+            ..self
+        }
+    }
+
+    const fn at_most(self, limit: i64) -> Source {
+        Source {
+            allow: Allow::AtMost(limit),
             ..self
         }
     }
@@ -220,6 +249,11 @@ const CHANNEL: When = When::RcChannel;
 
 /// ArduPilot battery failsafe actions but 5 (Terminate) and undefined values (Q7).
 const AP_BATTERY_ACTIONS: &[i64] = &[0, 1, 2, 3, 4, 6, 7];
+/// The first battery's critical actions that end on the ground or at home (Q27): voltage Critical
+/// can come before the written Low action and replaces it.
+const AP_CRITICAL_ACTIONS: &[i64] = &[1, 2, 3, 4, 6];
+/// PX4 `CBRK_SUPPLY_CHK` key that switches the battery failsafe off (Q25).
+const PX4_SUPPLY_BREAKER_KEY: i64 = 894_281;
 /// PX4 `GF_ACTION` but 4 (Terminate) (Q16).
 const PX4_FENCE_ACTIONS: &[i64] = &[0, 1, 2, 3, 5];
 
@@ -267,7 +301,7 @@ const SOURCE: &[Source] = &[
     row(COPTER, "BATT_CRT_MAH", PREMISE, REFUSE, BATTERY),
     row(COPTER, "BATT_LOW_MAH", WRITE, REFUSE, BATTERY),
     row(COPTER, "BATT_FS_LOW_ACT", WRITE, REFUSE, BATTERY),
-    row(COPTER, "BATT_FS_CRT_ACT", PREMISE, SKIP, BATTERY).allow(AP_BATTERY_ACTIONS),
+    row(COPTER, "BATT_FS_CRT_ACT", PREMISE, SKIP, BATTERY).allow(AP_CRITICAL_ACTIONS),
     row(COPTER, "BATT_CRT_VOLT", PREMISE, SKIP, BATTERY),
     row(COPTER, "BATT_LOW_TIMER", PREMISE, SKIP, BATTERY),
     row(COPTER, "BATT_FS_VOLTSRC", PREMISE, SKIP, BATTERY),
@@ -284,6 +318,17 @@ const SOURCE: &[Source] = &[
     row(COPTER, "BATT{2..9}_FS_VOLTSRC", PREMISE, SKIP, INSTANCE),
     row(COPTER, "BATT{2..9}_CAPACITY", PREMISE, SKIP, INSTANCE),
     row(COPTER, "BATT{2..9}_OPTIONS", PREMISE, SKIP, INSTANCE),
+    row(COPTER, "AFS_ENABLE", PREMISE, SKIP, ALWAYS).allow(&[0]),
+    row(COPTER, "TMODE_ENABLE", PREMISE, SKIP, ALWAYS).allow(&[0]),
+    row(COPTER, "CHUTE_ENABLED", PREMISE, SKIP, ALWAYS),
+    row(COPTER, "CHUTE_CRT_SINK", PREMISE, SKIP, ALWAYS).at_most(0),
+    row(COPTER, "BATTA_MONITOR", PREMISE, SKIP, BATTERY).allow(&[0]),
+    row(COPTER, "BATTB_MONITOR", PREMISE, SKIP, BATTERY).allow(&[0]),
+    row(COPTER, "BATTC_MONITOR", PREMISE, SKIP, BATTERY).allow(&[0]),
+    row(COPTER, "BATTD_MONITOR", PREMISE, SKIP, BATTERY).allow(&[0]),
+    row(COPTER, "BATTE_MONITOR", PREMISE, SKIP, BATTERY).allow(&[0]),
+    row(COPTER, "BATTF_MONITOR", PREMISE, SKIP, BATTERY).allow(&[0]),
+    row(COPTER, "BATTG_MONITOR", PREMISE, SKIP, BATTERY).allow(&[0]),
     row(PX4, "RTL_RETURN_ALT", WRITE, REFUSE, ALWAYS),
     row(PX4, "RTL_TYPE", PREMISE, REFUSE, ALWAYS),
     row(PX4, "RTL_CONE_ANG", PREMISE, REFUSE, ALWAYS),
@@ -316,4 +361,9 @@ const SOURCE: &[Source] = &[
     row(PX4, "BAT1_SOURCE", PREMISE, REFUSE, BATTERY),
     row(PX4, "BAT2_SOURCE", PREMISE, SKIP, BATTERY),
     row(PX4, "BAT3_SOURCE", PREMISE, SKIP, BATTERY),
+    row(PX4, "CBRK_SUPPLY_CHK", PREMISE, SKIP, ALWAYS).refuse(&[PX4_SUPPLY_BREAKER_KEY]),
+    row(PX4, "COM_GNSSLOSS_ACT", PREMISE, SKIP, ALWAYS).allow(&[0, 1, 2]),
+    row(PX4, "COM_POS_LOW_ACT", PREMISE, SKIP, ALWAYS).allow(&[0, 1, 2, 3, 5]),
+    row(PX4, "COM_WIND_MAX_ACT", PREMISE, SKIP, ALWAYS).allow(&[0, 1, 2, 3, 5]),
+    row(PX4, "COM_ARM_ODID", PREMISE, SKIP, ALWAYS).allow(&[0, 1, 2, 3, 4]),
 ];

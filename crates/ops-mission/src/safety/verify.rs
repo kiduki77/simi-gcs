@@ -12,8 +12,8 @@ use simi_store::{Store, StoreError};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    AppliedBuild, Compared, FirmwareName, Holder, ReadCause, SafetyApplied, SafetyReader,
-    VehicleTurns, read_names, version_text,
+    AppliedBuild, Compared, FirmwareName, Holder, ReadCause, SafetyApplied, SafetyField,
+    SafetyReader, VehicleTurns, read_names, version_text,
 };
 
 /// The whole check, turn and reads included.
@@ -131,6 +131,13 @@ pub async fn verify_safety(
         if !matches {
             return Err(UnverifiedCause::Differs { name: name.clone() });
         }
+    }
+    let reserve = applied
+        .params
+        .iter()
+        .any(|param| param.fields.contains(&SafetyField::Battery));
+    if reserve && !reader.battery_remaining_reported(sysid) {
+        return Err(UnverifiedCause::BatteryMonitorUnsuitable);
     }
     if reuse == Reuse::RecentPass {
         cache.keep(

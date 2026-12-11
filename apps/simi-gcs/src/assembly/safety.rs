@@ -3,6 +3,7 @@
 //! `ops-vehicle` onboard fences.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use fleet_setup::params::{
     InvalidValue, NoCurrentList, ParamWrites, Params, SafetyRow, SafetyWanted, SafetyWrite,
@@ -24,6 +25,7 @@ use ops_mission::safety::{
     RowOutcome, SafetyReader, SafetyVehicle, VehicleIdentity, VehicleTurns, Wanted, verify_safety,
 };
 use ops_vehicle::fence::{BreachAction, OnboardError, OnboardFences};
+use ops_vehicle::fresh::fresh_value;
 use simi_http::{Actor, Routes};
 use simi_store::Store;
 
@@ -147,8 +149,11 @@ impl SafetyReader for VehicleSafety {
         self.link.read_param(sysid, name)
     }
 
-    fn battery_remaining_reported(&self, _sysid: Sysid) -> bool {
-        todo!("G4-22 Q32, Q33: the snapshot's fresh battery report")
+    fn battery_remaining_reported(&self, sysid: Sysid) -> bool {
+        self.states.snapshot(sysid).is_some_and(|snapshot| {
+            fresh_value(&snapshot.battery, Instant::now())
+                .is_some_and(|battery| battery.remaining_pct.is_some())
+        })
     }
 }
 

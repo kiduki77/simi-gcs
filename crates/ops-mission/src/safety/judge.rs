@@ -11,7 +11,7 @@ use super::params::{
     AP_FENCE_ALT_BIT, AP_FENCE_POLYGON_BIT, AP_GCS_RECORDED, GcsSysid, Layout, PX4_DLL_RECORDED,
     int_of, param_name,
 };
-use super::table::{Allow, Kind, When};
+use super::table::{Kind, When};
 use super::{
     HoverCause, LinkLossChoice, LinkLossValues, ParamWrite, Px4Cone, RawParam, RcState, ReadSet,
     ReturnModel, ReturnTarget, ReturnTargets, SafetyError, SafetyWarning, TargetKind, Wanted,
@@ -23,8 +23,9 @@ pub(crate) const OURS: i64 = 255;
 
 /// `RTL_ALT_TYPE` the straight return model judges: relative to home (planning decision 22).
 const RTL_ALT_TYPES: &[i64] = &[0];
-/// PX4 `RTL_TYPE` that return in a straight line (R-X7). 2 and 4 follow the mission path.
-const RTL_TYPES: &[i64] = &[0, 1, 3, 5];
+/// PX4 `RTL_TYPE` that return in a straight line (R-X7). 2 and 4 follow the mission path; 5
+/// lands where the vehicle is when no rally point is found (V3-B2).
+const RTL_TYPES: &[i64] = &[0, 1, 3];
 /// PX4 `COM_RC_IN_MODE` under which a lost RC is noticed (R-X11).
 const RC_IN_MODES: &[i64] = &[0, 2, 3, 5, 6, 7, 8];
 /// PX4 `BAT1_SOURCE` that report a battery state.
@@ -129,13 +130,11 @@ pub(crate) fn judge(
     Ok(warnings)
 }
 
-/// Refuses a value outside its row's allowlist (Q7, Q16), and an ArduCopter fence altitude frame
-/// other than above home while the cap is in force (L4e): the model's cap is above home.
+/// Refuses a value outside its row's allowlist (Q7, Q16, Q23 to Q28), and an ArduCopter fence
+/// altitude frame other than above home while the cap is in force (L4e): the model's cap is above
+/// home.
 fn allowed(layout: &Layout, read: &ReadSet, profile: &SafetyProfile) -> Result<(), SafetyError> {
     for listed in &layout.listed {
-        let Allow::OneOf(values) = listed.row.allow else {
-            continue;
-        };
         let judged = match (listed.row.kind, listed.row.when) {
             // The stage writes its own value.
             (Kind::FenceStage, _) if profile.fence_action.is_some() => false,
@@ -145,7 +144,7 @@ fn allowed(layout: &Layout, read: &ReadSet, profile: &SafetyProfile) -> Result<(
         let Some(value) = real_of(read, listed.name.as_str()) else {
             continue;
         };
-        if judged && !values.iter().any(|allowed| *allowed as f64 == value) {
+        if judged && !listed.row.allow.admits(value) {
             return Err(SafetyError::ParamUnsupported {
                 param: listed.name.clone(),
                 value,
@@ -600,6 +599,15 @@ pub(crate) fn comparisons(
         }
     }
     out
+}
+
+/// The battery monitor setting a reserve requires: ArduPilot `BATT_MONITOR`, PX4 `BAT1_SOURCE`.
+pub(crate) fn battery_monitor(firmware: Firmware, read: &ReadSet) -> i64 {
+    let name = match firmware {
+        Firmware::ArduPilot => "BATT_MONITOR",
+        Firmware::Px4 => "BAT1_SOURCE",
+    };
+    int_of(read, name).unwrap_or(0)
 }
 
 /// The names the preview shows as the vehicle's battery reserve.

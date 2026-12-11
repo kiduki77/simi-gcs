@@ -920,6 +920,12 @@ async fn survey(
     let link_loss = judge::effective_link_loss(identity.firmware, &rows, &read);
     let mut warnings = judge::judge(&layout, &read, profile, choice, link_loss, rc_refuses)?;
     warnings.extend(judge::hover_bound(&layout, &read, profile)?);
+    // Without a remaining percentage the vehicle's battery failsafe never fires (Q32).
+    if profile.battery.is_some() && !vehicle.battery_remaining_reported(sysid) {
+        return Err(SafetyError::BatteryMonitorUnsuitable {
+            monitor: judge::battery_monitor(identity.firmware, &read),
+        });
+    }
     let rally_previous = vehicle
         .download_rally(sysid)
         .await

@@ -62,9 +62,13 @@ impl UnverifiedCause {
 }
 
 impl UnverifiedKind {
-    /// Asking again cannot pass without the operator: no push, a changed value, another board.
+    /// Asking again cannot pass without the operator: no push, a changed value, another board, a
+    /// battery that reports no remaining percentage.
     pub fn permanent(self) -> bool {
-        matches!(self, Self::NeverPushed | Self::Differs | Self::BoardChanged)
+        matches!(
+            self,
+            Self::NeverPushed | Self::Differs | Self::BoardChanged | Self::BatteryMonitorUnsuitable
+        )
     }
 }
 
