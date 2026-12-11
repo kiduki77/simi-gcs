@@ -839,7 +839,7 @@ mod tests {
     }
 
     /// Vehicle [`SYSID`] on a live, trusted ArduPilot link, `armed` as told by telemetry.
-    fn param_vehicle(armed: ops_api::Armed) -> ops_api::VehicleSnapshot {
+    fn param_vehicle(armed: ops_api::Armed, epoch: ops_api::LinkEpoch) -> ops_api::VehicleSnapshot {
         let sysid = ops_api::Sysid::new(SYSID).unwrap();
         let route = ops_api::RouteSummary {
             link: ops_api::LinkId::new(1),
@@ -858,7 +858,7 @@ mod tests {
             ops_api::Availabilities::from_fn(|_| ops_api::Availability::Allowed),
             Stamp::now(),
         );
-        vehicle.link_epoch = ops_api::LinkEpoch::fresh();
+        vehicle.link_epoch = epoch;
         vehicle.profile = simi_mavlink::Profile::Resolved {
             firmware: simi_mavlink::Firmware::ArduPilot,
         };
@@ -922,12 +922,13 @@ mod tests {
         prober.router.set(router.clone()).ok().unwrap();
         let cookie = "simi_session=admin";
 
+        let epoch = ops_api::LinkEpoch::fresh();
         let put = |armed| {
             fleet.send_modify(|snapshot| {
                 let mut vehicles = std::collections::BTreeMap::clone(snapshot);
                 vehicles.insert(
                     ops_api::Sysid::new(SYSID).unwrap(),
-                    Arc::new(param_vehicle(armed)),
+                    Arc::new(param_vehicle(armed, epoch)),
                 );
                 *snapshot = Arc::new(vehicles);
             });
