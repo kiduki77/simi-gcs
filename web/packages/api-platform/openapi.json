@@ -47,6 +47,23 @@
         ],
         "type": "object"
       },
+      "AltitudeSettings": {
+        "additionalProperties": false,
+        "description": "Read on every altitude command's validation and by the mission altitude check (spec C-9).",
+        "properties": {
+          "default_max_agl_m": {
+            "description": "Metres above the ground no mission or command flies without an approval number. Whole\nmetres, 1 to 10000.",
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "default_max_agl_m"
+        ],
+        "type": "object"
+      },
       "AuditEvent": {
         "properties": {
           "actor": {
@@ -630,6 +647,10 @@
         "properties": {
           "airspace": {
             "$ref": "#/components/schemas/AirspaceSettings"
+          },
+          "altitude": {
+            "$ref": "#/components/schemas/AltitudeSettings",
+            "description": "A document saved without it reads, and saves, as the default 150."
           },
           "terrain": {
             "$ref": "#/components/schemas/TerrainSettings"

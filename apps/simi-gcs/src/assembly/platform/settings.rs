@@ -261,6 +261,7 @@ pub const DEFAULT_MAX_AGL_M: u32 = 150;
 pub struct AltitudeSettings {
     /// Metres above the ground no mission or command flies without an approval number. Whole
     /// metres, 1 to 10000.
+    #[schema(minimum = 1, maximum = 10_000)]
     pub default_max_agl_m: u32,
 }
 
