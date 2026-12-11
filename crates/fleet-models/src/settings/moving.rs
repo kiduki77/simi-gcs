@@ -298,7 +298,7 @@ fn write_failure(error: &io::Error) -> Failure {
     }
 }
 
-enum Copied {
+enum CopyOutcome {
     Kept,
     Copied(u64),
     Discarded,
@@ -334,17 +334,17 @@ struct BlobCopy {
 impl BlobCopy {
     /// Copies one blob to `<sha256>.partial`, checks its digest, syncs it and renames it into
     /// place. Blocking.
-    fn run(self, created: &mut Vec<PathBuf>) -> Result<Copied, Failure> {
+    fn run(self, created: &mut Vec<PathBuf>) -> Result<CopyOutcome, Failure> {
         let seams = self.models.inner.seams.clone();
         let sha = self.sha256.clone();
         let dest = self.target.join(BLOBS_DIR).join(&self.sha256);
         if verified(&dest, self.size, &self.sha256) {
-            return Ok(Copied::Kept);
+            return Ok(CopyOutcome::Kept);
         }
         let source = self.source.join(BLOBS_DIR).join(&self.sha256);
         let (mut input, stamp) = match open_blob(&source, self.size) {
             Ok(opened) => opened,
-            Err(BlobRefusal::Missing) if self.discard_missing => return Ok(Copied::Discarded),
+            Err(BlobRefusal::Missing) if self.discard_missing => return Ok(CopyOutcome::Discarded),
             Err(BlobRefusal::Missing) => return Err(Failure::SourceMissing { sha256: sha }),
             Err(BlobRefusal::Placeholder(_)) => {
                 return Err(Failure::SourceUnreadable { sha256: sha });
@@ -402,7 +402,7 @@ impl BlobCopy {
         if let Some(last) = created.last_mut() {
             *last = dest;
         }
-        Ok(Copied::Copied(copied))
+        Ok(CopyOutcome::Copied(copied))
     }
 }
 
@@ -842,12 +842,12 @@ impl FleetModels {
                 stop: Arc::clone(&self.inner.stop_flag),
             };
             match blocking(created, move |created| copy.run(created)).await? {
-                Copied::Kept => present += 1,
-                Copied::Copied(bytes) => {
+                CopyOutcome::Kept => present += 1,
+                CopyOutcome::Copied(bytes) => {
                     present += 1;
                     copied_bytes += bytes;
                 }
-                Copied::Discarded => discarded.push(sha256),
+                CopyOutcome::Discarded => discarded.push(sha256),
             }
         }
         self.stopped()?;

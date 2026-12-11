@@ -420,7 +420,7 @@ where
             Some(stall) => {
                 ready!(stall.as_mut().poll(cx));
                 Poll::Ready(Some(Err(
-                    "the request body sent nothing after the server stopped".into()
+                    "the request body sent nothing after the server stopped".into(),
                 )))
             }
             None => Poll::Pending,

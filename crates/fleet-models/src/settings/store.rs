@@ -331,9 +331,8 @@ pub(crate) fn check_marker(check: MarkerCheck) -> MarkerOutcome {
             let Some(known) = first_open else {
                 return MarkerOutcome::Unavailable(Reason::NotThisStore);
             };
-            let listing = match list_blobs(&root) {
-                Ok(listing) => listing,
-                Err(_) => return MarkerOutcome::Unavailable(Reason::Unreadable),
+            let Ok(listing) = list_blobs(&root) else {
+                return MarkerOutcome::Unavailable(Reason::Unreadable);
             };
             if !listing.iter().all(|name| known.knows(name)) {
                 return MarkerOutcome::Unavailable(Reason::NotThisStore);
@@ -491,14 +490,13 @@ impl FleetModels {
     /// Removes the blobs `kind` allows from `located`'s `blobs/`, then the pending rows whose
     /// file is gone. Stops when the location changes.
     pub(crate) async fn sweep(&self, located: &Located, kind: Sweep) {
-        let known = match self
+        let Ok(known) = self
             .inner
             .store
             .read(|conn| Ok::<_, ModelsError>(read_known(conn)?))
             .await
-        {
-            Ok(known) => known,
-            Err(_) => return,
+        else {
+            return;
         };
         let listing = match kind {
             Sweep::Recorded(listing) => listing

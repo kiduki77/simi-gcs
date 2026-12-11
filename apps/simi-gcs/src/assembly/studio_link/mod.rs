@@ -43,8 +43,8 @@ use simi_identity::GcsIdentity;
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
-use check::{CheckReport, SlotPorts};
 use super::platform::listener::Connections;
+use check::{CheckReport, SlotPorts};
 pub use tls::{Fingerprint, StudioListener, StudioPeer};
 
 use pair::{CodeSlot, ProofKey, Side};
