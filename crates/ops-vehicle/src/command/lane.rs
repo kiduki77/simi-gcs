@@ -34,7 +34,8 @@ pub(crate) enum Arrival<'a> {
 }
 
 /// How many times a request takes the turn. `Two` only when it waits between arrival and
-/// admission: a fenced move or an ArduPilot arm with a log-yield hook.
+/// admission: a fenced move, a command that reads the altitude limit (C-9) or an ArduPilot arm
+/// with a log-yield hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Holds {
     One,
@@ -45,7 +46,7 @@ impl Holds {
     /// `yields` when the arm waits for the companion's log download (A-23).
     pub(crate) fn of(command: &Command, yields: bool) -> Self {
         let arm_waits = matches!(command, Command::Arm) && yields;
-        if command.fenced_target().is_some() || arm_waits {
+        if command.fenced_target().is_some() || command.altitude().is_some() || arm_waits {
             Self::Two
         } else {
             Self::One

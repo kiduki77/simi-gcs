@@ -10,7 +10,7 @@ use ops_api::{
     RejectReason, Sysid, VehicleSnapshot, Verb,
 };
 use ops_vehicle::fence::{AppliesTo, Fence, FenceSet, Fences};
-use ops_vehicle::{AltM, Command, Delivery, Lat, Lon, VehicleEventKind, availability, validate};
+use ops_vehicle::{AltM, Command, Delivery, Lat, Lon, VehicleEventKind, availability};
 use simi_geo::{LonLat, Utmk, ValidPolygon, from_utmk, to_utmk};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, GPS_RAW_INT_DATA, GpsFixType, MavMessage,
@@ -19,6 +19,7 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
 use super::snapshot_builder::{Age, Snap};
 
 use super::support;
+use super::validate;
 
 fn origin() -> Utmk {
     to_utmk(LonLat {
@@ -107,6 +108,7 @@ fn goto(p: Position) -> Command {
         lat: Lat::new(p.lat_deg).unwrap(),
         lon: Lon::new(p.lon_deg).unwrap(),
         alt_m: AltM::new(30.0).unwrap(),
+        permit: None,
     }
 }
 

@@ -1,7 +1,8 @@
 //! `POST /vehicles/{sysid}/commands` (spec OPS-06). The body is one [`CommandBody`], told apart
 //! by `verb`. Any field the verb does not have is refused with 400, `source` included, because
 //! only the server says where a command came from (spec A-22). A value out of its range is 400
-//! `invalid_param` naming the field. The answer is a [`CommandAccepted`] only when the vehicle
+//! `invalid_param` naming the field. Takeoff, goto and change_altitude above the altitude limit
+//! need `altitude_permit`, an approval number the audit row keeps (spec C-9). The answer is a [`CommandAccepted`] only when the vehicle
 //! accepted the command; every other result is an error code, ambiguity included.
 
 use axum::Json;
@@ -10,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ops_api::{
-    FieldGroup, LinkUnavailable, ParamFault, QueuedBy, RejectReason, SendError, Sysid,
+    FieldGroup, LinkUnavailable, ParamFault, Permit, QueuedBy, RejectReason, SendError, Sysid,
     UnverifiedCause, VehicleResult,
 };
 use serde::{Deserialize, Serialize};
@@ -22,12 +23,13 @@ use simi_mavlink::Mode;
 use utoipa::ToSchema;
 
 use crate::command::issue::{
-    AckGap, CommandOutcome, CommandSource, Commander, Confirmation, IssueError,
+    AckGap, CommandOutcome, CommandSource, Commander, Confirmation, IssueError, Issued,
 };
 use crate::command::types::{
     AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
     TestSecs, ThrottlePct, TurnDeg, YawTarget,
 };
+use crate::command::validate::Ceiling;
 use crate::fence::http::FenceBlockName;
 use crate::http::{Position, UnverifiedKind};
 
@@ -42,6 +44,9 @@ pub enum CommandBody {
         /// Metres above home.
         #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
         alt_m: f64,
+        /// Passes the altitude limit.
+        #[serde(default)]
+        altitude_permit: Option<CommandPermit>,
     },
     Land {},
     Rtl {},
@@ -70,6 +75,9 @@ pub enum CommandBody {
         /// Metres above home.
         #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
         alt_m: f64,
+        /// Passes the altitude limit.
+        #[serde(default)]
+        altitude_permit: Option<CommandPermit>,
     },
     LandHere {
         #[schema(minimum = -90.0, maximum = 90.0)]
@@ -81,6 +89,9 @@ pub enum CommandBody {
         /// Metres above home.
         #[schema(exclusive_minimum = 0.0, maximum = 10_000.0)]
         alt_m: f64,
+        /// Passes the altitude limit.
+        #[serde(default)]
+        altitude_permit: Option<CommandPermit>,
     },
     SetYaw {
         /// A heading 0 to 360, or with `relative` a turn -360 to 360, positive clockwise.
@@ -122,17 +133,47 @@ pub enum CommandBody {
     },
 }
 
+/// A flight approval number that passes the altitude limit (spec C-9). Any operator may enter
+/// one; the command's audit row keeps it.
+#[derive(Debug, Clone, PartialEq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommandPermit {
+    /// 1 to 64 characters after trimming, no control or format characters.
+    pub number: String,
+    /// At most 500 characters after trimming. Blank is none.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl CommandPermit {
+    fn permit(self) -> Result<Permit, CommandError> {
+        Permit::new(&self.number, self.note.as_deref()).map_err(|error| {
+            CommandError::InvalidParam(match error.field {
+                "number" => "altitude_permit.number",
+                _ => "altitude_permit.note",
+            })
+        })
+    }
+}
+
 impl CommandBody {
     /// The command, or the first field out of its range.
     pub fn command(self) -> Result<Command, CommandError> {
         fn field<T, E>(name: &'static str, value: Result<T, E>) -> Result<T, CommandError> {
             value.map_err(|_| CommandError::InvalidParam(name))
         }
+        fn permit(permit: Option<CommandPermit>) -> Result<Option<Permit>, CommandError> {
+            permit.map(CommandPermit::permit).transpose()
+        }
         Ok(match self {
             Self::Arm {} => Command::Arm,
             Self::Disarm {} => Command::Disarm,
-            Self::Takeoff { alt_m } => Command::Takeoff {
+            Self::Takeoff {
+                alt_m,
+                altitude_permit,
+            } => Command::Takeoff {
                 alt_m: field("alt_m", AltM::new(alt_m))?,
+                permit: permit(altitude_permit)?,
             },
             Self::Land {} => Command::Land,
             Self::Rtl {} => Command::Rtl,
@@ -148,17 +189,27 @@ impl CommandBody {
                 first_item: ItemNo(first_item),
             },
             Self::SetCurrent { item } => Command::SetCurrent { item: ItemNo(item) },
-            Self::Goto { lat, lon, alt_m } => Command::Goto {
+            Self::Goto {
+                lat,
+                lon,
+                alt_m,
+                altitude_permit,
+            } => Command::Goto {
                 lat: field("lat", Lat::new(lat))?,
                 lon: field("lon", Lon::new(lon))?,
                 alt_m: field("alt_m", AltM::new(alt_m))?,
+                permit: permit(altitude_permit)?,
             },
             Self::LandHere { lat, lon } => Command::LandHere {
                 lat: field("lat", Lat::new(lat))?,
                 lon: field("lon", Lon::new(lon))?,
             },
-            Self::ChangeAltitude { alt_m } => Command::ChangeAltitude {
+            Self::ChangeAltitude {
+                alt_m,
+                altitude_permit,
+            } => Command::ChangeAltitude {
                 alt_m: field("alt_m", AltM::new(alt_m))?,
+                permit: permit(altitude_permit)?,
             },
             Self::SetYaw {
                 heading_deg,
@@ -291,6 +342,9 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
         } => {
             params.insert("waiting_for".to_owned(), peer.get().into());
         }
+        RejectReason::AltitudeAboveLimit { limit_m } => {
+            params.insert("limit_m".to_owned(), limit_m.get().into());
+        }
         RejectReason::SafetyUnverified(cause) => {
             let kind = serde_json::to_value(UnverifiedKind::from(cause.kind()))
                 .expect("an enum serializes");
@@ -330,6 +384,8 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::InvalidParam(ParamFault::UnknownMode) => "unknown_mode",
         RejectReason::InvalidParam(ParamFault::MotorRequired) => "invalid_param",
         RejectReason::SafetyUnverified(_) => "safety_unverified",
+        RejectReason::AltitudeAboveLimit { .. } => "altitude_above_limit",
+        RejectReason::AltitudeLimitUnknown => "altitude_limit_unknown",
     }
 }
 
@@ -529,11 +585,11 @@ async fn issue_command(
     body: Bytes,
 ) -> Result<Json<CommandAccepted>, CommandError> {
     let request = tokio::spawn(async move {
-        let result = issue_body(&commander, sysid, &body).await;
+        let (result, altitude) = issue_body(&commander, sysid, &body).await;
         let status = result
             .as_ref()
             .map_or_else(DomainError::status, |_| StatusCode::OK);
-        closer.close(status, Some(audit_outcome(&result)));
+        closer.close(status, Some(audit_outcome(&result, altitude)));
         result
     });
     match request.await {
@@ -544,28 +600,63 @@ async fn issue_command(
     }
 }
 
+/// The request's end, and what its audit row keeps about the altitude limit.
 async fn issue_body(
     commander: &Commander,
     sysid: u8,
     body: &[u8],
-) -> Result<CommandOutcome, CommandError> {
-    let sysid = Sysid::new(sysid).ok_or(IssueError::UnknownVehicle)?;
+) -> (Result<CommandOutcome, CommandError>, Params) {
+    let Some(sysid) = Sysid::new(sysid) else {
+        return (Err(IssueError::UnknownVehicle.into()), Params::new());
+    };
     let command = match parse(body) {
         Ok(command) => command,
         Err(error) => {
             commander.interrupt(sysid).await;
-            return Err(error);
+            return (Err(error), Params::new());
         }
     };
-    Ok(commander
-        .issue(sysid, command, CommandSource::Operator)
-        .await?)
+    let Issued { result, ceiling } = commander
+        .issue_judged(sysid, command.clone(), CommandSource::Operator)
+        .await;
+    (
+        result.map_err(CommandError::from),
+        altitude_audit(sysid, &command, ceiling),
+    )
+}
+
+/// Spec C-9. The approval number an altitude command carries, with the vehicle and the altitude
+/// it passed, and the limit the command was judged by: `null` when it could not be read, absent
+/// when the command never reached validation.
+fn altitude_audit(sysid: Sysid, command: &Command, ceiling: Ceiling) -> Params {
+    let mut audited = Params::new();
+    let Some((alt_m, permit)) = command.altitude() else {
+        return audited;
+    };
+    if let Some(permit) = permit {
+        audited.insert("sysid".to_owned(), sysid.get().into());
+        audited.insert("alt_m".to_owned(), alt_m.get().into());
+        audited.insert(
+            "altitude_permit".to_owned(),
+            serde_json::json!({"number": permit.number(), "note": permit.note()}),
+        );
+    }
+    match ceiling {
+        Ceiling::Known(limit) => {
+            audited.insert("limit_m".to_owned(), limit.get().into());
+        }
+        Ceiling::Unreadable => {
+            audited.insert("limit_m".to_owned(), serde_json::Value::Null);
+        }
+        Ceiling::NotRead => {}
+    }
+    audited
 }
 
 /// What the audit row adds to the request: how the vehicle confirmed the command, or the error
-/// code and params it ended with.
-fn audit_outcome(result: &Result<CommandOutcome, CommandError>) -> AuditOutcome {
-    let mut audited = Params::new();
+/// code and params it ended with, and `altitude`.
+fn audit_outcome(result: &Result<CommandOutcome, CommandError>, altitude: Params) -> AuditOutcome {
+    let mut audited = altitude;
     match result {
         Ok(CommandOutcome { confirmed_by, .. }) => {
             let (by, ack) = match confirmed_by {

@@ -26,13 +26,13 @@ pub use command::arm_yield::{LOG_YIELD_WAIT, LogYield};
 pub use command::availability::availability;
 pub use command::issue::{
     AckGap, CONFIRM_WINDOW, CommandOutcome, CommandSource, Commander, Confirmation, Internal,
-    IssueError,
+    IssueError, Issued,
 };
 pub use command::types::{
     AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,
     Mps, OutOfRange, TestSecs, ThrottlePct, TurnDeg, YawTarget,
 };
-pub use command::validate::{FenceCheck, MoveCheck, MoveRefusal, Validated, validate};
+pub use command::validate::{Ceiling, FenceCheck, MoveCheck, MoveRefusal, Validated, validate};
 pub use decode::{DecodedTelemetry, SourceTag, Tagged, companion_mode, decode};
 pub use fence::{FenceRefusal, FenceRegistry, Fences};
 pub use fleet::{

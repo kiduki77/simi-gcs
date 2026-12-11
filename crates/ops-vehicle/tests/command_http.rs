@@ -897,16 +897,18 @@ async fn a19_a_takeoff_confirmed_by_telemetry_says_so() {
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
     assert_eq!(body["code"], "ack_timeout", "{body}");
 
+    // A takeoff's row also keeps the altitude limit it was judged by (spec C-9).
     let outcomes = audited_outcomes(&store, 4).await;
     assert_eq!(
         outcomes[0],
-        serde_json::json!({"confirmed_by": "telemetry", "ack": "ack_timeout"})
+        serde_json::json!({"confirmed_by": "telemetry", "ack": "ack_timeout", "limit_m": 10_000})
     );
     assert_eq!(
         outcomes[1],
         serde_json::json!({
             "code": "vehicle_in_other_mode",
-            "params": {"ack": "ack_timeout", "mode": "LAND"}
+            "params": {"ack": "ack_timeout", "mode": "LAND"},
+            "limit_m": 10_000
         })
     );
     assert_eq!(outcomes[3], serde_json::json!({"code": "ack_timeout"}));

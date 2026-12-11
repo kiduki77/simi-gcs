@@ -83,6 +83,7 @@ fn goto() -> Command {
         lat: Lat::new(37.5003).unwrap(),
         lon: Lon::new(127.0).unwrap(),
         alt_m: AltM::new(30.0).unwrap(),
+        permit: None,
     }
 }
 
