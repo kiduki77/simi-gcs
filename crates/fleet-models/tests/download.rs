@@ -473,7 +473,7 @@ async fn a_fifo_blob_is_refused_without_blocking() {
         .unwrap();
     assert!(made.success(), "mkfifo");
 
-    for attempt in ["first", "second"] {
+    for _attempt in ["first", "second"] {
         let response = server.download(&fifo, OPERATOR).await;
         assert_corrupt(response, "not_a_regular_file").await;
     }
