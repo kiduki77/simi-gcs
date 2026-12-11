@@ -120,7 +120,7 @@ sections! {
     /// Network adapters, MAVLink links, stream rates.
     Network(NoSettingsYet) owned_by "ops-link" for ["G2-09", "G3-05"];
     /// VWorld key, terrain, map downloads, world packages, kept V-World layers.
-    Map(MapSettings) owned_by "simi-gcs" for ["G3-05", "G4-05", "G4-06", "G4-07", "G4-20"];
+    Map(MapSettings) owned_by "simi-gcs" for ["G3-05", "G4-05", "G4-06", "G4-07", "G4-20", "G4-36"];
     /// The video server and its test.
     Video(VideoSettings) owned_by "ops-video" for ["G3-06", "G6-13"];
     /// Toast and inbox preferences by notice kind.
@@ -212,28 +212,66 @@ pub struct MapSettings {
     pub terrain: TerrainSettings,
     #[serde(default)]
     pub airspace: AirspaceSettings,
+    /// A document saved without it reads, and saves, as the default 150.
+    #[serde(default)]
+    pub altitude: AltitudeSettings,
 }
 
 impl SettingsDoc for MapSettings {
     fn validate(self) -> Result<Self, Vec<SettingsFieldError>> {
-        let days = self.airspace.max_age_days;
-        if (MIN_AIRSPACE_AGE_DAYS..=MAX_AIRSPACE_AGE_DAYS).contains(&days) {
+        let mut errors = Vec::new();
+        let mut bound = |field: &str, value: u32, range: std::ops::RangeInclusive<u32>| {
+            if !range.contains(&value) {
+                errors.push(
+                    SettingsFieldError::new(field, SettingsFieldErrorCode::OutOfRange)
+                        .with("min", *range.start())
+                        .with("max", *range.end()),
+                );
+            }
+        };
+        bound(
+            "airspace.max_age_days",
+            self.airspace.max_age_days,
+            MIN_AIRSPACE_AGE_DAYS..=MAX_AIRSPACE_AGE_DAYS,
+        );
+        bound(
+            "altitude.default_max_agl_m",
+            self.altitude.default_max_agl_m,
+            MAX_AGL_M,
+        );
+        if errors.is_empty() {
             Ok(self)
         } else {
-            Err(vec![
-                SettingsFieldError::new(
-                    "airspace.max_age_days",
-                    SettingsFieldErrorCode::OutOfRange,
-                )
-                .with("min", MIN_AIRSPACE_AGE_DAYS)
-                .with("max", MAX_AIRSPACE_AGE_DAYS),
-            ])
+            Err(errors)
         }
     }
 }
 
 pub const MIN_AIRSPACE_AGE_DAYS: u32 = 1;
 pub const MAX_AIRSPACE_AGE_DAYS: u32 = 365;
+
+/// Plan decision 27. No code caps flight altitude: the highest limit is the highest altitude a
+/// command can carry.
+pub const MAX_AGL_M: std::ops::RangeInclusive<u32> = 1..=(ops_vehicle::AltM::MAX as u32);
+pub const DEFAULT_MAX_AGL_M: u32 = 150;
+
+/// Read on every altitude command's validation and by the mission altitude check (spec C-9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AltitudeSettings {
+    /// Metres above the ground no mission or command flies without an approval number. Whole
+    /// metres, 1 to 10000.
+    #[schema(minimum = 1, maximum = 10_000)]
+    pub default_max_agl_m: u32,
+}
+
+impl Default for AltitudeSettings {
+    fn default() -> Self {
+        AltitudeSettings {
+            default_max_agl_m: DEFAULT_MAX_AGL_M,
+        }
+    }
+}
 
 /// Read whenever kept V-World layers are shown or checked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ops_api::{
-    Armed, EarlierCopies, Firmware, GimbalPointing, LinkControl, PadOrderId, QueuedBy,
-    RejectReason, SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
-    Verb, VerifyReuse,
+    AltitudeLimit, Armed, EarlierCopies, Firmware, GimbalPointing, LimitUnreadable, LinkControl,
+    PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError, Sysid, TargetComponent,
+    VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
@@ -37,7 +37,7 @@ use crate::command::confirm::{VerdictWait, Witness};
 use crate::command::gimbal;
 use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Turn};
 use crate::command::types::{Clamp, Command, Reach, YawTarget};
-use crate::command::validate::{self, Validated, validate};
+use crate::command::validate::{self, Ceiling, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
@@ -101,6 +101,13 @@ pub struct CommandOutcome {
     pub log_download_paused: bool,
 }
 
+/// A request's end, and the altitude limit it was last judged by (spec C-9), for its audit row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Issued {
+    pub result: Result<CommandOutcome, IssueError>,
+    pub ceiling: Ceiling,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueError {
     UnknownVehicle,
@@ -143,6 +150,7 @@ pub struct Commander {
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
     safety: Arc<dyn SafetyVerify>,
+    altitude: Arc<dyn AltitudeLimit>,
     lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
@@ -197,12 +205,14 @@ where
 impl Commander {
     /// `log_yield` is `None` until a companion can be asked; ArduPilot arms then go out at once.
     /// `safety` checks a mission entry against the last verified safety push (spec C-8).
+    /// `altitude` is the limit takeoff, goto and change_altitude are judged against (spec C-9).
     pub fn new(
         fleet: Fleet,
         link: Arc<dyn LinkControl>,
         fences: watch::Receiver<Fences>,
         log_yield: Option<Arc<dyn LogYield>>,
         safety: Arc<dyn SafetyVerify>,
+        altitude: Arc<dyn AltitudeLimit>,
     ) -> Self {
         Self {
             fleet,
@@ -210,6 +220,7 @@ impl Commander {
             fences,
             log_yield,
             safety,
+            altitude,
             lanes: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),
@@ -272,27 +283,46 @@ impl Commander {
         command: Command,
         source: CommandSource,
     ) -> Result<CommandOutcome, IssueError> {
+        self.issue_judged(sysid, command, source).await.result
+    }
+
+    /// [`Self::issue`], and the altitude limit the request was last judged by.
+    pub async fn issue_judged(
+        &self,
+        sysid: Sysid,
+        command: Command,
+        source: CommandSource,
+    ) -> Issued {
         let commander = self.clone();
         detached(sysid, Some(command.verb()), async move {
             let lane = commander.lanes.get(sysid);
             match source {
-                CommandSource::Operator => commander.operator(&lane, sysid, command).await,
-                CommandSource::Internal(Internal(kind)) => {
-                    commander.internal(&lane, sysid, command, kind).await
+                CommandSource::Operator => {
+                    let mut ceiling = Ceiling::NotRead;
+                    let result = commander
+                        .operator(&lane, sysid, command, &mut ceiling)
+                        .await;
+                    Issued { result, ceiling }
                 }
+                CommandSource::Internal(Internal(kind)) => Issued {
+                    result: commander.internal(&lane, sysid, command, kind).await,
+                    ceiling: Ceiling::NotRead,
+                },
             }
         })
         .await
     }
 
     /// An operator request: arrival, validation, the pad order's gate and admission. A request
-    /// with nothing to wait for does all of it in one turn; a fenced move or an arm waiting for
-    /// the log download gives the turn back for its wait and takes it again to go out.
+    /// with nothing to wait for does all of it in one turn; a fenced move, an altitude command
+    /// reading the limit or an arm waiting for the log download gives the turn back for its wait
+    /// and takes it again to go out. `ceiling` ends as the limit it was last judged by.
     async fn operator(
         &self,
         lane: &Arc<Lane>,
         sysid: Sysid,
         command: Command,
+        ceiling: &mut Ceiling,
     ) -> Result<CommandOutcome, IssueError> {
         let snapshot = self.fleet.snapshot(sysid);
         let hook = self.log_yield.as_deref().filter(|_| {
@@ -328,14 +358,15 @@ impl Commander {
         let mut validated;
         let mut log_download_paused = false;
         match holds {
-            Holds::One => validated = self.validate(&vehicle, &command).await?,
+            Holds::One => validated = self.validate(&vehicle, &command, *ceiling).await?,
             Holds::Two => {
                 drop(turn);
-                validated = self.validate(&vehicle, &command).await?;
+                *ceiling = self.ceiling(&command).await;
+                validated = self.validate(&vehicle, &command, *ceiling).await?;
                 if let Some(hook) = hook {
                     log_download_paused = arm_yield::pause(hook, sysid).await;
                     vehicle = self.snapshot(sysid)?;
-                    validated = self.validate(&vehicle, &command).await?;
+                    validated = self.validate(&vehicle, &command, *ceiling).await?;
                 }
                 if verifies {
                     self.safety
@@ -343,7 +374,8 @@ impl Commander {
                         .await
                         .map_err(RejectReason::SafetyUnverified)?;
                     vehicle = self.snapshot(sysid)?;
-                    validated = self.validate(&vehicle, &command).await?;
+                    *ceiling = self.ceiling(&command).await;
+                    validated = self.validate(&vehicle, &command, *ceiling).await?;
                 }
                 turn = lane.enter(false).await?;
             }
@@ -412,7 +444,7 @@ impl Commander {
         }
         let turn = lane.enter(false).await?;
         let vehicle = self.snapshot(sysid)?;
-        let validated = self.validate(&vehicle, &command).await?;
+        let validated = self.validate(&vehicle, &command, Ceiling::NotRead).await?;
         let outgoing = encode(&vehicle, &command, validated.adjusted())?;
         let by = match kind {
             InternalKind::PadOrder { order } => {
@@ -492,16 +524,30 @@ impl Commander {
         &self,
         vehicle: &Arc<VehicleSnapshot>,
         command: &Command,
+        ceiling: Ceiling,
     ) -> Result<Validated, RejectReason> {
         let fences = self.current_fences();
         let at = now().mono;
         if command.fenced_target().is_none() {
-            return validate(vehicle, command, &fences, at);
+            return validate(vehicle, command, &fences, ceiling, at);
         }
         let (vehicle, command) = (Arc::clone(vehicle), command.clone());
-        tokio::task::spawn_blocking(move || validate(&vehicle, &command, &fences, at))
+        tokio::task::spawn_blocking(move || validate(&vehicle, &command, &fences, ceiling, at))
             .await
             .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+    }
+
+    /// Spec C-9, A-26. The limit an altitude command is judged by, read anew before it is judged
+    /// and only outside the vehicle's turn: the settings read may wait on the store. Every other
+    /// command never reads it.
+    async fn ceiling(&self, command: &Command) -> Ceiling {
+        if command.altitude().is_none() {
+            return Ceiling::NotRead;
+        }
+        match self.altitude.max_agl().await {
+            Ok(limit) => Ceiling::Known(limit),
+            Err(LimitUnreadable) => Ceiling::Unreadable,
+        }
     }
 
     fn snapshot(&self, sysid: Sysid) -> Result<Arc<VehicleSnapshot>, IssueError> {
@@ -639,7 +685,7 @@ fn encode(
     let outgoing = match command {
         Command::Arm => autopilot(CommandLong::arm().into()),
         Command::Disarm => autopilot(CommandLong::disarm().into()),
-        Command::Takeoff { alt_m } => {
+        Command::Takeoff { alt_m, .. } => {
             autopilot(CommandLong::takeoff(altitude(vehicle, alt_m.get())?).into())
         }
         Command::Land => autopilot(CommandLong::land().into()),
@@ -685,7 +731,7 @@ fn encode(
             let at = point(target.lat_deg, target.lon_deg)?;
             autopilot(CommandInt::reposition(at, altitude(vehicle, alt_m)?).into())
         }
-        Command::ChangeAltitude { alt_m } => {
+        Command::ChangeAltitude { alt_m, .. } => {
             let here = vehicle
                 .position
                 .value()

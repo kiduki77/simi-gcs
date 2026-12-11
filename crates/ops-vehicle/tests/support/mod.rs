@@ -1,16 +1,16 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
-    EarlierCopies, IdentityState, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState,
-    LinkStatus, MavlinkFrame, ParamError, ParamName, ParamReading, Priority, QueuedBy,
-    RouteSummary, SafetyVerify, SendError, Stamp, Sysid, TargetComponent, UnverifiedCause,
-    VehicleSnapshot, VehicleStates, VerifyReuse,
+    AglLimit, AltitudeLimit, EarlierCopies, IdentityState, LimitUnreadable, LinkAdminError,
+    LinkControl, LinkId, LinkSpec, LinkState, LinkStatus, MavlinkFrame, ParamError, ParamName,
+    ParamReading, Priority, QueuedBy, RouteSummary, SafetyVerify, SendError, Stamp, Sysid,
+    TargetComponent, UnverifiedCause, VehicleSnapshot, VehicleStates, VerifyReuse,
 };
 use ops_vehicle::fence::FenceSet;
 use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
@@ -665,6 +665,74 @@ impl SafetyVerify for FakeSafety {
     }
 }
 
+/// The altitude limit the issuer reads (spec C-9): a scripted answer, every read counted. While a
+/// hold waits, the next read waits until it is released.
+#[derive(Clone)]
+pub struct FakeAltitude {
+    answer: Arc<Mutex<Result<AglLimit, LimitUnreadable>>>,
+    reads: Arc<AtomicUsize>,
+    holds: Arc<Mutex<VecDeque<Gate>>>,
+}
+
+impl Default for FakeAltitude {
+    /// The highest limit an altitude can reach, so no command of an older test is refused by it.
+    fn default() -> Self {
+        Self::limit(10_000)
+    }
+}
+
+impl FakeAltitude {
+    pub fn limit(metres: u32) -> Self {
+        Self::answering(Ok(AglLimit::new(metres).expect("a limit above 0")))
+    }
+
+    /// The settings cannot be read.
+    pub fn unreadable() -> Self {
+        Self::answering(Err(LimitUnreadable))
+    }
+
+    fn answering(answer: Result<AglLimit, LimitUnreadable>) -> Self {
+        Self {
+            answer: Arc::new(Mutex::new(answer)),
+            reads: Arc::default(),
+            holds: Arc::default(),
+        }
+    }
+
+    /// How often the limit was read.
+    pub fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    /// The next read waits before it answers.
+    pub fn hold(&self) -> Hold {
+        let reached = Arc::new(AtomicBool::new(false));
+        let (release, waiting) = oneshot::channel();
+        self.holds.lock().unwrap().push_back(Gate {
+            reached: Arc::clone(&reached),
+            release: waiting,
+        });
+        Hold {
+            reached,
+            release: Some(release),
+        }
+    }
+}
+
+impl AltitudeLimit for FakeAltitude {
+    fn max_agl(&self) -> BoxFuture<'_, Result<AglLimit, LimitUnreadable>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let gate = self.holds.lock().unwrap().pop_front();
+        let answer = *self.answer.lock().unwrap();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.pass().await;
+            }
+            answer
+        })
+    }
+}
+
 /// The issuer over `rig`'s fleet and `link`, judged by a read registry with no fences. Every
 /// mission entry check passes.
 pub fn commander(rig: &Rig, link: &FakeControl, log_yield: Option<Arc<dyn LogYield>>) -> Commander {
@@ -677,6 +745,21 @@ pub fn commander_safety(
     log_yield: Option<Arc<dyn LogYield>>,
     safety: &FakeSafety,
 ) -> Commander {
+    issuer(rig, link, log_yield, safety, &FakeAltitude::default())
+}
+
+/// [`commander`] reading its altitude limit from `altitude`.
+pub fn commander_altitude(rig: &Rig, link: &FakeControl, altitude: &FakeAltitude) -> Commander {
+    issuer(rig, link, None, &FakeSafety::default(), altitude)
+}
+
+fn issuer(
+    rig: &Rig,
+    link: &FakeControl,
+    log_yield: Option<Arc<dyn LogYield>>,
+    safety: &FakeSafety,
+    altitude: &FakeAltitude,
+) -> Commander {
     let no_fences = Fences::Loaded(Arc::new(FenceSet::default()));
     Commander::new(
         rig.fleet.clone(),
@@ -684,6 +767,7 @@ pub fn commander_safety(
         watch::Sender::new(no_fences).subscribe(),
         log_yield,
         Arc::new(safety.clone()),
+        Arc::new(altitude.clone()),
     )
 }
 

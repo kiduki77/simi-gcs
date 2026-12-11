@@ -445,6 +445,7 @@ pub(crate) fn return_model(
             rtl_alt_m,
             cone_slope: real_of(read, "RTL_CONE_SLOPE"),
             fence_alt_max_m: fence_cap_m(read, profile),
+            climb_min_m: climb_min_m(read),
         },
         Firmware::Px4 => ReturnModel::Px4 {
             return_alt_m: rtl_alt_m,
@@ -452,6 +453,15 @@ pub(crate) fn return_model(
             rtl_type: int_of(read, "RTL_TYPE").unwrap_or(0) as i32,
         },
     }
+}
+
+/// ArduCopter's `RTL_CLIMB_MIN`, centimetres up to 4.6 and metres as `RTL_CLIMB_MIN_M` on 4.7. The
+/// copter climbs `MAX(0, climb_min)`; 0 when the release lists neither.
+fn climb_min_m(read: &ReadSet) -> f64 {
+    real_of(read, "RTL_CLIMB_MIN_M")
+        .or_else(|| real_of(read, "RTL_CLIMB_MIN").map(|cm| cm / 100.0))
+        .unwrap_or(0.0)
+        .max(0.0)
 }
 
 /// PX4 flies a cone only when `RTL_CONE_ANG` is above 0 (`rtl.cpp:603`), and bounds the angle to

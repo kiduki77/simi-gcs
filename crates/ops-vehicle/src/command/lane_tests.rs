@@ -77,6 +77,7 @@ fn goto() -> Command {
         lat: Lat::new(37.51).unwrap(),
         lon: Lon::new(127.01).unwrap(),
         alt_m: AltM::new(30.0).unwrap(),
+        permit: None,
     }
 }
 
@@ -190,5 +191,34 @@ fn every_emergency_verb_runs_in_one_hold() {
         Holds::of(&Command::Arm, false),
         Holds::One,
         "no hook, no wait"
+    );
+}
+
+/// Spec C-9, A-26. Every command that sets an altitude reads the limit between two holds, so the
+/// settings read never holds the turn. No emergency verb sets one.
+#[test]
+fn every_altitude_verb_reads_the_limit_between_two_holds() {
+    for command in every_command() {
+        let sets_altitude = command.altitude().is_some();
+        assert!(
+            !(sets_altitude && command.emergency()),
+            "{command:?} would read the limit"
+        );
+        if sets_altitude {
+            assert_eq!(Holds::of(&command, false), Holds::Two, "{command:?}");
+        }
+    }
+    assert_eq!(
+        every_command()
+            .iter()
+            .filter(|command| command.altitude().is_some())
+            .map(Command::verb)
+            .collect::<Vec<_>>(),
+        [
+            ops_api::Verb::Takeoff,
+            ops_api::Verb::Goto,
+            ops_api::Verb::ChangeAltitude,
+        ],
+        "the C-9 set"
     );
 }

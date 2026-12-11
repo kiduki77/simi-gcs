@@ -1,7 +1,7 @@
 //! Commands as operators issue them. Every parameter is a type whose constructor checks its range,
 //! so validation never sees a value out of range.
 
-use ops_api::{FenceName, Position, Verb};
+use ops_api::{FenceName, Permit, Position, Verb};
 
 /// A parameter outside its range. Carries the range's name for the HTTP error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,8 +130,11 @@ pub enum YawTarget {
 pub enum Command {
     Arm,
     Disarm,
+    /// `permit` passes the altitude limit (spec C-9). It is part of the request, so the same
+    /// takeoff with another number is a new request (A-19).
     Takeoff {
         alt_m: AltM,
+        permit: Option<Permit>,
     },
     Land,
     Rtl,
@@ -153,6 +156,7 @@ pub enum Command {
         lat: Lat,
         lon: Lon,
         alt_m: AltM,
+        permit: Option<Permit>,
     },
     LandHere {
         lat: Lat,
@@ -160,6 +164,7 @@ pub enum Command {
     },
     ChangeAltitude {
         alt_m: AltM,
+        permit: Option<Permit>,
     },
     SetYaw {
         target: YawTarget,
@@ -246,6 +251,36 @@ impl Command {
         }
     }
 
+    /// Spec C-9. The altitude a command sets, judged against the altitude limit, and the approval
+    /// number that passes it.
+    pub fn altitude(&self) -> Option<(AltM, Option<&Permit>)> {
+        match self {
+            Self::Takeoff { alt_m, permit }
+            | Self::Goto { alt_m, permit, .. }
+            | Self::ChangeAltitude { alt_m, permit } => Some((*alt_m, permit.as_ref())),
+            Self::Arm
+            | Self::Disarm
+            | Self::Land
+            | Self::Rtl
+            | Self::SetMode { .. }
+            | Self::ChangeSpeed { .. }
+            | Self::Pause
+            | Self::Continue
+            | Self::MissionStart { .. }
+            | Self::SetCurrent { .. }
+            | Self::LandHere { .. }
+            | Self::SetYaw { .. }
+            | Self::HoldYaw
+            | Self::Capture
+            | Self::Gimbal { .. }
+            | Self::PointGimbalAt { .. }
+            | Self::PointGimbalClear
+            | Self::StopTracking
+            | Self::MotorTest { .. }
+            | Self::MotorStop { .. } => None,
+        }
+    }
+
     /// What the command moves. Only a command to the flight controller can contradict an earlier
     /// flight command, so only such a command overrides one (spec A-19, A-23).
     pub(crate) fn reach(&self) -> Reach {
@@ -304,8 +339,9 @@ pub struct Clamp {
 }
 
 impl AltM {
-    /// No multicopter or small fixed-wing reaches 10 km above home. The spec names no ceiling;
-    /// this bound only keeps the value sane on the wire. Fences set the operational limit.
+    /// No multicopter or small fixed-wing reaches 10 km above home. This bound only keeps the
+    /// value sane on the wire. The altitude limit setting (spec C-9) and fences set the
+    /// operational limit.
     pub const MAX: f64 = 10_000.0;
 }
 

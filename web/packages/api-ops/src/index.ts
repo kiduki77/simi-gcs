@@ -2170,6 +2170,7 @@ export interface components {
              * @description Metres above home.
              */
             alt_m: number;
+            altitude_permit?: components["schemas"]["CommandPermit"] | null;
             /** @enum {string} */
             verb: "takeoff";
         } | {
@@ -2212,6 +2213,7 @@ export interface components {
              * @description Metres above home.
              */
             alt_m: number;
+            altitude_permit?: components["schemas"]["CommandPermit"] | null;
             /** Format: double */
             lat: number;
             /** Format: double */
@@ -2231,6 +2233,7 @@ export interface components {
              * @description Metres above home.
              */
             alt_m: number;
+            altitude_permit?: components["schemas"]["CommandPermit"] | null;
             /** @enum {string} */
             verb: "change_altitude";
         } | {
@@ -2291,6 +2294,16 @@ export interface components {
             motor?: number | null;
             /** @enum {string} */
             verb: "motor_stop";
+        };
+        /**
+         * @description A flight approval number that passes the altitude limit (spec C-9). Any operator may enter
+         *     one; the command's audit row keeps it.
+         */
+        CommandPermit: {
+            /** @description At most 500 characters after trimming. Blank is none. */
+            note?: string | null;
+            /** @description 1 to 64 characters after trimming, no control or format characters. */
+            number: string;
         };
         /** @description A sortie named in `with`. `key` is `device_id/sortie_id` in its one spelling. */
         CompareEntry: {
@@ -4156,7 +4169,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "too_many_rally_points" | "rally_alt_not_whole";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit";
         PlanLane: {
             id: string;
             name: string;

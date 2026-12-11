@@ -5,9 +5,9 @@
 use std::sync::{Arc, OnceLock};
 
 use ops_api::{
-    ArmedGuard, LinkControl, LinkId, SafetyVerify, SigningFloors, SigningObservations,
-    SigningTable, Sysid, SystemClock, UnverifiedCause, VehicleOrigin, VehicleStates, VerifyReuse,
-    VersionedKey,
+    AglLimit, AltitudeLimit, ArmedGuard, LimitUnreadable, LinkControl, LinkId, SafetyVerify,
+    SigningFloors, SigningObservations, SigningTable, Sysid, SystemClock, UnverifiedCause,
+    VehicleOrigin, VehicleStates, VerifyReuse, VersionedKey,
 };
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
 use ops_mission::safety::VehicleTurns;
@@ -22,6 +22,7 @@ use simi_http::BoxFuture;
 use simi_store::Store;
 use tokio::sync::watch;
 
+use super::platform::settings::{SectionSettings, Settings, SettingsSection};
 use super::safety::safety_links;
 use crate::config::PortRange;
 
@@ -108,6 +109,7 @@ impl Ops {
             fences.subscribe(),
             Some(Arc::new(LateLogYield(Arc::clone(&log_yield)))),
             Arc::new(LateVerify(Arc::clone(&verify))),
+            Arc::new(SettingsAltitudeLimit::new(Settings::new(store.clone()))),
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
@@ -345,3 +347,38 @@ impl fleet_config::SigningLinks for ManagerSigning {
         })
     }
 }
+
+/// The altitude limit commands are judged against: the map settings' `default_max_agl_m`, read
+/// on every call (spec C-9).
+pub(crate) struct SettingsAltitudeLimit {
+    settings: Settings,
+}
+
+impl SettingsAltitudeLimit {
+    pub(crate) fn new(settings: Settings) -> Self {
+        Self { settings }
+    }
+}
+
+impl AltitudeLimit for SettingsAltitudeLimit {
+    /// Unreadable settings are no limit, never a made-up one.
+    fn max_agl(&self) -> BoxFuture<'_, Result<AglLimit, LimitUnreadable>> {
+        Box::pin(async {
+            match self.settings.read(SettingsSection::Map).await {
+                Ok(view) => match view.settings {
+                    SectionSettings::Map(map) => {
+                        AglLimit::new(map.altitude.default_max_agl_m).ok_or(LimitUnreadable)
+                    }
+                    _ => unreachable!("the map section reads as map settings"),
+                },
+                Err(error) => {
+                    tracing::warn!(?error, "map settings unreadable; no altitude limit known");
+                    Err(LimitUnreadable)
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod altitude_tests;
