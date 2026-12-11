@@ -349,3 +349,4 @@ Studio  Validation이 설계 대비 평가, 엔진 간 비교
 - `capture_unsupported`: 동반 컴퓨터에 촬영 능력이 없음(AI 관측 갱신으로 실시간 확인). 다시 묻지 못하면 묵은 관측으로 통과시키지 않고 `capture_capability_unknown`으로 거부.
 - `capture_trigger_unreadable`, `capture_trigger_unconfigured`: PX4 `TRIG_MODE`/`TRIG_INTERFACE`를 실시간으로 읽어 판정.
 - 새 판이 더한 관문(사용자 결정 2026-12-09). `airspace_prohibited`·`airspace_unverified`는 V-World 공역 자료로 다시 판정하고 승인 번호나 명시적 확인 없이 통과시키지 않는다(C-6). `terrain_unknown`·`home_unknown`은 지형이나 home을 모르면 지형 추종 임무를 올리지 않는다(C-7). `safety_not_verified`는 안전 설정과 링크 손실 값을 쓰고 다시 읽어 다르면 업로드를 실패로 낸다(C-8). `altitude_above_limit`는 설정한 고도 상한을 넘는 계획을 승인 번호 없이 올리지 않는다(C-9). 승인 번호는 운용자 누구나 넣고 감사에 남는다.
+
