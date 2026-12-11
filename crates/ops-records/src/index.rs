@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
 use simi_store::StoreError;
-use simi_store::rusqlite::{Connection, Transaction, params};
+use simi_store::rusqlite::{Connection, Transaction, params, params_from_iter};
 use utoipa::ToSchema;
 
 use crate::RecordOrigin;
@@ -610,27 +610,37 @@ pub fn rows(conn: &Connection) -> Result<Vec<SortieIndexRow>, StoreError> {
 const SELECT_ROWS: &str = "SELECT device_id, sortie_id, generation, origin, sysid, armed_at_ms,
     disarmed_at_ms, end_reason, holding, archive_state FROM sorties";
 
-/// Held sorties of `device`, or every one, narrowed to `sortie` when given.
+/// The held sorties of one device, of one sortie, or all. Each given column narrows by equality,
+/// so both queries use the `(device_id, sortie_id)` primary keys instead of scanning every held
+/// file.
 fn read(
     conn: &Connection,
     device: Option<&str>,
     sortie: Option<&str>,
 ) -> Result<Vec<IndexedSortie>, StoreError> {
-    let narrowed = "(?1 IS NULL OR device_id = ?1) AND (?2 IS NULL OR sortie_id = ?2)";
+    let (narrowed, args): (&str, Vec<&str>) = match (device, sortie) {
+        (Some(device), Some(sortie)) => (
+            "WHERE device_id = ?1 AND sortie_id = ?2",
+            vec![device, sortie],
+        ),
+        (Some(device), None) => ("WHERE device_id = ?1", vec![device]),
+        (None, Some(sortie)) => ("WHERE sortie_id = ?1", vec![sortie]),
+        (None, None) => ("", Vec::new()),
+    };
     let mut rows = conn.prepare(&format!(
-        "{SELECT_ROWS} WHERE {narrowed} ORDER BY device_id, sortie_id"
+        "{SELECT_ROWS} {narrowed} ORDER BY device_id, sortie_id"
     ))?;
     let mut held = BTreeMap::new();
-    let mut found = rows.query(params![device, sortie])?;
+    let mut found = rows.query(params_from_iter(&args))?;
     while let Some(raw) = found.next()? {
         let row = index_row(raw)?;
         held.insert(row.key.clone(), (row, Vec::new()));
     }
     let mut files = conn.prepare(&format!(
         "SELECT device_id, sortie_id, path, role, sha256, bytes FROM sortie_files
-         WHERE {narrowed} ORDER BY device_id, sortie_id, path"
+         {narrowed} ORDER BY device_id, sortie_id, path"
     ))?;
-    let mut found = files.query(params![device, sortie])?;
+    let mut found = files.query(params_from_iter(&args))?;
     while let Some(raw) = found.next()? {
         let key = key(&raw.get::<_, String>(0)?, &raw.get::<_, String>(1)?)?;
         let file = SortieFile {
