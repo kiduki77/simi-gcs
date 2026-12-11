@@ -331,19 +331,19 @@ pub(crate) fn propose(
     })
 }
 
-/// Whether any key of `value`, at any depth, names a confirmation.
-fn has_confirmation(value: &Map<String, Value>) -> bool {
-    value.iter().any(|(key, value)| {
-        is_confirmation(key)
-            || match value {
-                Value::Object(inner) => has_confirmation(inner),
-                Value::Array(items) => items.iter().any(|item| match item {
-                    Value::Object(inner) => has_confirmation(inner),
-                    _ => false,
-                }),
-                _ => false,
-            }
-    })
+/// Whether any key of `fields`, at any depth through objects and arrays, names a confirmation.
+fn has_confirmation(fields: &Map<String, Value>) -> bool {
+    fields
+        .iter()
+        .any(|(key, value)| is_confirmation(key) || value_has_confirmation(value))
+}
+
+fn value_has_confirmation(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => has_confirmation(fields),
+        Value::Array(items) => items.iter().any(value_has_confirmation),
+        _ => false,
+    }
 }
 
 /// The basis a card call cites, each item resolved against the rows this turn's calls returned.
