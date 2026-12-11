@@ -12,18 +12,18 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ops_api::{
     Armed, FleetSnapshot, PadBlocker, PadHold, PadOrderId, PadOrderWait, PadPhase, RejectReason,
-    Sysid, VehicleSnapshot, VehicleStates, Verb, WaitReason,
+    Sysid, UnverifiedKind, VehicleSnapshot, VehicleStates, Verb, WaitReason,
 };
 use simi_mavlink::ModeCategory;
 use tokio::task::AbortHandle;
 
 use super::{Seen, horizontal_distance_m};
 use crate::actor::{Input, now};
-use crate::command::issue::{CommandSource, Commander, Internal};
+use crate::command::issue::{CommandSource, Commander, Internal, IssueError};
 use crate::command::lane::InternalKind;
 use crate::command::types::Command;
 use crate::fleet::Fleet;
@@ -33,6 +33,9 @@ use crate::fleet::Fleet;
 pub const CLIMB_HOLD_BELOW_M: f64 = 3.0;
 /// Within this of home, the item before the last counts as the mission end.
 pub const PAD_ARRIVAL_RADIUS_M: f64 = 15.0;
+/// A resume the safety check refused for a reason that may pass by itself is tried again this
+/// long after the refusal, however often the fleet changes meanwhile (G4-22 V23, V25).
+pub const RESUME_RETRY: Duration = Duration::from_secs(5);
 
 /// Commands that change neither altitude nor path. Arm and the motor commands are accepted only
 /// on the ground, so they cannot change a vehicle in the air.
@@ -71,8 +74,51 @@ struct Member {
     /// One of the order's commands to it waits for its ACK. A vehicle has one at a time.
     sending: bool,
     waiting_for: Option<PadBlocker>,
+    resume_refused: Option<ResumeRefusal>,
     /// What the vehicle's snapshot was last told.
     shown: Option<PadOrderWait>,
+}
+
+/// The safety check refused the order's last resume of a member (spec C-8).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ResumeRefusal {
+    /// Asking again cannot pass until the operator acts, so the order never asks again.
+    Stopped(UnverifiedKind),
+    RetryAt {
+        kind: UnverifiedKind,
+        at: Instant,
+    },
+}
+
+impl ResumeRefusal {
+    /// The refusal a resume's failure leaves, `None` for any failure but the safety check's.
+    fn after(error: &IssueError, now: Instant) -> Option<Self> {
+        let IssueError::Rejected(RejectReason::SafetyUnverified(cause)) = error else {
+            return None;
+        };
+        let kind = cause.kind();
+        Some(if kind.permanent() {
+            Self::Stopped(kind)
+        } else {
+            Self::RetryAt {
+                kind,
+                at: now + RESUME_RETRY,
+            }
+        })
+    }
+
+    fn kind(self) -> UnverifiedKind {
+        match self {
+            Self::Stopped(kind) | Self::RetryAt { kind, .. } => kind,
+        }
+    }
+
+    fn blocks(self, now: Instant) -> bool {
+        match self {
+            Self::Stopped(_) => true,
+            Self::RetryAt { at, .. } => now < at,
+        }
+    }
 }
 
 impl Member {
@@ -86,6 +132,7 @@ impl Member {
             pause_tried: false,
             sending: false,
             waiting_for: None,
+            resume_refused: None,
             shown: None,
         }
     }
@@ -109,6 +156,7 @@ impl Member {
         self.controlled = false;
         self.hold = None;
         self.waiting_for = None;
+        self.resume_refused = None;
     }
 
     /// The vehicle flies on: it leaves for its layer's turn to climb, or lands and the order lets
@@ -117,6 +165,7 @@ impl Member {
         self.hold = None;
         self.pause_tried = false;
         self.waiting_for = None;
+        self.resume_refused = None;
         match decision {
             Decision::Depart => self.departed = true,
             _ => self.release("its turn to land"),
@@ -130,6 +179,7 @@ impl Member {
             phase: self.phase(),
             hold: self.hold,
             waiting_for: self.waiting_for,
+            resume_refused: self.resume_refused.map(ResumeRefusal::kind),
         })
     }
 }
@@ -217,8 +267,8 @@ impl Order {
     }
 
     /// Records `judgment` for the member at `index` and returns the step it calls for, if the
-    /// member has none in flight.
-    fn apply(&mut self, index: usize, judgment: Judgment) -> Option<Step> {
+    /// member has none in flight. A resume the safety check refused waits as the refusal says.
+    fn apply(&mut self, index: usize, judgment: Judgment, now: Instant) -> Option<Step> {
         let member = &mut self.members[index];
         match judgment {
             Judgment::Idle => None,
@@ -230,7 +280,10 @@ impl Order {
                 member.waiting_for = Some(blocker);
                 (member.hold.is_none() && !member.sending).then_some(Step::Pause)
             }
-            Judgment::Resume(decision) => (!member.sending).then_some(Step::Resume(decision)),
+            Judgment::Resume(decision) => {
+                let refused = member.resume_refused.is_some_and(|r| r.blocks(now));
+                (!member.sending && !refused).then_some(Step::Resume(decision))
+            }
         }
     }
 }
@@ -385,7 +438,7 @@ impl PadOrders {
                 continue;
             }
             let judgment = order.judge(index, &seen);
-            if order.apply(index, judgment).is_some() {
+            if order.apply(index, judgment, now).is_some() {
                 due.push(order.members[index].sysid);
             }
         }
@@ -417,7 +470,7 @@ impl PadOrders {
             .iter()
             .position(|m| m.sysid == sysid && m.controlled)?;
         let judgment = order.judge(index, &seen_in(vehicles, now));
-        let due = order.apply(index, judgment);
+        let due = order.apply(index, judgment, now);
         let member = &mut order.members[index];
         let step = match due {
             Some(Step::Pause) => {
@@ -442,8 +495,17 @@ impl PadOrders {
     }
 
     /// What the vehicle answered to the order's `step`. A resume with no clean answer is tried
-    /// again on a later judgment.
-    fn answered(&self, fleet: &Fleet, id: PadOrderId, sysid: Sysid, step: Step, ok: bool) {
+    /// again on a later judgment, unless the safety check refused it: then as [`ResumeRefusal`]
+    /// says.
+    fn answered(
+        &self,
+        fleet: &Fleet,
+        id: PadOrderId,
+        sysid: Sysid,
+        step: Step,
+        result: Result<(), &IssueError>,
+        now: Instant,
+    ) {
         let mut orders = self.lock();
         let Some(order) = orders.orders.get_mut(&id) else {
             return;
@@ -458,14 +520,16 @@ impl PadOrders {
         member.sending = false;
         match step {
             Step::Pause if member.hold == Some(PadHold::Pausing) => {
-                member.hold = ok.then_some(PadHold::Held);
-                if ok {
+                member.hold = result.is_ok().then_some(PadHold::Held);
+                if result.is_ok() {
                     tracing::info!(sysid = sysid.get(), waiting_for = ?member.waiting_for, "pad order holds the vehicle");
                 }
             }
             Step::Pause => {}
-            Step::Resume(decision) if ok => member.resume(decision),
-            Step::Resume(_) => {}
+            Step::Resume(decision) => match result {
+                Ok(()) => member.resume(decision),
+                Err(error) => member.resume_refused = ResumeRefusal::after(error, now),
+            },
         }
         orders.show(fleet, id);
     }
@@ -632,7 +696,14 @@ async fn send_step(commander: Commander, id: PadOrderId, sysid: Sysid) {
             "pad order command failed"
         );
     }
-    orders.answered(commander.fleet(), id, sysid, step, sent.is_ok());
+    orders.answered(
+        commander.fleet(),
+        id,
+        sysid,
+        step,
+        sent.as_ref().map(drop),
+        now().mono,
+    );
 }
 
 #[cfg(test)]

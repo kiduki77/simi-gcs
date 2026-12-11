@@ -166,9 +166,12 @@ fn alt(m: f64) -> Value {
     json!({ "m": m, "frame": "relative" })
 }
 
+/// The safety profile is written back with every field (G4-22 D1), so the plan sent spells them
+/// out to compare equal with what comes back.
 fn plan(name: &str, waypoint_alt: f64) -> Value {
+    let safety = json!({ "rtl_alt_m": null, "rally": [], "link_loss": null, "battery": null, "fence_action": null });
     json!({
-        "version": 1, "name": name, "fences": [], "safety": {}, "lanes": [],
+        "version": 1, "name": name, "fences": [], "safety": safety, "lanes": [],
         "head": [
             { "id": "t", "item": { "kind": "takeoff", "alt": alt(20.0) } },
             { "id": "w", "item": { "kind": "waypoint", "at": { "lat_deg": 36.351, "lon_deg": 127.381 },

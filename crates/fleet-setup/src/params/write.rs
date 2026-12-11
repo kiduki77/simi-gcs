@@ -12,16 +12,18 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use ops_api::{
     ArmedGuard, BlockReason, GuardDecision, GuardScope, GuardSite, LinkEpoch, LinkUnavailable,
     ParamError, ParamName, ParamReading, Sysid, SysidSet,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, DomainError, EventKind, record_audit};
 use simi_mavlink::{Firmware, ParamConvention, ParamEncodeError, ParamType, ParamValue};
 use simi_store::{Durability, Store, StoreError};
+use tokio::time::Instant;
 
 use super::fetch::{Current, NoCurrentList, ParamList, Params};
 use super::metadata::{self, MetadataSupport, ParamMeta};
@@ -295,7 +297,7 @@ pub(crate) fn as_f64(value: ParamValue) -> f64 {
 }
 
 /// The descriptions of `name` for the list's firmware and version.
-fn described(list: &ParamList, name: &ParamName) -> Option<&'static ParamMeta> {
+pub(crate) fn described(list: &ParamList, name: &ParamName) -> Option<&'static ParamMeta> {
     let choice = metadata::choose(list.firmware, list.version);
     metadata::set(choice.set).parameters.get(name.as_str())
 }
@@ -489,8 +491,20 @@ impl ParamWrites {
     ) -> Result<Batch, WriteError> {
         let inner = Arc::clone(&self.inner);
         run_to_end(async move {
+            let source = Source {
+                site: GuardSite::ParamWrite,
+                kind: BATCH,
+                context: Map::new(),
+            };
             inner
-                .apply(sysid, &changes, &digest, confirm_out_of_range, actor)
+                .apply_at(
+                    source,
+                    sysid,
+                    &changes,
+                    &digest,
+                    confirm_out_of_range,
+                    actor,
+                )
                 .await
         })
         .await
@@ -507,6 +521,100 @@ impl ParamWrites {
         let inner = Arc::clone(&self.inner);
         run_to_end(async move { inner.revert(sysid, id, actor).await }).await
     }
+}
+
+/// What a mission safety push asks of one parameter (G4-22).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SafetyWanted {
+    Value(f64),
+    /// Only the bits of `mask` change, to those of `set`; the vehicle keeps every other bit.
+    Bits {
+        mask: u32,
+        set: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SafetyWrite {
+    pub name: ParamName,
+    pub wanted: SafetyWanted,
+}
+
+/// How one row of a mission safety push ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SafetyRow {
+    /// Read right before the write, it already held the wanted value. Nothing was sent.
+    Unchanged(ParamValue),
+    /// Read back as wanted after `sends` PARAM_SETs.
+    Written {
+        previous: ParamValue,
+        read: ParamValue,
+        sends: u8,
+    },
+    /// The vehicle holds `read`, which is neither the wanted value nor, after the last send, a
+    /// lost write.
+    Rejected {
+        previous: ParamValue,
+        read: ParamValue,
+    },
+    /// Sent, and no read says what the vehicle holds.
+    Unknown {
+        previous: ParamValue,
+    },
+    /// Refused before this row was sent.
+    Refused(WriteError),
+    NotAttempted,
+}
+
+impl ParamWrites {
+    /// Writes the rows of a mission safety push in order, under the vehicle's write turn, each
+    /// read fresh right before it and passed through `GuardSite::MissionSafetyPush`. Stops at the
+    /// first row that does not end written or unchanged; the rest are `NotAttempted`. Runs to its
+    /// end even if the caller goes away.
+    ///
+    /// A fresh read that gets no answer in three tries refuses its row with
+    /// `WriteError::Unconfirmed`, and one that stays refused as in flight with `WriteError::Busy`.
+    pub async fn write_mission_safety(
+        &self,
+        sysid: Sysid,
+        epoch: LinkEpoch,
+        writes: Vec<SafetyWrite>,
+    ) -> Result<Vec<SafetyRow>, WriteError> {
+        let inner = Arc::clone(&self.inner);
+        run_to_end(async move { inner.write_mission_safety(sysid, epoch, &writes).await }).await
+    }
+}
+
+/// Tries per read of a mission safety push. Each try is one ops-link read of up to 3 s.
+const SAFETY_READ_TRIES: u32 = 3;
+/// PARAM_SETs one row of a mission safety push may take while the vehicle still shows the old
+/// value, which means the PARAM_SET was lost.
+const SAFETY_SENDS: u8 = 3;
+/// The wait before a read refused as in flight is asked again. It spends no try.
+const IN_FLIGHT_PAUSE: Duration = Duration::from_millis(200);
+/// How long one try waits out other requests for the name. They end within ops-link's 3 s
+/// parameter timeout, so a refusal after that counts as a failed try.
+const IN_FLIGHT_WAIT: Duration = Duration::from_secs(3);
+
+/// The value the vehicle would hold once `wanted` is written over `fresh`, as the firmware
+/// encodes it.
+fn safety_value(
+    firmware: Firmware,
+    fresh: &ParamReading,
+    wanted: &SafetyWanted,
+) -> Result<ParamValue, InvalidValue> {
+    let value = match *wanted {
+        SafetyWanted::Value(value) => value,
+        SafetyWanted::Bits { mask, set } => {
+            let ParamValue::Int(held) = fresh.value else {
+                return Err(InvalidValue::NotInteger);
+            };
+            ((held & !i64::from(mask)) | i64::from(set)) as f64
+        }
+    };
+    let convention = ParamConvention::of(firmware);
+    let wire = convention.encode(value, fresh.ty)?;
+    Ok(convention.decode(wire, fresh.ty))
 }
 
 pub(crate) async fn run_to_end<T: Send + 'static>(
@@ -533,15 +641,15 @@ impl Inner {
     }
 
     /// Checks the guard and the epoch right before the write, sends it, and reads the parameter
-    /// back. `Err` only when nothing was sent. `site` must be a literal at every caller, so each
-    /// place that writes names its appendix B site.
+    /// back. `Err` only when nothing was sent. `site` must be a literal at every caller, or come
+    /// from a [`Source`] built with one, so each place that writes names its appendix B site.
     pub(crate) async fn land(
         &self,
         site: GuardSite,
         target: &Target,
         value: ParamValue,
     ) -> Result<Landed, WriteError> {
-        self.still_current(target)?;
+        self.still_current(target.sysid, target.epoch)?;
         let scope = GuardScope::Vehicles(SysidSet::one(target.sysid));
         if let GuardDecision::Blocked(blockers) = self.guard.check(site, &scope) {
             let reason = blockers
@@ -562,29 +670,163 @@ impl Inner {
         let Ok(reading) = read else {
             return Ok(Landed::Unknown);
         };
-        if self.still_current(target).is_err() {
+        if self.still_current(target.sysid, target.epoch).is_err() {
             return Ok(Landed::Unknown);
         }
         self.params.note_value(target.sysid, target.epoch, &reading);
-        Ok(if same(&reading, value) {
+        Ok(if same(reading.value, value) {
             Landed::Written(reading.value)
         } else {
             Landed::Rejected(reading.value)
         })
     }
 
-    /// The fleet still shows the epoch the target was read in.
-    fn still_current(&self, target: &Target) -> Result<(), WriteError> {
+    /// The fleet still shows `epoch`, the epoch the value was read in.
+    fn still_current(&self, sysid: Sysid, epoch: LinkEpoch) -> Result<(), WriteError> {
         let vehicle = self
             .params
             .states()
-            .snapshot(target.sysid)
+            .snapshot(sysid)
             .ok_or(WriteError::UnknownVehicle)?;
-        if vehicle.link_epoch == target.epoch {
+        if vehicle.link_epoch == epoch {
             Ok(())
         } else {
             Err(WriteError::EpochChanged)
         }
+    }
+
+    async fn write_mission_safety(
+        &self,
+        sysid: Sysid,
+        epoch: LinkEpoch,
+        writes: &[SafetyWrite],
+    ) -> Result<Vec<SafetyRow>, WriteError> {
+        let current = self.params.current(sysid)?;
+        if current.epoch != epoch {
+            return Err(WriteError::EpochChanged);
+        }
+        let _turn = self.turn(sysid)?;
+        let mut rows = Vec::with_capacity(writes.len());
+        let mut stopped = false;
+        for write in writes {
+            let row = if stopped {
+                SafetyRow::NotAttempted
+            } else {
+                let row = self
+                    .safety_row(sysid, epoch, current.list.firmware, write)
+                    .await;
+                stopped = !matches!(row, SafetyRow::Written { .. } | SafetyRow::Unchanged(_));
+                row
+            };
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
+    /// One row of a mission safety push. When the vehicle still shows the old value after a send,
+    /// the PARAM_SET was lost, so the same value goes again, through `land` and its checks.
+    async fn safety_row(
+        &self,
+        sysid: Sysid,
+        epoch: LinkEpoch,
+        firmware: Firmware,
+        write: &SafetyWrite,
+    ) -> SafetyRow {
+        let fresh = match self.read_tries(sysid, epoch, &write.name).await {
+            Ok(fresh) => fresh,
+            Err(error) => return SafetyRow::Refused(error),
+        };
+        let previous = fresh.value;
+        let wanted = match safety_value(firmware, &fresh, &write.wanted) {
+            Ok(wanted) => wanted,
+            Err(reason) => {
+                return SafetyRow::Refused(WriteError::InvalidValue {
+                    name: write.name.clone(),
+                    reason,
+                });
+            }
+        };
+        if same(previous, wanted) {
+            return SafetyRow::Unchanged(previous);
+        }
+        let target = Target {
+            sysid,
+            epoch,
+            name: write.name.clone(),
+            ty: fresh.ty,
+            previous,
+        };
+        let mut read = previous;
+        for sends in 1..=SAFETY_SENDS {
+            let landed = match self
+                .land(GuardSite::MissionSafetyPush, &target, wanted)
+                .await
+            {
+                Ok(landed) => landed,
+                Err(error) => return SafetyRow::Refused(error),
+            };
+            read = match landed {
+                Landed::Written(read) => read,
+                Landed::Rejected(read) if !same(read, previous) => read,
+                Landed::Rejected(_) | Landed::Unknown => {
+                    match self.read_tries(sysid, epoch, &write.name).await {
+                        Ok(reading) => reading.value,
+                        Err(_) => return SafetyRow::Unknown { previous },
+                    }
+                }
+            };
+            if same(read, wanted) {
+                return SafetyRow::Written {
+                    previous,
+                    read,
+                    sends,
+                };
+            }
+            if !same(read, previous) {
+                return SafetyRow::Rejected { previous, read };
+            }
+        }
+        SafetyRow::Rejected { previous, read }
+    }
+
+    /// Reads `name` in up to [`SAFETY_READ_TRIES`] tries, and puts the value into the list. A
+    /// value read once the fleet shows another epoch than `epoch` is not the vehicle's.
+    async fn read_tries(
+        &self,
+        sysid: Sysid,
+        epoch: LinkEpoch,
+        name: &ParamName,
+    ) -> Result<ParamReading, WriteError> {
+        let link = self.params.link();
+        let mut failure = WriteError::Unconfirmed(name.clone());
+        for _ in 0..SAFETY_READ_TRIES {
+            let until = Instant::now() + IN_FLIGHT_WAIT;
+            let read = loop {
+                match link.read_param(sysid, name.clone()).await {
+                    Err(ParamError::RequestInFlight)
+                        if Instant::now() + IN_FLIGHT_PAUSE <= until =>
+                    {
+                        tokio::time::sleep(IN_FLIGHT_PAUSE).await;
+                    }
+                    read => break read,
+                }
+            };
+            match read {
+                Ok(reading) => {
+                    self.still_current(sysid, epoch)?;
+                    self.params.note_value(sysid, epoch, &reading);
+                    return Ok(reading);
+                }
+                Err(ParamError::NoResponse) => failure = WriteError::Unconfirmed(name.clone()),
+                Err(ParamError::RequestInFlight) => failure = WriteError::Busy,
+                Err(error) => {
+                    return Err(
+                        not_sent(&error, name).unwrap_or(WriteError::Unconfirmed(name.clone()))
+                    );
+                }
+            }
+        }
+        Err(failure)
     }
 
     async fn write(
@@ -645,43 +887,17 @@ impl Inner {
         if support != MetadataSupport::Supported {
             return Err(WriteError::MetadataUnverified(support));
         }
-        let mut wanted: BTreeMap<&ParamName, f64> = BTreeMap::new();
-        for change in changes {
-            if wanted.insert(&change.name, change.value).is_some() {
-                return Err(WriteError::DuplicateParam(change.name.clone()));
-            }
-        }
-        let mut rows = Vec::new();
-        let mut unchanged = Vec::new();
-        for (name, value) in wanted {
-            let target = Target::of(sysid, &current, name)?;
-            let value = target.checked(current.list.firmware, value)?;
-            if value == target.previous {
-                unchanged.push(name.clone());
-                continue;
-            }
-            let meta = described(&current.list, name);
-            rows.push(PlanRow {
-                name: name.clone(),
-                ty: target.ty,
-                previous: target.previous,
-                value,
-                range: RangeCheck::of(meta, as_f64(value)),
-            });
-        }
-        let digest = digest(sysid, &current.list, &rows);
-        Ok((
-            Plan {
-                digest,
-                rows,
-                unchanged,
-            },
-            current,
-        ))
+        let plan = plan_on(sysid, &current, changes)?;
+        Ok((plan, current))
     }
 
-    async fn apply(
+    /// Writes the batch whose plan has `digest`, in name order, passing `ArmedGuard` at the
+    /// source's site before each row and stopping at the first row that does not land as asked.
+    /// The batch is kept for a revert and audited with the source's kind and context, even when
+    /// its first row was refused before anything was sent.
+    pub(crate) async fn apply_at(
         &self,
+        source: Source,
         sysid: Sysid,
         changes: &[Change],
         digest: &str,
@@ -714,7 +930,7 @@ impl Inner {
                     ty: row.ty,
                     previous: row.previous,
                 };
-                let outcome = match self.land(GuardSite::ParamWrite, &target, row.value).await {
+                let outcome = match self.land(source.site, &target, row.value).await {
                     Ok(landed) => RowOutcome::Landed(landed),
                     Err(error) => RowOutcome::Failed(error),
                 };
@@ -744,7 +960,7 @@ impl Inner {
             batches.kept.push_back(batch.clone());
             batch
         };
-        let audited = json!({
+        let mut audited = json!({
             "sysid": sysid.get(),
             "batch_id": batch.id,
             "plan_digest": plan.digest,
@@ -758,7 +974,17 @@ impl Inner {
                 audited
             }).collect::<Vec<_>>(),
         });
-        audit(&self.store, actor, BATCH, params_target(sysid), audited).await;
+        if let Value::Object(fields) = &mut audited {
+            fields.extend(source.context);
+        }
+        audit(
+            &self.store,
+            actor,
+            source.kind,
+            params_target(sysid),
+            audited,
+        )
+        .await;
         Ok(batch)
     }
 
@@ -827,6 +1053,55 @@ impl Inner {
     }
 }
 
+/// Where a batch comes from: the appendix B site each of its rows passes, and the audit kind and
+/// fields its audit row carries besides the rows.
+pub(crate) struct Source {
+    pub site: GuardSite,
+    pub kind: EventKind,
+    pub context: Map<String, Value>,
+}
+
+/// The batch `changes` would write to `current`, refusing only what cannot be planned: rows that
+/// name no parameter of the list, the same parameter twice, or a value its type cannot hold.
+pub(crate) fn plan_on(
+    sysid: Sysid,
+    current: &Current,
+    changes: &[Change],
+) -> Result<Plan, WriteError> {
+    if changes.len() > MAX_BATCH_ROWS {
+        return Err(WriteError::TooManyChanges);
+    }
+    let mut wanted: BTreeMap<&ParamName, f64> = BTreeMap::new();
+    for change in changes {
+        if wanted.insert(&change.name, change.value).is_some() {
+            return Err(WriteError::DuplicateParam(change.name.clone()));
+        }
+    }
+    let mut rows = Vec::new();
+    let mut unchanged = Vec::new();
+    for (name, value) in wanted {
+        let target = Target::of(sysid, current, name)?;
+        let value = target.checked(current.list.firmware, value)?;
+        if value == target.previous {
+            unchanged.push(name.clone());
+            continue;
+        }
+        let meta = described(&current.list, name);
+        rows.push(PlanRow {
+            name: name.clone(),
+            ty: target.ty,
+            previous: target.previous,
+            value,
+            range: RangeCheck::of(meta, as_f64(value)),
+        });
+    }
+    Ok(Plan {
+        digest: digest(sysid, &current.list, &rows),
+        rows,
+        unchanged,
+    })
+}
+
 /// The refusal when `error` means the write never left the GCS.
 fn not_sent(error: &ParamError, name: &ParamName) -> Option<WriteError> {
     match error {
@@ -845,8 +1120,9 @@ fn not_sent(error: &ParamError, name: &ParamName) -> Option<WriteError> {
     }
 }
 
-fn same(reading: &ParamReading, value: ParamValue) -> bool {
-    match (reading.value, value) {
+/// Exact: an integer by value, a float32 by its bits.
+fn same(read: ParamValue, wanted: ParamValue) -> bool {
+    match (read, wanted) {
         (ParamValue::Real(read), ParamValue::Real(wanted)) => read.to_bits() == wanted.to_bits(),
         (read, wanted) => read == wanted,
     }

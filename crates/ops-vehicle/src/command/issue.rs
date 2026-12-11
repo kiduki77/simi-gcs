@@ -17,13 +17,16 @@
 //! disarm and a PX4 takeoff ([`crate::command::confirm`]).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use ops_api::{
     Armed, EarlierCopies, Firmware, GimbalPointing, LinkControl, PadOrderId, QueuedBy,
-    RejectReason, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb,
+    RejectReason, SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates,
+    Verb, VerifyReuse,
 };
 use simi_mavlink::{
-    CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, MotorTest, Yaw,
+    CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
+    MotorTest, Yaw,
 };
 use tokio::sync::{oneshot, watch};
 
@@ -37,6 +40,7 @@ use crate::command::types::{Clamp, Command, Reach, YawTarget};
 use crate::command::validate::{self, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
+use crate::fresh::fresh_value;
 use crate::sequencer::land_here::LandHere;
 use crate::sequencer::pad_order::{Layer, PadOrders};
 
@@ -103,7 +107,7 @@ pub enum IssueError {
     /// Validation refused it before anything was sent (spec appendix A).
     Rejected(RejectReason),
     /// A newer request to the vehicle came while this one waited to go out, for the log download
-    /// pause (A-23) or a fence clamp. Nothing was sent (A-19).
+    /// pause (A-23), a fence clamp or the safety check (C-8). Nothing was sent (A-19).
     Overtaken,
     /// A pad order's own command for a vehicle the order no longer flies. Nothing was sent.
     SequencerReleased,
@@ -138,6 +142,7 @@ pub struct Commander {
     link: Arc<dyn LinkControl>,
     fences: watch::Receiver<Fences>,
     log_yield: Option<Arc<dyn LogYield>>,
+    safety: Arc<dyn SafetyVerify>,
     lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
@@ -191,17 +196,20 @@ where
 
 impl Commander {
     /// `log_yield` is `None` until a companion can be asked; ArduPilot arms then go out at once.
+    /// `safety` checks a mission entry against the last verified safety push (spec C-8).
     pub fn new(
         fleet: Fleet,
         link: Arc<dyn LinkControl>,
         fences: watch::Receiver<Fences>,
         log_yield: Option<Arc<dyn LogYield>>,
+        safety: Arc<dyn SafetyVerify>,
     ) -> Self {
         Self {
             fleet,
             link,
             fences,
             log_yield,
+            safety,
             lanes: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),
@@ -292,7 +300,15 @@ impl Commander {
                 .as_deref()
                 .is_some_and(|vehicle| arm_yield::applies(vehicle, &command))
         });
-        let holds = Holds::of(&command, hook.is_some());
+        let verifies = snapshot
+            .as_deref()
+            .is_some_and(|vehicle| needs_verify(vehicle, &command, now().mono));
+        // The safety check may take seconds, so the request gives the turn back while it runs.
+        let holds = if verifies {
+            Holds::Two
+        } else {
+            Holds::of(&command, hook.is_some())
+        };
         let mut turn = lane.enter(!command.emergency()).await?;
         let arrival = match command.reach() {
             Reach::Flight => Arrival::Flight {
@@ -318,6 +334,14 @@ impl Commander {
                 validated = self.validate(&vehicle, &command).await?;
                 if let Some(hook) = hook {
                     log_download_paused = arm_yield::pause(hook, sysid).await;
+                    vehicle = self.snapshot(sysid)?;
+                    validated = self.validate(&vehicle, &command).await?;
+                }
+                if verifies {
+                    self.safety
+                        .verify(sysid, VerifyReuse::Fresh)
+                        .await
+                        .map_err(RejectReason::SafetyUnverified)?;
                     vehicle = self.snapshot(sysid)?;
                     validated = self.validate(&vehicle, &command).await?;
                 }
@@ -378,6 +402,14 @@ impl Commander {
         command: Command,
         kind: InternalKind,
     ) -> Result<CommandOutcome, IssueError> {
+        let vehicle = self.snapshot(sysid)?;
+        let at = now().mono;
+        if needs_verify(&vehicle, &command, at) {
+            self.safety
+                .verify(sysid, verify_reuse(&vehicle, &command, kind, at))
+                .await
+                .map_err(RejectReason::SafetyUnverified)?;
+        }
         let turn = lane.enter(false).await?;
         let vehicle = self.snapshot(sysid)?;
         let validated = self.validate(&vehicle, &command).await?;
@@ -530,6 +562,59 @@ fn altitude(vehicle: &VehicleSnapshot, alt_m: f64) -> Result<CommandAltitude, Re
 fn point(lat: f64, lon: f64) -> Result<GlobalPoint, RejectReason> {
     // Lat and Lon are in range by construction, so this never refuses.
     GlobalPoint::from_degrees(lat, lon).ok_or(RejectReason::Unknown(ops_api::FieldGroup::Position))
+}
+
+/// Spec C-8, G4-22 V9, V11, V27-V29. Whether the command enters the mission, so the vehicle's
+/// safety values are checked against the last verified push first. An arm counts while the mode
+/// it arms in is the mission or cannot be told: a fresh mode outside the mission is the only way
+/// out. Emergency verbs never wait for the check.
+fn needs_verify(vehicle: &VehicleSnapshot, command: &Command, now: Instant) -> bool {
+    match command {
+        Command::MissionStart { .. } | Command::Continue => true,
+        Command::SetMode { mode } => mode_table(vehicle)
+            .ok()
+            .and_then(|table| table.settable(mode.as_str()))
+            .is_some_and(|settable| settable.mode().category() == Some(ModeCategory::AutoMission)),
+        Command::Arm => fresh_value(&vehicle.mode, now)
+            .and_then(|mode| mode.category())
+            .is_none_or(|category| category == ModeCategory::AutoMission),
+        Command::Disarm
+        | Command::Takeoff { .. }
+        | Command::Land
+        | Command::Rtl
+        | Command::ChangeSpeed { .. }
+        | Command::Pause
+        | Command::SetCurrent { .. }
+        | Command::Goto { .. }
+        | Command::LandHere { .. }
+        | Command::ChangeAltitude { .. }
+        | Command::SetYaw { .. }
+        | Command::HoldYaw
+        | Command::Capture
+        | Command::Gimbal { .. }
+        | Command::PointGimbalAt { .. }
+        | Command::PointGimbalClear
+        | Command::StopTracking
+        | Command::MotorTest { .. }
+        | Command::MotorStop { .. } => false,
+    }
+}
+
+/// G4-22 V21. Only a pad order's resume of a vehicle seen armed just now may reuse a recent pass:
+/// while armed, no parameter write path can change the values it passed on.
+fn verify_reuse(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    kind: InternalKind,
+    now: Instant,
+) -> VerifyReuse {
+    let armed = fresh_value(&vehicle.armed, now).is_some_and(|(armed, _)| *armed == Armed::Armed);
+    let pad_order = matches!(kind, InternalKind::PadOrder { .. });
+    if pad_order && matches!(command, Command::Continue) && armed {
+        VerifyReuse::RecentPass
+    } else {
+        VerifyReuse::Fresh
+    }
 }
 
 /// The wire form of a command, with the clamp validation applied to a fenced move. Validation

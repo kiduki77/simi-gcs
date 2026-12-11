@@ -80,6 +80,8 @@ class Stack:
     host_ports: tuple[HostPort, ...]
     compose: dict | DroneCompose
     builds_drone_image: bool
+    # The harness streams MANUAL_CONTROL to every vehicle while the stack is up (G4-22 K12).
+    virtual_rc: bool = False
 
     @property
     def project(self) -> str:
@@ -101,7 +103,7 @@ def load_stack(name: str) -> Stack:
         raise HarnessError(f"unknown stack {name!r}; stacks are {', '.join(stack_names())}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     allowed = {"description", "sysids", "server", "observer", "rtsp", "agent", "host_ports", "services",
-               "compose_file"}
+               "compose_file", "virtual_rc"}
     if unknown := set(raw) - allowed:
         raise HarnessError(f"{path.name}: unknown keys {sorted(unknown)}")
     if ("services" in raw) == ("compose_file" in raw):
@@ -129,6 +131,7 @@ def load_stack(name: str) -> Stack:
         host_ports=host_ports,
         compose=compose,
         builds_drone_image=builds_drone_image,
+        virtual_rc=bool(raw.get("virtual_rc", False)),
     )
 
 

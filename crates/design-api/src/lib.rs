@@ -8,6 +8,7 @@
 
 mod design;
 mod file;
+mod proposal;
 
 use std::fmt;
 
@@ -23,6 +24,10 @@ pub use design::{
 pub use file::{
     DESIGN_FORMAT, DESIGN_VERSION, DesignError, DesignFile, DesignProblem, MAX_DESIGN_BYTES,
     MAX_DESIGN_VALUES, read_design, verify,
+};
+pub use proposal::{
+    MAX_PROPOSAL_BYTES, MAX_PROPOSAL_ITEMS, PROPOSAL_FORMAT, PROPOSAL_VERSION, ParamProposal,
+    ProposalFirmware, ProposalInvalid, ProposalItem, read_proposal,
 };
 
 /// Which design, at which revision, with which content. `content_hash` is the file's

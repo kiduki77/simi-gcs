@@ -3640,6 +3640,17 @@
           "phase": {
             "$ref": "#/components/schemas/PadPhase"
           },
+          "resume_refused": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnverifiedKind",
+                "description": "Why the safety check refused the order's last resume of this vehicle (spec C-8).\n`never_pushed`, `differs` and `board_changed` stop the order's resumes until the operator\ncommands the vehicle; the others are tried again after 5 s. The vehicle stays held."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "waiting_for": {
             "oneOf": [
               {
@@ -5159,6 +5170,19 @@
           "dry_run_mismatch",
           "record_lost",
           "changed_after_failure"
+        ],
+        "type": "string"
+      },
+      "UnverifiedKind": {
+        "description": "Why the safety check refused a mission entry (spec C-8).",
+        "enum": [
+          "never_pushed",
+          "differs",
+          "board_changed",
+          "unreadable",
+          "timeout",
+          "busy",
+          "battery_monitor_unsuitable"
         ],
         "type": "string"
       },

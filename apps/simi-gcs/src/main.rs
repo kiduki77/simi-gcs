@@ -50,6 +50,22 @@ openapi         Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
 
+/// How long the runtime waits, after `main`'s sequence ended, for blocking threads that still
+/// run. Only abandoned I/O is left by then, such as a read stuck on a hung share.
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `future` on the binary's runtime, built by hand and shut down with
+/// [`RUNTIME_SHUTDOWN_TIMEOUT`], so a stuck blocking thread never holds the exit.
+fn run<F: Future>(future: F) -> F::Output {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the tokio runtime starts");
+    let output = runtime.block_on(future);
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    output
+}
+
 enum Command {
     Serve { root: PathBuf },
     ResetPassword { username: String, root: PathBuf },
@@ -79,8 +95,11 @@ fn parse(args: &[String]) -> Option<Command> {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    run(run_command())
+}
+
+async fn run_command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&args) {
         Some(Command::Serve { root }) => serve(&root).await,
@@ -356,6 +375,14 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     tracing::info!(addr = %listener.local_addr()?, "serving");
     let (listener, listener_lost) = WatchedListener::new(listener, listener::MAX_CONNECTIONS);
     let (stop, stopped) = watch::channel(false);
+    tokio::spawn({
+        let models = models.clone();
+        let stopped = until_stopped(stopped.clone());
+        async move {
+            stopped.await;
+            models.shutdown();
+        }
+    });
     let closing = store.clone();
     let sim_host = SimHost::new(SimHostParts {
         registry: registry.clone(),

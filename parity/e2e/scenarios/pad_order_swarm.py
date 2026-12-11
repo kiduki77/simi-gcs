@@ -12,6 +12,9 @@ the order with a 15 m vertical minimum. The independent observer checks the orde
 - the top vehicle is braked over home at its mission end and lands only after 13, the lowest, is
   at its own end.
 
+Before the order starts, each vehicle gets its safety settings pushed (G4-22), since a mission
+starts only on a vehicle whose settings Simi verified.
+
 All three land and disarm.
 """
 
@@ -25,6 +28,7 @@ from dataclasses import dataclass
 
 import pytest
 from command_basics import _accepted, _arm, _command, _shown_disarmed, _vehicle, gcs_exe  # noqa: F401
+from mission_safety_push import _push
 from multi_vehicle_link import Gcs, _tcp_endpoint, _until
 
 from parity.sitl.cli import selected_stack_names
@@ -190,6 +194,9 @@ def test_pad_order_keeps_layers_apart(name, sitl, observer, gcs_exe, tmp_path): 
         assert status == 201, link
         for sysid in LAYERS:
             _until(lambda sysid=sysid: _vehicle(gcs, sysid) is not None, ROUTE_S, f"sysid {sysid} seen")
+        # A mission starts only on a vehicle whose safety settings Simi pushed and verified (G4-22).
+        for sysid in LAYERS:
+            _push(gcs, sysid, {}, "rtl")
 
         # A mode change is the operator flying the vehicle and would release it from the order.
         for sysid in LAYERS:

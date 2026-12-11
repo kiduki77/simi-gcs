@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
-use fleet_setup::params::{ParamWrites, Params};
+use fleet_setup::params::{ParamWrites, Params, SafetyRow, SafetyWanted, SafetyWrite};
 use ops_api::link::CommandAnswer;
 use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
@@ -61,6 +61,17 @@ impl Authenticator for FakeAuth {
     }
 }
 
+/// Takes one from `name`'s count, if any is left.
+fn take_one(counts: &mut BTreeMap<String, usize>, name: &str) -> bool {
+    match counts.get_mut(name) {
+        Some(left) if *left > 0 => {
+            *left -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
 fn value_of(value: f64, ty: ParamType) -> ParamValue {
     match ty {
         ParamType::Int(_) => ParamValue::Int(value as i64),
@@ -79,6 +90,10 @@ struct Vehicle {
     /// Every write, as `NAME=value`.
     writes: Vec<String>,
     reads: Vec<String>,
+    /// The next this many writes of a name land, and their PARAM_VALUE echo is lost.
+    lose_echo: BTreeMap<String, usize>,
+    /// The next this many PARAM_SETs of a name never arrive.
+    lose_set: BTreeMap<String, usize>,
 }
 
 type Hook = Box<dyn FnOnce() + Send>;
@@ -89,6 +104,8 @@ struct FakeLink {
     on_write: StdMutex<Option<Hook>>,
     /// While set, fetches wait for it.
     hold_fetch: StdMutex<Option<Arc<Notify>>>,
+    /// While set, writes wait for it before they answer.
+    hold_write: StdMutex<Option<Arc<Notify>>>,
 }
 
 impl FakeLink {
@@ -156,6 +173,14 @@ impl LinkControl for FakeLink {
         let result = {
             let mut vehicle = self.vehicle.lock().unwrap();
             vehicle.writes.push(format!("{}={value}", name.as_str()));
+            if take_one(&mut vehicle.lose_set, name.as_str()) {
+                drop(vehicle);
+                if let Some(hook) = self.on_write.lock().unwrap().take() {
+                    hook();
+                }
+                return Box::pin(async { Err(ParamError::NoResponse) });
+            }
+            let echo_lost = take_one(&mut vehicle.lose_echo, name.as_str());
             let clamp = vehicle.clamps.get(name.as_str()).copied();
             let stored = clamp.unwrap_or(value_of(value, ty));
             vehicle
@@ -163,6 +188,7 @@ impl LinkControl for FakeLink {
                 .insert(name.as_str().to_owned(), (stored, ty));
             let reading = Self::reading(&vehicle, &name).unwrap();
             match clamp {
+                _ if echo_lost => Err(ParamError::NoResponse),
                 Some(echoed) => Err(ParamError::Rejected { echoed }),
                 None => Ok(reading),
             }
@@ -170,7 +196,13 @@ impl LinkControl for FakeLink {
         if let Some(hook) = self.on_write.lock().unwrap().take() {
             hook();
         }
-        Box::pin(async move { result })
+        let hold = self.hold_write.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            result
+        })
     }
 
     fn fetch_params(&self, _: Sysid) -> BoxFuture<'_, Result<Vec<ParamReading>, ParamError>> {
@@ -272,6 +304,7 @@ fn snapshot(sysid: Sysid, shape: Shape) -> VehicleSnapshot {
 struct Server {
     router: Router,
     store: Store,
+    param_writes: ParamWrites,
     link: Arc<FakeLink>,
     vehicle: Arc<StdMutex<Vehicle>>,
     fleet: watch::Sender<FleetSnapshot>,
@@ -303,6 +336,7 @@ impl Server {
             vehicle: Arc::clone(&vehicle),
             on_write: StdMutex::new(None),
             hold_fetch: StdMutex::new(None),
+            hold_write: StdMutex::new(None),
         });
         let states: Arc<dyn VehicleStates> = Arc::new(FakeFleet {
             fleet: fleet.clone(),
@@ -317,6 +351,7 @@ impl Server {
         Server {
             router,
             store,
+            param_writes: writes,
             link,
             vehicle,
             fleet,
@@ -1132,4 +1167,173 @@ async fn writes_wait_for_a_running_fetch() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "param_list_busy");
     hold.notify_waiters();
+}
+
+fn safety_write(name: &str, value: f64) -> SafetyWrite {
+    SafetyWrite {
+        name: ParamName::new(name).unwrap(),
+        wanted: SafetyWanted::Value(value),
+    }
+}
+
+/// G4-22 P31.
+#[tokio::test]
+async fn safety_write_settles_lost_echo_by_read() {
+    let gcs = Server::new(&copter()).await;
+    let shape = Shape::ready(Firmware::ArduPilot);
+    gcs.ready(shape, AP_45).await;
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_echo
+        .insert("RTL_ALT".to_owned(), 1);
+    let rows = gcs
+        .param_writes
+        .write_mission_safety(
+            sysid(S1),
+            shape.epoch,
+            vec![safety_write("RTL_ALT", 4000.0)],
+        )
+        .await
+        .expect("the write call runs");
+    assert_eq!(
+        rows,
+        vec![SafetyRow::Written {
+            previous: ParamValue::Real(1500.0),
+            read: ParamValue::Real(4000.0),
+            sends: 1
+        }]
+    );
+    assert_eq!(
+        gcs.writes(),
+        vec!["RTL_ALT=4000".to_owned()],
+        "sent once, settled by a read"
+    );
+}
+
+/// G4-22 P32.
+#[tokio::test]
+async fn safety_write_resends_lost_param_set() {
+    let gcs = Server::new(&copter()).await;
+    let shape = Shape::ready(Firmware::ArduPilot);
+    gcs.ready(shape, AP_45).await;
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_set
+        .insert("RTL_ALT".to_owned(), 2);
+    let rows = gcs
+        .param_writes
+        .write_mission_safety(
+            sysid(S1),
+            shape.epoch,
+            vec![safety_write("RTL_ALT", 4000.0)],
+        )
+        .await
+        .expect("the write call runs");
+    assert_eq!(
+        rows,
+        vec![SafetyRow::Written {
+            previous: ParamValue::Real(1500.0),
+            read: ParamValue::Real(4000.0),
+            sends: 3
+        }]
+    );
+    assert_eq!(gcs.writes().len(), 3);
+
+    let gcs = Server::new(&copter()).await;
+    let shape = Shape::ready(Firmware::ArduPilot);
+    gcs.ready(shape, AP_45).await;
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_set
+        .insert("RTL_ALT".to_owned(), 3);
+    let rows = gcs
+        .param_writes
+        .write_mission_safety(
+            sysid(S1),
+            shape.epoch,
+            vec![
+                safety_write("RTL_ALT", 4000.0),
+                safety_write("FENCE_ACTION", 2.0),
+            ],
+        )
+        .await
+        .expect("the write call runs");
+    assert_eq!(
+        rows,
+        vec![
+            SafetyRow::Rejected {
+                previous: ParamValue::Real(1500.0),
+                read: ParamValue::Real(1500.0)
+            },
+            SafetyRow::NotAttempted
+        ],
+        "three sends at most, then the rest stops"
+    );
+    assert_eq!(gcs.writes().len(), 3);
+
+    // Every send passes the guard again: armed after the first lost send, the second is refused.
+    let gcs = Arc::new(Server::new(&copter()).await);
+    let shape = Shape::ready(Firmware::ArduPilot);
+    gcs.ready(shape, AP_45).await;
+    gcs.vehicle
+        .lock()
+        .unwrap()
+        .lose_set
+        .insert("RTL_ALT".to_owned(), 1);
+    let armed = Arc::clone(&gcs);
+    *gcs.link.on_write.lock().unwrap() = Some(Box::new(move || {
+        armed.put(Shape {
+            armed: Some(Armed::Armed),
+            ..shape
+        });
+    }));
+    let rows = gcs
+        .param_writes
+        .write_mission_safety(
+            sysid(S1),
+            shape.epoch,
+            vec![safety_write("RTL_ALT", 4000.0)],
+        )
+        .await
+        .expect("the write call runs");
+    assert!(matches!(rows[0], SafetyRow::Refused(_)), "{rows:?}");
+    assert_eq!(gcs.writes().len(), 1);
+}
+
+/// G4-22 P18.
+#[tokio::test]
+async fn param_write_waits_for_safety_turn() {
+    let gcs = Arc::new(Server::new(&copter()).await);
+    let shape = Shape::ready(Firmware::ArduPilot);
+    let list = gcs.ready(shape, AP_45).await;
+    let hold = Arc::new(Notify::new());
+    *gcs.link.hold_write.lock().unwrap() = Some(Arc::clone(&hold));
+    let safety = tokio::spawn({
+        let gcs = Arc::clone(&gcs);
+        async move {
+            gcs.param_writes
+                .write_mission_safety(
+                    sysid(S1),
+                    shape.epoch,
+                    vec![safety_write("RTL_ALT", 4000.0)],
+                )
+                .await
+        }
+    });
+    let deadline = Instant::now() + WAIT;
+    while gcs.writes().is_empty() {
+        assert!(Instant::now() < deadline, "the safety write began");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    *gcs.link.hold_write.lock().unwrap() = None;
+    let (status, body) = gcs.write(&list, "WPNAV_SPEED", 500.0, false).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "param_write_busy");
+    hold.notify_waiters();
+    let rows = safety.await.unwrap().expect("the safety write ends");
+    assert!(matches!(rows[0], SafetyRow::Written { .. }), "{rows:?}");
+    assert_eq!(gcs.writes(), vec!["RTL_ALT=4000".to_owned()]);
 }

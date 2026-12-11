@@ -800,10 +800,14 @@ name = "fleet-models"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64",
  "ed25519-dalek",
+ "fs4",
  "getrandom 0.4.4",
  "hex",
+ "http-body",
  "http-body-util",
+ "libc",
  "multer",
  "record-api",
  "serde",
@@ -848,6 +852,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64",
+ "design-api",
  "hex",
  "ops-api",
  "serde",

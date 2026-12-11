@@ -13,6 +13,7 @@ pub mod ops;
 pub mod platform;
 pub mod records;
 pub mod roi_preview;
+mod safety;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -195,11 +196,23 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
+    let safety = safety::routes(
+        ops,
+        store.clone(),
+        library.clone(),
+        params.clone(),
+        param_writes.clone(),
+    );
     let calibrations = fleet_setup::calibration::Calibrations::new(
         param_writes.clone(),
         ops.guard.clone(),
         Arc::new(SystemClock),
         ops.manager.subscribe_frames(),
+    );
+    let setup = fleet_setup::Setup::new(
+        param_writes.clone(),
+        Arc::new(fleet::RegistryDesigns(registry.clone())),
+        Arc::new(SystemClock),
     );
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(ASSISTANT_API, assistant.routes())
@@ -283,6 +296,7 @@ pub fn assemble(
         .nest(FLEET_API, params.routes())
         .nest(FLEET_API, param_writes.routes())
         .nest(FLEET_API, calibrations.routes())
+        .nest(FLEET_API, setup.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
             OPS_API,
@@ -308,6 +322,7 @@ pub fn assemble(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
         )
+        .nest(OPS_API, safety)
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),

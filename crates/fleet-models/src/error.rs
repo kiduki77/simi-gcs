@@ -65,11 +65,50 @@ pub enum ModelsError {
     VehicleFactsUnavailable,
     SignerTrustUnavailable,
     ModelUseUnavailable,
+    ModelFileMissing,
+    ModelFileCorrupt {
+        reason: &'static str,
+    },
+    ModelFileUnreadable {
+        reason: &'static str,
+    },
+    ModelDownloadsBusy,
+    ModelStoreUnavailable {
+        path: String,
+    },
+    ModelStoreBusy,
+    ModelStoreMoving,
+    ModelStoreNotAdoptable {
+        unknown_files: Vec<String>,
+        unknown_count: usize,
+        size_mismatches: Vec<String>,
+    },
+    InvalidModelStorePath {
+        reason: &'static str,
+    },
+    InsufficientStorage {
+        needed_bytes: u64,
+        free_bytes: u64,
+    },
+    InvalidAiThresholds {
+        field: &'static str,
+    },
+    InvalidRecordSigner {
+        field: &'static str,
+    },
+    RecordSignerExists {
+        name: String,
+    },
+    TooManyRecordSigners,
+    UnknownRecordSigner,
     Storage,
 }
 
 pub const MAX_EVIDENCE_PER_MODEL: u32 = 256;
 pub const MAX_SIGNED_BYTES_PER_MODEL: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_DOWNLOADS: usize = 4;
+const DOWNLOADS_RETRY_AFTER_S: u32 = 5;
+pub(crate) const MAX_RECORD_SIGNERS: i64 = 64;
 
 impl DomainError for ModelsError {
     fn code(&self) -> &'static str {
@@ -111,13 +150,31 @@ impl DomainError for ModelsError {
             ModelsError::VehicleFactsUnavailable => "vehicle_facts_unavailable",
             ModelsError::SignerTrustUnavailable => "signer_trust_unavailable",
             ModelsError::ModelUseUnavailable => "model_use_unavailable",
+            ModelsError::ModelFileMissing => "model_file_missing",
+            ModelsError::ModelFileCorrupt { .. } => "model_file_corrupt",
+            ModelsError::ModelFileUnreadable { .. } => "model_file_unreadable",
+            ModelsError::ModelDownloadsBusy => "model_downloads_busy",
+            ModelsError::ModelStoreUnavailable { .. } => "model_store_unavailable",
+            ModelsError::ModelStoreBusy => "model_store_busy",
+            ModelsError::ModelStoreMoving => "model_store_moving",
+            ModelsError::ModelStoreNotAdoptable { .. } => "model_store_not_adoptable",
+            ModelsError::InvalidModelStorePath { .. } => "invalid_model_store_path",
+            ModelsError::InsufficientStorage { .. } => "insufficient_storage",
+            ModelsError::InvalidAiThresholds { .. } => "invalid_ai_thresholds",
+            ModelsError::InvalidRecordSigner { .. } => "invalid_record_signer",
+            ModelsError::RecordSignerExists { .. } => "record_signer_exists",
+            ModelsError::TooManyRecordSigners => "too_many_record_signers",
+            ModelsError::UnknownRecordSigner => "unknown_record_signer",
             ModelsError::Storage => "internal_error",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            ModelsError::UnknownModel | ModelsError::UnknownEvidence => StatusCode::NOT_FOUND,
+            ModelsError::UnknownModel
+            | ModelsError::UnknownEvidence
+            | ModelsError::ModelFileMissing
+            | ModelsError::UnknownRecordSigner => StatusCode::NOT_FOUND,
             ModelsError::UnsupportedFile
             | ModelsError::FormatMismatch
             | ModelsError::InvalidValidationRecord { .. }
@@ -127,7 +184,10 @@ impl DomainError for ModelsError {
             | ModelsError::ValidationRecordSubjectMismatch { .. }
             | ModelsError::InvalidApproval { .. }
             | ModelsError::InvalidPersonRecord { .. }
-            | ModelsError::InvalidAcknowledgement => StatusCode::UNPROCESSABLE_ENTITY,
+            | ModelsError::InvalidAcknowledgement
+            | ModelsError::InvalidModelStorePath { .. }
+            | ModelsError::InvalidAiThresholds { .. }
+            | ModelsError::InvalidRecordSigner { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ModelsError::ValidationRecordRequired
             | ModelsError::ApprovalEvidenceFailed
             | ModelsError::ExceptionNotNeeded
@@ -141,13 +201,23 @@ impl DomainError for ModelsError {
             | ModelsError::ModelInDeployment { .. }
             | ModelsError::ModelUseUnknown { .. }
             | ModelsError::TooManyValidationRecords
-            | ModelsError::ValidationRecordsTooLarge => StatusCode::CONFLICT,
+            | ModelsError::ValidationRecordsTooLarge
+            | ModelsError::ModelStoreBusy
+            | ModelsError::ModelStoreMoving
+            | ModelsError::ModelStoreNotAdoptable { .. }
+            | ModelsError::RecordSignerExists { .. }
+            | ModelsError::TooManyRecordSigners => StatusCode::CONFLICT,
+            ModelsError::InsufficientStorage { .. } => StatusCode::INSUFFICIENT_STORAGE,
             ModelsError::UploadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ModelsError::BadUpload => StatusCode::BAD_REQUEST,
             ModelsError::VehicleFactsUnavailable
             | ModelsError::SignerTrustUnavailable
-            | ModelsError::ModelUseUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            ModelsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+            | ModelsError::ModelUseUnavailable
+            | ModelsError::ModelDownloadsBusy
+            | ModelsError::ModelStoreUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            ModelsError::ModelFileCorrupt { .. }
+            | ModelsError::ModelFileUnreadable { .. }
+            | ModelsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -182,9 +252,29 @@ impl DomainError for ModelsError {
                 "model_sha256": model_sha256,
                 "model_size": model_size,
             }),
-            ModelsError::InvalidApproval { field } | ModelsError::InvalidPersonRecord { field } => {
-                json!({ "field": field })
-            }
+            ModelsError::InvalidApproval { field }
+            | ModelsError::InvalidPersonRecord { field }
+            | ModelsError::InvalidAiThresholds { field }
+            | ModelsError::InvalidRecordSigner { field } => json!({ "field": field }),
+            ModelsError::ModelFileCorrupt { reason }
+            | ModelsError::ModelFileUnreadable { reason }
+            | ModelsError::InvalidModelStorePath { reason } => json!({ "reason": reason }),
+            ModelsError::ModelDownloadsBusy => json!({ "limit": MAX_DOWNLOADS }),
+            ModelsError::ModelStoreUnavailable { path } => json!({ "path": path }),
+            ModelsError::ModelStoreNotAdoptable {
+                unknown_files,
+                unknown_count,
+                size_mismatches,
+            } => json!({
+                "unknown_files": { "names": unknown_files, "count": unknown_count },
+                "size_mismatches": size_mismatches,
+            }),
+            ModelsError::InsufficientStorage {
+                needed_bytes,
+                free_bytes,
+            } => json!({ "needed_bytes": needed_bytes, "free_bytes": free_bytes }),
+            ModelsError::RecordSignerExists { name } => json!({ "name": name }),
+            ModelsError::TooManyRecordSigners => json!({ "limit": MAX_RECORD_SIGNERS }),
             _ => return Params::new(),
         };
         match value {
@@ -219,6 +309,14 @@ impl std::fmt::Display for ModelsError {
 
 impl IntoResponse for ModelsError {
     fn into_response(self) -> Response {
-        ApiError::from(self).into_response()
+        let busy = matches!(self, ModelsError::ModelDownloadsBusy);
+        let mut response = ApiError::from(self).into_response();
+        if busy {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from(DOWNLOADS_RETRY_AFTER_S),
+            );
+        }
+        response
     }
 }

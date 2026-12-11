@@ -4,6 +4,8 @@
 //! - [`airspace`]: the path against the kept airspace zones, and the upload policy that passes a
 //!   blocking zone with an approval number and unchecked airspace with an acknowledgement.
 //! - [`plan`]: `MissionPlan` v1, the document the screen edits and the library stores.
+//! - [`safety`]: the mission safety settings written to a vehicle and checked before a mission
+//!   entry, under `/api/ops/v1/vehicles/{sysid}/mission/safety`.
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
 //! - [`validate`]: every issue of a plan, as data.
 //! - [`support`]: which mission commands each firmware accepts.
@@ -35,6 +37,7 @@ pub mod library_http;
 pub mod plan;
 pub mod qgc;
 pub mod road_zones;
+pub mod safety;
 pub mod separation;
 pub mod shapes;
 pub mod support;

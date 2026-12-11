@@ -3,6 +3,7 @@
 //! time (spec OPS-07, appendix A), so the screen reads a verdict instead of judging again.
 
 use crate::fence::FenceBlock;
+use crate::safety::UnverifiedCause;
 use crate::vehicle::Sysid;
 
 macro_rules! verbs {
@@ -128,6 +129,8 @@ pub enum RejectReason {
     /// A-13. The vehicle reported that it cannot point its gimbal at a location now.
     PointingUnavailable,
     InvalidParam(ParamFault),
+    /// C-8. A mission entry whose safety values do not match the last verified push.
+    SafetyUnverified(UnverifiedCause),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
