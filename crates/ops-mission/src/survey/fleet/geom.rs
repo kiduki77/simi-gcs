@@ -218,15 +218,40 @@ impl Poly {
 
     /// GEOS `buffer(r).contains(segment)`: every point of the segment is inside or within `r`.
     pub(crate) fn buffer_covers(&self, a: Xy, b: Xy, r: f64) -> bool {
-        let covered = self.inside_spans(a, b).union(&self.near_spans(a, b, r));
+        let inside = self.inside_spans(a, b);
+        if inside.intervals() == [(0.0, 1.0)] {
+            return true;
+        }
+        // A stretch outside whose middle is farther than `r` from the boundary is not covered; no
+        // need to grow every edge to find that out.
+        for &(lo, hi) in inside.complement().intervals() {
+            let mid = (lo + hi) / 2.0;
+            if hi > lo
+                && self.boundary_distance(xy(a.x + mid * (b.x - a.x), a.y + mid * (b.y - a.y))) > r
+            {
+                return false;
+            }
+        }
+        let covered = inside.union(&self.near_spans(a, b, r));
         covered.intervals() == [(0.0, 1.0)]
     }
 
     /// Whether the segment meets the polygon shrunk by `r` (GEOS `buffer(-r).intersects`).
     pub(crate) fn eroded_meets(&self, a: Xy, b: Xy, r: f64) -> bool {
-        let deep = self
-            .inside_spans(a, b)
-            .intersect(&self.near_spans(a, b, r).complement());
+        let inside = self.inside_spans(a, b);
+        if inside.intervals().iter().all(|&(lo, hi)| hi <= lo) {
+            return false;
+        }
+        // A stretch inside whose middle is farther than `r` from the boundary meets it.
+        for &(lo, hi) in inside.intervals() {
+            let mid = (lo + hi) / 2.0;
+            if hi > lo
+                && self.boundary_distance(xy(a.x + mid * (b.x - a.x), a.y + mid * (b.y - a.y))) > r
+            {
+                return true;
+            }
+        }
+        let deep = inside.intersect(&self.near_spans(a, b, r).complement());
         deep.intervals().iter().any(|&(lo, hi)| hi > lo)
     }
 }

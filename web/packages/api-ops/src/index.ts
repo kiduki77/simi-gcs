@@ -515,6 +515,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/survey/road-zones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roads in and around the area as candidate avoid zones, from an imported world package's road
+         *     layer, else from the V-World road layers kept on this PC. Never calls V-World.
+         */
+        post: operations["survey_road_zones"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts an automatic survey run. Refusals, the plan and progress come with the run: read it
+         *     with `GET /missions/survey/runs/{id}` or follow the app stream's `ops` `survey_run`.
+         */
+        post: operations["start_survey_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One run: its stage and progress, then its plan or refusal. */
+        get: operations["get_survey_run"];
+        put?: never;
+        post?: never;
+        /**
+         * Cancels a running run; its workers stop at their next check and it ends `cancelled`. A
+         *     finished run is left as it was.
+         */
+        delete: operations["cancel_survey_run"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/survey/split": {
         parameters: {
             query?: never;
@@ -2391,6 +2452,247 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        /** @description The closest two vehicles come. */
+        FleetApproach: {
+            a: string;
+            at: components["schemas"]["PlanPoint"];
+            b: string;
+            conflict: boolean;
+            /** Format: double */
+            horizontal_m: number;
+            /** Format: double */
+            vertical_m: number;
+        };
+        /** @description Two vehicles whose survey stretches come within the horizontal minimum, separated in time. */
+        FleetBoundaryTiming: {
+            /** @description Index of the vehicle that passes first. */
+            first: number;
+            ok: boolean;
+            second: number;
+            /**
+             * Format: int64
+             * @description The gap left at worst: flight times off by 30 % and launches 120 s apart.
+             */
+            worst_gap_s: number;
+        };
+        FleetChecks: {
+            /** @description Each pair of vehicles' closest approach, closest first. */
+            approaches: components["schemas"]["FleetApproach"][];
+            boundary_timings: components["schemas"]["FleetBoundaryTiming"][];
+            coverage: components["schemas"]["FleetCoverage"];
+            /**
+             * Format: double
+             * @description The least horizontal gap between two vehicles' paths outside 50 m of the homes. `null`
+             *     for one vehicle.
+             */
+            horizontal_margin_m?: number | null;
+            /**
+             * Format: double
+             * @description Survey route length more than 1 m outside the area.
+             */
+            outside_area_m: number;
+            /** Format: double */
+            soft_zone_m: number;
+        };
+        FleetCoverage: {
+            /**
+             * Format: double
+             * @description Area samples seen by at least five photos.
+             */
+            multi_view_pct: number;
+            /** Format: int32 */
+            photos: number;
+            /**
+             * Format: double
+             * @description Area samples seen by at least one photo.
+             */
+            seen_once_pct: number;
+        };
+        /** @description A point of a vehicle's flight, altitude above its home. */
+        FleetFlightPoint: {
+            /** Format: double */
+            alt_m: number;
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
+        };
+        /** @enum {string} */
+        FleetObjective: "fastest" | "max_separation";
+        FleetPattern: {
+            /** @enum {string} */
+            kind: "parallel";
+        } | {
+            datum: components["schemas"]["PlanPoint"];
+            /** @enum {string} */
+            kind: "expanding_square";
+        };
+        /**
+         * @description The route engine is the same; the judgement differs. A search sweeps once; ortho and 3D need
+         *     several views of every point.
+         * @enum {string}
+         */
+        FleetPurpose: "ortho" | "model3d" | "search";
+        /** @description A refusal and the facts that explain it. */
+        FleetRejection: {
+            code: components["schemas"]["FleetRejectionCode"];
+            params: Record<string, unknown>;
+        };
+        /**
+         * @description Why no plan came out.
+         * @enum {string}
+         */
+        FleetRejectionCode: "survey_request_invalid" | "survey_vehicle_count" | "survey_homes_too_close" | "survey_home_too_far" | "survey_area_invalid" | "survey_zone_invalid" | "survey_area_all_excluded" | "survey_altitude_out_of_range" | "survey_camera_invalid" | "survey_transit_layers_short" | "survey_no_allocation" | "survey_no_feasible_plan" | "survey_boundary_time_gap_short" | "survey_battery_exceeded" | "survey_terrain_incomplete" | "survey_terrain_clearance" | "survey_terrain_ceiling" | "survey_cross_pass_items" | "survey_cross_pass_conflict";
+        /** @description A checked automatic survey plan. */
+        FleetSurveyPlan: {
+            /** Format: double */
+            alt_m: number;
+            candidates_considered: number;
+            checks: components["schemas"]["FleetChecks"];
+            /**
+             * Format: double
+             * @description The speed the times assume; the plan sets it before the survey (PX4's default 5 m/s took
+             *     twice as long as a 10 m/s plan).
+             */
+            cruise_speed_ms: number;
+            engine_version: string;
+            /**
+             * Format: double
+             * @description The fastest plan that passed every check, before the separation objective chose.
+             */
+            fastest_feasible_s: number;
+            /** Format: double */
+            gsd_m_per_px: number;
+            /** @description SHA-256 of the engine version, the request and the terrain window. */
+            input_hash: string;
+            landing_order: number[];
+            launch_order: number[];
+            /** Format: double */
+            launch_spread_s: number;
+            line_count: number;
+            /** Format: double */
+            line_spacing_m: number;
+            /** Format: double */
+            makespan_s: number;
+            /** Format: double */
+            sweep_deg: number;
+            terrain: components["schemas"]["FleetTerrainCheck"];
+            /** @description The operator must launch every vehicle within `launch_spread_s` of the first. */
+            time_separated_boundary: boolean;
+            /** Format: double */
+            trigger_distance_m: number;
+            vehicles: components["schemas"]["FleetVehiclePlan"][];
+        };
+        /** @description A request for an automatic survey run: `POST /missions/survey/runs`. */
+        FleetSurveyRequest: {
+            /** @description The polygon ring as drawn, not closed, 3 to 200 points. */
+            area: components["schemas"]["PlanPoint"][];
+            /**
+             * @description Places flown over less where it can be helped, not forbidden (a geofence forbids). The
+             *     operator approved each one.
+             */
+            avoid_zones?: components["schemas"]["PlanPoint"][][];
+            /**
+             * Format: double
+             * @description 3 to 60 minutes. Left out, flight time is not limited.
+             */
+            battery_minutes?: number | null;
+            /** @description The camera every vehicle carries (old issue #504: the mounted camera decides). */
+            camera: components["schemas"]["SurveyCamera"];
+            /**
+             * Format: double
+             * @description 2 to 15 m/s. The plan puts a speed change before the survey so the vehicles fly it.
+             */
+            cruise_speed_ms: number;
+            /**
+             * Format: double
+             * @description -90 is nadir, down to -30.
+             */
+            gimbal_pitch_deg: number;
+            /** Format: double */
+            max_alt_m: number;
+            /**
+             * Format: double
+             * @description The altitude the GSD asks for must fall in `min_alt_m..=max_alt_m`; transit layers fit
+             *     under `max_alt_m`.
+             */
+            min_alt_m: number;
+            objective: components["schemas"]["FleetObjective"];
+            overlap: components["schemas"]["Overlap"];
+            pattern: components["schemas"]["FleetPattern"];
+            purpose: components["schemas"]["FleetPurpose"];
+            /** Format: double */
+            target_gsd_m_per_px: number;
+            /** @description One to four. Each vehicle takes off from and lands at its home. */
+            vehicles: components["schemas"]["FleetVehicle"][];
+        };
+        /**
+         * @description Whether the plan was checked against the ground. Unchecked is never reported as clear: the
+         *     plan then assumes flat ground and says so.
+         */
+        FleetTerrainCheck: {
+            /** @enum {string} */
+            kind: "checked";
+            /** Format: double */
+            min_clearance_m: number;
+            source: string;
+            surface_kind: string;
+        } | {
+            /** @enum {string} */
+            kind: "not_checked";
+            reason: components["schemas"]["FleetTerrainGap"];
+        };
+        /**
+         * @description Why the plan was not checked against the ground.
+         * @enum {string}
+         */
+        FleetTerrainGap: "no_data" | "too_large";
+        FleetVehicle: {
+            home: components["schemas"]["PlanPoint"];
+            /** @description 1 to 40 characters. */
+            name: string;
+        };
+        /** @description One vehicle's share. */
+        FleetVehiclePlan: {
+            basis?: components["schemas"]["SurveyBasis"] | null;
+            cells: number;
+            /**
+             * @description The sweep lines it flies, from 1. An expanding square puts the spiral piece (from the
+             *     inside, 1) in both.
+             */
+            first_line: number;
+            /** @description Home to home, altitudes above this vehicle's home. */
+            flight_path: components["schemas"]["FleetFlightPoint"][];
+            /** Format: double */
+            flight_s: number;
+            /**
+             * Format: double
+             * @description Its home's ground above the first vehicle's home's ground; 0 without terrain.
+             */
+            home_offset_m: number;
+            index: number;
+            last_line: number;
+            /**
+             * Format: double
+             * @description Its transit layer above its home.
+             */
+            layer_m: number;
+            name: string;
+            /** @description The line end nearest its home. */
+            rally: components["schemas"]["PlanPoint"];
+            /** @description Whether it leaves and rejoins the layer on a slope rather than straight up and down. */
+            slope_in: boolean;
+            slope_out: boolean;
+            /**
+             * Format: double
+             * @description Length flown inside avoid zones.
+             */
+            soft_zone_m: number;
+            /** Format: double */
+            survey_length_m: number;
+            /** @description The survey stretch at the survey altitude. */
+            survey_route: components["schemas"]["PlanPoint"][];
+        };
         /** @description `POST /vehicles/{sysid}/flight-log/yield` answer. */
         FlightLogYield: {
             answered: boolean;
@@ -3863,6 +4165,30 @@ export interface components {
             revisions: components["schemas"]["RevisionInfo"][];
         };
         /**
+         * @description What a zone was made from.
+         * @enum {string}
+         */
+        RoadShape: "area" | "link";
+        /**
+         * @description Which data the zones came from.
+         * @enum {string}
+         */
+        RoadSource: "world_package" | "vworld" | "none";
+        RoadZone: {
+            label: string;
+            /** @description The ring, not closed. */
+            polygon: components["schemas"]["PlanPoint"][];
+            shape: components["schemas"]["RoadShape"];
+        };
+        RoadZones: {
+            source: components["schemas"]["RoadSource"];
+            zones: components["schemas"]["RoadZone"][];
+        };
+        RoadZonesRequest: {
+            /** @description The survey area ring as drawn, not closed, 3 to 200 points. */
+            area: components["schemas"]["PlanPoint"][];
+        };
+        /**
          * @description Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it
          *     as fields, so a version 1 document reads as "nothing set".
          */
@@ -4290,6 +4616,33 @@ export interface components {
             kind: "camera";
             overlap: components["schemas"]["Overlap"];
         };
+        /** @description One automatic survey run. */
+        SurveyRun: {
+            /** @description Asked to stop; the workers stop at their next check. */
+            cancel_requested: boolean;
+            /** @description Progress within the stage. */
+            done: number;
+            /** Format: int64 */
+            finished_at?: number | null;
+            id: string;
+            plan?: components["schemas"]["FleetSurveyPlan"] | null;
+            rejection?: components["schemas"]["FleetRejection"] | null;
+            stage: components["schemas"]["SurveyRunStage"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            status: components["schemas"]["SurveyRunStatus"];
+            total: number;
+        };
+        /**
+         * @description Where a run is.
+         * @enum {string}
+         */
+        SurveyRunStage: "input" | "terrain" | "search" | "check" | "coverage";
+        /** @enum {string} */
+        SurveyRunStatus: "running" | "done" | "rejected" | "cancelled" | "failed";
         /** @description One vehicle's piece and its survey. */
         SurveyShare: {
             area: components["schemas"]["PlanPoint"][];
@@ -6031,6 +6384,194 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CorridorSurveyResult"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_road_zones: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoadZonesRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoadZones"];
+                };
+            };
+            /** @description `survey_area_invalid` or `road_layer_unreadable` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_survey_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetSurveyRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyRun"];
+                };
+            };
+            /** @description `survey_run_busy` with the running run's `id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_survey_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyRun"];
+                };
+            };
+            /** @description `survey_run_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_survey_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyRun"];
+                };
+            };
+            /** @description `survey_run_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

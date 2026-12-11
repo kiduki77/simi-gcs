@@ -162,7 +162,7 @@ mod tests {
     const SYSID: u8 = 3;
 
     /// Tools that answer this server with an error, and the error. Each needs data a new server
-    /// has not got: a part, model, profile or run by id, a paired vehicle, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
+    /// has not got: a part, model, profile, run or survey run by id, a paired vehicle, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
     const MAY_FAIL: &[(&str, &str)] = &[
         ("catalog_get_part", "part_not_found"),
         ("fleet_approval_view", "unknown_model"),
@@ -176,6 +176,7 @@ mod tests {
         ("fleet_roi_preview", "work_profile_not_found"),
         ("fleet_run_get", "unknown_run"),
         ("fleet_work_profile_revisions", "work_profile_not_found"),
+        ("ops_get_survey_run", "survey_run_not_found"),
         ("ops_identity_alert", "device_not_paired"),
         ("ops_list_captures", "device_not_paired"),
         ("ops_list_features", "spatial_invalid_query"),

@@ -131,19 +131,26 @@ fn compare(path: &str, key: &str, expected: &Value, actual: &Value, out: &mut Ve
 fn fleet_run_matches_python() {
     use rayon::prelude::*;
     let fixture: Fixture = serde_json::from_str(FIXTURE).expect("fixture parses");
-    // Cases run side by side: the slowest takes minutes in a debug build.
-    let failed: Vec<String> = fixture
-        .cases
-        .into_par_iter()
-        .filter_map(|case| {
-            let terrain = case.terrain.map(Window::terrain);
-            let actual = outcome(case.request, terrain.as_ref());
-            let mut diffs = Vec::new();
-            compare("", "", &case.expect, &actual, &mut diffs);
-            diffs.truncate(6);
-            (!diffs.is_empty()).then(|| format!("{}:\n  {}", case.name, diffs.join("\n  ")))
-        })
-        .collect();
+    // Two cases at a time on a pool of their own: side by side the run takes half as long, and the
+    // timing tests running beside it in the same build still get their cores.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .expect("a pool starts");
+    let failed: Vec<String> = pool.install(|| {
+        fixture
+            .cases
+            .into_par_iter()
+            .filter_map(|case| {
+                let terrain = case.terrain.map(Window::terrain);
+                let actual = outcome(case.request, terrain.as_ref());
+                let mut diffs = Vec::new();
+                compare("", "", &case.expect, &actual, &mut diffs);
+                diffs.truncate(6);
+                (!diffs.is_empty()).then(|| format!("{}:\n  {}", case.name, diffs.join("\n  ")))
+            })
+            .collect()
+    });
     assert!(
         failed.is_empty(),
         "{} cases differ:\n{}",

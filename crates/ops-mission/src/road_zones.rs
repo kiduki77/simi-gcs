@@ -569,7 +569,7 @@ pub fn routes(data: std::sync::Arc<dyn RoadData>) -> Routes {
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::NotAudited("read only: a POST only to carry the area"),
-                assistant: AssistantClass::Read,
+                assistant: AssistantClass::Forbidden,
             },
         )
         .with_state(RoadZonesState(data))
