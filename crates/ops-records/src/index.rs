@@ -475,6 +475,11 @@ pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<
             now_ms,
         ],
     )?;
+    // An imported sortie's context belongs to its generation; the UPSERT above cascades nothing.
+    tx.execute(
+        "DELETE FROM sortie_context WHERE device_id = ?1 AND sortie_id = ?2 AND generation != ?3",
+        params![device, id, generation_column(row.generation)?],
+    )?;
     let mut insert = tx.prepare(
         "INSERT INTO sortie_files (device_id, sortie_id, path, role, sha256, bytes)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

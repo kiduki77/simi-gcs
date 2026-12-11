@@ -9,7 +9,12 @@ publish.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
 # Free space of the archive volume. The line apps/simi-gcs already uses.
 fs4 = { version = "1.1.1", default-features = false }
+# Export ids from the OS. The line the other domain crates use.
+getrandom = "0.4.4"
+# The export stream's response body. The line axum already pulls in.
+http-body = "1.1.0"
 ops-api = { path = "../ops-api" }
+record-api = { path = "../record-api" }
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: map tracks are kept pre-serialized and spliced into answers as is.
 serde_json = { version = "1", features = ["raw_value"] }
@@ -17,14 +22,19 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 simi-http = { path = "../simi-http" }
 simi-store = { path = "../simi-store" }
-tokio = { version = "1.54.1", default-features = false, features = ["fs", "macros", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tracing = "0.1"
 utoipa = "6.0.0"
 
 [dev-dependencies]
+base64 = "0.22"
+http-body-util = "0.1.5"
+simi-identity = { path = "../simi-identity" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util", "time"] }
 tower = { version = "0.5", features = ["util"] }
+# The line fleet-models uses. Tests read the compression of exported entries.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints]
 workspace = true

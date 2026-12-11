@@ -6,6 +6,8 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
+use catalog::Catalog;
+use catalog_api::{CatalogRead, PartKind};
 use fleet_agent::sorties::{
     Chunk, ChunkError as WireChunkError, FlightLogYieldError, ListingError as WireError,
     RejectedSortie, ReleaseAnswer as WireReleaseAnswer, ReleaseReason, SortieFile,
@@ -13,8 +15,13 @@ use fleet_agent::sorties::{
     SortieState, Stamp, fetch_chunk, list_sorties, release_sortie, yield_flight_log,
 };
 use fleet_agent::{AgentError, FleetAgent, PairedAgent};
+use fleet_registry::Payloads;
 use fleet_registry::Registry;
 use ops_api::Sysid;
+use ops_records::archive_io::{
+    ArchiveParts, ArchiveSigner, ArchivedCamera, ContextPort, FlownPlanAnswer, STAGING_DIR,
+    SortieArchives, TransferLimits,
+};
 use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
 use ops_records::cache::{
     CACHE_FILE, DEFER_RECHECK, DerivedStep, Filler, FillerTask, Registered, SortieCache,
@@ -36,6 +43,7 @@ use ops_records::tracks::MapTrackStep;
 use ops_records::yield_port::{FlightLogYieldPort, YieldAnswer, YieldError};
 use ops_vehicle::{Delivery, Fleet, LogYield, VehicleEvent, VehicleEventKind};
 use simi_http::BoxFuture;
+use simi_identity::{GcsIdentity, RecordDomain};
 use simi_store::{Store, StoreError};
 use tokio::sync::mpsc;
 
@@ -139,6 +147,86 @@ pub fn archive_checks(retrievals: &Retrievals, registry: &Registry, ops: &Ops) -
         hash_guard_every: HASH_GUARD_EVERY,
         defer_recheck: DEFER_RECHECK,
     })
+}
+
+/// Sortie export and import, staged under `var/sortie-imports/` and committed through the
+/// retrievals' slots, signed with the GCS key. Opening empties what an import that died left.
+pub async fn sortie_archives(
+    retrievals: &Retrievals,
+    var: &Path,
+    registry: &Registry,
+    catalog: &Catalog,
+) -> std::io::Result<SortieArchives> {
+    let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))
+        .map_err(std::io::Error::other)?;
+    SortieArchives::open(ArchiveParts {
+        retrievals: retrievals.clone(),
+        signer: Arc::new(GcsSigner(identity)),
+        context: Arc::new(MountedCameras {
+            payloads: Payloads::new(registry.clone(), Arc::new(catalog.clone())),
+            catalog: catalog.clone(),
+        }),
+        staging: var.join(STAGING_DIR),
+        software_version: env!("CARGO_PKG_VERSION").to_owned(),
+        limits: TransferLimits::default(),
+        free_space: None,
+        hooks: None,
+    })
+    .await
+}
+
+/// The GCS key as the archive signs with it.
+struct GcsSigner(GcsIdentity);
+
+impl ArchiveSigner for GcsSigner {
+    fn gcs_id(&self) -> String {
+        self.0.gcs_id().to_owned()
+    }
+
+    fn certificate_der(&self) -> Vec<u8> {
+        self.0.tls_certificate().as_ref().to_vec()
+    }
+
+    fn sign_manifest(&self, manifest: &[u8]) -> [u8; 64] {
+        self.0.sign_record(RecordDomain::SortieArchiveV1, manifest)
+    }
+}
+
+/// The cameras mounted on a vehicle now, each with its catalog revision. No mission upload is
+/// recorded yet (G4-09), so the flown plan is unavailable.
+struct MountedCameras {
+    payloads: Payloads,
+    catalog: Catalog,
+}
+
+impl ContextPort for MountedCameras {
+    fn cameras(&self, sysid: Sysid) -> BoxFuture<'_, Option<Vec<ArchivedCamera>>> {
+        Box::pin(async move {
+            let mounts = self.payloads.vehicle_mounts(sysid, None).await.ok()?.mounts;
+            let mut cameras = Vec::new();
+            for mount in mounts {
+                let detail = self.catalog.resolve(mount.part.clone()).await.ok()??;
+                if !matches!(
+                    detail.summary.spec.kind(),
+                    PartKind::Camera | PartKind::GimbalCamera
+                ) {
+                    continue;
+                }
+                cameras.push(ArchivedCamera {
+                    station: mount.station.as_str().to_owned(),
+                    component: mount.component.get(),
+                    part_id: mount.part.id.as_str().to_owned(),
+                    revision: mount.part.revision,
+                    spec: serde_json::to_value(&detail).ok()?,
+                });
+            }
+            Some(cameras)
+        })
+    }
+
+    fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
+        Box::pin(async { FlownPlanAnswer::Unavailable })
+    }
 }
 
 /// The registered sysids, read at each check.

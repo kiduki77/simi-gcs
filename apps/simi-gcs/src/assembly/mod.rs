@@ -101,6 +101,8 @@ pub struct Domains<'a> {
     pub archive_checks: &'a ops_records::check::ArchiveChecks,
     /// The derived sortie cache's filler.
     pub sortie_cache: &'a ops_records::cache::FillerHandle,
+    /// Sortie export and import.
+    pub sortie_archives: &'a ops_records::archive_io::SortieArchives,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
     /// Derived sortie data: the map tracks the sortie queries read.
@@ -142,6 +144,7 @@ pub fn assemble(
         deletions,
         archive_checks,
         sortie_cache,
+        sortie_archives,
         video,
         basemap,
         derived_cache,
@@ -318,6 +321,10 @@ pub fn assemble(
             ops_records::archive_check_routes(archive_checks.clone()),
         )
         .nest(OPS_API, ops_records::cache_routes(sortie_cache.clone()))
+        .nest(
+            OPS_API,
+            ops_records::archive_routes(sortie_archives.clone()),
+        )
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
