@@ -27,7 +27,10 @@ jobs:
     steps: &rust-steps
       - uses: actions/checkout@v5
       - run: rustup toolchain install
+      # Only main saves: a PR's cache serves that PR alone and evicts main's from the 10 GB store.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest

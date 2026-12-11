@@ -92,7 +92,10 @@ jobs:
           print("\n".join(tomllib.load(open("parity/pins.toml", "rb"))["images"].values()))
           EOF
       - run: rustup toolchain install
+      # Only main saves: a PR's cache serves that PR alone and evicts main's from the 10 GB store.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # g1_handshake runs simi-identity's handshake example. Building it here keeps compile time out of the scenario.
       - run: cargo build --locked -p simi-identity --examples
       # The harness and compose build on this builder too, so their builds hit the layers restored here.
