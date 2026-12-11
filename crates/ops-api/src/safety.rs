@@ -34,6 +34,17 @@ pub enum UnverifiedCause {
     /// The push judged a battery reserve, and the vehicle's latest battery report carries no
     /// remaining percentage, so the battery failsafe cannot fire (G4-22 Q33).
     BatteryMonitorUnsuitable,
+    /// The vehicle's onboard fence or rally list is not what the verified push recorded (G4-37).
+    OnboardDiffers { item: OnboardItem },
+    /// The onboard fence or rally list could not be downloaded (G4-37).
+    OnboardUnreadable { item: OnboardItem },
+}
+
+/// What the start check downloads besides parameters (G4-37).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OnboardItem {
+    Fence,
+    Rally,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,6 +68,9 @@ impl UnverifiedCause {
             Self::Timeout => UnverifiedKind::Timeout,
             Self::Busy => UnverifiedKind::Busy,
             Self::BatteryMonitorUnsuitable => UnverifiedKind::BatteryMonitorUnsuitable,
+            Self::OnboardDiffers { .. } | Self::OnboardUnreadable { .. } => {
+                todo!("G4-37: onboard causes map to Differs and Unreadable")
+            }
         }
     }
 }

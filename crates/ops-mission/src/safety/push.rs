@@ -740,8 +740,11 @@ impl<'a> Push<'a> {
             return Err(SafetyError::RallyFailed(RallyFault::NotVerified));
         }
         if let Some(fence) = &staged.fence {
+            let planned = vehicle
+                .planned_fence(sysid, fence.names.clone())
+                .map_err(SafetyError::FenceFailed)?;
             let holds = vehicle
-                .fence_holds(sysid, fence.names.clone(), fence.action)
+                .fence_holds(sysid, planned.hash, fence.action)
                 .await
                 .map_err(SafetyError::FenceFailed)?;
             if !holds {

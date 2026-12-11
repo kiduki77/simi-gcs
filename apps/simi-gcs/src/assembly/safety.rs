@@ -21,8 +21,9 @@ use ops_mission::Library;
 use ops_mission::plan::{FenceAction, PlanPoint, RallyPoint};
 use ops_mission::safety::http::SafetyApi;
 use ops_mission::safety::{
-    FenceFault, IndexRefusal, ParamIndex, ParamWrite, PassCache, PortError, RallyFault, Reuse,
-    RowOutcome, SafetyReader, SafetyVehicle, VehicleIdentity, VehicleTurns, Wanted, verify_safety,
+    FenceFault, FenceHash, FenceSet, IndexRefusal, ParamIndex, ParamWrite, PassCache, PortError,
+    RallyFault, Reuse, RowOutcome, SafetyReader, SafetyVehicle, VehicleIdentity, VehicleTurns,
+    Wanted, verify_safety,
 };
 use ops_vehicle::fence::{BreachAction, OnboardError, OnboardFences};
 use ops_vehicle::fresh::fresh_value;
@@ -155,6 +156,31 @@ impl SafetyReader for VehicleSafety {
                 .is_some_and(|battery| battery.remaining_pct.is_some())
         })
     }
+
+    fn download_rally(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>> {
+        Box::pin(async move {
+            let downloaded = self
+                .manager
+                .download_rally(sysid)
+                .await
+                .map_err(RallyFault::Transfer)?;
+            let items = downloaded.decoded.map_err(RallyFault::Decode)?;
+            Ok(items
+                .into_iter()
+                .map(|item| RallyPoint {
+                    at: PlanPoint {
+                        lat_deg: item.lat_deg,
+                        lon_deg: item.lon_deg,
+                    },
+                    alt_m: item.alt_m,
+                })
+                .collect())
+        })
+    }
+
+    fn download_fence(&self, _sysid: Sysid) -> BoxFuture<'_, Result<FenceSet, MissionError>> {
+        todo!("G4-37: download the fence, read its shapes and hash the wire")
+    }
 }
 
 impl SafetyVehicle for VehicleSafety {
@@ -239,27 +265,6 @@ impl SafetyVehicle for VehicleSafety {
         })
     }
 
-    fn download_rally(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>> {
-        Box::pin(async move {
-            let downloaded = self
-                .manager
-                .download_rally(sysid)
-                .await
-                .map_err(RallyFault::Transfer)?;
-            let items = downloaded.decoded.map_err(RallyFault::Decode)?;
-            Ok(items
-                .into_iter()
-                .map(|item| RallyPoint {
-                    at: PlanPoint {
-                        lat_deg: item.lat_deg,
-                        lon_deg: item.lon_deg,
-                    },
-                    alt_m: item.alt_m,
-                })
-                .collect())
-        })
-    }
-
     fn upload_rally(
         &self,
         sysid: Sysid,
@@ -281,18 +286,17 @@ impl SafetyVehicle for VehicleSafety {
         })
     }
 
+    fn planned_fence(&self, _sysid: Sysid, _names: Vec<FenceName>) -> Result<FenceSet, FenceFault> {
+        todo!("G4-37: the registry's planned fence item set and its hash")
+    }
+
     fn fence_holds(
         &self,
-        sysid: Sysid,
-        names: Vec<FenceName>,
-        action: FenceAction,
+        _sysid: Sysid,
+        _expected: FenceHash,
+        _action: FenceAction,
     ) -> BoxFuture<'_, Result<bool, FenceFault>> {
-        Box::pin(async move {
-            self.onboard
-                .holds(sysid, names, breach_action(action))
-                .await
-                .map_err(|error| fence_fault(sysid, error))
-        })
+        todo!("G4-37: compare the read-back with the judged hash")
     }
 
     fn upload_fence(
@@ -314,13 +318,6 @@ impl SafetyVehicle for VehicleSafety {
     fn mission_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
         Box::pin(async move {
             let downloaded = self.manager.download_mission(sysid).await?;
-            Ok(!downloaded.wire.is_empty())
-        })
-    }
-
-    fn fence_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
-        Box::pin(async move {
-            let downloaded = self.manager.download_fence(sysid).await?;
             Ok(!downloaded.wire.is_empty())
         })
     }

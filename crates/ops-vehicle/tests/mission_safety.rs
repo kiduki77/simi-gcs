@@ -3,14 +3,23 @@
 
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use ops_api::{IdentityState, PadHold, RejectReason, UnverifiedCause, UnverifiedKind, VerifyReuse};
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode};
+use ops_api::{
+    IdentityState, OnboardItem, PadHold, RejectReason, UnverifiedCause, UnverifiedKind, VerifyReuse,
+};
 use ops_vehicle::{Command, CommandSource, Commander, IssueError, ItemNo, Layer, ModeName, Mps};
+use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage,
 };
+use simi_store::Store;
 use support::*;
+use tempfile::TempDir;
+use tower::ServiceExt;
 
 const HOME_LAT_E7: i32 = 375_000_000;
 const AUTO: u32 = 3;
@@ -511,4 +520,76 @@ async fn arm_outside_mission_mode_skips_verify() {
         assert!(matches!(armed, Ok(Ok(()))), "mode {mode}: {armed:?}");
         assert!(safety.calls().is_empty(), "mode {mode}");
     }
+}
+
+struct Operator;
+
+impl Authenticator for Operator {
+    fn identify<'a>(&'a self, _: &'a HeaderMap) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        Box::pin(async {
+            Ok(Some(Actor::User {
+                id: 1,
+                username: "operator".to_owned(),
+                role: Role::Operator,
+            }))
+        })
+    }
+
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// G4-37 V6: a start refused for the onboard fence or rally list names the item.
+#[tokio::test(start_paused = true)]
+async fn start_refusal_names_onboard_item() {
+    let rig = Rig::new();
+    let _pulse = flying(&rig, 1, mavlink_guided()).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[simi_http::MIGRATIONS]).await.unwrap();
+    let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
+        .nest(
+            "/api/ops/v1",
+            ops_vehicle::command::http::routes(commander.clone()),
+        )
+        .into_parts();
+
+    for (cause, kind, item) in [
+        (
+            UnverifiedCause::OnboardDiffers {
+                item: OnboardItem::Fence,
+            },
+            "differs",
+            "fence",
+        ),
+        (
+            UnverifiedCause::OnboardUnreadable {
+                item: OnboardItem::Rally,
+            },
+            "unreadable",
+            "rally",
+        ),
+    ] {
+        safety.answer(Err(cause));
+        let request = Request::post("/api/ops/v1/vehicles/1/commands")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"verb":"mission_start"}"#))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "safety_unverified", "{body}");
+        assert_eq!(body["params"]["cause"], kind, "{body}");
+        assert_eq!(body["params"]["item"], item, "{body}");
+    }
+    assert!(link.sent().is_empty(), "nothing went out");
 }

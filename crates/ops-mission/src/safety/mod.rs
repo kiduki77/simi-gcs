@@ -12,8 +12,10 @@
 //! - [`push`]: the write phase and what it records.
 //! - [`verify`]: the stored verification and the check before a mission entry.
 //! - [`rtl`]: the straight returns against the terrain.
+//! - [`fence_rtl`]: the straight returns against the fences.
 //! - [`http`]: the preview and safety-only push routes.
 
+pub mod fence_rtl;
 pub mod http;
 mod judge;
 pub mod link_loss;
@@ -43,6 +45,7 @@ use utoipa::ToSchema;
 
 use crate::plan::{FenceAction, MissionItem, PlanAltitude, PlanPoint, RallyPoint, SafetyProfile};
 
+pub use fence_rtl::{FenceHash, FenceSet, FenceShape, UnknownFenceItems};
 pub use link_loss::{
     AckWarning, BUILTIN_SUGGESTION, ConfirmLinkLoss, CurrentLinkLoss, LinkLossChoice,
     LinkLossValues, OperatorChoice, Suggested, SuggestedFrom, decode_link_loss,
@@ -78,6 +81,11 @@ pub trait SafetyReader: Send + Sync {
     /// Whether the vehicle's latest fresh battery report carries a remaining percentage. `false`
     /// when it carries none or no fresh report came (Q32, Q33).
     fn battery_remaining_reported(&self, sysid: Sysid) -> bool;
+
+    fn download_rally(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>>;
+
+    /// The onboard fence item set as the vehicle stores it (G4-37).
+    fn download_fence(&self, sysid: Sysid) -> BoxFuture<'_, Result<FenceSet, MissionError>>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,19 +113,21 @@ pub trait SafetyVehicle: SafetyReader {
         writes: Vec<ParamWrite>,
     ) -> BoxFuture<'_, Result<Vec<RowOutcome>, PortError>>;
 
-    fn download_rally(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>>;
-
     fn upload_rally(
         &self,
         sysid: Sysid,
         points: Vec<RallyPoint>,
     ) -> BoxFuture<'_, Result<(), RallyFault>>;
 
-    /// Whether the vehicle already holds these fences with this breach action.
+    /// The fence item set an upload of `names` would leave, from the registry (G4-37).
+    fn planned_fence(&self, sysid: Sysid, names: Vec<FenceName>) -> Result<FenceSet, FenceFault>;
+
+    /// Whether the vehicle holds the fence item set hashing `expected`, on, with this breach
+    /// action.
     fn fence_holds(
         &self,
         sysid: Sysid,
-        names: Vec<FenceName>,
+        expected: FenceHash,
         action: FenceAction,
     ) -> BoxFuture<'_, Result<bool, FenceFault>>;
 
@@ -132,9 +142,6 @@ pub trait SafetyVehicle: SafetyReader {
     /// Whether the vehicle holds a mission now. A safety-only push warns when it does, since that
     /// mission was not judged against the values pushed.
     fn mission_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>>;
-
-    /// Whether the vehicle holds an onboard fence (H3, H4).
-    fn fence_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>>;
 
     /// The vehicle's home, once it reported one. Only names the home return target.
     fn home(&self, _sysid: Sysid) -> Option<PlanPoint> {
@@ -932,8 +939,11 @@ async fn survey(
         .map_err(SafetyError::RallyUnreadable)?;
     let fence = match profile.fence_action {
         Some(action) => {
+            let planned = vehicle
+                .planned_fence(sysid, fences.to_vec())
+                .map_err(SafetyError::FenceFailed)?;
             let held = vehicle
-                .fence_holds(sysid, fences.to_vec(), action)
+                .fence_holds(sysid, planned.hash, action)
                 .await
                 .map_err(SafetyError::FenceFailed)?;
             Some(FenceStage {
@@ -953,9 +963,10 @@ async fn survey(
                 judge::FenceCut::Never => false,
                 judge::FenceCut::May => true,
                 // A fence that cannot be read may be there (H4).
-                judge::FenceCut::IfOnboardFence => {
-                    vehicle.fence_on_vehicle(sysid).await.unwrap_or(true)
-                }
+                judge::FenceCut::IfOnboardFence => vehicle.download_fence(sysid).await.map_or(
+                    true,
+                    |set| !matches!(set.shapes, Ok(shapes) if shapes.is_empty()),
+                ),
             };
             if cut {
                 warnings.push(SafetyWarning::RtlFenceNotJudged);
