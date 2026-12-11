@@ -6,14 +6,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ops_api::{ArmedGuard, Clock, GuardDecision, GuardScope, Sysid, SysidSet};
+use ops_api::{
+    ArmedGuard, BlockReason, Clock, ConfigPath, GuardDecision, GuardScope, GuardSite, Sysid,
+    SysidSet,
+};
 use simi_store::{Durability, Store, StoreError};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::kind::{Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress};
-use crate::model::{HoldReason, Job, JobId, JobState, NewRollout, Rollout, RolloutId, RolloutView};
-use crate::state::{self, Event};
+use crate::kind::{
+    DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
+};
+use crate::model::{
+    ActivationHold, HoldReason, Job, JobId, JobState, NewRollout, Rollout, RolloutId, RolloutView,
+};
+use crate::state::{self, Event, Finish};
 use crate::transfer::{ArtifactError, Transfer, unix_ms};
 use crate::{store, ticket, waves};
 
@@ -21,6 +28,9 @@ use crate::{store, ticket, waves};
 const TICK: Duration = Duration::from_secs(1);
 /// A send that did not arrive is tried again after this.
 const RESEND_AFTER: Duration = Duration::from_secs(5);
+/// A send the vehicle refused for now waits at least [`RESEND_AFTER`], then until the GCS guard
+/// passes or this has passed (design §6: at most 60 sends an hour while they disagree).
+const DEFERRED_GIVE_UP: Duration = Duration::from_secs(60);
 
 pub struct EngineParts {
     /// With [`crate::MIGRATIONS`] applied.
@@ -80,8 +90,42 @@ struct Inner {
     wake: Notify,
     /// Jobs with a task running them.
     live: Mutex<HashSet<JobId>>,
-    /// Jobs whose last send did not arrive, and when to try again.
-    resend_at: Mutex<HashMap<JobId, Instant>>,
+    /// Jobs put back in the queue, and when to try again. In memory: a restart costs one
+    /// extra send.
+    resend_at: Mutex<HashMap<JobId, Resend>>,
+}
+
+/// When a job put back in the queue may be sent again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resend {
+    /// The send may not have arrived.
+    After(Instant),
+    /// The vehicle refused for now: not before `not_before`, then once the GCS guard passes or
+    /// `give_up` has passed.
+    Deferred {
+        not_before: Instant,
+        give_up: Instant,
+    },
+}
+
+impl Resend {
+    fn deferred(now: Instant) -> Resend {
+        Resend::Deferred {
+            not_before: now + RESEND_AFTER,
+            give_up: now + DEFERRED_GIVE_UP,
+        }
+    }
+
+    /// Whether the job may be sent at `now`. `guard_passes` is asked only when it matters.
+    fn due(self, now: Instant, guard_passes: impl FnOnce() -> bool) -> bool {
+        match self {
+            Resend::After(at) => now >= at,
+            Resend::Deferred {
+                not_before,
+                give_up,
+            } => now >= give_up || (now >= not_before && guard_passes()),
+        }
+    }
 }
 
 enum Start {
@@ -185,6 +229,7 @@ impl Engine {
                 base_url: None,
                 state: JobState::Queued,
                 hold: None,
+                activation_hold: None,
                 holds_slot: false,
                 word: None,
                 reason: None,
@@ -261,18 +306,48 @@ impl Inner {
         unix_ms(self.clock.now().wall)
     }
 
-    /// Why `job` may not be sent now, asked right before every send.
-    fn hold_for(&self, kind: &dyn JobKindSpec, job: &Job) -> Option<HoldReason> {
+    /// Why the guard refuses `site` for `job`'s vehicle now, if it does.
+    fn blocked(
+        &self,
+        site: GuardSite,
+        paths: Option<&[ConfigPath]>,
+        job: &Job,
+    ) -> Option<BlockReason> {
         let scope = GuardScope::Vehicles(SysidSet::one(job.sysid));
-        let decision = match kind.gate(job) {
-            Gate::Site(site) => self.guard.check(site, &scope),
-            Gate::ChangedKeys(site, paths) => self.guard.check_changed_keys(site, &scope, &paths),
+        let decision = match paths {
+            None => self.guard.check(site, &scope),
+            Some(paths) => self.guard.check_changed_keys(site, &scope, paths),
         };
-        if let GuardDecision::Blocked(blockers) = decision {
-            let reason = blockers
-                .first()
-                .map_or(HoldReason::ArmedUnknown, |b| b.reason.into());
-            return Some(reason);
+        match decision {
+            GuardDecision::Clear => None,
+            GuardDecision::Blocked(blockers) => Some(
+                blockers
+                    .first()
+                    .map_or(BlockReason::ArmedUnknown, |blocker| blocker.reason),
+            ),
+        }
+    }
+
+    /// Why a prepared `job` may not switch now. Synchronous, so nothing comes between it and
+    /// the activate request.
+    fn activation_hold(&self, kind: &dyn JobKindSpec, job: &Job) -> Option<ActivationHold> {
+        let reason = match kind.gate(job) {
+            Gate::Site(site) | Gate::Staged(site) => self.blocked(site, None, job),
+            Gate::ChangedKeys(site, paths) => self.blocked(site, Some(&paths), job),
+        };
+        reason.map(ActivationHold::from)
+    }
+
+    /// Why `job` may not be sent now, asked right before every send. A staged send only
+    /// downloads and prepares, so it passes no guard.
+    fn hold_for(&self, kind: &dyn JobKindSpec, job: &Job) -> Option<HoldReason> {
+        let blocked = match kind.gate(job) {
+            Gate::Site(site) => self.blocked(site, None, job),
+            Gate::ChangedKeys(site, paths) => self.blocked(site, Some(&paths), job),
+            Gate::Staged(_) => None,
+        };
+        if let Some(reason) = blocked {
+            return Some(reason.into());
         }
         let unreachable = !job.artifacts.is_empty()
             && job.base_url.is_none()
@@ -327,7 +402,7 @@ impl Inner {
             .iter()
             .filter(|job| job.state == JobState::Queued && job.wave <= rollout.released_wave);
         for job in waiting {
-            if self.resend_pending(&job.id) {
+            if self.resend_pending(kind.as_ref(), job) {
                 continue;
             }
             let hold = self.hold_for(kind.as_ref(), job);
@@ -356,15 +431,16 @@ impl Inner {
         Ok(())
     }
 
-    fn resend_pending(&self, id: &JobId) -> bool {
+    fn resend_pending(&self, kind: &dyn JobKindSpec, job: &Job) -> bool {
         let mut resend = self.resend_at.lock().expect("resend lock");
-        match resend.get(id) {
-            Some(at) if *at > Instant::now() => true,
-            Some(_) => {
-                resend.remove(id);
-                false
-            }
-            None => false,
+        let Some(&at) = resend.get(&job.id) else {
+            return false;
+        };
+        if at.due(Instant::now(), || self.activation_hold(kind, job).is_none()) {
+            resend.remove(&job.id);
+            false
+        } else {
+            true
         }
     }
 
@@ -422,18 +498,94 @@ impl Inner {
         if to != JobState::Queued {
             moved.hold = None;
         }
+        if to != JobState::Running {
+            moved.activation_hold = None;
+        }
         Ok(self.write(job.state, &moved, now).await?.then_some(moved))
     }
 
-    async fn progressed(&self, job: &Job, progress: Progress) -> Result<Option<Job>, StoreError> {
+    /// Records `progress`. A [`Progress::Staged`] job switches only when `may_activate` (an
+    /// observe, never a dispatch's answer) and the guard passes right then.
+    async fn progressed(
+        &self,
+        kind: &dyn JobKindSpec,
+        job: &Job,
+        progress: Progress,
+        may_activate: bool,
+    ) -> Result<Option<Job>, StoreError> {
+        match progress {
+            Progress::Staged { word, handle } => {
+                let hold = self.activation_hold(kind, job);
+                if hold.is_some() || !may_activate {
+                    return self.waiting(job, word, hold).await;
+                }
+                // The guard passed above and nothing awaited since: this is the one request.
+                let answer = kind.activate(job, &handle).await;
+                self.activated(job, word, answer).await
+            }
+            progress => self.recorded(job, progress).await,
+        }
+    }
+
+    /// A prepared job that does not switch now, and why.
+    async fn waiting(
+        &self,
+        job: &Job,
+        word: String,
+        hold: Option<ActivationHold>,
+    ) -> Result<Option<Job>, StoreError> {
+        self.step(job, Event::Accepted, |job| {
+            job.word = Some(word);
+            job.holds_slot = false;
+            job.activation_hold = hold;
+        })
+        .await
+    }
+
+    async fn activated(
+        &self,
+        job: &Job,
+        word: String,
+        answer: Result<Progress, DispatchError>,
+    ) -> Result<Option<Job>, StoreError> {
+        match answer {
+            Ok(Progress::Staged { word, .. }) => self.waiting(job, word, None).await,
+            Ok(progress) => self.recorded(job, progress).await,
+            // The switch may have begun; the next observe says.
+            Err(DispatchError::Unreachable) => self.waiting(job, word, None).await,
+            Err(DispatchError::Deferred(reason)) => {
+                let hold = match reason {
+                    DeferReason::Flight(reason) => Some(reason.into()),
+                    DeferReason::ThermalHigh => Some(ActivationHold::ThermalHigh),
+                    DeferReason::GateUnavailable => None,
+                };
+                let word = match hold {
+                    Some(_) => word,
+                    None => reason.word().to_owned(),
+                };
+                self.waiting(job, word, hold).await
+            }
+            Err(DispatchError::Rejected { reason, detail }) => {
+                self.step(job, Event::Finished(Finish::Failed), |job| {
+                    job.reason = Some(reason);
+                    job.detail = detail;
+                })
+                .await
+            }
+        }
+    }
+
+    async fn recorded(&self, job: &Job, progress: Progress) -> Result<Option<Job>, StoreError> {
         match progress {
             Progress::Working { word, holds_slot } => {
                 self.step(job, Event::Accepted, |job| {
                     job.word = Some(word);
                     job.holds_slot = holds_slot;
+                    job.activation_hold = None;
                 })
                 .await
             }
+            Progress::Staged { word, .. } => self.waiting(job, word, None).await,
             Progress::Done {
                 finish,
                 word,
@@ -475,10 +627,41 @@ impl Inner {
         self.resend_at
             .lock()
             .expect("resend lock")
-            .insert(job.id.clone(), Instant::now() + RESEND_AFTER);
+            .insert(job.id.clone(), Resend::After(Instant::now() + RESEND_AFTER));
         self.step(job, Event::Requeue, |job| job.hold = hold)
             .await?;
         Ok(())
+    }
+
+    /// Puts a job the vehicle refused for now back in the queue, never as a failure. The
+    /// vehicle refused, so no ticket of this send is in use.
+    async fn defer(&self, job: &Job, reason: DeferReason) -> Result<(), StoreError> {
+        self.resend_at
+            .lock()
+            .expect("resend lock")
+            .insert(job.id.clone(), Resend::deferred(Instant::now()));
+        let Some(to) = state::next(job.state, Event::Requeue) else {
+            return Ok(());
+        };
+        let now = self.now_ms();
+        let mut moved = job.clone();
+        moved.state = to;
+        moved.hold = match reason {
+            DeferReason::Flight(reason) => Some(reason.into()),
+            DeferReason::ThermalHigh | DeferReason::GateUnavailable => None,
+        };
+        moved.activation_hold = None;
+        moved.holds_slot = false;
+        moved.word = Some(reason.word().to_owned());
+        let from = job.state;
+        self.store
+            .write(Durability::Normal, move |tx| {
+                if store::transition(tx, from, &moved, now)? {
+                    store::delete_tickets(tx, &moved.id)?;
+                }
+                Ok::<_, StoreError>(())
+            })
+            .await
     }
 
     async fn run_job(self: &Arc<Self>, mut job: Job, start: Start) -> Result<(), StoreError> {
@@ -508,7 +691,10 @@ impl Inner {
                 base_url: job.base_url.as_deref(),
             };
             let moved = match kind.dispatch(send).await {
-                Ok(progress) => self.progressed(&job, progress).await?,
+                Ok(progress) => {
+                    self.progressed(kind.as_ref(), &job, progress, false)
+                        .await?
+                }
                 // The request may have arrived and the vehicle may be using
                 // its ticket. The job stays sent; watching it finds out
                 // (`NotFound` puts it back in the queue).
@@ -520,6 +706,7 @@ impl Inner {
                     })
                     .await?
                 }
+                Err(DispatchError::Deferred(reason)) => return self.defer(&job, reason).await,
             };
             job = match moved {
                 Some(moved) => moved,
@@ -532,7 +719,7 @@ impl Inner {
         while !job.state.is_terminal() {
             tokio::time::sleep(kind.poll_interval()).await;
             let moved = match kind.observe(&job).await {
-                Ok(progress) => self.progressed(&job, progress).await?,
+                Ok(progress) => self.progressed(kind.as_ref(), &job, progress, true).await?,
                 Err(ObserveError::Unreachable) => continue,
                 Err(ObserveError::NotFound) if job.state == JobState::Dispatching => {
                     return self.requeue(&job, None).await;
@@ -548,5 +735,32 @@ impl Inner {
             };
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deferred_send_waits_for_the_guard_or_a_minute() {
+        let start = Instant::now();
+        let resend = Resend::deferred(start);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!(!resend.due(at(4), || true), "never before 5 s");
+        assert!(resend.due(at(5), || true), "at 5 s once the guard passes");
+        assert!(!resend.due(at(30), || false), "while the guard refuses");
+        assert!(
+            resend.due(at(60), || false),
+            "at 60 s whatever the guard says"
+        );
+    }
+
+    #[test]
+    fn an_unanswered_send_waits_five_seconds() {
+        let start = Instant::now();
+        let resend = Resend::After(start + RESEND_AFTER);
+        assert!(!resend.due(start, || panic!("no guard for a lost send")));
+        assert!(resend.due(start + RESEND_AFTER, || panic!("no guard for a lost send")));
     }
 }

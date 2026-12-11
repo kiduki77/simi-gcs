@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.22"
 getrandom = "0.4.4"
 hex = "0.4.3"
@@ -25,6 +25,7 @@ tokio-rustls = { version = "0.26", default-features = false }
 tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 tracing = "0.1"
 utoipa = "6.0.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

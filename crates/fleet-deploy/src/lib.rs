@@ -6,8 +6,10 @@
 //! it allows. What differs between kinds lives behind [`JobKindSpec`]. Every
 //! send passes the [`ops_api::ArmedGuard`] the engine is built with.
 
+mod drafts;
 mod engine;
 mod kind;
+pub mod kinds;
 mod model;
 mod routes;
 mod state;
@@ -17,10 +19,13 @@ mod transfer;
 mod waves;
 
 pub use engine::{Engine, EngineError, EngineParts, StartError};
-pub use kind::{BoxFuture, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress};
+pub use kind::{
+    BoxFuture, DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
+};
 pub use model::{
-    DEFAULT_MAX_CONCURRENT, HaltReason, HoldReason, Job, JobId, JobState, NewRollout, Rollout,
-    RolloutId, RolloutPolicy, RolloutStatus, RolloutView, Strategy, Target, TransferTarget,
+    ActivationHold, DEFAULT_MAX_CONCURRENT, HaltReason, HoldReason, Job, JobId, JobState,
+    NewRollout, Rollout, RolloutId, RolloutPolicy, RolloutStatus, RolloutView, Strategy, Target,
+    TransferTarget,
 };
 pub use state::{Event, Finish};
 pub use ticket::{TICKET_TTL, stored_form as ticket_stored_form};
@@ -30,7 +35,7 @@ pub use transfer::{
 };
 
 pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("fleet_deploy", ["0001_deploy"]);
+    simi_store::migrations!("fleet_deploy", ["0001_deploy", "0002_ai_deploy"]);
 
 /// Jobs not yet finished whose artifacts include one with this sha256, read without an
 /// [`Engine`].

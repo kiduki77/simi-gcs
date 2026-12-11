@@ -131,6 +131,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_draft"];
+        put: operations["put_draft"];
+        post?: never;
+        delete: operations["delete_draft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/enrollments": {
         parameters: {
             query?: never;
@@ -502,6 +518,42 @@ export interface paths {
         get: operations["fleet_readiness"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts the rollout the admin previewed. The plan is computed again, and one that no longer
+         *     names the vehicles the admin saw starts nothing.
+         */
+        post: operations["start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1425,6 +1477,137 @@ export interface components {
          * @enum {string}
          */
         AgentNotice: "forgotten" | "unreachable" | "not_confirmed";
+        /** @description The operator's request with every field optional. */
+        AiRolloutDraft: {
+            /** Format: int32 */
+            canary_sysid?: number | null;
+            /** Format: int32 */
+            max_concurrent?: number | null;
+            /** Format: int32 */
+            max_failures?: number | null;
+            /** Format: int64 */
+            max_kbps?: number | null;
+            model_sha256?: string | null;
+            /** Format: int64 */
+            scheduled_at?: number | null;
+            strategy?: Record<string, unknown> | null;
+            targets?: number[] | null;
+        };
+        /**
+         * @description Why a vehicle will not get the model. The first that applies, in the
+         *     order the variants are listed.
+         */
+        AiRolloutExclusion: {
+            /** @enum {string} */
+            code: "not_paired";
+        } | {
+            /** @enum {string} */
+            code: "agent_too_old";
+        } | {
+            /** @enum {string} */
+            code: "capability_unknown";
+        } | {
+            /** @enum {string} */
+            code: "transfer_unavailable";
+        } | {
+            /** @enum {string} */
+            code: "deploy_in_progress";
+        } | {
+            /** @enum {string} */
+            code: "storage_insufficient";
+        } | {
+            /** @enum {string} */
+            code: "approval_required";
+        } | {
+            /** @enum {string} */
+            code: "model_revoked";
+        } | {
+            /** @enum {string} */
+            code: "model_archived";
+        } | {
+            /** @enum {string} */
+            code: "incompatible";
+            verdict: string;
+        };
+        AiRolloutJob: {
+            job_id: string;
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int32 */
+            wave: number;
+        };
+        AiRolloutNote: {
+            /** @enum {string} */
+            note: "activation_waits";
+            reason: components["schemas"]["AiRolloutWaitReason"];
+        } | {
+            /** @enum {string} */
+            note: "agent_unreachable";
+        } | {
+            /** @enum {string} */
+            note: "storage_maybe_insufficient";
+        } | {
+            /** Format: int64 */
+            est_s?: number | null;
+            /** @enum {string} */
+            note: "build_required";
+        };
+        AiRolloutPreview: {
+            /** @description The sysids that get the model, in target order. */
+            applicable: number[];
+            model_sha256: string;
+            release_digest: string;
+            targets: components["schemas"]["AiRolloutTarget"][];
+            waves: components["schemas"]["AiRolloutWave"][];
+            workload: string;
+        };
+        AiRolloutRequest: {
+            /** Format: int32 */
+            canary_sysid?: number | null;
+            /** Format: int32 */
+            max_concurrent: number;
+            /** Format: int32 */
+            max_failures: number;
+            /**
+             * Format: int64
+             * @description 0 is unlimited.
+             */
+            max_kbps: number;
+            model_sha256: string;
+            /** Format: int64 */
+            scheduled_at?: number | null;
+            strategy: Record<string, unknown>;
+            targets: number[];
+        };
+        AiRolloutStart: {
+            /** @description The preview's `applicable`. */
+            expected: number[];
+            request: components["schemas"]["AiRolloutRequest"];
+        };
+        AiRolloutStarted: {
+            jobs: components["schemas"]["AiRolloutJob"][];
+            rollout_id: string;
+        };
+        AiRolloutTarget: {
+            group: components["schemas"]["AiRolloutTargetGroup"];
+            name?: string | null;
+            notes: components["schemas"]["AiRolloutNote"][];
+            reason?: components["schemas"]["AiRolloutExclusion"] | null;
+            simulated: boolean;
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int32 */
+            wave?: number | null;
+        };
+        /** @enum {string} */
+        AiRolloutTargetGroup: "deployable" | "already_applied" | "excluded";
+        /** @enum {string} */
+        AiRolloutWaitReason: "armed" | "armed_unknown" | "stale" | "link_lost";
+        AiRolloutWave: {
+            sysids: number[];
+            /** Format: int32 */
+            wave: number;
+        };
         Airframe: {
             /** @enum {string} */
             class: "multicopter";
@@ -4509,6 +4692,125 @@ export interface operations {
             };
         };
     };
+    get_draft: {
+        parameters: {
+            query: {
+                kind: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiRolloutDraft"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_draft: {
+        parameters: {
+            query: {
+                kind: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiRolloutDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiRolloutDraft"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_draft: {
+        parameters: {
+            query: {
+                kind: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     enroll: {
         parameters: {
             query?: never;
@@ -5825,6 +6127,88 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiRolloutStart"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiRolloutStarted"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiRolloutRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiRolloutPreview"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

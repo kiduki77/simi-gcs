@@ -2,6 +2,7 @@
 //! one gate, one OpenAPI document, and one `Host` check.
 
 pub mod agents;
+pub mod ai_deploy;
 pub mod assistant;
 pub mod basemap;
 mod fleet;
@@ -79,8 +80,10 @@ pub struct Domains<'a> {
     pub signings: &'a fleet_config::VehicleSignings,
     /// Detection work profiles and each vehicle's assignment.
     pub work_profiles: &'a fleet_config::WorkProfiles,
-    /// The deploy engine. Applies work profiles.
+    /// The deploy engine. Applies work profiles and deploys AI models.
     pub deploy: &'a fleet_deploy::Engine,
+    /// The AI model deploy wizard.
+    pub ai_rollouts: &'a fleet_deploy::kinds::ai_model::AiRollouts,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -132,6 +135,7 @@ pub fn assemble(
         signings,
         work_profiles,
         deploy,
+        ai_rollouts,
         registry,
         agent,
         discovery,
@@ -271,6 +275,7 @@ pub fn assemble(
         .nest(FLEET_API, runs.routes())
         .nest(FLEET_API, signings.routes())
         .nest(FLEET_API, work_profiles.routes())
+        .nest(FLEET_API, ai_rollouts.routes())
         .nest(
             FLEET_API,
             work_profile::routes(work_profiles.clone(), deploy.clone()),
