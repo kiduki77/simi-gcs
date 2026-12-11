@@ -151,6 +151,40 @@ export interface components {
             pending: number;
             state: components["schemas"]["FillState"];
         };
+        /** @enum {string} */
+        CalibrationKind: "gyro" | "level" | "accel" | "compass" | "rc";
+        /** @enum {string} */
+        CalibrationNote: "may_still_calibrate" | "result_may_be_applied";
+        /** @enum {string} */
+        CalibrationState: "running" | "succeeded" | "failed" | "cancelled" | "unanswered" | "rejected" | "link_lost" | "interrupted" | "ended_by_reboot";
+        CalibrationView: {
+            compasses: components["schemas"]["CompassView"][];
+            /** Format: int64 */
+            deadline_at: number;
+            /** Format: int64 */
+            ended_at?: number | null;
+            firmware: components["schemas"]["ParamFirmware"];
+            /** Format: int64 */
+            id: number;
+            /** @description The guard's reason when `state` is `interrupted`. */
+            interrupted_reason?: string | null;
+            kind: components["schemas"]["CalibrationKind"];
+            /** @description The vehicle's STATUSTEXT lines since the start, newest last, at most 60. */
+            messages: string[];
+            note?: components["schemas"]["CalibrationNote"] | null;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            rc_channels: components["schemas"]["RcChannelView"][];
+            /** @description `None` when the vehicle cannot confirm it. */
+            rc_input_restored?: boolean | null;
+            reboot: components["schemas"]["RebootAdvice"];
+            /** Format: int64 */
+            started_at: number;
+            state: components["schemas"]["CalibrationState"];
+            /** Format: int32 */
+            sysid: number;
+            vehicle_said?: string | null;
+        };
         /** @description One device that beaconed. */
         Candidate: {
             device_id: string;
@@ -206,6 +240,16 @@ export interface components {
             /** @description What the operator can do next. `null` when there is no one thing to do. */
             hint_code?: string | null;
             id: string;
+        };
+        CompassView: {
+            /** Format: float */
+            fitness?: number | null;
+            /** Format: int32 */
+            id: number;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            /** @description The vehicle's MAG_CAL_STATUS without its prefix, such as `success` or `failed_radius`. */
+            status?: string | null;
         };
         /** @description One push to one vehicle. */
         ConfigJob: components["schemas"]["JobState"] & {
@@ -848,6 +892,11 @@ export interface components {
             data: components["schemas"]["ParamFetchView"];
             /** @enum {string} */
             type: "param_fetch";
+        } | {
+            /** @description One vehicle's newest calibration session, after it moved, at most 4 times a second. */
+            data: components["schemas"]["CalibrationView"];
+            /** @enum {string} */
+            type: "calibration";
         };
         /** @description `unknown` is never a pass. */
         OutcomeView: {
@@ -958,6 +1007,8 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @enum {string} */
+        ParamFirmware: "ardupilot" | "px4";
         Pending: {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;
@@ -987,6 +1038,16 @@ export interface components {
             /** @description Services the agent offers to restart (`link`, `ntrip`). */
             services?: string[];
         };
+        RcChannelView: {
+            /** Format: int32 */
+            channel: number;
+            /** Format: int32 */
+            current: number;
+            /** Format: int32 */
+            max: number;
+            /** Format: int32 */
+            min: number;
+        };
         /** @description Every vehicle's readiness, by sysid. */
         ReadinessList: {
             vehicles: components["schemas"]["ReadinessView"][];
@@ -1000,6 +1061,8 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @enum {string} */
+        RebootAdvice: "none" | "advised" | "required";
         /** @description Flight record jobs, sent when they move. */
         RecordsMessage: {
             /** @description A retrieval job whose state changed, whole. `verified` means the sortie is indexed now. */
