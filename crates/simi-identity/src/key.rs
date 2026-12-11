@@ -134,8 +134,7 @@ impl GcsIdentity {
     /// Signs a record file's payload under `domain`: Ed25519 over the domain's prefix and then
     /// `payload`, so a signature made for one record kind never verifies as another.
     pub fn sign_record(&self, domain: RecordDomain, payload: &[u8]) -> [u8; 64] {
-        let _ = (domain, payload);
-        todo!("G6-11: Ed25519 over domain.prefix() ‖ payload")
+        self.sign(&[domain.prefix(), payload].concat()).to_bytes()
     }
 
     pub(crate) fn sign(&self, message: &[u8]) -> Signature {

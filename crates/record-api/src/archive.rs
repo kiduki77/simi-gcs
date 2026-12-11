@@ -5,9 +5,20 @@
 //! `signature.json` signs `manifest.json`. Names in the archive are never paths: a reader computes
 //! each entry name from `(device, sortie, generation, path)` and refuses any other.
 
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, Write};
+use std::rc::Rc;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use simi_wire::sortie::{SortieFilePath, SortieId as WireSortieId};
+use zip::result::ZipError;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
 
 pub use crate::model_validation::CertificateFingerprint;
 
@@ -248,14 +259,48 @@ pub struct SortieInput {
     pub flown_plan: Option<FlownPlan>,
 }
 
+/// `sortie.json`, `gcs_events.jsonl`, `cameras.json` and `flown_plan.json` of a sortie.
+pub const SORTIE_JSON: &str = "sortie.json";
+pub const GCS_EVENTS: &str = "gcs_events.jsonl";
+pub const CAMERAS: &str = "cameras.json";
+pub const FLOWN_PLAN: &str = "flown_plan.json";
+/// The directory of a sortie's vehicle files, under its prefix.
+const FILES_DIR: &str = "files/";
+/// `signature.json` is small: a certificate and a signature.
+const MAX_SIGNATURE_BYTES: u64 = 64 * 1024;
+const MAX_CERTIFICATE_BYTES: usize = 16 * 1024;
+const MAX_ROLE_BYTES: usize = 64;
+/// Entries this close to 4 GiB get ZIP64 sizes, as deflate may grow them a little.
+const LARGE_ENTRY_BYTES: u64 = (1 << 32) - (1 << 26);
+const BUFFER_BYTES: usize = 64 * 1024;
+
+/// `sorties/<device>/<sortie>/g<generation>/`, under which a sortie's entries sit.
+pub fn sortie_prefix(device_id: &str, sortie_id: &str, generation: u64) -> String {
+    format!("sorties/{device_id}/{sortie_id}/g{generation}/")
+}
+
+impl SortieJson {
+    pub fn prefix(&self) -> String {
+        sortie_prefix(&self.device_id, &self.sortie_id, self.generation)
+    }
+
+    /// The entry name of a vehicle file at `path`.
+    pub fn file_entry(&self, path: &str) -> String {
+        format!("{}{FILES_DIR}{path}", self.prefix())
+    }
+}
+
 /// Why [`write`] stopped. The output then holds no central directory, so no reader accepts it.
 #[derive(Debug)]
 pub enum WriteError {
+    /// Writing to the output failed.
     Io(io::Error),
     /// A file's bytes did not hash to the sha256 the manifest signed.
-    FileChanged {
-        name: String,
-    },
+    FileChanged { name: String },
+    /// A file could not be read.
+    FileUnreadable { name: String, error: io::Error },
+    /// The inputs would make an archive [`open`] refuses.
+    Invalid { reason: InvalidReason },
 }
 
 /// Why [`open`] or [`VerifiedArchive::extract`] refused.
@@ -274,6 +319,10 @@ pub enum ArchiveError {
     EntryCorrupt {
         name: String,
     },
+    /// [`VerifiedArchive::extract`] could not write to its output.
+    Output {
+        kind: io::ErrorKind,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,6 +331,57 @@ pub enum InvalidReason {
     SizeMismatch,
     /// Over [`MAX_ENTRIES`], [`MAX_SORTIES`], [`MAX_JSON_BYTES`] or [`MAX_TOTAL_BYTES`].
     TooLarge,
+    /// No ZIP directory could be read.
+    NotZip,
+    /// `manifest.json` is missing, not JSON, or breaks its rules.
+    Manifest,
+    /// `signature.json` is missing or not readable.
+    Signature,
+    /// An entry name that no sortie of the manifest computes.
+    EntryName,
+    /// A directory, a symlink, an encrypted entry, or a method other than Stored and Deflate.
+    EntryKind,
+    /// One entry name twice in the ZIP or in the manifest.
+    DuplicateEntry,
+    /// A ZIP entry the manifest does not list.
+    UnlistedEntry,
+    /// A listed entry the ZIP lacks.
+    MissingEntry,
+    /// A device id not in its one spelling, a sortie id that is not a vehicle's, generation 0, or
+    /// one key twice.
+    SortieKey,
+    /// A `sortie.json` that does not parse or names another sortie.
+    SortieJson,
+    /// A file path that is not portable, a digest that is not hex, or two paths on one file.
+    FilePath,
+    /// A sortie's entries that are not exactly its `sortie.json`, its listed files with their
+    /// digests and sizes, and its included context files.
+    Listing,
+}
+
+impl InvalidReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InvalidReason::SizeMismatch => "size_mismatch",
+            InvalidReason::TooLarge => "too_large",
+            InvalidReason::NotZip => "not_zip",
+            InvalidReason::Manifest => "manifest",
+            InvalidReason::Signature => "signature",
+            InvalidReason::EntryName => "entry_name",
+            InvalidReason::EntryKind => "entry_kind",
+            InvalidReason::DuplicateEntry => "duplicate_entry",
+            InvalidReason::UnlistedEntry => "unlisted_entry",
+            InvalidReason::MissingEntry => "missing_entry",
+            InvalidReason::SortieKey => "sortie_key",
+            InvalidReason::SortieJson => "sortie_json",
+            InvalidReason::FilePath => "file_path",
+            InvalidReason::Listing => "listing",
+        }
+    }
+}
+
+fn invalid(reason: InvalidReason) -> ArchiveError {
+    ArchiveError::Invalid { reason }
 }
 
 /// An archive whose signature verified and whose names, sizes and sortie files all check. Entry
@@ -292,16 +392,350 @@ pub struct VerifiedArchive<R> {
     pub manifest: ArchiveManifest,
     /// Each sortie's `sortie.json`, in manifest order.
     pub sorties: Vec<SortieJson>,
-    reader: R,
+    zip: ZipArchive<R>,
+    /// The signed sha256 and size of each listed entry.
+    signed: HashMap<String, (String, u64)>,
 }
 
 impl<R: Read + Seek> VerifiedArchive<R> {
     /// Writes the entry's bytes to `out` while hashing them, and stops reading one byte past its
     /// signed size. Returns the bytes written.
     pub fn extract(&mut self, name: &str, out: &mut impl Write) -> Result<u64, ArchiveError> {
-        let _ = (&mut self.reader, name, out);
-        todo!("G6-11: extract with hashing, cut at the signed size")
+        let (sha256, bytes) = self
+            .signed
+            .get(name)
+            .cloned()
+            .ok_or(invalid(InvalidReason::UnlistedEntry))?;
+        let index = self
+            .zip
+            .index_for_name_raw(name.as_bytes())
+            .ok_or(invalid(InvalidReason::MissingEntry))?;
+        let mut entry = self.zip.by_index(index).map_err(|_| corrupt(name))?;
+        copy_verified(&mut entry, name, &sha256, bytes, out)
     }
+}
+
+fn corrupt(name: &str) -> ArchiveError {
+    ArchiveError::EntryCorrupt {
+        name: name.to_owned(),
+    }
+}
+
+/// Copies exactly `bytes` bytes of `entry` to `out`, hashing them, and refuses an entry that holds
+/// fewer, more, or other bytes. Nothing past the signed size reaches `out`.
+fn copy_verified(
+    entry: &mut impl Read,
+    name: &str,
+    sha256: &str,
+    bytes: u64,
+    out: &mut impl Write,
+) -> Result<u64, ArchiveError> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; BUFFER_BYTES];
+    let mut copied = 0u64;
+    while copied < bytes {
+        let want = chunk(bytes - copied, buffer.len());
+        let read = entry.read(&mut buffer[..want]).map_err(|_| corrupt(name))?;
+        if read == 0 {
+            return Err(invalid(InvalidReason::SizeMismatch));
+        }
+        hasher.update(&buffer[..read]);
+        out.write_all(&buffer[..read])
+            .map_err(|error| ArchiveError::Output { kind: error.kind() })?;
+        copied += read as u64;
+    }
+    let past = entry.read(&mut buffer[..1]).map_err(|_| corrupt(name))?;
+    if past != 0 {
+        return Err(invalid(InvalidReason::SizeMismatch));
+    }
+    if hex(&hasher.finalize()) != sha256 {
+        return Err(corrupt(name));
+    }
+    Ok(copied)
+}
+
+/// How much of `left` fits a buffer of `len`.
+fn chunk(left: u64, len: usize) -> usize {
+    usize::try_from(left).map_or(len, |left| left.min(len))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_json(name: &str) -> bool {
+    name.ends_with(".json") || name.ends_with(".jsonl")
+}
+
+/// The longest device directory name, and the Windows device names none may take.
+const MAX_ID_BYTES: usize = 64;
+const WINDOWS_DEVICE_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// A device id in the registry's one spelling: lowercase through the first `-`, uppercase after
+/// it, as in `dx-0123456789ABCDEF`, and one archive directory name.
+fn is_device_spelling(id: &str) -> bool {
+    let directory = !id.is_empty()
+        && id.len() <= MAX_ID_BYTES
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !WINDOWS_DEVICE_NAMES.contains(&id.to_ascii_lowercase().as_str());
+    let split = id.find('-').map_or(0, |dash| dash + 1);
+    let (prefix, digits) = id.split_at(split);
+    directory && prefix.to_ascii_lowercase() + &digits.to_ascii_uppercase() == id
+}
+
+fn check_key(device_id: &str, sortie_id: &str, generation: u64) -> Result<(), InvalidReason> {
+    let sortie = sortie_id.parse::<WireSortieId>().is_ok();
+    if is_device_spelling(device_id) && sortie && generation >= 1 {
+        Ok(())
+    } else {
+        Err(InvalidReason::SortieKey)
+    }
+}
+
+/// A path as Windows compares it, as `simi_wire`'s listing check folds it.
+fn fold_case(path: &str) -> String {
+    path.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// Each list in strict path order, every path portable, every digest hex and every role a short
+/// printable word, and no two paths of both lists on one Windows file, none under another.
+fn check_files(files: &[ArchiveFile], omitted: &[ArchiveFile]) -> Result<(), InvalidReason> {
+    for list in [files, omitted] {
+        if list.windows(2).any(|pair| pair[0].path >= pair[1].path) {
+            return Err(InvalidReason::FilePath);
+        }
+    }
+    let mut names = HashSet::new();
+    let mut directories = HashSet::new();
+    for file in files.iter().chain(omitted) {
+        let role = !file.role.is_empty()
+            && file.role.len() <= MAX_ROLE_BYTES
+            && !file.role.chars().any(char::is_control);
+        if file.path.parse::<SortieFilePath>().is_err() || !is_hex(&file.sha256, 64) || !role {
+            return Err(InvalidReason::FilePath);
+        }
+        let name = fold_case(&file.path);
+        directories.extend(
+            name.match_indices('/')
+                .map(|(end, _)| name[..end].to_owned()),
+        );
+        if !names.insert(name) {
+            return Err(InvalidReason::FilePath);
+        }
+    }
+    if files
+        .iter()
+        .chain(omitted)
+        .any(|file| directories.contains(&fold_case(&file.path)))
+    {
+        return Err(InvalidReason::FilePath);
+    }
+    Ok(())
+}
+
+fn check_sortie(sortie: &SortieJson) -> Result<(), InvalidReason> {
+    check_key(&sortie.device_id, &sortie.sortie_id, sortie.generation)?;
+    check_files(&sortie.files, &sortie.omitted)
+}
+
+/// One entry the writer puts after `manifest.json` and `signature.json`.
+struct Planned<'a> {
+    name: String,
+    sha256: String,
+    bytes: u64,
+    content: Content<'a>,
+}
+
+enum Content<'a> {
+    Bytes(Vec<u8>),
+    File {
+        sortie: &'a SortieJson,
+        file: &'a ArchiveFile,
+    },
+}
+
+fn json_bytes<T: Serialize>(value: &T) -> Vec<u8> {
+    serde_json::to_vec(value).expect("archive JSON always serializes")
+}
+
+fn jsonl_bytes<T: Serialize>(lines: &[T]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for line in lines {
+        bytes.extend(json_bytes(line));
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+fn planned_bytes(name: String, bytes: Vec<u8>) -> Planned<'static> {
+    Planned {
+        sha256: hex(&Sha256::digest(&bytes)),
+        bytes: bytes.len() as u64,
+        name,
+        content: Content::Bytes(bytes),
+    }
+}
+
+/// Every entry of the archive but the manifest and the signature, in name order, checked as
+/// [`open`] checks them.
+fn plan(inputs: &ArchiveInputs) -> Result<Vec<Planned<'_>>, InvalidReason> {
+    if !is_hex(&inputs.export_id, 32) {
+        return Err(InvalidReason::Manifest);
+    }
+    if inputs.sorties.len() > MAX_SORTIES {
+        return Err(InvalidReason::TooLarge);
+    }
+    let mut keys = HashSet::new();
+    let mut planned = Vec::new();
+    for input in &inputs.sorties {
+        let sortie = &input.sortie;
+        check_sortie(sortie)?;
+        if !keys.insert((&sortie.device_id, &sortie.sortie_id)) {
+            return Err(InvalidReason::SortieKey);
+        }
+        let context = &sortie.context;
+        let agrees =
+            |part: ContextPart, present: bool| (part.status == ContextStatus::Included) == present;
+        if !agrees(context.gcs_events, input.gcs_events.is_some())
+            || !agrees(context.cameras, input.cameras.is_some())
+            || !agrees(context.flown_plan, input.flown_plan.is_some())
+        {
+            return Err(InvalidReason::Listing);
+        }
+        let prefix = sortie.prefix();
+        planned.push(planned_bytes(
+            format!("{prefix}{SORTIE_JSON}"),
+            json_bytes(sortie),
+        ));
+        if let Some(events) = &input.gcs_events {
+            planned.push(planned_bytes(
+                format!("{prefix}{GCS_EVENTS}"),
+                jsonl_bytes(events),
+            ));
+        }
+        if let Some(cameras) = &input.cameras {
+            planned.push(planned_bytes(
+                format!("{prefix}{CAMERAS}"),
+                json_bytes(cameras),
+            ));
+        }
+        if let Some(plan) = &input.flown_plan {
+            planned.push(planned_bytes(
+                format!("{prefix}{FLOWN_PLAN}"),
+                json_bytes(plan),
+            ));
+        }
+        for file in &sortie.files {
+            planned.push(Planned {
+                name: sortie.file_entry(&file.path),
+                sha256: file.sha256.clone(),
+                bytes: file.bytes,
+                content: Content::File { sortie, file },
+            });
+        }
+    }
+    planned.sort_by(|a, b| a.name.cmp(&b.name));
+    let total = planned
+        .iter()
+        .try_fold(0u64, |total, entry| total.checked_add(entry.bytes));
+    let json_too_large = planned
+        .iter()
+        .any(|entry| entry.name.ends_with(SORTIE_JSON) && entry.bytes > MAX_JSON_BYTES);
+    if planned.len() > MAX_ENTRIES
+        || total.is_none_or(|total| total > MAX_TOTAL_BYTES)
+        || json_too_large
+    {
+        return Err(InvalidReason::TooLarge);
+    }
+    Ok(planned)
+}
+
+/// The entry count and the summed signed bytes [`write`] would list, or why it would refuse.
+pub fn measure(inputs: &ArchiveInputs) -> Result<(usize, u64), InvalidReason> {
+    let planned = plan(inputs)?;
+    Ok((planned.len(), planned.iter().map(|entry| entry.bytes).sum()))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignatureFile {
+    format: String,
+    version: u32,
+    signer: SignatureSigner,
+    signature: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignatureSigner {
+    certificate: String,
+}
+
+/// The output of a writer that stops: once closed, or once a write to it failed, it takes every
+/// later byte and drops it, so the ZIP writer's own finish on drop reaches no reader.
+struct Gate<W> {
+    inner: W,
+    open: Rc<Cell<bool>>,
+}
+
+impl<W: Write> Write for Gate<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !self.open.get() {
+            return Ok(bytes.len());
+        }
+        self.inner
+            .write(bytes)
+            .inspect_err(|_| self.open.set(false))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.open.get() {
+            return Ok(());
+        }
+        self.inner.flush().inspect_err(|_| self.open.set(false))
+    }
+}
+
+fn zip_error(error: ZipError) -> WriteError {
+    match error {
+        ZipError::Io(error) => WriteError::Io(error),
+        other => WriteError::Io(io::Error::other(other)),
+    }
+}
+
+fn entry_options(name: &str, bytes: u64) -> SimpleFileOptions {
+    let method = if is_json(name) {
+        CompressionMethod::Deflated
+    } else {
+        CompressionMethod::Stored
+    };
+    SimpleFileOptions::default()
+        .compression_method(method)
+        .last_modified_time(DateTime::DEFAULT)
+        .system(System::Unix)
+        .unix_permissions(0o644)
+        .large_file(bytes >= LARGE_ENTRY_BYTES)
 }
 
 /// Writes the archive to `out`, entries in name order. `sign` is called once with the bytes of
@@ -315,13 +749,480 @@ pub fn write<W: Write>(
     sign: impl FnOnce(&[u8]) -> [u8; 64],
     out: W,
 ) -> Result<W, WriteError> {
-    let _ = (inputs, files, certificate_der, sign, out);
-    todo!("G6-11: write the signed archive")
+    write_observed(inputs, files, certificate_der, sign, |_| {}, out)
+}
+
+/// [`write`], calling `before_entry` with each entry's name before its bytes, `manifest.json`
+/// first.
+pub fn write_observed<W: Write>(
+    inputs: &ArchiveInputs,
+    mut files: impl FnMut(&SortieJson, &ArchiveFile) -> io::Result<Box<dyn Read + Send>>,
+    certificate_der: &[u8],
+    sign: impl FnOnce(&[u8]) -> [u8; 64],
+    mut before_entry: impl FnMut(&str),
+    out: W,
+) -> Result<W, WriteError> {
+    let planned = plan(inputs).map_err(|reason| WriteError::Invalid { reason })?;
+    let manifest = ArchiveManifest {
+        format: FORMAT.to_owned(),
+        version: VERSION,
+        export_id: inputs.export_id.clone(),
+        created_at_ms: inputs.created_at_ms,
+        exporter: inputs.exporter.clone(),
+        media: inputs.media,
+        sorties: inputs
+            .sorties
+            .iter()
+            .map(|input| ManifestSortie {
+                device_id: input.sortie.device_id.clone(),
+                sortie_id: input.sortie.sortie_id.clone(),
+                generation: input.sortie.generation,
+            })
+            .collect(),
+        entries: planned
+            .iter()
+            .map(|entry| ManifestEntry {
+                name: entry.name.clone(),
+                sha256: entry.sha256.clone(),
+                bytes: entry.bytes,
+            })
+            .collect(),
+    };
+    let manifest_bytes = json_bytes(&manifest);
+    if manifest_bytes.len() as u64 > MAX_JSON_BYTES {
+        return Err(WriteError::Invalid {
+            reason: InvalidReason::TooLarge,
+        });
+    }
+    let signature = sign(&manifest_bytes);
+    let signature_bytes = json_bytes(&SignatureFile {
+        format: SIGNATURE_FORMAT.to_owned(),
+        version: VERSION,
+        signer: SignatureSigner {
+            certificate: URL_SAFE_NO_PAD.encode(certificate_der),
+        },
+        signature: URL_SAFE_NO_PAD.encode(signature),
+    });
+
+    let open = Rc::new(Cell::new(true));
+    let mut zip = ZipWriter::new_stream(Gate {
+        inner: out,
+        open: Rc::clone(&open),
+    });
+    let written = (|| {
+        for (name, bytes) in [
+            (MANIFEST_ENTRY, &manifest_bytes),
+            (SIGNATURE_ENTRY, &signature_bytes),
+        ] {
+            before_entry(name);
+            put_bytes(&mut zip, name, bytes)?;
+        }
+        for entry in &planned {
+            before_entry(&entry.name);
+            match &entry.content {
+                Content::Bytes(bytes) => put_bytes(&mut zip, &entry.name, bytes)?,
+                Content::File { sortie, file } => {
+                    let mut reader =
+                        files(sortie, file).map_err(|error| WriteError::FileUnreadable {
+                            name: entry.name.clone(),
+                            error,
+                        })?;
+                    zip.start_file(entry.name.as_str(), entry_options(&entry.name, file.bytes))
+                        .map_err(zip_error)?;
+                    stream_file(&mut zip, &mut reader, &entry.name, file)?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    match written {
+        Ok(()) => match zip.finish() {
+            Ok(stream) => Ok(stream.into_inner().inner),
+            Err(error) => Err(zip_error(error)),
+        },
+        Err(error) => {
+            open.set(false);
+            drop(zip);
+            Err(error)
+        }
+    }
+}
+
+fn put_bytes<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), WriteError> {
+    zip.start_file(name, entry_options(name, bytes.len() as u64))
+        .map_err(zip_error)?;
+    zip.write_all(bytes).map_err(WriteError::Io)
+}
+
+/// Copies one vehicle file into the open entry while hashing it. A file that holds other bytes
+/// or another size than listed stops the archive.
+fn stream_file(
+    out: &mut impl Write,
+    reader: &mut impl Read,
+    name: &str,
+    file: &ArchiveFile,
+) -> Result<(), WriteError> {
+    let changed = || WriteError::FileChanged {
+        name: name.to_owned(),
+    };
+    let unreadable = |error| WriteError::FileUnreadable {
+        name: name.to_owned(),
+        error,
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; BUFFER_BYTES];
+    let mut copied = 0u64;
+    while copied < file.bytes {
+        let want = chunk(file.bytes - copied, buffer.len());
+        let read = reader.read(&mut buffer[..want]).map_err(unreadable)?;
+        if read == 0 {
+            return Err(changed());
+        }
+        hasher.update(&buffer[..read]);
+        out.write_all(&buffer[..read]).map_err(WriteError::Io)?;
+        copied += read as u64;
+    }
+    if reader.read(&mut buffer[..1]).map_err(unreadable)? != 0
+        || hex(&hasher.finalize()) != file.sha256
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+/// The manifest fields the caps read before the signature is checked.
+#[derive(Deserialize)]
+struct Caps {
+    #[serde(default)]
+    sorties: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    entries: Vec<CapEntry>,
+}
+
+#[derive(Deserialize)]
+struct CapEntry {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    bytes: u64,
+}
+
+/// The format and version fields, read before the manifest is parsed in full.
+#[derive(Deserialize)]
+struct Header {
+    format: String,
+    version: u64,
+}
+
+fn read_small<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    index: usize,
+    max: u64,
+    reason: InvalidReason,
+) -> Result<Vec<u8>, ArchiveError> {
+    let mut bytes = Vec::new();
+    zip.by_index(index)
+        .map_err(|_| invalid(reason))?
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid(reason))?;
+    if bytes.len() as u64 > max {
+        return Err(invalid(reason));
+    }
+    Ok(bytes)
+}
+
+/// The entry's size from the ZIP directory, if it is a plain file entry, unencrypted, Stored or
+/// Deflate.
+fn plain_entry<R: Read + Seek>(zip: &ZipArchive<R>, index: usize) -> Result<u64, ArchiveError> {
+    let entry = zip
+        .by_index_data(index)
+        .map_err(|_| invalid(InvalidReason::NotZip))?;
+    let method = matches!(
+        entry.compression(),
+        CompressionMethod::Stored | CompressionMethod::Deflated
+    );
+    if entry.is_dir() || entry.is_symlink() || entry.encrypted() || !method {
+        return Err(invalid(InvalidReason::EntryKind));
+    }
+    Ok(entry.size())
 }
 
 /// Checks, in order: the ZIP directory, caps, the signature, format and version, entry names and
 /// kinds, then each `sortie.json` (hashed before it is parsed).
 pub fn open<R: Read + Seek>(reader: R) -> Result<VerifiedArchive<R>, ArchiveError> {
-    drop(reader);
-    todo!("G6-11: open and verify an archive")
+    let mut zip = ZipArchive::new(reader).map_err(|_| invalid(InvalidReason::NotZip))?;
+    if zip.has_duplicate_names() {
+        return Err(invalid(InvalidReason::DuplicateEntry));
+    }
+    if zip.len() > MAX_ENTRIES + 2 {
+        return Err(invalid(InvalidReason::TooLarge));
+    }
+    let mut names: HashMap<String, usize> = HashMap::with_capacity(zip.len());
+    for index in 0..zip.len() {
+        let entry = zip
+            .by_index_data(index)
+            .map_err(|_| invalid(InvalidReason::NotZip))?;
+        let name = std::str::from_utf8(entry.name_raw())
+            .map_err(|_| invalid(InvalidReason::EntryName))?
+            .to_owned();
+        names.insert(name, index);
+    }
+
+    let manifest_at = *names
+        .get(MANIFEST_ENTRY)
+        .ok_or(invalid(InvalidReason::Manifest))?;
+    if plain_entry(&zip, manifest_at)? > MAX_JSON_BYTES {
+        return Err(invalid(InvalidReason::TooLarge));
+    }
+    let manifest_bytes = read_small(
+        &mut zip,
+        manifest_at,
+        MAX_JSON_BYTES,
+        InvalidReason::TooLarge,
+    )?;
+    check_caps(&manifest_bytes)?;
+
+    let certificate = verify_signature(&mut zip, &names, &manifest_bytes)?;
+
+    let header: Header =
+        serde_json::from_slice(&manifest_bytes).map_err(|_| invalid(InvalidReason::Manifest))?;
+    if header.format != FORMAT {
+        return Err(ArchiveError::NotThisFormat);
+    }
+    if header.version != u64::from(VERSION) {
+        return Err(ArchiveError::UnsupportedVersion {
+            version: u32::try_from(header.version).unwrap_or(u32::MAX),
+            max: VERSION,
+        });
+    }
+    let manifest: ArchiveManifest =
+        serde_json::from_slice(&manifest_bytes).map_err(|_| invalid(InvalidReason::Manifest))?;
+    let signed = check_manifest(&manifest)?;
+
+    // Entry names and kinds: every ZIP entry listed once, each a name a sortie computes.
+    let mut prefixes: HashMap<String, usize> = HashMap::new();
+    for (at, sortie) in manifest.sorties.iter().enumerate() {
+        check_key(&sortie.device_id, &sortie.sortie_id, sortie.generation).map_err(invalid)?;
+        let key_taken = manifest.sorties[..at]
+            .iter()
+            .any(|seen| seen.device_id == sortie.device_id && seen.sortie_id == sortie.sortie_id);
+        if key_taken {
+            return Err(invalid(InvalidReason::SortieKey));
+        }
+        prefixes.insert(
+            sortie_prefix(&sortie.device_id, &sortie.sortie_id, sortie.generation),
+            at,
+        );
+    }
+    for name in names.keys() {
+        let ours = name == MANIFEST_ENTRY || name == SIGNATURE_ENTRY;
+        if !ours && !signed.contains_key(name) {
+            return Err(invalid(InvalidReason::UnlistedEntry));
+        }
+    }
+    let mut per_sortie: Vec<Vec<&ManifestEntry>> = vec![Vec::new(); manifest.sorties.len()];
+    for entry in &manifest.entries {
+        let index = *names
+            .get(&entry.name)
+            .ok_or(invalid(InvalidReason::MissingEntry))?;
+        let (at, rest) =
+            split_entry(&entry.name, &prefixes).ok_or(invalid(InvalidReason::EntryName))?;
+        let known = [SORTIE_JSON, GCS_EVENTS, CAMERAS, FLOWN_PLAN].contains(&rest)
+            || rest
+                .strip_prefix(FILES_DIR)
+                .is_some_and(|path| path.parse::<SortieFilePath>().is_ok());
+        if !known {
+            return Err(invalid(InvalidReason::EntryName));
+        }
+        if plain_entry(&zip, index)? != entry.bytes {
+            return Err(invalid(InvalidReason::SizeMismatch));
+        }
+        per_sortie[at].push(entry);
+    }
+
+    let mut sorties = Vec::with_capacity(manifest.sorties.len());
+    for (at, listed) in manifest.sorties.iter().enumerate() {
+        let prefix = sortie_prefix(&listed.device_id, &listed.sortie_id, listed.generation);
+        let name = format!("{prefix}{SORTIE_JSON}");
+        let (sha256, bytes) = signed
+            .get(&name)
+            .cloned()
+            .ok_or(invalid(InvalidReason::MissingEntry))?;
+        let mut out = Vec::new();
+        {
+            let mut entry = zip.by_index(names[&name]).map_err(|_| corrupt(&name))?;
+            copy_verified(&mut entry, &name, &sha256, bytes, &mut out)?;
+        }
+        let sortie: SortieJson =
+            serde_json::from_slice(&out).map_err(|_| invalid(InvalidReason::SortieJson))?;
+        if sortie.device_id != listed.device_id
+            || sortie.sortie_id != listed.sortie_id
+            || sortie.generation != listed.generation
+        {
+            return Err(invalid(InvalidReason::SortieJson));
+        }
+        check_sortie(&sortie).map_err(invalid)?;
+        check_listing(&sortie, &prefix, &per_sortie[at])?;
+        sorties.push(sortie);
+    }
+    Ok(VerifiedArchive {
+        signer_fingerprint: CertificateFingerprint(Sha256::digest(&certificate).into()),
+        manifest,
+        sorties,
+        zip,
+        signed,
+    })
+}
+
+/// Refuses a manifest whose entry count, sortie count, summed sizes or any `sortie.json` size is
+/// over its cap. A manifest that does not parse is left for the full parse after the signature.
+fn check_caps(manifest_bytes: &[u8]) -> Result<(), ArchiveError> {
+    let Ok(caps) = serde_json::from_slice::<Caps>(manifest_bytes) else {
+        return Ok(());
+    };
+    let total = caps
+        .entries
+        .iter()
+        .try_fold(0u64, |total, entry| total.checked_add(entry.bytes));
+    let json_too_large = caps
+        .entries
+        .iter()
+        .any(|entry| entry.name.ends_with(SORTIE_JSON) && entry.bytes > MAX_JSON_BYTES);
+    if caps.entries.len() > MAX_ENTRIES
+        || caps.sorties.len() > MAX_SORTIES
+        || total.is_none_or(|total| total > MAX_TOTAL_BYTES)
+        || json_too_large
+    {
+        return Err(invalid(InvalidReason::TooLarge));
+    }
+    Ok(())
+}
+
+/// Verifies `signature.json` over [`DOMAIN`] ‖ the manifest bytes, and returns the signer's
+/// certificate DER.
+fn verify_signature<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    names: &HashMap<String, usize>,
+    manifest_bytes: &[u8],
+) -> Result<Vec<u8>, ArchiveError> {
+    let at = *names
+        .get(SIGNATURE_ENTRY)
+        .ok_or(invalid(InvalidReason::Signature))?;
+    plain_entry(zip, at)?;
+    let bytes = read_small(zip, at, MAX_SIGNATURE_BYTES, InvalidReason::Signature)?;
+    let signature: SignatureFile =
+        serde_json::from_slice(&bytes).map_err(|_| invalid(InvalidReason::Signature))?;
+    if signature.format != SIGNATURE_FORMAT {
+        return Err(ArchiveError::NotThisFormat);
+    }
+    if signature.version != VERSION {
+        return Err(ArchiveError::UnsupportedVersion {
+            version: signature.version,
+            max: VERSION,
+        });
+    }
+    let certificate = URL_SAFE_NO_PAD
+        .decode(&signature.signer.certificate)
+        .map_err(|_| invalid(InvalidReason::Signature))?;
+    let signed = URL_SAFE_NO_PAD
+        .decode(&signature.signature)
+        .map_err(|_| invalid(InvalidReason::Signature))?;
+    if certificate.len() > MAX_CERTIFICATE_BYTES || signed.len() != 64 {
+        return Err(invalid(InvalidReason::Signature));
+    }
+    let der = CertificateDer::from(certificate.as_slice());
+    let end_entity =
+        webpki::EndEntityCert::try_from(&der).map_err(|_| ArchiveError::SignatureInvalid)?;
+    end_entity
+        .verify_signature(
+            webpki::aws_lc_rs::ED25519,
+            &[DOMAIN, manifest_bytes].concat(),
+            &signed,
+        )
+        .map_err(|_| ArchiveError::SignatureInvalid)?;
+    Ok(certificate)
+}
+
+/// The export id, each entry's digest, and the strict name order of the entries. Returns each
+/// entry's signed digest and size by name.
+fn check_manifest(
+    manifest: &ArchiveManifest,
+) -> Result<HashMap<String, (String, u64)>, ArchiveError> {
+    if !is_hex(&manifest.export_id, 32) {
+        return Err(invalid(InvalidReason::Manifest));
+    }
+    if manifest
+        .entries
+        .windows(2)
+        .any(|pair| pair[0].name >= pair[1].name)
+    {
+        return Err(invalid(InvalidReason::DuplicateEntry));
+    }
+    let mut signed = HashMap::with_capacity(manifest.entries.len());
+    for entry in &manifest.entries {
+        let ours = entry.name == MANIFEST_ENTRY || entry.name == SIGNATURE_ENTRY;
+        if !is_hex(&entry.sha256, 64) || ours {
+            return Err(invalid(InvalidReason::Manifest));
+        }
+        signed.insert(entry.name.clone(), (entry.sha256.clone(), entry.bytes));
+    }
+    Ok(signed)
+}
+
+/// The sortie an entry name sits under and the rest of the name after its prefix.
+fn split_entry<'a>(name: &'a str, prefixes: &HashMap<String, usize>) -> Option<(usize, &'a str)> {
+    let rest = name.strip_prefix("sorties/")?;
+    let mut parts = rest.splitn(4, '/');
+    let (device, sortie, generation) = (parts.next()?, parts.next()?, parts.next()?);
+    let tail = parts.next()?;
+    let prefix = &name[..name.len() - tail.len()];
+    debug_assert_eq!(
+        prefix.len(),
+        "sorties/".len() + device.len() + sortie.len() + generation.len() + 3
+    );
+    Some((*prefixes.get(prefix)?, tail))
+}
+
+/// The sortie's entries are exactly its `sortie.json`, one entry per listed file with the listed
+/// digest and size, and one per context file whose status is `included`.
+fn check_listing(
+    sortie: &SortieJson,
+    prefix: &str,
+    entries: &[&ManifestEntry],
+) -> Result<(), ArchiveError> {
+    let mut expected: HashMap<String, Option<(&str, u64)>> = HashMap::new();
+    expected.insert(format!("{prefix}{SORTIE_JSON}"), None);
+    for (part, name) in [
+        (sortie.context.gcs_events, GCS_EVENTS),
+        (sortie.context.cameras, CAMERAS),
+        (sortie.context.flown_plan, FLOWN_PLAN),
+    ] {
+        if part.status == ContextStatus::Included {
+            expected.insert(format!("{prefix}{name}"), None);
+        }
+    }
+    for file in &sortie.files {
+        expected.insert(
+            sortie.file_entry(&file.path),
+            Some((file.sha256.as_str(), file.bytes)),
+        );
+    }
+    if expected.len() != entries.len() {
+        return Err(invalid(InvalidReason::Listing));
+    }
+    for entry in entries {
+        match expected.get(&entry.name) {
+            None => return Err(invalid(InvalidReason::Listing)),
+            Some(Some((sha256, bytes))) if *sha256 != entry.sha256 || *bytes != entry.bytes => {
+                return Err(invalid(InvalidReason::Listing));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }

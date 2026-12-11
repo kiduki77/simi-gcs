@@ -43,7 +43,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0005_retrieval_jobs",
         "0006_auto_release",
         "0007_retrieval_job_ids",
-        "0008_sortie_deletions"
+        "0008_sortie_deletions",
+        "0009_sortie_context"
     ]
 );
 
@@ -349,6 +350,55 @@ pub enum RecordsError {
     TooManyPaths {
         max: usize,
     },
+    SortieExportInProgress,
+    SortieImportInProgress,
+    /// `error` about one sortie of a batch, with its key in the params.
+    ForSortie {
+        device_id: String,
+        sortie_id: String,
+        error: Box<RecordsError>,
+    },
+    SortieExportTooLarge {
+        entries: u64,
+        bytes: u64,
+    },
+    /// A request part only an admin may send, such as `accept_signer`.
+    AdminRequired,
+    LengthRequired,
+    ArchiveTooLarge {
+        max: u64,
+    },
+    UploadTimeout,
+    /// The upload ended before or after its Content-Length.
+    UploadIncomplete,
+    ArchiveSignatureInvalid,
+    ArchiveInvalid {
+        reason: &'static str,
+    },
+    ArchiveVersionUnsupported {
+        version: u32,
+        max: u32,
+    },
+    ArchiveCorrupt {
+        entry: String,
+    },
+    /// The archive verified under a key this GCS does not trust, and no admin named it.
+    ArchiveSignerUnknown {
+        signer_fingerprint: String,
+        claimed_gcs_id: String,
+    },
+    ArchiveImportRunning,
+}
+
+impl RecordsError {
+    /// `error` about the sortie `key` names, which the params then carry.
+    pub(crate) fn for_sortie(key: &index::SortieKeyRef, error: RecordsError) -> RecordsError {
+        RecordsError::ForSortie {
+            device_id: key.device_id.clone(),
+            sortie_id: key.sortie_id.clone(),
+            error: Box::new(error),
+        }
+    }
 }
 
 impl DomainError for RecordsError {
@@ -393,11 +443,35 @@ impl DomainError for RecordsError {
             RecordsError::ArchiveCheckRunning { .. } => "archive_check_running",
             RecordsError::ArchiveCheckNotRunning => "archive_check_not_running",
             RecordsError::TooManyPaths { .. } => "too_many_paths",
+            RecordsError::SortieExportInProgress => "sortie_export_in_progress",
+            RecordsError::SortieImportInProgress => "sortie_import_in_progress",
+            RecordsError::ForSortie { error, .. } => error.code(),
+            RecordsError::SortieExportTooLarge { .. } => "sortie_export_too_large",
+            RecordsError::AdminRequired => "forbidden",
+            RecordsError::LengthRequired => "length_required",
+            RecordsError::ArchiveTooLarge { .. } => "archive_too_large",
+            RecordsError::UploadTimeout => "upload_timeout",
+            RecordsError::UploadIncomplete => "upload_incomplete",
+            RecordsError::ArchiveSignatureInvalid => "archive_signature_invalid",
+            RecordsError::ArchiveInvalid { .. } => "archive_invalid",
+            RecordsError::ArchiveVersionUnsupported { .. } => "archive_version_unsupported",
+            RecordsError::ArchiveCorrupt { .. } => "archive_corrupt",
+            RecordsError::ArchiveSignerUnknown { .. } => "archive_signer_unknown",
+            RecordsError::ArchiveImportRunning => "archive_import_running",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
+            RecordsError::ForSortie { error, .. } => error.status(),
+            RecordsError::AdminRequired => StatusCode::FORBIDDEN,
+            RecordsError::LengthRequired => StatusCode::LENGTH_REQUIRED,
+            RecordsError::ArchiveTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            RecordsError::UploadTimeout => StatusCode::REQUEST_TIMEOUT,
+            RecordsError::ArchiveSignatureInvalid
+            | RecordsError::ArchiveInvalid { .. }
+            | RecordsError::ArchiveVersionUnsupported { .. }
+            | RecordsError::ArchiveCorrupt { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             RecordsError::UnknownVehicle
             | RecordsError::DeviceNotPaired
             | RecordsError::SortieNotOnVehicle
@@ -409,7 +483,9 @@ impl DomainError for RecordsError {
             | RecordsError::InvalidReason
             | RecordsError::NoSortiesChosen
             | RecordsError::TooManySorties { .. }
-            | RecordsError::TooManyPaths { .. } => StatusCode::BAD_REQUEST,
+            | RecordsError::TooManyPaths { .. }
+            | RecordsError::SortieExportTooLarge { .. }
+            | RecordsError::UploadIncomplete => StatusCode::BAD_REQUEST,
             RecordsError::VehicleArmed { .. }
             | RecordsError::RetrievalInProgress
             | RecordsError::GenerationRegressed { .. }
@@ -427,7 +503,11 @@ impl DomainError for RecordsError {
             | RecordsError::LastCopyUnconfirmed { .. }
             | RecordsError::DeleteGenerationChanged { .. }
             | RecordsError::ArchiveCheckRunning { .. }
-            | RecordsError::ArchiveCheckNotRunning => StatusCode::CONFLICT,
+            | RecordsError::ArchiveCheckNotRunning
+            | RecordsError::SortieExportInProgress
+            | RecordsError::SortieImportInProgress
+            | RecordsError::ArchiveSignerUnknown { .. }
+            | RecordsError::ArchiveImportRunning => StatusCode::CONFLICT,
             RecordsError::CompanionListingFailed
             | RecordsError::ReleaseUnknown { .. }
             | RecordsError::ReleaseNotApplied { .. }
@@ -484,6 +564,35 @@ impl DomainError for RecordsError {
                 serde_json::json!({ "held_generation": held })
             }
             RecordsError::ArchiveCheckRunning { depth } => serde_json::json!({ "depth": depth }),
+            RecordsError::ForSortie {
+                device_id,
+                sortie_id,
+                error,
+            } => {
+                let mut params = error.params();
+                params.insert("device_id".to_owned(), serde_json::json!(device_id));
+                params.insert("sortie_id".to_owned(), serde_json::json!(sortie_id));
+                return params;
+            }
+            RecordsError::SortieExportTooLarge { entries, bytes } => serde_json::json!({
+                "entries": entries,
+                "bytes": bytes,
+                "max_entries": record_api::archive::MAX_ENTRIES,
+                "max_bytes": record_api::archive::MAX_TOTAL_BYTES,
+            }),
+            RecordsError::ArchiveTooLarge { max } => serde_json::json!({ "max": max }),
+            RecordsError::ArchiveInvalid { reason } => serde_json::json!({ "reason": reason }),
+            RecordsError::ArchiveVersionUnsupported { version, max } => {
+                serde_json::json!({ "version": version, "max": max })
+            }
+            RecordsError::ArchiveCorrupt { entry } => serde_json::json!({ "entry": entry }),
+            RecordsError::ArchiveSignerUnknown {
+                signer_fingerprint,
+                claimed_gcs_id,
+            } => serde_json::json!({
+                "signer_fingerprint": signer_fingerprint,
+                "claimed_gcs_id": claimed_gcs_id,
+            }),
             _ => return simi_http::Params::new(),
         };
         match params {
