@@ -1,5 +1,7 @@
 //! `/api/fleet/v1/models` over HTTP.
 
+mod support;
+
 use std::io::Write as _;
 use std::sync::Arc;
 
@@ -90,7 +92,9 @@ async fn server(max_upload_bytes: u64) -> Server {
         artifacts: dir.path().join("model-artifacts"),
         max_upload_bytes,
     };
-    let models = FleetModels::open(store.clone(), config).await.unwrap();
+    let models = FleetModels::open(store.clone(), config, support::idle_ports())
+        .await
+        .unwrap();
     let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(FakeAuth)))
         .nest(PREFIX, models.routes())
         .into_parts();

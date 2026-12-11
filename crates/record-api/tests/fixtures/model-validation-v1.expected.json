@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "model": {
+    "sha256": "9c2d7e41b0a85f36e1d4c7a9028b5f6e3a1c9d7b4e2f0a8c6d5b3e1f7a9c0d2e",
+    "size": 12884017
+  },
+  "studio": {
+    "instance_id": "studio-7f3c2a9e",
+    "name": "Simi Studio (Test Range A)",
+    "software_version": "0.7.2"
+  },
+  "produced_at_ms": 1765411200000,
+  "fidelity": [
+    {
+      "axis": "sensor",
+      "level": "rendered"
+    },
+    {
+      "axis": "weather",
+      "level": "procedural"
+    },
+    {
+      "axis": "terrain",
+      "level": "photogrammetry"
+    }
+  ],
+  "records": [
+    {
+      "id": "run-0001/precision",
+      "metric": "precision",
+      "value": 0.912,
+      "unit": null,
+      "criteria": {
+        "id": "det-precision-min",
+        "version": 2
+      },
+      "status": "pass",
+      "conditions": [
+        {
+          "name": "weather",
+          "value": "clear"
+        },
+        {
+          "name": "altitude_m",
+          "value": "30"
+        }
+      ],
+      "limitations": []
+    },
+    {
+      "id": "run-0001/latency",
+      "metric": "inference_latency",
+      "value": 41.5,
+      "unit": "ms",
+      "criteria": {
+        "id": "latency-max",
+        "version": 1
+      },
+      "status": "pass",
+      "conditions": [
+        {
+          "name": "backend",
+          "value": "onnxruntime"
+        }
+      ],
+      "limitations": []
+    },
+    {
+      "id": "run-0002/precision",
+      "metric": "precision",
+      "value": null,
+      "unit": null,
+      "criteria": {
+        "id": "det-precision-min",
+        "version": 2
+      },
+      "status": "no_reference_data",
+      "conditions": [
+        {
+          "name": "weather",
+          "value": "fog"
+        },
+        {
+          "name": "altitude_m",
+          "value": "30"
+        }
+      ],
+      "limitations": [
+        "No ground-truth labels for fog scenes yet; precision not computed."
+      ]
+    }
+  ]
+}

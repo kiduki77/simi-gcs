@@ -1,20 +1,36 @@
 //! `/api/fleet/v1/models`.
 
-use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::{Extension, Json};
+use http_body_util::{BodyExt as _, LengthLimitError, Limited};
+use record_api::model_validation::MAX_FILE_BYTES;
 use serde::Deserialize;
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
-use simi_http::{Actor, AssistantClass, Audit, Auth, EventKind, Role, RouteSpec, Routes};
+use simi_http::{
+    Actor, AssistantClass, Audit, AuditOutcome, Auth, EventKind, Role, RouteSpec, Routes,
+};
 use tokio::io::AsyncWriteExt;
 use utoipa::ToSchema;
 
+use crate::archive::parse_acknowledgement;
 use crate::error::ModelsError;
 use crate::format::{ModelFormat, SNIFF_BYTES};
-use crate::{FleetModels, Model, ModelInfo, ModelList, Stored};
+use crate::{
+    CompatibilityReport, FleetModels, Model, ModelApprovalView, ModelApproveRequest,
+    ModelArchiveResult, ModelDeleted, ModelEvidence, ModelEvidenceDetail, ModelInfo, ModelList,
+    ModelPersonRecordRequest, ModelRevokeRequest, ModelRevokeResult, Stored,
+};
 
 const UPLOAD: EventKind = EventKind::setting("fleet.models.upload");
+const VALIDATION_RECORD: EventKind = EventKind::setting("fleet.models.validation_record");
+const BENCH_RECORD: EventKind = EventKind::setting("fleet.models.bench_record");
+const APPROVE: EventKind = EventKind::setting("fleet.models.approve");
+const REVOKE: EventKind = EventKind::setting("fleet.models.revoke");
+const ARCHIVE: EventKind = EventKind::setting("fleet.models.archive");
+const DELETE: EventKind = EventKind::setting("fleet.models.delete");
 
 /// Room for the multipart framing and the text fields around the file.
 const FORM_OVERHEAD_BYTES: u64 = 1024 * 1024;
@@ -28,17 +44,35 @@ pub fn routes(models: FleetModels) -> Routes {
         audit: Audit::NotAudited("read only"),
         assistant: AssistantClass::Read,
     };
+    let admin = |kind| RouteSpec {
+        auth: Auth::Session(Role::Admin),
+        audit: Audit::Audited(kind),
+        assistant: AssistantClass::Forbidden,
+    };
     Routes::new()
+        .route(simi_http::handler!(upload), admin(UPLOAD))
+        .route(simi_http::handler!(list), read)
+        .route(simi_http::handler!(get), read)
+        .route(simi_http::handler!(compatibility), read)
         .route(
-            simi_http::handler!(upload),
+            simi_http::handler!(refresh_compatibility),
             RouteSpec {
-                auth: Auth::Session(Role::Admin),
-                audit: Audit::Audited(UPLOAD),
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("asks vehicles a read-only question"),
                 assistant: AssistantClass::Forbidden,
             },
         )
-        .route(simi_http::handler!(list), read)
-        .route(simi_http::handler!(get), read)
+        .route(simi_http::handler!(approval_view), read)
+        .route(simi_http::handler!(evidence_detail), read)
+        .route(
+            simi_http::handler!(import_validation_record),
+            admin(VALIDATION_RECORD),
+        )
+        .route(simi_http::handler!(add_bench_record), admin(BENCH_RECORD))
+        .route(simi_http::handler!(approve), admin(APPROVE))
+        .route(simi_http::handler!(revoke), admin(REVOKE))
+        .route(simi_http::handler!(archive), admin(ARCHIVE))
+        .route(simi_http::handler!(delete), admin(DELETE))
         .with_state(models)
 }
 
@@ -255,6 +289,216 @@ async fn get(
         .await?
         .map(Json)
         .ok_or(ModelsError::UnknownModel)
+}
+
+/// What the vehicles report about this model now, from their last capability reports. No
+/// vehicle is asked.
+#[utoipa::path(get, path = "/models/{sha256}/compatibility", params(("sha256" = String, Path)),
+    responses((status = 200, body = CompatibilityReport), (status = 404, description = "`unknown_model`"),
+        (status = 503, description = "`vehicle_facts_unavailable`")))]
+async fn compatibility(
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+) -> Result<Json<CompatibilityReport>, ModelsError> {
+    Ok(Json(models.compatibility(&sha256).await?))
+}
+
+/// Asks every vehicle with a paired companion for its capabilities, at most 2 s each and 5 s in
+/// all, then answers as the GET does with each row's `asked`.
+#[utoipa::path(post, path = "/models/{sha256}/compatibility/refresh",
+    params(("sha256" = String, Path)),
+    responses((status = 200, body = CompatibilityReport), (status = 404, description = "`unknown_model`"),
+        (status = 503, description = "`vehicle_facts_unavailable`")))]
+async fn refresh_compatibility(
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+) -> Result<Json<CompatibilityReport>, ModelsError> {
+    Ok(Json(models.refresh_compatibility(&sha256).await?))
+}
+
+#[utoipa::path(get, path = "/models/{sha256}/approval", params(("sha256" = String, Path)),
+    responses((status = 200, body = ModelApprovalView), (status = 404, description = "`unknown_model`"),
+        (status = 503, description = "`signer_trust_unavailable`")))]
+async fn approval_view(
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+) -> Result<Json<ModelApprovalView>, ModelsError> {
+    Ok(Json(models.approval_view(&sha256).await?))
+}
+
+#[utoipa::path(get, path = "/models/{sha256}/evidence/{evidence_id}",
+    params(("sha256" = String, Path), ("evidence_id" = i64, Path)),
+    responses((status = 200, body = ModelEvidenceDetail),
+        (status = 404, description = "`unknown_model` or `unknown_evidence`"),
+        (status = 503, description = "`signer_trust_unavailable`")))]
+async fn evidence_detail(
+    State(models): State<FleetModels>,
+    Path((sha256, evidence_id)): Path<(String, i64)>,
+) -> Result<Json<ModelEvidenceDetail>, ModelsError> {
+    Ok(Json(models.evidence_detail(&sha256, evidence_id).await?))
+}
+
+#[derive(ToSchema)]
+#[schema(value_type = String, format = Binary)]
+#[expect(dead_code, reason = "only describes the request body")]
+struct ValidationRecordFile(Vec<u8>);
+
+/// Imports a validation record file a paired Studio signed for this model. 201 with the new
+/// evidence, or 200 with the stored one when the same signed payload was imported before.
+#[utoipa::path(post, path = "/models/{sha256}/validation-records",
+    params(("sha256" = String, Path)),
+    request_body(content = inline(ValidationRecordFile), content_type = "application/octet-stream"),
+    responses((status = 201, body = ModelEvidence), (status = 200, body = ModelEvidence),
+        (status = 404, description = "`unknown_model`"),
+        (status = 409, description = "`model_revoked`, `model_archived`, `too_many_validation_records` or `validation_records_too_large`"),
+        (status = 413, description = "`payload_too_large`"),
+        (status = 422, description = "`invalid_validation_record`, `validation_record_unsupported_version`, `validation_record_signature_invalid`, `validation_record_signer_untrusted` or `validation_record_subject_mismatch`"),
+        (status = 503, description = "`signer_trust_unavailable`")))]
+async fn import_validation_record(
+    actor: Actor,
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+    body: Body,
+) -> Result<(StatusCode, Extension<AuditOutcome>, Json<ModelEvidence>), ModelsError> {
+    let file = Limited::new(body, MAX_FILE_BYTES)
+        .collect()
+        .await
+        .map_err(|error| {
+            if error.is::<LengthLimitError>() {
+                ModelsError::UploadTooLarge
+            } else {
+                ModelsError::BadUpload
+            }
+        })?
+        .to_bytes()
+        .to_vec();
+    let imported = models.import_record(&sha256, file, &actor).await?;
+    let status = if imported.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    let outcome = evidence_outcome(&imported.evidence, Some(imported.created));
+    Ok((status, outcome, Json(imported.evidence)))
+}
+
+fn evidence_outcome(evidence: &ModelEvidence, created: Option<bool>) -> Extension<AuditOutcome> {
+    let (id, source) = match evidence {
+        ModelEvidence::StudioSimulation { id, .. } => (*id, "studio_simulation"),
+        ModelEvidence::PersonEntered { id, .. } => (*id, "person_entered"),
+    };
+    let mut outcome = json!({ "evidence_id": id, "source": source });
+    if let Some(created) = created {
+        outcome["created"] = json!(created);
+    }
+    audit_outcome(outcome)
+}
+
+fn audit_outcome(value: serde_json::Value) -> Extension<AuditOutcome> {
+    match value {
+        serde_json::Value::Object(map) => Extension(AuditOutcome(map)),
+        _ => unreachable!("audit outcomes are objects"),
+    }
+}
+
+/// Records a bench or field test result an admin enters by hand. It is a person's statement,
+/// never a Studio-signed record.
+#[utoipa::path(post, path = "/models/{sha256}/bench-records", params(("sha256" = String, Path)),
+    request_body = ModelPersonRecordRequest,
+    responses((status = 201, body = ModelEvidence), (status = 404, description = "`unknown_model`"),
+        (status = 409, description = "`model_revoked`, `model_archived` or `too_many_validation_records`"),
+        (status = 422, description = "`invalid_person_record`")))]
+async fn add_bench_record(
+    actor: Actor,
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+    Json(request): Json<ModelPersonRecordRequest>,
+) -> Result<(StatusCode, Extension<AuditOutcome>, Json<ModelEvidence>), ModelsError> {
+    let evidence = models.add_person_record(&sha256, request, &actor).await?;
+    let outcome = evidence_outcome(&evidence, None);
+    Ok((StatusCode::CREATED, outcome, Json(evidence)))
+}
+
+#[utoipa::path(post, path = "/models/{sha256}/approve", params(("sha256" = String, Path)),
+    request_body = ModelApproveRequest,
+    responses((status = 200, body = ModelApprovalView), (status = 404, description = "`unknown_model`"),
+        (status = 409, description = "`validation_record_required`, `approval_evidence_failed`, `exception_not_needed`, `already_approved`, `approval_stale`, `model_revoked` or `model_archived`"),
+        (status = 422, description = "`invalid_approval`"),
+        (status = 503, description = "`signer_trust_unavailable`")))]
+async fn approve(
+    actor: Actor,
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+    Json(request): Json<ModelApproveRequest>,
+) -> Result<Json<ModelApprovalView>, ModelsError> {
+    Ok(Json(models.approve(&sha256, request, &actor).await?))
+}
+
+#[utoipa::path(post, path = "/models/{sha256}/revoke", params(("sha256" = String, Path)),
+    request_body = ModelRevokeRequest,
+    responses((status = 200, body = ModelRevokeResult), (status = 404, description = "`unknown_model`"),
+        (status = 409, description = "`model_not_approved`")))]
+async fn revoke(
+    actor: Actor,
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+    Json(request): Json<ModelRevokeRequest>,
+) -> Result<(Extension<AuditOutcome>, Json<ModelRevokeResult>), ModelsError> {
+    let (result, sysids) = models.revoke(&sha256, &request.reason, &actor).await?;
+    let outcome = audit_outcome(json!({ "changed": result.changed, "sysids": sysids }));
+    Ok((outcome, Json(result)))
+}
+
+#[utoipa::path(post, path = "/models/{sha256}/archive", params(("sha256" = String, Path)),
+    responses((status = 200, body = ModelArchiveResult), (status = 404, description = "`unknown_model`")))]
+async fn archive(
+    actor: Actor,
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+) -> Result<Json<ModelArchiveResult>, ModelsError> {
+    Ok(Json(models.archive(&sha256, &actor).await?))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct DeleteQuery {
+    /// Comma-separated sysids of paired vehicles never observed, exactly as the last
+    /// `model_use_unknown` named them.
+    acknowledge_unobserved: Option<String>,
+}
+
+/// Deletes an archived model that no vehicle and no open deploy job uses.
+#[utoipa::path(delete, path = "/models/{sha256}", params(("sha256" = String, Path), DeleteQuery),
+    responses((status = 200, body = ModelDeleted), (status = 404, description = "`unknown_model`"),
+        (status = 409, description = "`model_not_archived`, `model_in_deployment`, `model_in_use` or `model_use_unknown`"),
+        (status = 422, description = "`invalid_acknowledgement`"),
+        (status = 503, description = "`model_use_unavailable`")))]
+async fn delete(
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+    Query(query): Query<DeleteQuery>,
+) -> Result<(Extension<AuditOutcome>, Json<ModelDeleted>), ModelsError> {
+    let acknowledged = parse_acknowledgement(query.acknowledge_unobserved.as_deref())?;
+    let (deleted, audit) = models.delete(&sha256, acknowledged).await?;
+    let mut sysids: Vec<u8> = deleted
+        .stale_sysids
+        .iter()
+        .chain(&deleted.unpaired_sysids)
+        .chain(&deleted.acknowledged_sysids)
+        .copied()
+        .collect();
+    sysids.sort_unstable();
+    sysids.dedup();
+    let outcome = audit_outcome(json!({
+        "approval_state": audit.approval_state,
+        "evidence_count": audit.evidence_count,
+        "stale_sysids": deleted.stale_sysids,
+        "unpaired_sysids": deleted.unpaired_sysids,
+        "acknowledged_sysids": deleted.acknowledged_sysids,
+        "files_deferred": deleted.files_deferred,
+        "sysids": sysids,
+    }));
+    Ok((outcome, Json(deleted)))
 }
 
 #[cfg(test)]

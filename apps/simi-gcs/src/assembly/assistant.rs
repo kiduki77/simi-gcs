@@ -165,6 +165,9 @@ mod tests {
     /// has not got: a part, model, profile or run by id, a paired vehicle, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
     const MAY_FAIL: &[(&str, &str)] = &[
         ("catalog_get_part", "part_not_found"),
+        ("fleet_approval_view", "unknown_model"),
+        ("fleet_compatibility", "unknown_model"),
+        ("fleet_evidence_detail", "unknown_model"),
         ("fleet_get", "unknown_model"),
         ("fleet_get_rtk", "rtk_profile_not_found"),
         ("fleet_get_site", "site_profile_not_found"),

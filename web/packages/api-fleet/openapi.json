@@ -371,6 +371,350 @@
         },
         "type": "object"
       },
+      "CompatibilityAsked": {
+        "enum": [
+          "reached",
+          "unreachable",
+          "timed_out",
+          "not_asked"
+        ],
+        "type": "string"
+      },
+      "CompatibilityCounts": {
+        "description": "How many rows have each verdict state, plus how many are deployable now and stale.",
+        "properties": {
+          "active": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "available": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "build_required": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deployable_now": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "installed": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "setup_required": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unavailable": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "active",
+          "installed",
+          "available",
+          "build_required",
+          "setup_required",
+          "unavailable",
+          "unknown",
+          "deployable_now",
+          "stale"
+        ],
+        "type": "object"
+      },
+      "CompatibilityReport": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/CompatibilityCounts"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CompatibilityRow"
+            },
+            "type": "array"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "rows",
+          "counts"
+        ],
+        "type": "object"
+      },
+      "CompatibilityRow": {
+        "properties": {
+          "asked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompatibilityAsked",
+                "description": "Only on a refresh answer."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deployable_now": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/CompatibilityVehicleKind",
+            "description": "From the GCS registry."
+          },
+          "reported_simulated": {
+            "description": "The agent's own `ai.simulated`. Shown, decides nothing.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/CompatibilityVerdict"
+          }
+        },
+        "required": [
+          "sysid",
+          "origin",
+          "stale",
+          "verdict",
+          "deployable_now"
+        ],
+        "type": "object"
+      },
+      "CompatibilitySetupReason": {
+        "enum": [
+          "no_ai_backend",
+          "insufficient_storage"
+        ],
+        "type": "string"
+      },
+      "CompatibilitySlot": {
+        "enum": [
+          "previous",
+          "staging"
+        ],
+        "type": "string"
+      },
+      "CompatibilityUnavailableReason": {
+        "enum": [
+          "format_unsupported",
+          "backend_unsupported"
+        ],
+        "type": "string"
+      },
+      "CompatibilityUnknownReason": {
+        "enum": [
+          "never_observed",
+          "no_companion",
+          "agent_too_old",
+          "facts_unreadable",
+          "capability_unknown",
+          "ai_schema_unsupported",
+          "backends_unknown"
+        ],
+        "type": "string"
+      },
+      "CompatibilityVehicleKind": {
+        "enum": [
+          "real",
+          "sim"
+        ],
+        "type": "string"
+      },
+      "CompatibilityVerdict": {
+        "oneOf": [
+          {
+            "properties": {
+              "backend": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "active"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "backend": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slot": {
+                "$ref": "#/components/schemas/CompatibilitySlot"
+              },
+              "state": {
+                "enum": [
+                  "installed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "slot",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "backend": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "available"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "backend",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alternative": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "backend": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "build_required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "backend",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/CompatibilitySetupReason"
+              },
+              "state": {
+                "enum": [
+                  "setup_required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/CompatibilityUnavailableReason"
+              },
+              "state": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/CompatibilityUnknownReason"
+              },
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ConfigJob": {
         "allOf": [
           {
@@ -1548,6 +1892,9 @@
             },
             "type": "array"
           },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ModelLifecycle"
+          },
           "metadata": {
             "oneOf": [
               {
@@ -1601,9 +1948,527 @@
           "filename",
           "labels",
           "uploaded_by",
-          "uploaded_at"
+          "uploaded_at",
+          "lifecycle"
         ],
         "type": "object"
+      },
+      "ModelApproval": {
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "approval": {
+                "$ref": "#/components/schemas/ModelApprovalRecord"
+              },
+              "state": {
+                "enum": [
+                  "approved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "approval",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "approval": {
+                "$ref": "#/components/schemas/ModelApprovalRecord"
+              },
+              "revocation": {
+                "$ref": "#/components/schemas/ModelRevocation"
+              },
+              "state": {
+                "enum": [
+                  "revoked"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "approval",
+              "revocation",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ModelApprovalBasis": {
+        "enum": [
+          "standard",
+          "exception"
+        ],
+        "type": "string"
+      },
+      "ModelApprovalOptions": {
+        "properties": {
+          "can_approve": {
+            "type": "boolean"
+          },
+          "can_approve_exception": {
+            "type": "boolean"
+          },
+          "refusal": {
+            "description": "The code approve would answer now, when it would refuse.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "can_approve",
+          "can_approve_exception"
+        ],
+        "type": "object"
+      },
+      "ModelApprovalRecord": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/ModelApprovalBasis"
+          },
+          "by": {
+            "type": "string"
+          },
+          "counted": {
+            "$ref": "#/components/schemas/ModelCountedEvidence"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at_ms",
+          "basis",
+          "reason",
+          "counted"
+        ],
+        "type": "object"
+      },
+      "ModelApprovalStage": {
+        "description": "The stage word the drone knows, derived from the lifecycle and the evidence.",
+        "enum": [
+          "imported",
+          "validated",
+          "approved",
+          "revoked"
+        ],
+        "type": "string"
+      },
+      "ModelApprovalView": {
+        "properties": {
+          "approval_token": {
+            "description": "64 lowercase hex. Approve must send the token of the view it decided on.",
+            "type": "string"
+          },
+          "evidence": {
+            "description": "Studio-signed items first, then person-entered ones, newest first within each.",
+            "items": {
+              "$ref": "#/components/schemas/ModelEvidence"
+            },
+            "type": "array"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          },
+          "options": {
+            "$ref": "#/components/schemas/ModelApprovalOptions"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/ModelApprovalStage"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/ModelUsage"
+          }
+        },
+        "required": [
+          "model",
+          "stage",
+          "evidence",
+          "usage",
+          "options",
+          "approval_token"
+        ],
+        "type": "object"
+      },
+      "ModelApproveRequest": {
+        "oneOf": [
+          {
+            "properties": {
+              "approval_token": {
+                "type": "string"
+              },
+              "basis": {
+                "enum": [
+                  "standard"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "approval_token",
+              "reason",
+              "basis"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "acknowledge_failed_evidence": {
+                "type": "boolean"
+              },
+              "approval_token": {
+                "type": "string"
+              },
+              "basis": {
+                "enum": [
+                  "exception"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "approval_token",
+              "reason",
+              "acknowledge_failed_evidence",
+              "basis"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ModelArchival": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "ModelArchiveResult": {
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          }
+        },
+        "required": [
+          "model",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "ModelCountedEvidence": {
+        "properties": {
+          "person": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "studio": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "studio",
+          "person"
+        ],
+        "type": "object"
+      },
+      "ModelCriteriaRef": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ModelDeleted": {
+        "properties": {
+          "acknowledged_sysids": {
+            "description": "Paired vehicles never observed that the admin named.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "files_deferred": {
+            "description": "The blob could not be removed now. The next start removes it.",
+            "type": "boolean"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "stale_sysids": {
+            "description": "Vehicles whose last report, older than 60 s, shows no slot with the model.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "unpaired_sysids": {
+            "description": "Registered vehicles with no paired companion.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sha256",
+          "files_deferred",
+          "stale_sysids",
+          "unpaired_sysids",
+          "acknowledged_sysids"
+        ],
+        "type": "object"
+      },
+      "ModelEvidence": {
+        "oneOf": [
+          {
+            "properties": {
+              "added_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "added_by": {
+                "type": "string"
+              },
+              "claimed_name": {
+                "description": "The payload's `studio.name`, as the file claims it.",
+                "type": "string"
+              },
+              "counts": {
+                "description": "The signer is trusted now.",
+                "type": "boolean"
+              },
+              "fidelity": {
+                "items": {
+                  "$ref": "#/components/schemas/ModelFidelityAxis"
+                },
+                "type": "array"
+              },
+              "file_sha256": {
+                "type": "string"
+              },
+              "id": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "produced_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "record_counts": {
+                "$ref": "#/components/schemas/ModelRecordCounts"
+              },
+              "signer": {
+                "$ref": "#/components/schemas/ModelEvidenceSigner"
+              },
+              "source": {
+                "enum": [
+                  "studio_simulation"
+                ],
+                "type": "string"
+              },
+              "studio": {
+                "$ref": "#/components/schemas/ModelStudioRun"
+              },
+              "verdict": {
+                "$ref": "#/components/schemas/ModelFileVerdict"
+              }
+            },
+            "required": [
+              "id",
+              "added_by",
+              "added_at_ms",
+              "counts",
+              "signer",
+              "claimed_name",
+              "studio",
+              "produced_at_ms",
+              "fidelity",
+              "verdict",
+              "record_counts",
+              "file_sha256",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "added_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "added_by": {
+                "type": "string"
+              },
+              "counts": {
+                "description": "Always true.",
+                "type": "boolean"
+              },
+              "id": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/ModelPersonRecordKind"
+              },
+              "metrics": {
+                "items": {
+                  "$ref": "#/components/schemas/ModelMetric"
+                },
+                "type": "array"
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "source": {
+                "enum": [
+                  "person_entered"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "added_by",
+              "added_at_ms",
+              "counts",
+              "kind",
+              "passed",
+              "summary",
+              "metrics",
+              "source"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ModelEvidenceDetail": {
+        "properties": {
+          "evidence": {
+            "$ref": "#/components/schemas/ModelEvidence"
+          },
+          "records": {
+            "description": "Every record of a signed file, re-read from the stored file. Empty for person-entered\nevidence.",
+            "items": {
+              "$ref": "#/components/schemas/ModelValidationEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "evidence",
+          "records"
+        ],
+        "type": "object"
+      },
+      "ModelEvidenceSigner": {
+        "properties": {
+          "fingerprint": {
+            "description": "Lowercase hex sha256 of the certificate DER.",
+            "type": "string"
+          },
+          "paired_name": {
+            "description": "The pairing token's name while the pairing is live.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "trusted"
+        ],
+        "type": "object"
+      },
+      "ModelFidelityAxis": {
+        "properties": {
+          "axis": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "axis",
+          "level"
+        ],
+        "type": "object"
+      },
+      "ModelFileVerdict": {
+        "enum": [
+          "pass",
+          "fail",
+          "inconclusive"
+        ],
+        "type": "string"
       },
       "ModelFormat": {
         "enum": [
@@ -1615,6 +2480,27 @@
           "dxmodel"
         ],
         "type": "string"
+      },
+      "ModelLifecycle": {
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ModelApproval"
+          },
+          "archived": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelArchival"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "approval"
+        ],
+        "type": "object"
       },
       "ModelList": {
         "properties": {
@@ -1630,6 +2516,331 @@
           "models"
         ],
         "type": "object"
+      },
+      "ModelMetric": {
+        "properties": {
+          "name": {
+            "description": "1..=128 characters.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "0..=32 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ModelOpenJob": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "rollout_id",
+          "sysid"
+        ],
+        "type": "object"
+      },
+      "ModelPersonRecordKind": {
+        "enum": [
+          "bench",
+          "field"
+        ],
+        "type": "string"
+      },
+      "ModelPersonRecordRequest": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ModelPersonRecordKind"
+          },
+          "metrics": {
+            "description": "At most 64.",
+            "items": {
+              "$ref": "#/components/schemas/ModelMetric"
+            },
+            "type": "array"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "summary": {
+            "description": "1..=2000 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "passed",
+          "summary",
+          "metrics"
+        ],
+        "type": "object"
+      },
+      "ModelRecordCounts": {
+        "properties": {
+          "fail": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inconclusive": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "no_reference_data": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pass": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pass",
+          "fail",
+          "no_reference_data",
+          "inconclusive"
+        ],
+        "type": "object"
+      },
+      "ModelRevocation": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "by": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at_ms",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ModelRevokeRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ModelRevokeResult": {
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ModelApprovalView"
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approval",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "ModelStudioRun": {
+        "properties": {
+          "instance_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "software_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "name",
+          "software_version"
+        ],
+        "type": "object"
+      },
+      "ModelUsage": {
+        "properties": {
+          "active_sysids": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "installed_sysids": {
+            "description": "Vehicles holding the model in `previous` or `staging`.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "open_jobs": {
+            "description": "`None` when the deploy jobs could not be read.",
+            "items": {
+              "$ref": "#/components/schemas/ModelOpenJob"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rollback_recommended": {
+            "description": "Vehicles running the model while it is revoked.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "stale_sysids": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "unknown_sysids": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "unpaired_sysids": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "active_sysids",
+          "installed_sysids",
+          "unknown_sysids",
+          "stale_sysids",
+          "unpaired_sysids",
+          "rollback_recommended"
+        ],
+        "type": "object"
+      },
+      "ModelValidationCondition": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "ModelValidationEntry": {
+        "properties": {
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ModelValidationCondition"
+            },
+            "type": "array"
+          },
+          "criteria": {
+            "$ref": "#/components/schemas/ModelCriteriaRef"
+          },
+          "id": {
+            "type": "string"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelValidationStatus"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "metric",
+          "criteria",
+          "status",
+          "conditions",
+          "limitations"
+        ],
+        "type": "object"
+      },
+      "ModelValidationStatus": {
+        "enum": [
+          "pass",
+          "fail",
+          "no_reference_data",
+          "inconclusive"
+        ],
+        "type": "string"
       },
       "Mount": {
         "description": "One unit on one station of one vehicle, from mounting to unmounting.",
@@ -6799,6 +8010,77 @@
       }
     },
     "/api/fleet/v1/models/{sha256}": {
+      "delete": {
+        "operationId": "delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated sysids of paired vehicles never observed, exactly as the last\n`model_use_unknown` named them.",
+            "in": "query",
+            "name": "acknowledge_unobserved",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDeleted"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "409": {
+            "description": "`model_not_archived`, `model_in_deployment`, `model_in_use` or `model_use_unknown`"
+          },
+          "422": {
+            "description": "`invalid_acknowledgement`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`model_use_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes an archived model that no vehicle and no open deploy job uses."
+      },
       "get": {
         "operationId": "get",
         "parameters": [
@@ -6847,6 +8129,597 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/approval": {
+      "get": {
+        "operationId": "approval_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelApprovalView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`signer_trust_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/approve": {
+      "post": {
+        "operationId": "approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelApprovalView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "409": {
+            "description": "`validation_record_required`, `approval_evidence_failed`, `exception_not_needed`, `already_approved`, `approval_stale`, `model_revoked` or `model_archived`"
+          },
+          "422": {
+            "description": "`invalid_approval`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`signer_trust_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/archive": {
+      "post": {
+        "operationId": "archive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelArchiveResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/bench-records": {
+      "post": {
+        "operationId": "add_bench_record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelPersonRecordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelEvidence"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "409": {
+            "description": "`model_revoked`, `model_archived` or `too_many_validation_records`"
+          },
+          "422": {
+            "description": "`invalid_person_record`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Records a bench or field test result an admin enters by hand. It is a person's statement,\nnever a Studio-signed record."
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/compatibility": {
+      "get": {
+        "operationId": "compatibility",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompatibilityReport"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`vehicle_facts_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What the vehicles report about this model now, from their last capability reports. No\nvehicle is asked."
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/compatibility/refresh": {
+      "post": {
+        "operationId": "refresh_compatibility",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompatibilityReport"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`vehicle_facts_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Asks every vehicle with a paired companion for its capabilities, at most 2 s each and 5 s in\nall, then answers as the GET does with each row's `asked`."
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/evidence/{evidence_id}": {
+      "get": {
+        "operationId": "evidence_detail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelEvidenceDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model` or `unknown_evidence`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`signer_trust_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/revoke": {
+      "post": {
+        "operationId": "revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelRevokeResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "409": {
+            "description": "`model_not_approved`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/models/{sha256}/validation-records": {
+      "post": {
+        "operationId": "import_validation_record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelEvidence"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelEvidence"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "409": {
+            "description": "`model_revoked`, `model_archived`, `too_many_validation_records` or `validation_records_too_large`"
+          },
+          "413": {
+            "description": "`payload_too_large`"
+          },
+          "422": {
+            "description": "`invalid_validation_record`, `validation_record_unsupported_version`, `validation_record_signature_invalid`, `validation_record_signer_untrusted` or `validation_record_subject_mismatch`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`signer_trust_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Imports a validation record file a paired Studio signed for this model. 201 with the new\nevidence, or 200 with the stored one when the same signed payload was imported before."
       }
     },
     "/api/fleet/v1/mounts/{id}/unmount": {

@@ -119,6 +119,167 @@ export interface paths {
         get: operations["get"];
         put?: never;
         post?: never;
+        /** Deletes an archived model that no vehicle and no open deploy job uses. */
+        delete: operations["delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/approval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["approval_view"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["archive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/bench-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Records a bench or field test result an admin enters by hand. It is a person's statement,
+         *     never a Studio-signed record.
+         */
+        post: operations["add_bench_record"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/compatibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the vehicles report about this model now, from their last capability reports. No
+         *     vehicle is asked.
+         */
+        get: operations["compatibility"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/compatibility/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks every vehicle with a paired companion for its capabilities, at most 2 s each and 5 s in
+         *     all, then answers as the GET does with each row's `asked`.
+         */
+        post: operations["refresh_compatibility"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/evidence/{evidence_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["evidence_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/validation-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imports a validation record file a paired Studio signed for this model. 201 with the new
+         *     evidence, or 200 with the stored one when the same signed payload was imported before.
+         */
+        post: operations["import_validation_record"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1054,6 +1215,92 @@ export interface components {
             };
             services?: string[];
         };
+        /** @enum {string} */
+        CompatibilityAsked: "reached" | "unreachable" | "timed_out" | "not_asked";
+        /** @description How many rows have each verdict state, plus how many are deployable now and stale. */
+        CompatibilityCounts: {
+            /** Format: int32 */
+            active: number;
+            /** Format: int32 */
+            available: number;
+            /** Format: int32 */
+            build_required: number;
+            /** Format: int32 */
+            deployable_now: number;
+            /** Format: int32 */
+            installed: number;
+            /** Format: int32 */
+            setup_required: number;
+            /** Format: int32 */
+            stale: number;
+            /** Format: int32 */
+            total: number;
+            /** Format: int32 */
+            unavailable: number;
+            /** Format: int32 */
+            unknown: number;
+        };
+        CompatibilityReport: {
+            counts: components["schemas"]["CompatibilityCounts"];
+            rows: components["schemas"]["CompatibilityRow"][];
+            sha256: string;
+        };
+        CompatibilityRow: {
+            asked?: components["schemas"]["CompatibilityAsked"] | null;
+            deployable_now: boolean;
+            name?: string | null;
+            /** Format: int64 */
+            observed_at_ms?: number | null;
+            /** @description From the GCS registry. */
+            origin: components["schemas"]["CompatibilityVehicleKind"];
+            /** @description The agent's own `ai.simulated`. Shown, decides nothing. */
+            reported_simulated?: boolean | null;
+            stale: boolean;
+            /** Format: int32 */
+            sysid: number;
+            verdict: components["schemas"]["CompatibilityVerdict"];
+        };
+        /** @enum {string} */
+        CompatibilitySetupReason: "no_ai_backend" | "insufficient_storage";
+        /** @enum {string} */
+        CompatibilitySlot: "previous" | "staging";
+        /** @enum {string} */
+        CompatibilityUnavailableReason: "format_unsupported" | "backend_unsupported";
+        /** @enum {string} */
+        CompatibilityUnknownReason: "never_observed" | "no_companion" | "agent_too_old" | "facts_unreadable" | "capability_unknown" | "ai_schema_unsupported" | "backends_unknown";
+        /** @enum {string} */
+        CompatibilityVehicleKind: "real" | "sim";
+        CompatibilityVerdict: {
+            backend?: string | null;
+            /** @enum {string} */
+            state: "active";
+        } | {
+            backend?: string | null;
+            slot: components["schemas"]["CompatibilitySlot"];
+            /** @enum {string} */
+            state: "installed";
+        } | {
+            backend: string;
+            /** @enum {string} */
+            state: "available";
+        } | {
+            alternative?: string | null;
+            backend: string;
+            /** @enum {string} */
+            state: "build_required";
+        } | {
+            reason: components["schemas"]["CompatibilitySetupReason"];
+            /** @enum {string} */
+            state: "setup_required";
+        } | {
+            reason: components["schemas"]["CompatibilityUnavailableReason"];
+            /** @enum {string} */
+            state: "unavailable";
+        } | {
+            reason: components["schemas"]["CompatibilityUnknownReason"];
+            /** @enum {string} */
+            state: "unknown";
+        };
         /** @description One push to one vehicle. */
         ConfigJob: components["schemas"]["JobState"] & {
             by: string;
@@ -1409,6 +1656,7 @@ export interface components {
             filename: string;
             format: components["schemas"]["ModelFormat"];
             labels: string[];
+            lifecycle: components["schemas"]["ModelLifecycle"];
             metadata?: components["schemas"]["Metadata"] | null;
             name?: string | null;
             notes?: string | null;
@@ -1423,12 +1671,240 @@ export interface components {
             uploaded_by: string;
             version?: string | null;
         };
+        ModelApproval: {
+            /** @enum {string} */
+            state: "pending";
+        } | {
+            approval: components["schemas"]["ModelApprovalRecord"];
+            /** @enum {string} */
+            state: "approved";
+        } | {
+            approval: components["schemas"]["ModelApprovalRecord"];
+            revocation: components["schemas"]["ModelRevocation"];
+            /** @enum {string} */
+            state: "revoked";
+        };
+        /** @enum {string} */
+        ModelApprovalBasis: "standard" | "exception";
+        ModelApprovalOptions: {
+            can_approve: boolean;
+            can_approve_exception: boolean;
+            /** @description The code approve would answer now, when it would refuse. */
+            refusal?: string | null;
+        };
+        ModelApprovalRecord: {
+            /** Format: int64 */
+            at_ms: number;
+            basis: components["schemas"]["ModelApprovalBasis"];
+            by: string;
+            counted: components["schemas"]["ModelCountedEvidence"];
+            reason: string;
+        };
+        /**
+         * @description The stage word the drone knows, derived from the lifecycle and the evidence.
+         * @enum {string}
+         */
+        ModelApprovalStage: "imported" | "validated" | "approved" | "revoked";
+        ModelApprovalView: {
+            /** @description 64 lowercase hex. Approve must send the token of the view it decided on. */
+            approval_token: string;
+            /** @description Studio-signed items first, then person-entered ones, newest first within each. */
+            evidence: components["schemas"]["ModelEvidence"][];
+            model: components["schemas"]["Model"];
+            options: components["schemas"]["ModelApprovalOptions"];
+            stage: components["schemas"]["ModelApprovalStage"];
+            usage: components["schemas"]["ModelUsage"];
+        };
+        ModelApproveRequest: {
+            approval_token: string;
+            /** @enum {string} */
+            basis: "standard";
+            reason: string;
+        } | {
+            acknowledge_failed_evidence: boolean;
+            approval_token: string;
+            /** @enum {string} */
+            basis: "exception";
+            reason: string;
+        };
+        ModelArchival: {
+            /** Format: int64 */
+            at_ms: number;
+            by: string;
+        };
+        ModelArchiveResult: {
+            changed: boolean;
+            model: components["schemas"]["Model"];
+        };
+        ModelCountedEvidence: {
+            /** Format: int32 */
+            person: number;
+            /** Format: int32 */
+            studio: number;
+        };
+        ModelCriteriaRef: {
+            id: string;
+            /** Format: int32 */
+            version: number;
+        };
+        ModelDeleted: {
+            /** @description Paired vehicles never observed that the admin named. */
+            acknowledged_sysids: number[];
+            /** @description The blob could not be removed now. The next start removes it. */
+            files_deferred: boolean;
+            sha256: string;
+            /** @description Vehicles whose last report, older than 60 s, shows no slot with the model. */
+            stale_sysids: number[];
+            /** @description Registered vehicles with no paired companion. */
+            unpaired_sysids: number[];
+        };
+        ModelEvidence: {
+            /** Format: int64 */
+            added_at_ms: number;
+            added_by: string;
+            /** @description The payload's `studio.name`, as the file claims it. */
+            claimed_name: string;
+            /** @description The signer is trusted now. */
+            counts: boolean;
+            fidelity: components["schemas"]["ModelFidelityAxis"][];
+            file_sha256: string;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            produced_at_ms: number;
+            record_counts: components["schemas"]["ModelRecordCounts"];
+            signer: components["schemas"]["ModelEvidenceSigner"];
+            /** @enum {string} */
+            source: "studio_simulation";
+            studio: components["schemas"]["ModelStudioRun"];
+            verdict: components["schemas"]["ModelFileVerdict"];
+        } | {
+            /** Format: int64 */
+            added_at_ms: number;
+            added_by: string;
+            /** @description Always true. */
+            counts: boolean;
+            /** Format: int64 */
+            id: number;
+            kind: components["schemas"]["ModelPersonRecordKind"];
+            metrics: components["schemas"]["ModelMetric"][];
+            passed: boolean;
+            /** @enum {string} */
+            source: "person_entered";
+            summary: string;
+        };
+        ModelEvidenceDetail: {
+            evidence: components["schemas"]["ModelEvidence"];
+            /**
+             * @description Every record of a signed file, re-read from the stored file. Empty for person-entered
+             *     evidence.
+             */
+            records: components["schemas"]["ModelValidationEntry"][];
+        };
+        ModelEvidenceSigner: {
+            /** @description Lowercase hex sha256 of the certificate DER. */
+            fingerprint: string;
+            /** @description The pairing token's name while the pairing is live. */
+            paired_name?: string | null;
+            trusted: boolean;
+        };
+        ModelFidelityAxis: {
+            axis: string;
+            level: string;
+        };
+        /** @enum {string} */
+        ModelFileVerdict: "pass" | "fail" | "inconclusive";
         /** @enum {string} */
         ModelFormat: "onnx" | "pytorch" | "tensorrt" | "tflite" | "openvino_blob" | "dxmodel";
+        ModelLifecycle: {
+            approval: components["schemas"]["ModelApproval"];
+            archived?: components["schemas"]["ModelArchival"] | null;
+        };
         ModelList: {
             /** @description Newest first. */
             models: components["schemas"]["Model"][];
         };
+        ModelMetric: {
+            /** @description 1..=128 characters. */
+            name: string;
+            /** @description 0..=32 characters. */
+            unit?: string | null;
+            /** Format: double */
+            value?: number | null;
+        };
+        ModelOpenJob: {
+            job_id: string;
+            rollout_id: string;
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        ModelPersonRecordKind: "bench" | "field";
+        ModelPersonRecordRequest: {
+            kind: components["schemas"]["ModelPersonRecordKind"];
+            /** @description At most 64. */
+            metrics: components["schemas"]["ModelMetric"][];
+            passed: boolean;
+            /** @description 1..=2000 characters. */
+            summary: string;
+        };
+        ModelRecordCounts: {
+            /** Format: int32 */
+            fail: number;
+            /** Format: int32 */
+            inconclusive: number;
+            /** Format: int32 */
+            no_reference_data: number;
+            /** Format: int32 */
+            pass: number;
+        };
+        ModelRevocation: {
+            /** Format: int64 */
+            at_ms: number;
+            by: string;
+            reason: string;
+        };
+        ModelRevokeRequest: {
+            reason: string;
+        };
+        ModelRevokeResult: {
+            approval: components["schemas"]["ModelApprovalView"];
+            changed: boolean;
+        };
+        ModelStudioRun: {
+            instance_id: string;
+            name: string;
+            software_version: string;
+        };
+        ModelUsage: {
+            active_sysids: number[];
+            /** @description Vehicles holding the model in `previous` or `staging`. */
+            installed_sysids: number[];
+            /** @description `None` when the deploy jobs could not be read. */
+            open_jobs?: components["schemas"]["ModelOpenJob"][] | null;
+            /** @description Vehicles running the model while it is revoked. */
+            rollback_recommended: number[];
+            stale_sysids: number[];
+            unknown_sysids: number[];
+            unpaired_sysids: number[];
+        };
+        ModelValidationCondition: {
+            name: string;
+            value: string;
+        };
+        ModelValidationEntry: {
+            conditions: components["schemas"]["ModelValidationCondition"][];
+            criteria: components["schemas"]["ModelCriteriaRef"];
+            id: string;
+            limitations: string[];
+            metric: string;
+            status: components["schemas"]["ModelValidationStatus"];
+            unit?: string | null;
+            /** Format: double */
+            value?: number | null;
+        };
+        /** @enum {string} */
+        ModelValidationStatus: "pass" | "fail" | "no_reference_data" | "inconclusive";
         /** @description One unit on one station of one vehicle, from mounting to unmounting. */
         Mount: {
             component: components["schemas"]["MavComponent"];
@@ -3169,6 +3645,616 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Model"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Comma-separated sysids of paired vehicles never observed, exactly as the last
+                 *     `model_use_unknown` named them.
+                 */
+                acknowledge_unobserved?: string;
+            };
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelDeleted"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_not_archived`, `model_in_deployment`, `model_in_use` or `model_use_unknown` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_acknowledgement` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_use_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    approval_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelApprovalView"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `signer_trust_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    approve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelApproveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelApprovalView"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `validation_record_required`, `approval_evidence_failed`, `exception_not_needed`, `already_approved`, `approval_stale`, `model_revoked` or `model_archived` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_approval` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `signer_trust_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    archive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelArchiveResult"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_bench_record: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPersonRecordRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelEvidence"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_revoked`, `model_archived` or `too_many_validation_records` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_person_record` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    compatibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompatibilityReport"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `vehicle_facts_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    refresh_compatibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompatibilityReport"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `vehicle_facts_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    evidence_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+                evidence_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelEvidenceDetail"];
+                };
+            };
+            /** @description `unknown_model` or `unknown_evidence` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `signer_trust_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelRevokeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRevokeResult"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_not_approved` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_validation_record: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelEvidence"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelEvidence"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_revoked`, `model_archived`, `too_many_validation_records` or `validation_records_too_large` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `payload_too_large` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_validation_record`, `validation_record_unsupported_version`, `validation_record_signature_invalid`, `validation_record_signer_untrusted` or `validation_record_subject_mismatch` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `signer_trust_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
