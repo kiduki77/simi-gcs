@@ -95,6 +95,15 @@ pub enum EventKind {
         hash_mismatch: u64,
         orphans: u64,
     },
+    /// Free space on the volume that holds `var` fell below the admin's threshold.
+    StorageLow {
+        free_bytes: u64,
+        threshold_bytes: u64,
+    },
+    /// Free space rose back above the threshold plus 10%.
+    StorageRecovered {
+        free_bytes: u64,
+    },
 }
 
 /// The `kind` column and the `kind` filter.
@@ -111,10 +120,12 @@ pub enum EventKindName {
     MessagesDropped,
     VideoServerRestarted,
     ArchiveProblemsFound,
+    StorageLow,
+    StorageRecovered,
 }
 
 impl EventKindName {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
@@ -125,6 +136,8 @@ impl EventKindName {
         Self::MessagesDropped,
         Self::VideoServerRestarted,
         Self::ArchiveProblemsFound,
+        Self::StorageLow,
+        Self::StorageRecovered,
     ];
 
     fn as_str(self) -> &'static str {
@@ -139,6 +152,8 @@ impl EventKindName {
             Self::MessagesDropped => "messages_dropped",
             Self::VideoServerRestarted => "video_server_restarted",
             Self::ArchiveProblemsFound => "archive_problems_found",
+            Self::StorageLow => "storage_low",
+            Self::StorageRecovered => "storage_recovered",
         }
     }
 
@@ -160,6 +175,8 @@ impl EventKind {
             Self::MessagesDropped { .. } => EventKindName::MessagesDropped,
             Self::VideoServerRestarted { .. } => EventKindName::VideoServerRestarted,
             Self::ArchiveProblemsFound { .. } => EventKindName::ArchiveProblemsFound,
+            Self::StorageLow { .. } => EventKindName::StorageLow,
+            Self::StorageRecovered { .. } => EventKindName::StorageRecovered,
         }
     }
 
@@ -216,6 +233,11 @@ impl EventKind {
                 "hash_mismatch": hash_mismatch,
                 "orphans": orphans,
             }),
+            Self::StorageLow {
+                free_bytes,
+                threshold_bytes,
+            } => json!({ "free_bytes": free_bytes, "threshold_bytes": threshold_bytes }),
+            Self::StorageRecovered { free_bytes } => json!({ "free_bytes": free_bytes }),
         }
     }
 }

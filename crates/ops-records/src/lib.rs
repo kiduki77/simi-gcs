@@ -26,7 +26,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use simi_http::EventKind as AuditKind;
 use simi_http::{ApiError, AssistantClass, Audit, Auth, DomainError, Role, RouteSpec, Routes};
-use simi_store::{Store, StoreError};
+use simi_store::{Store, StoreError, rusqlite};
 
 pub use events::{
     EventKind, EventKindName, EventPage, GcsEvent, RecordOrigin, RecordedEvent, Recorder,
@@ -666,6 +666,131 @@ impl IntoResponse for RecordsError {
     fn into_response(self) -> Response {
         ApiError::from(self).into_response()
     }
+}
+
+/// One id per flight-event table: a backup's watermark, or where a prune stopped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FlightIds {
+    pub gcs_events: i64,
+    pub message_log: i64,
+}
+
+/// What one [`prune_flight_events_before`] batch did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlightPruned {
+    pub deleted: usize,
+    /// Rows past the cutoff it looked at, deleted or kept. Fewer than the limit means nothing
+    /// past `after` is left to look at.
+    pub examined: usize,
+    /// Pass it as `after` to the next batch, so kept rows are not looked at again.
+    pub after: FlightIds,
+}
+
+/// Deletes `gcs_events` rows, then `message_log` rows, stamped before `cutoff_ms`, with an id
+/// above `after` and at most `max_ids`, looking at `limit` rows at most. It keeps a row that lies
+/// in the armed window `[armed_at_ms, disarmed_at_ms or armed_at_ms]` of a held sortie of its own
+/// sysid, because sorties are kept forever. It never deletes a table's newest row, so SQLite
+/// cannot give a deleted id to the next row below a backup's watermark. Only the retention job
+/// calls it, and it audits the deletion in the same transaction.
+pub fn prune_flight_events_before(
+    tx: &rusqlite::Transaction<'_>,
+    cutoff_ms: i64,
+    max_ids: FlightIds,
+    after: FlightIds,
+    limit: usize,
+) -> Result<FlightPruned, StoreError> {
+    let windows = held_windows(tx)?;
+    let mut pruned = FlightPruned {
+        deleted: 0,
+        examined: 0,
+        after,
+    };
+    let tables = [
+        (
+            "SELECT id, sysid, at_wall FROM gcs_events
+             WHERE id > ?1 AND id <= ?2 AND id < (SELECT MAX(id) FROM gcs_events)
+                 AND at_wall < ?3
+             ORDER BY id LIMIT ?4",
+            "DELETE FROM gcs_events WHERE id = ?1",
+        ),
+        (
+            "SELECT id, sysid, at_wall FROM message_log
+             WHERE id > ?1 AND id <= ?2 AND id < (SELECT MAX(id) FROM message_log)
+                 AND at_wall < ?3
+             ORDER BY id LIMIT ?4",
+            "DELETE FROM message_log WHERE id = ?1",
+        ),
+    ];
+    for (index, (select, delete)) in tables.into_iter().enumerate() {
+        let room = limit - pruned.examined;
+        if room == 0 {
+            break;
+        }
+        let (cursor, max_id) = if index == 0 {
+            (&mut pruned.after.gcs_events, max_ids.gcs_events)
+        } else {
+            (&mut pruned.after.message_log, max_ids.message_log)
+        };
+        let rows = tx
+            .prepare(select)?
+            .query_map(
+                (
+                    *cursor,
+                    max_id,
+                    cutoff_ms,
+                    i64::try_from(room).unwrap_or(i64::MAX),
+                ),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut delete = tx.prepare(delete)?;
+        for (id, sysid, at_wall) in &rows {
+            let kept = sysid
+                .and_then(|sysid| windows.get(&sysid))
+                .is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|(from, to)| (*from..=*to).contains(at_wall))
+                });
+            if !kept {
+                delete.execute([id])?;
+                pruned.deleted += 1;
+            }
+            *cursor = *id;
+        }
+        pruned.examined += rows.len();
+    }
+    Ok(pruned)
+}
+
+/// The armed windows of held sorties with a sysid and an arm time, per sysid.
+fn held_windows(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<std::collections::HashMap<i64, Vec<(i64, i64)>>, StoreError> {
+    let mut windows: std::collections::HashMap<i64, Vec<(i64, i64)>> =
+        std::collections::HashMap::new();
+    let mut statement = tx.prepare(
+        "SELECT sysid, armed_at_ms, COALESCE(disarmed_at_ms, armed_at_ms) FROM sorties
+         WHERE sysid IS NOT NULL AND armed_at_ms IS NOT NULL",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (sysid, from, to) = row?;
+        windows.entry(sysid).or_default().push((from, to));
+    }
+    Ok(windows)
 }
 
 /// Rows per page when the request names no limit, and the most it may name.

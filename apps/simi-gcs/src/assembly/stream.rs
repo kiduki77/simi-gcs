@@ -1853,6 +1853,7 @@ pub(crate) mod tests {
                 ops_vehicle::fence::MIGRATIONS,
                 crate::assembly::platform::settings::MIGRATIONS,
                 crate::assembly::platform::first_run::MIGRATIONS,
+                crate::assembly::platform::retention::MIGRATIONS,
             ])
             .await
             .unwrap();
@@ -2041,6 +2042,15 @@ pub(crate) mod tests {
                     accounts.clone(),
                 ),
                 health: &health,
+                retention: &crate::assembly::platform::retention::Retention::open(
+                    crate::assembly::platform::retention::RetentionParts::product(
+                        store.clone(),
+                        dir.path(),
+                        ops.recorder.clone(),
+                    ),
+                )
+                .await
+                .unwrap(),
                 host: &host,
                 first_run: &first_run,
                 terrain: &terrain,
