@@ -107,25 +107,8 @@ jobs:
           load: true
           cache-from: type=gha,scope=dx-sky-px4
           cache-to: type=gha,scope=dx-sky-px4,mode=max
-      - name: diag stats sampler
-        run: |
-          nohup bash -c 'while true; do echo "T $(date +%T) load $(cut -d" " -f1-3 /proc/loadavg)"; docker stats --no-stream --format "S {{.Name}} {{.CPUPerc}}" | grep " simi-sitl-"; sleep 15; done' > "$RUNNER_TEMP/stats.log" 2>&1 &
       - name: scenarios
         run: python parity/e2e/runner.py --junit sitl-e2e-junit.xml
-      - name: diag px4 stdin and cpu
-        if: always()
-        run: |
-          cat "$RUNNER_TEMP/stats.log"
-          echo "== mean CPU per container over samples"
-          awk '$1=="S"{gsub("%","",$3); s[$2]+=$3; n[$2]++} END{for(k in s) printf "%s mean=%.1f%% samples=%d\n", k, s[k]/n[k], n[k]}' "$RUNNER_TEMP/stats.log" | sort
-          echo "== load average samples"; grep '^T' "$RUNNER_TEMP/stats.log" | awk '{print $4}' | sort -n | awk '{a[NR]=$1} END{print "min="a[1], "median="a[int((NR+1)/2)], "max="a[NR], "n="NR}'
-          for c in simi-sitl-px4-px4-1 simi-sitl-px4-companion-px4-1; do
-            echo "== $c"
-            docker inspect -f 'OpenStdin={{.Config.OpenStdin}} Tty={{.Config.Tty}} Running={{.State.Running}} Started={{.State.StartedAt}}' "$c" || continue
-            docker top "$c" -o pid,pcpu,etime,args || true
-            echo "pxh prompts in log: $(docker logs "$c" 2>&1 | grep -o 'pxh> ' | wc -l)"
-            echo "log bytes: $(docker logs "$c" 2>&1 | wc -c)"
-          done
       - name: container logs
         if: failure()
         run: |
