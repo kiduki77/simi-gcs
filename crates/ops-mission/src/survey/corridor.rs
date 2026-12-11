@@ -15,8 +15,8 @@ use utoipa::ToSchema;
 
 use super::offset::{is_simple, length, offset_curve, stations, within};
 use super::{
-    LineSegment, MAX_PHOTOS, SurveyLines, SurveyPattern, issue, photo_points, plan_point, positive,
-    resolve, route_length,
+    LineSegment, MAX_PHOTOS, Resolved, SurveyLines, SurveyPattern, basis_of, issue, photo_points,
+    plan_point, positive, resolve, route_length,
 };
 use crate::plan::{
     AltitudeFrame, CorridorGeometry, CorridorIntent, CorridorPath, PhotoTrigger, PlanAltitude,
@@ -49,6 +49,8 @@ impl From<CorridorFrame> for AltitudeFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CorridorSurvey {
+    /// Names the survey in the plan's basis.
+    pub survey_id: String,
     /// The line as drawn, from its start. Flight starts on the first pass at this end.
     pub centerline: Vec<PlanPoint>,
     /// Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.
@@ -69,10 +71,11 @@ pub struct PlannedCorridor {
 
 /// `POST /missions/survey/corridor`: checks the pattern and width, then the line, then plans.
 pub fn plan_corridor_survey(request: &CorridorSurvey) -> Result<PlannedCorridor, PlanIssue> {
-    let lines = plan_corridor(
+    let resolved = resolve(&request.pattern)?;
+    let lines = plan_resolved(
         &request.centerline,
         request.width_m,
-        &request.pattern,
+        &resolved,
         request.alt_frame,
     )?;
     let geometry = CorridorGeometry {
@@ -94,6 +97,7 @@ pub fn plan_corridor_survey(request: &CorridorSurvey) -> Result<PlannedCorridor,
             },
             video: false,
         },
+        basis: basis_of(&request.survey_id, &resolved, &lines),
     };
     Ok(PlannedCorridor { lines, intent })
 }
@@ -106,7 +110,15 @@ pub fn plan_corridor(
     pattern: &SurveyPattern,
     frame: CorridorFrame,
 ) -> Result<SurveyLines, PlanIssue> {
-    let resolved = resolve(pattern)?;
+    plan_resolved(centerline, width_m, &resolve(pattern)?, frame)
+}
+
+fn plan_resolved(
+    centerline: &[PlanPoint],
+    width_m: f64,
+    resolved: &Resolved,
+    frame: CorridorFrame,
+) -> Result<SurveyLines, PlanIssue> {
     let alt = PlanAltitude {
         m: resolved.alt_m,
         frame: frame.into(),
@@ -455,6 +467,7 @@ mod tests {
     /// A plan that takes off and flies the corridor along `centerline` above the ground.
     fn corridor_plan(centerline: Vec<PlanPoint>) -> MissionPlan {
         let planned = plan_corridor_survey(&CorridorSurvey {
+            survey_id: "c1".into(),
             centerline,
             width_m: 100.0,
             alt_frame: CorridorFrame::Terrain,
