@@ -10,6 +10,7 @@ accounts = { path = "../../crates/accounts" }
 assistant = { path = "../../crates/assistant" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio", "ws"] }
 catalog = { path = "../../crates/catalog" }
+catalog-api = { path = "../../crates/catalog-api" }
 design-api = { path = "../../crates/design-api" }
 fleet-agent = { path = "../../crates/fleet-agent" }
 fleet-config = { path = "../../crates/fleet-config" }

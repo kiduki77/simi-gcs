@@ -1,6 +1,7 @@
 //! The MCP server (JSON-RPC 2.0) a provider's CLI on this PC calls during a turn. Transport
 //! checks (loopback only, no browser, the turn's credential, body cap) are in `routes`; this
-//! module answers `initialize`, `tools/list`, and `tools/call`.
+//! module answers `initialize`, `tools/list`, and `tools/call`. A `Read` tool's call answers
+//! rows; a card tool's call only drafts a card (G7-03) and answers its id.
 
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Assistant;
 use crate::tools::{CallError, Grant, ToolKind, ToolRows};
+use crate::{cards, now_ms};
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
@@ -55,7 +57,7 @@ pub(crate) async fn handle(
                 return Some(error(&id, -32602, "invalid params"));
             };
             match call(assistant, grant, name, &arguments).await {
-                Ok(rows) => content(&json!({ "rows": rows.rows }), false),
+                Ok(answer) => content(&answer, false),
                 Err(failure) => content(&json!({ "error": failure.code() }), true),
             }
         }
@@ -64,8 +66,7 @@ pub(crate) async fn handle(
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": reply }))
 }
 
-/// The `Read` tools the caller's role reaches. A `Proposal` tool is offered only once approval
-/// cards exist (G7-03).
+/// The `Read` and card tools the caller's role reaches.
 fn list(assistant: &Assistant, grant: &Grant) -> Vec<Value> {
     let Some(toolbox) = assistant.inner.toolbox.get() else {
         return Vec::new();
@@ -73,7 +74,7 @@ fn list(assistant: &Assistant, grant: &Grant) -> Vec<Value> {
     toolbox
         .registry
         .iter()
-        .filter(|tool| tool.kind == ToolKind::Read && tool.reached_by(grant.role))
+        .filter(|tool| tool.reached_by(grant.role))
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -89,15 +90,26 @@ async fn call(
     grant: &Grant,
     name: &str,
     arguments: &Map<String, Value>,
-) -> Result<ToolRows, CallError> {
+) -> Result<Value, CallError> {
     let toolbox = assistant
         .inner
         .toolbox
         .get()
         .ok_or(CallError::UnknownTool)?;
     let tool = toolbox.registry.get(name).ok_or(CallError::UnknownTool)?;
-    if tool.kind != ToolKind::Read {
-        return Err(CallError::NeedsApprovalCard);
+    if tool.kind == ToolKind::Proposal {
+        if !tool.reached_by(grant.role) {
+            return Err(CallError::UnknownTool);
+        }
+        if grant.session_ended() {
+            return Err(CallError::Refused {
+                status: 401,
+                code: "unauthorized".to_owned(),
+            });
+        }
+        let now = now_ms((assistant.inner.clock)());
+        let (card, request) = cards::propose(grant, tool, arguments, now)?;
+        return Ok(json!({ "card": card, "request": request }));
     }
     let call = grant.start_call()?;
     let body = match toolbox.read(tool, arguments, grant.session()).await {
@@ -107,10 +119,10 @@ async fn call(
         }
         body => body?,
     };
-    let read_at_ms = crate::now_ms((assistant.inner.clock)());
+    let read_at_ms = now_ms((assistant.inner.clock)());
     let rows = ToolRows::of(&tool.name, call, arguments.clone(), read_at_ms, body);
     grant.keep(rows.clone());
-    Ok(rows)
+    Ok(json!({ "rows": rows.rows }))
 }
 
 fn content(payload: &Value, is_error: bool) -> Value {

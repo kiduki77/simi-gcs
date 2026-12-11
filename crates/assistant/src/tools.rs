@@ -2,13 +2,14 @@
 //!
 //! The registry is built from the mounted routes: a `Read` route is a tool the assistant calls
 //! directly, a `ReadWithin` route one it calls with only the listed parameter values, a
-//! `Proposal` route becomes an approval card (G7-03), and a `Forbidden` route is not in the
-//! registry at all. Neither is a route only a service token may call. A caller is offered only
-//! the tools their role reaches.
+//! `Proposal` route a card tool whose call only drafts an approval card (G7-03), and a
+//! `Forbidden` route is not in the registry at all. Neither is a route only a service token may
+//! call. A caller is offered only the tools their role reaches.
 //!
 //! A call is a GET through the server's own router, carrying the operator's session cookie. It
 //! meets the same Host check, gate, auth, and handler as the screen's request, so a tool can
-//! never do or see more than its operator can.
+//! never do or see more than its operator can. An approved card's requests go the same way, as
+//! the approver.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -23,12 +24,15 @@ use simi_secrets::Secret;
 use tower::ServiceExt;
 use utoipa::openapi::OpenApi;
 
+use crate::cards::{CARD_RULE, Draft, MAX_BASIS_PER_CARD, is_confirmation};
 use crate::evidence::EvidenceRow;
 use crate::provider::{CITE_RULE, VEHICLE_RULE};
 
 /// Tool calls one turn may make.
 pub const MAX_CALLS_PER_TURN: usize = 8;
 const MAX_RESULT_BYTES: usize = 256 * 1024;
+/// The arguments a card tool takes besides its route's parameters.
+const CARD_ARGUMENTS: [&str; 3] = ["body", "basis", "card"];
 /// A name `AllowedHosts` always answers, so a tool request passes the Host check as a local one.
 const LOCAL_HOST: &str = "localhost";
 /// Everything but letters, digits, `-`, `_`, and `~` is escaped, so an argument cannot add a
@@ -39,7 +43,7 @@ const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'
 pub enum ToolKind {
     /// Called directly.
     Read,
-    /// Only ever offered as an approval card. Never sent by a tool call.
+    /// A call drafts an approval card. Never sent by a tool call.
     Proposal,
 }
 
@@ -70,9 +74,20 @@ pub struct Tool {
     /// The full path, in OpenAPI syntax.
     pub path: String,
     pub description: String,
-    /// The JSON Schema of the arguments: the route's path and query parameters.
+    /// The JSON Schema of the arguments: the route's path and query parameters, and for a card
+    /// tool its `body`, `basis` and `card`.
     pub input_schema: Value,
     params: Vec<Param>,
+    /// The operation's own summary, or its method and path, for a card's request.
+    summary: String,
+    /// Whether the route takes a JSON body, and whether it must have one.
+    body: Option<BodyNeed>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyNeed {
+    Optional,
+    Required,
 }
 
 /// Every tool, by name.
@@ -86,9 +101,10 @@ impl ToolRegistry {
     ///
     /// # Panics
     ///
-    /// When two tools get the same name, a name is not 1 to 64 letters, digits, `_`, or `-`, or
-    /// a `ReadWithin` route has no parameter by its name. All are mistakes in code that any test
-    /// assembling the routes finds.
+    /// When two tools get the same name, a name is not 1 to 64 letters, digits, `_`, or `-`, a
+    /// `ReadWithin` route has no parameter by its name, or a `Proposal` route has a parameter
+    /// named `body`, `basis`, or `card`. All are mistakes in code that any test assembling the
+    /// routes finds.
     pub fn new(routes: impl IntoIterator<Item = RouteInfo>, openapi: &OpenApi) -> ToolRegistry {
         let document = serde_json::to_value(openapi).expect("an OpenAPI document serializes");
         let mut tools = BTreeMap::new();
@@ -129,6 +145,38 @@ impl Tool {
     /// Whether a session of `role` may call it.
     pub fn reached_by(&self, role: Role) -> bool {
         self.role.is_none_or(|needed| role >= needed)
+    }
+
+    /// The route's path and query parameters of a call, without a card tool's own arguments.
+    pub(crate) fn route_arguments(&self, arguments: &Map<String, Value>) -> Map<String, Value> {
+        let mut route = arguments.clone();
+        if self.kind == ToolKind::Proposal {
+            for name in CARD_ARGUMENTS {
+                route.remove(name);
+            }
+        }
+        route
+    }
+
+    /// The path, with `arguments` filled in, of a call.
+    pub(crate) fn uri(&self, arguments: &Map<String, Value>) -> Result<String, CallError> {
+        uri(self, arguments)
+    }
+
+    /// The body a card tool's call gives, checked against whether the route takes one.
+    pub(crate) fn card_body(
+        &self,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<Map<String, Value>>, CallError> {
+        match (self.body, arguments.get("body")) {
+            (Some(_), Some(Value::Object(body))) => Ok(Some(body.clone())),
+            (Some(BodyNeed::Optional) | None, None) => Ok(None),
+            _ => Err(CallError::InvalidArguments),
+        }
+    }
+
+    pub(crate) fn summary(&self) -> &str {
+        &self.summary
     }
 
     fn restrict(&mut self, name: &str, values: &'static [&'static str]) {
@@ -172,7 +220,7 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
             continue;
         };
         let needed = place == Place::Path || param["required"] == true;
-        let mut schema = resolved(&param["schema"], schemas);
+        let mut schema = resolved(&param["schema"], schemas, &mut Vec::new());
         if let (Value::Object(schema), Some(text)) = (&mut schema, param["description"].as_str()) {
             schema.insert("description".to_owned(), text.into());
         }
@@ -192,7 +240,7 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
         .filter_map(Value::as_str)
         .collect::<Vec<_>>()
         .join("\n");
-    let description = if summary.is_empty() {
+    let mut description = if summary.is_empty() {
         format!(
             "{} {}\n{VEHICLE_RULE}\n{CITE_RULE}",
             route.method, route.path
@@ -203,6 +251,49 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
             route.method, route.path
         )
     };
+    let summary = if summary.is_empty() {
+        format!("{} {}", route.method, route.path)
+    } else {
+        summary
+    };
+    let mut body = None;
+    if kind == ToolKind::Proposal {
+        description = format!("{CARD_RULE}\n{description}");
+        if let Some(clash) = CARD_ARGUMENTS
+            .iter()
+            .find(|name| properties.contains_key(**name))
+        {
+            panic!(
+                "{} {} has a parameter named {clash:?}, which a card tool takes itself",
+                route.method, route.path
+            );
+        }
+        properties.retain(|name, _| !is_confirmation(name));
+        required.retain(|name| name.as_str().is_some_and(|name| !is_confirmation(name)));
+        let request_body = &operation["requestBody"];
+        let body_schema = &request_body["content"]["application/json"]["schema"];
+        if !body_schema.is_null() {
+            let mut schema = resolved(body_schema, schemas, &mut Vec::new());
+            without_confirmations(&mut schema);
+            properties.insert("body".to_owned(), schema);
+            body = Some(if request_body["required"] == true {
+                required.push("body".into());
+                BodyNeed::Required
+            } else {
+                BodyNeed::Optional
+            });
+        }
+        properties.insert("basis".to_owned(), basis_schema());
+        required.push("basis".into());
+        properties.insert(
+            "card".to_owned(),
+            json!({
+                "type": "string",
+                "description": "The id of a card this turn drafted, to add this request to it. \
+                    Absent: a new card.",
+            }),
+        );
+    }
     let role = match route.auth {
         Auth::Session(role) => Some(role),
         Auth::Public | Auth::OwnAccount | Auth::ServiceToken(_) => None,
@@ -221,18 +312,88 @@ fn tool(route: &RouteInfo, kind: ToolKind, operation: &Value, schemas: &Value) -
             "additionalProperties": false,
         }),
         params,
+        summary,
+        body,
     }
 }
 
-/// A parameter's schema with a `$ref` to a component replaced by the component.
-fn resolved(schema: &Value, schemas: &Value) -> Value {
-    match schema["$ref"]
-        .as_str()
-        .and_then(|reference| reference.strip_prefix("#/components/schemas/"))
-    {
-        Some(name) => schemas[name].clone(),
-        None if schema.is_null() => json!({}),
-        None => schema.clone(),
+fn basis_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAX_BASIS_PER_CARD,
+        "description": "The values this turn's reads returned that the change relies on, each by \
+            its row's source_id and its JSON Pointer.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "source_id": { "type": "string" },
+                "path": { "type": "string" },
+            },
+            "required": ["source_id", "path"],
+            "additionalProperties": false,
+        },
+    })
+}
+
+/// A schema with every `$ref` to a component replaced by the component, at any depth. A
+/// component that refers back to one it is inside becomes `{}`.
+fn resolved(schema: &Value, schemas: &Value, inside: &mut Vec<String>) -> Value {
+    match schema {
+        Value::Null => json!({}),
+        Value::Object(fields) => {
+            if let Some(name) = fields
+                .get("$ref")
+                .and_then(Value::as_str)
+                .and_then(|reference| reference.strip_prefix("#/components/schemas/"))
+            {
+                if inside.iter().any(|seen| seen == name) || schemas.get(name).is_none() {
+                    return json!({});
+                }
+                inside.push(name.to_owned());
+                let component = resolved(&schemas[name], schemas, inside);
+                inside.pop();
+                return component;
+            }
+            Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), resolved_part(value, schemas, inside)))
+                    .collect(),
+            )
+        }
+        other => other.clone(),
+    }
+}
+
+/// [`resolved`] for a value inside a schema, where `null` stays `null`.
+fn resolved_part(value: &Value, schemas: &Value, inside: &mut Vec<String>) -> Value {
+    match value {
+        Value::Object(_) => resolved(value, schemas, inside),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| resolved_part(item, schemas, inside))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Removes every property named `confirm` or `confirm_*`, at any depth, and its `required` entry.
+fn without_confirmations(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            if let Some(Value::Object(properties)) = fields.get_mut("properties") {
+                properties.retain(|name, _| !is_confirmation(name));
+            }
+            if let Some(Value::Array(required)) = fields.get_mut("required") {
+                required.retain(|name| name.as_str().is_none_or(|name| !is_confirmation(name)));
+            }
+            fields.values_mut().for_each(without_confirmations);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_confirmations),
+        _ => {}
     }
 }
 
@@ -240,8 +401,6 @@ fn resolved(schema: &Value, schemas: &Value) -> Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CallError {
     UnknownTool,
-    /// A `Proposal` tool: it is only ever an approval card.
-    NeedsApprovalCard,
     TooManyCalls,
     /// An argument the tool does not take, a missing one, or one that is not a string, number,
     /// or boolean.
@@ -253,18 +412,34 @@ pub(crate) enum CallError {
     },
     ResultTooLarge,
     NotJson,
+    /// A card call past [`crate::cards::MAX_CARDS_PER_TURN`] new cards this turn.
+    CardLimit,
+    /// A card call adding to a card that holds [`crate::cards::MAX_REQUESTS_PER_CARD`] requests.
+    CardRequestLimit,
+    /// A card call naming a card this turn did not draft.
+    UnknownCard,
+    /// A card call whose basis is missing, empty, too long, or cites anything but a value this
+    /// turn's reads returned.
+    InvalidBasis,
+    /// A card call setting a `confirm` or `confirm_*` field: a card never stands in for a
+    /// human's confirmation.
+    ConfirmationRefused,
 }
 
 impl CallError {
     pub(crate) fn code(&self) -> &str {
         match self {
             CallError::UnknownTool => "unknown_tool",
-            CallError::NeedsApprovalCard => "needs_approval_card",
             CallError::TooManyCalls => "tool_call_limit",
             CallError::InvalidArguments => "invalid_arguments",
             CallError::Refused { code, .. } => code,
             CallError::ResultTooLarge => "result_too_large",
             CallError::NotJson => "not_json",
+            CallError::CardLimit => "card_limit",
+            CallError::CardRequestLimit => "card_request_limit",
+            CallError::UnknownCard => "unknown_card",
+            CallError::InvalidBasis => "invalid_basis",
+            CallError::ConfirmationRefused => "card_confirmation_refused",
         }
     }
 }
@@ -288,17 +463,10 @@ impl Toolbox {
         session: &Secret,
     ) -> Result<Value, CallError> {
         if tool.kind != ToolKind::Read {
-            return Err(CallError::NeedsApprovalCard);
+            return Err(CallError::UnknownTool);
         }
         let uri = uri(tool, arguments)?;
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(uri)
-            .header(header::HOST, LOCAL_HOST)
-            .header(
-                header::COOKIE,
-                format!("{SESSION_COOKIE}={}", session.expose()),
-            )
+        let request = request(&Method::GET, &uri, session)
             .body(Body::empty())
             .map_err(|_| CallError::InvalidArguments)?;
         let response = self
@@ -325,6 +493,64 @@ impl Toolbox {
             })
         }
     }
+
+    /// Sends one request of an approved card as the approver whose session cookie is `session`.
+    /// Called only by [`crate::cards`] once the card is claimed. The answer's body is `None`
+    /// when it is empty, not JSON, or past the read cap.
+    pub(crate) async fn send(
+        &self,
+        method: &Method,
+        uri: &str,
+        body: Option<&Map<String, Value>>,
+        session: &Secret,
+    ) -> Sent {
+        let built = match body {
+            Some(body) => request(method, uri, session)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(Value::Object(body.clone()).to_string())),
+            None => request(method, uri, session).body(Body::empty()),
+        };
+        let Ok(built) = built else {
+            return Sent {
+                status: None,
+                body: None,
+            };
+        };
+        let response = self
+            .router
+            .clone()
+            .oneshot(built)
+            .await
+            .unwrap_or_else(|never| match never {});
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), MAX_RESULT_BYTES)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        Sent {
+            status: Some(status),
+            body,
+        }
+    }
+}
+
+/// What the router answered a card's request. `status` is `None` only for a request that could
+/// not be built, which is never sent.
+pub(crate) struct Sent {
+    pub(crate) status: Option<u16>,
+    pub(crate) body: Option<Value>,
+}
+
+/// A request through the router as the local operator holding `session`.
+fn request(method: &Method, uri: &str, session: &Secret) -> axum::http::request::Builder {
+    Request::builder()
+        .method(method.clone())
+        .uri(uri)
+        .header(header::HOST, LOCAL_HOST)
+        .header(
+            header::COOKIE,
+            format!("{SESSION_COOKIE}={}", session.expose()),
+        )
 }
 
 fn uri(tool: &Tool, arguments: &Map<String, Value>) -> Result<String, CallError> {
@@ -489,6 +715,8 @@ pub(crate) struct Grant {
 struct GrantCalls {
     started: usize,
     results: Vec<ToolRows>,
+    /// The cards this turn's card calls drafted, in order. Stored only if the turn succeeds.
+    drafts: Vec<Draft>,
     /// A call was refused as `unauthorized`: the session ended, by logout, expiry, or a role
     /// change. No further call is sent.
     session_ended: bool,
@@ -538,6 +766,15 @@ impl Grant {
 
     pub(crate) fn results(&self) -> Vec<ToolRows> {
         self.calls.lock().expect("grant lock").results.clone()
+    }
+
+    /// Runs `f` on this turn's drafts, under the grant's lock.
+    pub(crate) fn with_drafts<T>(&self, f: impl FnOnce(&mut Vec<Draft>) -> T) -> T {
+        f(&mut self.calls.lock().expect("grant lock").drafts)
+    }
+
+    pub(crate) fn take_drafts(&self) -> Vec<Draft> {
+        std::mem::take(&mut self.calls.lock().expect("grant lock").drafts)
     }
 }
 
@@ -615,6 +852,8 @@ mod tests {
                     allowed: None,
                 },
             ],
+            summary: String::new(),
+            body: None,
         }
     }
 
@@ -652,6 +891,51 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn body_schemas_resolve_every_ref_and_offer_no_confirmation() {
+        let schemas = json!({
+            "Answers": {
+                "type": "object",
+                "properties": {
+                    "frame": { "$ref": "#/components/schemas/Frame" },
+                    "items": { "type": "array", "items": { "$ref": "#/components/schemas/Frame" } },
+                    "confirm_reset": { "type": "boolean" },
+                },
+                "required": ["frame", "confirm_reset"],
+            },
+            "Frame": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "parent": { "$ref": "#/components/schemas/Frame" },
+                    "confirm": { "type": "boolean", "nullable": null },
+                },
+            },
+        });
+        let mut body = resolved(
+            &json!({ "$ref": "#/components/schemas/Answers" }),
+            &schemas,
+            &mut Vec::new(),
+        );
+        without_confirmations(&mut body);
+        assert!(!body.to_string().contains("$ref"), "{body}");
+        assert_eq!(
+            body["properties"]["frame"]["properties"]["name"]["type"],
+            "string"
+        );
+        assert_eq!(
+            body["properties"]["items"]["items"]["properties"]["name"]["type"],
+            "string"
+        );
+        assert_eq!(
+            body["properties"]["frame"]["properties"]["parent"],
+            json!({}),
+            "a component inside itself stops"
+        );
+        assert_eq!(body["required"], json!(["frame"]));
+        assert!(!body.to_string().contains("confirm"), "{body}");
     }
 
     #[test]

@@ -1011,6 +1011,31 @@
         },
         "type": "object"
       },
+      "CalendarDay": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "day": {
+            "description": "`YYYY-MM-DD`, local.",
+            "type": "string"
+          },
+          "flight_s": {
+            "description": "The day's summed arm-to-disarm milliseconds, rounded to whole seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "count",
+          "flight_s"
+        ],
+        "type": "object"
+      },
       "Capture": {
         "properties": {
           "bytes": {
@@ -2026,6 +2051,55 @@
           }
         ]
       },
+      "CompareEntry": {
+        "description": "A sortie named in `with`. `key` is `device_id/sortie_id` in its one spelling.",
+        "oneOf": [
+          {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "missing"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "reach": {
+                "$ref": "#/components/schemas/Reach"
+              },
+              "sortie": {
+                "$ref": "#/components/schemas/SortieSummary"
+              },
+              "state": {
+                "enum": [
+                  "held"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "sortie",
+              "reach",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Compared": {
         "description": "The part of a value the read-back and the start check compare.",
         "oneOf": [
@@ -2934,6 +3008,22 @@
         ],
         "type": "object"
       },
+      "ExportMedia": {
+        "description": "Which media to include. Every other file of each sortie is always included.",
+        "properties": {
+          "photos": {
+            "type": "boolean"
+          },
+          "video": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "photos",
+          "video"
+        ],
+        "type": "object"
+      },
       "FeatureList": {
         "properties": {
           "features": {
@@ -3453,6 +3543,636 @@
             "type": "object"
           }
         ]
+      },
+      "FleetApproach": {
+        "description": "The closest two vehicles come.",
+        "properties": {
+          "a": {
+            "type": "string"
+          },
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "b": {
+            "type": "string"
+          },
+          "conflict": {
+            "type": "boolean"
+          },
+          "horizontal_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "horizontal_m",
+          "vertical_m",
+          "at",
+          "conflict"
+        ],
+        "type": "object"
+      },
+      "FleetBoundaryTiming": {
+        "description": "Two vehicles whose survey stretches come within the horizontal minimum, separated in time.",
+        "properties": {
+          "first": {
+            "description": "Index of the vehicle that passes first.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "second": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "worst_gap_s": {
+            "description": "The gap left at worst: flight times off by 30 % and launches 120 s apart.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first",
+          "second",
+          "worst_gap_s",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "FleetChecks": {
+        "properties": {
+          "approaches": {
+            "description": "Each pair of vehicles' closest approach, closest first.",
+            "items": {
+              "$ref": "#/components/schemas/FleetApproach"
+            },
+            "type": "array"
+          },
+          "boundary_timings": {
+            "items": {
+              "$ref": "#/components/schemas/FleetBoundaryTiming"
+            },
+            "type": "array"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/FleetCoverage"
+          },
+          "horizontal_margin_m": {
+            "description": "The least horizontal gap between two vehicles' paths outside 50 m of the homes. `null`\nfor one vehicle.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "outside_area_m": {
+            "description": "Survey route length more than 1 m outside the area.",
+            "format": "double",
+            "type": "number"
+          },
+          "soft_zone_m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "approaches",
+          "boundary_timings",
+          "coverage",
+          "outside_area_m",
+          "soft_zone_m"
+        ],
+        "type": "object"
+      },
+      "FleetCoverage": {
+        "properties": {
+          "multi_view_pct": {
+            "description": "Area samples seen by at least five photos.",
+            "format": "double",
+            "type": "number"
+          },
+          "photos": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seen_once_pct": {
+            "description": "Area samples seen by at least one photo.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "seen_once_pct",
+          "multi_view_pct",
+          "photos"
+        ],
+        "type": "object"
+      },
+      "FleetFlightPoint": {
+        "description": "A point of a vehicle's flight, altitude above its home.",
+        "properties": {
+          "alt_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "lat_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon_deg": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat_deg",
+          "lon_deg",
+          "alt_m"
+        ],
+        "type": "object"
+      },
+      "FleetObjective": {
+        "enum": [
+          "fastest",
+          "max_separation"
+        ],
+        "type": "string"
+      },
+      "FleetPattern": {
+        "oneOf": [
+          {
+            "description": "Parallel lines.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "parallel"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An IAMSAR expanding square from the datum.",
+            "properties": {
+              "datum": {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              "kind": {
+                "enum": [
+                  "expanding_square"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "datum",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FleetPurpose": {
+        "description": "The route engine is the same; the judgement differs. A search sweeps once; ortho and 3D need\nseveral views of every point.",
+        "enum": [
+          "ortho",
+          "model3d",
+          "search"
+        ],
+        "type": "string"
+      },
+      "FleetRejection": {
+        "description": "A refusal and the facts that explain it.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/FleetRejectionCode"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ],
+        "type": "object"
+      },
+      "FleetRejectionCode": {
+        "description": "Why no plan came out.",
+        "enum": [
+          "survey_request_invalid",
+          "survey_vehicle_count",
+          "survey_homes_too_close",
+          "survey_home_too_far",
+          "survey_area_invalid",
+          "survey_zone_invalid",
+          "survey_area_all_excluded",
+          "survey_altitude_out_of_range",
+          "survey_camera_invalid",
+          "survey_transit_layers_short",
+          "survey_no_allocation",
+          "survey_no_feasible_plan",
+          "survey_boundary_time_gap_short",
+          "survey_battery_exceeded",
+          "survey_terrain_incomplete",
+          "survey_terrain_clearance",
+          "survey_terrain_ceiling",
+          "survey_cross_pass_items",
+          "survey_cross_pass_conflict"
+        ],
+        "type": "string"
+      },
+      "FleetSurveyPlan": {
+        "description": "A checked automatic survey plan.",
+        "properties": {
+          "alt_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "candidates_considered": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/FleetChecks"
+          },
+          "cruise_speed_ms": {
+            "description": "The speed the times assume; the plan sets it before the survey (PX4's default 5 m/s took\ntwice as long as a 10 m/s plan).",
+            "format": "double",
+            "type": "number"
+          },
+          "engine_version": {
+            "type": "string"
+          },
+          "fastest_feasible_s": {
+            "description": "The fastest plan that passed every check, before the separation objective chose.",
+            "format": "double",
+            "type": "number"
+          },
+          "gsd_m_per_px": {
+            "format": "double",
+            "type": "number"
+          },
+          "input_hash": {
+            "description": "SHA-256 of the engine version, the request and the terrain window.",
+            "type": "string"
+          },
+          "landing_order": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "launch_order": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "launch_spread_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "line_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "makespan_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "sweep_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "terrain": {
+            "$ref": "#/components/schemas/FleetTerrainCheck"
+          },
+          "time_separated_boundary": {
+            "description": "The operator must launch every vehicle within `launch_spread_s` of the first.",
+            "type": "boolean"
+          },
+          "trigger_distance_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/FleetVehiclePlan"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine_version",
+          "input_hash",
+          "sweep_deg",
+          "alt_m",
+          "line_spacing_m",
+          "trigger_distance_m",
+          "gsd_m_per_px",
+          "line_count",
+          "makespan_s",
+          "fastest_feasible_s",
+          "launch_order",
+          "landing_order",
+          "candidates_considered",
+          "time_separated_boundary",
+          "launch_spread_s",
+          "cruise_speed_ms",
+          "terrain",
+          "vehicles",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "FleetSurveyRequest": {
+        "additionalProperties": false,
+        "description": "A request for an automatic survey run: `POST /missions/survey/runs`.",
+        "properties": {
+          "area": {
+            "description": "The polygon ring as drawn, not closed, 3 to 200 points.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "avoid_zones": {
+            "description": "Places flown over less where it can be helped, not forbidden (a geofence forbids). The\noperator approved each one.",
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "battery_minutes": {
+            "description": "3 to 60 minutes. Left out, flight time is not limited.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "camera": {
+            "$ref": "#/components/schemas/SurveyCamera",
+            "description": "The camera every vehicle carries (old issue #504: the mounted camera decides)."
+          },
+          "cruise_speed_ms": {
+            "description": "2 to 15 m/s. The plan puts a speed change before the survey so the vehicles fly it.",
+            "format": "double",
+            "type": "number"
+          },
+          "gimbal_pitch_deg": {
+            "description": "-90 is nadir, down to -30.",
+            "format": "double",
+            "type": "number"
+          },
+          "max_alt_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "min_alt_m": {
+            "description": "The altitude the GSD asks for must fall in `min_alt_m..=max_alt_m`; transit layers fit\nunder `max_alt_m`.",
+            "format": "double",
+            "type": "number"
+          },
+          "objective": {
+            "$ref": "#/components/schemas/FleetObjective"
+          },
+          "overlap": {
+            "$ref": "#/components/schemas/Overlap"
+          },
+          "pattern": {
+            "$ref": "#/components/schemas/FleetPattern"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/FleetPurpose"
+          },
+          "target_gsd_m_per_px": {
+            "format": "double",
+            "type": "number"
+          },
+          "vehicles": {
+            "description": "One to four. Each vehicle takes off from and lands at its home.",
+            "items": {
+              "$ref": "#/components/schemas/FleetVehicle"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "area",
+          "vehicles",
+          "camera",
+          "overlap",
+          "target_gsd_m_per_px",
+          "min_alt_m",
+          "max_alt_m",
+          "gimbal_pitch_deg",
+          "cruise_speed_ms",
+          "objective",
+          "purpose",
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "FleetTerrainCheck": {
+        "description": "Whether the plan was checked against the ground. Unchecked is never reported as clear: the\nplan then assumes flat ground and says so.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "checked"
+                ],
+                "type": "string"
+              },
+              "min_clearance_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "source": {
+                "type": "string"
+              },
+              "surface_kind": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "surface_kind",
+              "min_clearance_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "not_checked"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/FleetTerrainGap"
+              }
+            },
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FleetTerrainGap": {
+        "description": "Why the plan was not checked against the ground.",
+        "enum": [
+          "no_data",
+          "too_large"
+        ],
+        "type": "string"
+      },
+      "FleetVehicle": {
+        "additionalProperties": false,
+        "properties": {
+          "home": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "name": {
+            "description": "1 to 40 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "home"
+        ],
+        "type": "object"
+      },
+      "FleetVehiclePlan": {
+        "description": "One vehicle's share.",
+        "properties": {
+          "basis": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyBasis",
+                "description": "What the survey was planned to achieve. `null` for a search or an expanding square."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cells": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_line": {
+            "description": "The sweep lines it flies, from 1. An expanding square puts the spiral piece (from the\ninside, 1) in both.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "flight_path": {
+            "description": "Home to home, altitudes above this vehicle's home.",
+            "items": {
+              "$ref": "#/components/schemas/FleetFlightPoint"
+            },
+            "type": "array"
+          },
+          "flight_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "home_offset_m": {
+            "description": "Its home's ground above the first vehicle's home's ground; 0 without terrain.",
+            "format": "double",
+            "type": "number"
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_line": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layer_m": {
+            "description": "Its transit layer above its home.",
+            "format": "double",
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rally": {
+            "$ref": "#/components/schemas/PlanPoint",
+            "description": "The line end nearest its home."
+          },
+          "slope_in": {
+            "description": "Whether it leaves and rejoins the layer on a slope rather than straight up and down.",
+            "type": "boolean"
+          },
+          "slope_out": {
+            "type": "boolean"
+          },
+          "soft_zone_m": {
+            "description": "Length flown inside avoid zones.",
+            "format": "double",
+            "type": "number"
+          },
+          "survey_length_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "survey_route": {
+            "description": "The survey stretch at the survey altitude.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "index",
+          "name",
+          "first_line",
+          "last_line",
+          "cells",
+          "layer_m",
+          "slope_in",
+          "slope_out",
+          "flight_s",
+          "survey_length_m",
+          "soft_zone_m",
+          "survey_route",
+          "flight_path",
+          "rally",
+          "home_offset_m"
+        ],
+        "type": "object"
       },
       "FlightLogYield": {
         "description": "`POST /vehicles/{sysid}/flight-log/yield` answer.",
@@ -3984,6 +4704,46 @@
         },
         "required": [
           "file"
+        ],
+        "type": "object"
+      },
+      "ImportOutcome": {
+        "enum": [
+          "indexed",
+          "replaced",
+          "repaired",
+          "unchanged",
+          "refused"
+        ],
+        "type": "string"
+      },
+      "ImportRefusal": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ],
+        "type": "object"
+      },
+      "ImportSigner": {
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "trust": {
+            "$ref": "#/components/schemas/SignerTrust"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "trust"
         ],
         "type": "object"
       },
@@ -4959,6 +5719,87 @@
             "type": "object"
           }
         ]
+      },
+      "MapTrack": {
+        "description": "A sortie's map track at its held generation.",
+        "properties": {
+          "arm": {
+            "description": "`[lat, lon]` of the first located sample.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "bounds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_alt_rel_m": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "points": {
+            "description": "`[lat, lon]` of every `stride`-th located sample, at most 1000.",
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "position": {
+            "$ref": "#/components/schemas/TrackPosition"
+          },
+          "stride": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "Located samples before thinning.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation",
+          "position",
+          "points",
+          "total",
+          "stride"
+        ],
+        "type": "object"
       },
       "MediaAuthRequest": {
         "description": "What MediaMTX sends (`authMethod: http`).",
@@ -8033,6 +8874,16 @@
           }
         ]
       },
+      "Reach": {
+        "description": "Whether a compared sortie stays in the group: it must chain within 500 m of the first placed\nsortie of the group, the viewed one first.",
+        "enum": [
+          "chosen",
+          "too_far",
+          "no_position",
+          "not_ready"
+        ],
+        "type": "string"
+      },
       "ReadFailure": {
         "description": "Why one read gave nothing.",
         "oneOf": [
@@ -8613,6 +9464,80 @@
         },
         "required": [
           "revisions"
+        ],
+        "type": "object"
+      },
+      "RoadShape": {
+        "description": "What a zone was made from.",
+        "enum": [
+          "area",
+          "link"
+        ],
+        "type": "string"
+      },
+      "RoadSource": {
+        "description": "Which data the zones came from.",
+        "enum": [
+          "world_package",
+          "vworld",
+          "none"
+        ],
+        "type": "string"
+      },
+      "RoadZone": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "polygon": {
+            "description": "The ring, not closed.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "shape": {
+            "$ref": "#/components/schemas/RoadShape"
+          }
+        },
+        "required": [
+          "label",
+          "shape",
+          "polygon"
+        ],
+        "type": "object"
+      },
+      "RoadZones": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/RoadSource"
+          },
+          "zones": {
+            "items": {
+              "$ref": "#/components/schemas/RoadZone"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "zones"
+        ],
+        "type": "object"
+      },
+      "RoadZonesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "area": {
+            "description": "The survey area ring as drawn, not closed, 3 to 200 points.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "area"
         ],
         "type": "object"
       },
@@ -9289,6 +10214,13 @@
         ],
         "type": "string"
       },
+      "SignerTrust": {
+        "enum": [
+          "own",
+          "accepted"
+        ],
+        "type": "string"
+      },
       "SlotRef": {
         "description": "Where a step sits in the plan.",
         "oneOf": [
@@ -9419,6 +10351,59 @@
         ],
         "type": "object"
       },
+      "SortieCalendar": {
+        "description": "One month's sorties by local start day, or `unavailable` when the index could not be read.",
+        "oneOf": [
+          {
+            "properties": {
+              "days": {
+                "description": "Only days with a sortie, in order.",
+                "items": {
+                  "$ref": "#/components/schemas/CalendarDay"
+                },
+                "type": "array"
+              },
+              "month": {
+                "description": "`YYYY-MM`.",
+                "type": "string"
+              },
+              "storage": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              },
+              "undated": {
+                "description": "Matching sorties without an arm time, which no day can hold.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "month",
+              "days",
+              "undated",
+              "storage"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "storage"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SortieDeleteKey": {
         "description": "One key of a batch delete.",
         "properties": {
@@ -9522,6 +10507,26 @@
         ],
         "type": "object"
       },
+      "SortieExportRequest": {
+        "description": "`POST /sorties/export`.",
+        "properties": {
+          "keys": {
+            "description": "1 to 200 held sorties.",
+            "items": {
+              "$ref": "#/components/schemas/SortieKeyRef"
+            },
+            "type": "array"
+          },
+          "media": {
+            "$ref": "#/components/schemas/ExportMedia"
+          }
+        },
+        "required": [
+          "keys",
+          "media"
+        ],
+        "type": "object"
+      },
       "SortieFile": {
         "description": "A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256\nin lowercase hex, and its size.",
         "properties": {
@@ -9548,6 +10553,71 @@
         ],
         "type": "object"
       },
+      "SortieImport": {
+        "properties": {
+          "archive_sha256": {
+            "description": "sha256 of the uploaded file, lowercase hex.",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SortieImportResult"
+            },
+            "type": "array"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/ImportSigner"
+          }
+        },
+        "required": [
+          "archive_sha256",
+          "signer",
+          "results"
+        ],
+        "type": "object"
+      },
+      "SortieImportResult": {
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "files_not_added": {
+            "description": "Files of the archive a held generation does not hold and that were not added.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ImportOutcome"
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "generation",
+          "outcome",
+          "files_not_added"
+        ],
+        "type": "object"
+      },
       "SortieKeyRef": {
         "description": "A sortie key as a request names it. It may not parse.",
         "properties": {
@@ -9563,6 +10633,60 @@
           "sortie_id"
         ],
         "type": "object"
+      },
+      "SortiePage": {
+        "description": "A page of held sorties, or `unavailable` when the index could not be read.",
+        "oneOf": [
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/SortieSummary"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "description": "Pass as `cursor` for the next page. `None` when this page is the last.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "storage": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              },
+              "total": {
+                "description": "Every match, not only this page.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "items",
+              "total",
+              "storage"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "storage"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SortieProblem": {
         "properties": {
@@ -9769,6 +10893,137 @@
           "unknown"
         ],
         "type": "string"
+      },
+      "SortieSummary": {
+        "description": "A held sortie in a list.",
+        "properties": {
+          "archive_state": {
+            "$ref": "#/components/schemas/ArchiveState"
+          },
+          "armed_at_ms": {
+            "description": "UTC milliseconds, only when the vehicle stamped it on GPS UTC.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "disarmed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "end_reason": {
+            "$ref": "#/components/schemas/EndReason"
+          },
+          "flight_s": {
+            "description": "Whole seconds from arm to disarm, when both are stamped and the disarm is not earlier.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "holding": {
+            "$ref": "#/components/schemas/Holding"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "origin",
+          "generation",
+          "end_reason",
+          "holding",
+          "archive_state"
+        ],
+        "type": "object"
+      },
+      "SortieTracks": {
+        "description": "The tracks of the named sorties, or `unavailable` when the index or the cache could not be read.",
+        "oneOf": [
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              },
+              "tracks": {
+                "description": "One per distinct key, in request order.",
+                "items": {
+                  "$ref": "#/components/schemas/TrackEntry"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "tracks",
+              "storage"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "storage"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SortieView": {
+        "description": "One held sortie and the sorties compared with it.",
+        "properties": {
+          "sortie": {
+            "$ref": "#/components/schemas/SortieSummary"
+          },
+          "with": {
+            "description": "One per distinct `with` key other than the sortie itself, in request order.",
+            "items": {
+              "$ref": "#/components/schemas/CompareEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sortie",
+          "with"
+        ],
+        "type": "object"
       },
       "SourceKind": {
         "enum": [
@@ -10384,6 +11639,98 @@
           }
         ]
       },
+      "SurveyRun": {
+        "description": "One automatic survey run.",
+        "properties": {
+          "cancel_requested": {
+            "description": "Asked to stop; the workers stop at their next check.",
+            "type": "boolean"
+          },
+          "done": {
+            "description": "Progress within the stage.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FleetSurveyPlan",
+                "description": "Set when `done`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rejection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FleetRejection",
+                "description": "Set when `rejected`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stage": {
+            "$ref": "#/components/schemas/SurveyRunStage"
+          },
+          "started_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SurveyRunStatus"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "stage",
+          "done",
+          "total",
+          "started_at",
+          "cancel_requested"
+        ],
+        "type": "object"
+      },
+      "SurveyRunStage": {
+        "description": "Where a run is.",
+        "enum": [
+          "input",
+          "terrain",
+          "search",
+          "check",
+          "coverage"
+        ],
+        "type": "string"
+      },
+      "SurveyRunStatus": {
+        "enum": [
+          "running",
+          "done",
+          "rejected",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      },
       "SurveyShare": {
         "description": "One vehicle's piece and its survey.",
         "properties": {
@@ -10560,6 +11907,136 @@
         "enum": [
           "base",
           "satellite"
+        ],
+        "type": "string"
+      },
+      "TrackBounds": {
+        "description": "The box around every located sample, including those the thinning dropped.",
+        "properties": {
+          "east": {
+            "format": "double",
+            "type": "number"
+          },
+          "north": {
+            "format": "double",
+            "type": "number"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east"
+        ],
+        "type": "object"
+      },
+      "TrackEnd": {
+        "description": "The last located sample, unthinned.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TrackEndKind"
+          },
+          "point": {
+            "description": "`[lat, lon]`.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "point"
+        ],
+        "type": "object"
+      },
+      "TrackEndKind": {
+        "description": "How the track ends. Only a disarm the vehicle saw is a landing; any other end is the last\nsample, which may be where the link was lost (spec REC-03).",
+        "enum": [
+          "disarm",
+          "last_sample"
+        ],
+        "type": "string"
+      },
+      "TrackEntry": {
+        "description": "One sortie's track. `key` is `device_id/sortie_id` in its one spelling.",
+        "oneOf": [
+          {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "ready"
+                ],
+                "type": "string"
+              },
+              "track": {
+                "$ref": "#/components/schemas/MapTrack"
+              }
+            },
+            "required": [
+              "key",
+              "track",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Held, but its track for the held generation is not built yet.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The archive holds no sortie under the key.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "missing"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "TrackPosition": {
+        "description": "Whether the sortie's position channel is in the archive.",
+        "enum": [
+          "held",
+          "not_held"
         ],
         "type": "string"
       },
@@ -13488,6 +14965,224 @@
         "summary": "Plans a corridor survey: its passes, photo points, and the plan step that flies them."
       }
     },
+    "/api/ops/v1/missions/survey/road-zones": {
+      "post": {
+        "operationId": "survey_road_zones",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoadZonesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoadZones"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`survey_area_invalid` or `road_layer_unreadable`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Roads in and around the area as candidate avoid zones, from imported world packages' road\nlayers when one meets the area, else from the V-World road layers kept on this PC. Never calls V-World."
+      }
+    },
+    "/api/ops/v1/missions/survey/runs": {
+      "post": {
+        "operationId": "start_survey_run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetSurveyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SurveyRun"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`survey_run_busy` with the running run's `id`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts an automatic survey run. Refusals, the plan and progress come with the run: read it\nwith `GET /missions/survey/runs/{id}` or follow the app stream's `ops` `survey_run`."
+      }
+    },
+    "/api/ops/v1/missions/survey/runs/{id}": {
+      "delete": {
+        "operationId": "cancel_survey_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SurveyRun"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`survey_run_not_found`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Cancels a running run; its workers stop at their next check and it ends `cancelled`. A\nfinished run is left as it was."
+      },
+      "get": {
+        "operationId": "get_survey_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SurveyRun"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`survey_run_not_found`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One run: its stage and progress, then its plan or refusal."
+      }
+    },
     "/api/ops/v1/missions/survey/split": {
       "post": {
         "operationId": "survey_split",
@@ -14443,6 +16138,211 @@
         "summary": "Reads a boundary or line file into WGS84 shapes. A refusal is one of the `ImportRefusal`\ncodes, with `index` or `crs` in its params."
       }
     },
+    "/api/ops/v1/sorties": {
+      "get": {
+        "operationId": "list_sorties",
+        "parameters": [
+          {
+            "description": "First local day, `YYYY-MM-DD`. Needs `tz_offset_minutes`.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last local day, `YYYY-MM-DD`, inclusive. Needs `tz_offset_minutes`.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Minutes east of UTC of the local days, -720 to 840.",
+            "in": "query",
+            "name": "tz_offset_minutes",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comma-separated sysids, 1 to 250.",
+            "in": "query",
+            "name": "sysid",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "origin",
+            "required": false,
+            "schema": {
+              "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+              "enum": [
+                "real",
+                "sim"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "The `next_cursor` of the page before.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1 to 500. Default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortiePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query or bad_request"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Held sorties, newest first, then those without a time."
+      }
+    },
+    "/api/ops/v1/sorties/calendar": {
+      "get": {
+        "operationId": "sortie_calendar",
+        "parameters": [
+          {
+            "description": "`YYYY-MM`.",
+            "in": "query",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Minutes east of UTC of the local days, -720 to 840.",
+            "in": "query",
+            "name": "tz_offset_minutes",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comma-separated sysids, 1 to 250.",
+            "in": "query",
+            "name": "sysid",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "origin",
+            "required": false,
+            "schema": {
+              "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+              "enum": [
+                "real",
+                "sim"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieCalendar"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query or bad_request"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Sortie counts and flight seconds per local day of a month."
+      }
+    },
     "/api/ops/v1/sorties/delete": {
       "post": {
         "operationId": "delete_sorties",
@@ -14574,6 +16474,221 @@
         "summary": "Held sorties older than `older_than_days`, oldest first, without those being retrieved."
       }
     },
+    "/api/ops/v1/sorties/export": {
+      "post": {
+        "operationId": "export_sorties",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SortieExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "The archive"
+          },
+          "400": {
+            "description": "no_sorties_chosen, too_many_sorties or sortie_export_too_large"
+          },
+          "404": {
+            "description": "sortie_not_held with device_id and sortie_id"
+          },
+          "409": {
+            "description": "sortie_not_verified, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress or sortie_import_in_progress, each with device_id and sortie_id"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Exports held sorties to one signed `.simisortie` file, streamed. Every chosen sortie stays\nreserved until the stream ends, drops, or its client reads nothing for 60 s."
+      }
+    },
+    "/api/ops/v1/sorties/import": {
+      "post": {
+        "operationId": "import_sorties",
+        "parameters": [
+          {
+            "description": "The certificate fingerprint of a signer that is not this GCS, which an admin accepts.",
+            "in": "path",
+            "name": "accept_signer",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Imports a sortie this GCS deleted.",
+            "in": "path",
+            "name": "include_deleted",
+            "required": true,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieImport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "upload_incomplete"
+          },
+          "403": {
+            "description": "accept_signer named by an operator"
+          },
+          "408": {
+            "description": "upload_timeout"
+          },
+          "409": {
+            "description": "archive_signer_unknown, archive_import_running or gcs_storage_insufficient"
+          },
+          "411": {
+            "description": "no Content-Length"
+          },
+          "413": {
+            "description": "archive_too_large"
+          },
+          "422": {
+            "description": "archive_signature_invalid, archive_invalid, archive_version_unsupported or archive_corrupt"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Imports a `.simisortie` file. Nothing is published before the signature and every entry\nverified; each sortie then commits on its own and answers its outcome."
+      }
+    },
+    "/api/ops/v1/sorties/tracks": {
+      "get": {
+        "operationId": "sortie_tracks",
+        "parameters": [
+          {
+            "description": "Comma-separated `device_id/sortie_id`, at most 50 distinct.",
+            "in": "query",
+            "name": "keys",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieTracks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "sortie_keys_empty, sortie_keys_too_many or invalid_sortie_key"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The precomputed map tracks of up to 50 sorties."
+      }
+    },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
       "delete": {
         "operationId": "delete_sortie",
@@ -14622,7 +16737,7 @@
             "description": "sortie_not_held"
           },
           "409": {
-            "description": "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed"
+            "description": "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, last_copy_unconfirmed or sortie_changed"
           },
           "4XX": {
             "content": {
@@ -14654,6 +16769,82 @@
           }
         ],
         "summary": "Deletes a held sortie with a reason. Admins only. A sortie whose vehicle original was released,\nor may have been, needs `confirm_last_copy`."
+      },
+      "get": {
+        "operationId": "sortie_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated `device_id/sortie_id` to compare with, at most 11 distinct.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "422": {
+            "description": "sortie_keys_too_many or invalid_sortie_key"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One held sortie and the sorties it is compared with."
       }
     },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/release": {
@@ -14701,7 +16892,7 @@
             "description": "sortie_not_held, device_not_paired or sortie_not_on_vehicle"
           },
           "409": {
-            "description": "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"
+            "description": "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"
           },
           "4XX": {
             "content": {
@@ -16488,7 +18679,7 @@
             "description": "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"
           },
           "409": {
-            "description": "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
+            "description": "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
           },
           "4XX": {
             "content": {

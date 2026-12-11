@@ -308,6 +308,161 @@
         ],
         "type": "object"
       },
+      "CalibrationKind": {
+        "enum": [
+          "gyro",
+          "level",
+          "accel",
+          "compass",
+          "rc"
+        ],
+        "type": "string"
+      },
+      "CalibrationNote": {
+        "enum": [
+          "may_still_calibrate",
+          "result_may_be_applied"
+        ],
+        "type": "string"
+      },
+      "CalibrationStartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CalibrationKind"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "CalibrationState": {
+        "enum": [
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "unanswered",
+          "rejected",
+          "link_lost",
+          "interrupted",
+          "ended_by_reboot"
+        ],
+        "type": "string"
+      },
+      "CalibrationView": {
+        "properties": {
+          "compasses": {
+            "items": {
+              "$ref": "#/components/schemas/CompassView"
+            },
+            "type": "array"
+          },
+          "deadline_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/ParamFirmware"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interrupted_reason": {
+            "description": "The guard's reason when `state` is `interrupted`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CalibrationKind"
+          },
+          "messages": {
+            "description": "The vehicle's STATUSTEXT lines since the start, newest last, at most 60.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "note": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progress_pct": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rc_channels": {
+            "items": {
+              "$ref": "#/components/schemas/RcChannelView"
+            },
+            "type": "array"
+          },
+          "rc_input_restored": {
+            "description": "`None` when the vehicle cannot confirm it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reboot": {
+            "$ref": "#/components/schemas/RebootAdvice"
+          },
+          "started_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CalibrationState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vehicle_said": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "sysid",
+          "kind",
+          "firmware",
+          "state",
+          "started_at",
+          "deadline_at",
+          "compasses",
+          "rc_channels",
+          "messages",
+          "reboot"
+        ],
+        "type": "object"
+      },
       "CandidateVisibility": {
         "additionalProperties": false,
         "properties": {
@@ -369,6 +524,41 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "CompassView": {
+        "properties": {
+          "fitness": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "progress_pct": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "The vehicle's MAG_CAL_STATUS without its prefix, such as `success` or `failed_radius`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
         "type": "object"
       },
       "CompatibilityAsked": {
@@ -4891,6 +5081,195 @@
           "token"
         ],
         "type": "object"
+      },
+      "RcApplied": {
+        "description": "What an RC apply wrote. Every row carries the value it replaced.",
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/RcApplyOutcome"
+          },
+          "rows": {
+            "description": "In write order: by channel, then MIN, MAX, TRIM.",
+            "items": {
+              "$ref": "#/components/schemas/RcRow"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/RcSkipped"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "outcome",
+          "rows",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "RcApplyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "RcApplyOutcome": {
+        "enum": [
+          "applied",
+          "stopped"
+        ],
+        "type": "string"
+      },
+      "RcChannelView": {
+        "properties": {
+          "channel": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channel",
+          "min",
+          "max",
+          "current"
+        ],
+        "type": "object"
+      },
+      "RcRow": {
+        "properties": {
+          "channel": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RcRowOutcome"
+          },
+          "previous": {
+            "format": "double",
+            "type": "number"
+          },
+          "read_back": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "channel",
+          "name",
+          "previous",
+          "value",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "RcRowOutcome": {
+        "enum": [
+          "written",
+          "rejected",
+          "unknown",
+          "not_attempted"
+        ],
+        "type": "string"
+      },
+      "RcSkipReason": {
+        "enum": [
+          "no_travel",
+          "out_of_range",
+          "parameter_missing"
+        ],
+        "type": "string"
+      },
+      "RcSkipped": {
+        "properties": {
+          "channel": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/RcSkipReason"
+          }
+        },
+        "required": [
+          "channel",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "RebootAccepted": {
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/RebootOutcome"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "RebootAdvice": {
+        "enum": [
+          "none",
+          "advised",
+          "required"
+        ],
+        "type": "string"
+      },
+      "RebootBody": {
+        "additionalProperties": false,
+        "properties": {
+          "link_drop_acknowledged": {
+            "description": "The operator states that the vehicle's links drop while it restarts.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "link_drop_acknowledged"
+        ],
+        "type": "object"
+      },
+      "RebootOutcome": {
+        "enum": [
+          "accepted"
+        ],
+        "type": "string"
       },
       "RegionMode": {
         "enum": [
@@ -10397,6 +10776,136 @@
         "summary": "Changes a vehicle's name, color, visibility, notes or hardware. A sysid that is not registered yet is\nregistered by this call."
       }
     },
+    "/api/fleet/v1/vehicles/{sysid}/calibrations": {
+      "post": {
+        "operationId": "start_calibration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrationStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a calibration of a disarmed vehicle. An ArduCopter gyro, level or accelerometer start\ncomes back already `succeeded` or `failed`, because the vehicle answers after the work."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/calibrations/{id}/cancel": {
+      "post": {
+        "operationId": "cancel_calibration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Ends a running session. The answer claims no more than the vehicle said: a PX4 session stays\n`running` until the vehicle reports the cancel."
+      }
+    },
     "/api/fleet/v1/vehicles/{sysid}/config": {
       "get": {
         "operationId": "config_status",
@@ -11543,6 +12052,136 @@
           }
         ],
         "summary": "What the vehicle's companion offers to bring up, and its dry run of the request: the changes\nit plans and whether it needs a reboot. Refused like the run itself while the vehicle is armed\nor its armed state is not known: 409 `vehicle_armed`, or `telemetry_stale` with the reason.\n409 `capability_missing` names a profile or service the agent does not offer."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/rc-calibration/apply": {
+      "post": {
+        "operationId": "apply_rc_calibration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RcApplyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RcApplied"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Writes the RC ranges a running RC session measured, with the newest sample as trim, and ends\nthe session."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/reboot": {
+      "post": {
+        "operationId": "reboot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RebootBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RebootAccepted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Reboots a disarmed vehicle's autopilot. A running calibration session ends first. Afterwards\nthe parameter list is gone until it is fetched again from the restarted vehicle."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/site-profile": {

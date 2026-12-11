@@ -151,6 +151,40 @@ export interface components {
             pending: number;
             state: components["schemas"]["FillState"];
         };
+        /** @enum {string} */
+        CalibrationKind: "gyro" | "level" | "accel" | "compass" | "rc";
+        /** @enum {string} */
+        CalibrationNote: "may_still_calibrate" | "result_may_be_applied";
+        /** @enum {string} */
+        CalibrationState: "running" | "succeeded" | "failed" | "cancelled" | "unanswered" | "rejected" | "link_lost" | "interrupted" | "ended_by_reboot";
+        CalibrationView: {
+            compasses: components["schemas"]["CompassView"][];
+            /** Format: int64 */
+            deadline_at: number;
+            /** Format: int64 */
+            ended_at?: number | null;
+            firmware: components["schemas"]["ParamFirmware"];
+            /** Format: int64 */
+            id: number;
+            /** @description The guard's reason when `state` is `interrupted`. */
+            interrupted_reason?: string | null;
+            kind: components["schemas"]["CalibrationKind"];
+            /** @description The vehicle's STATUSTEXT lines since the start, newest last, at most 60. */
+            messages: string[];
+            note?: components["schemas"]["CalibrationNote"] | null;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            rc_channels: components["schemas"]["RcChannelView"][];
+            /** @description `None` when the vehicle cannot confirm it. */
+            rc_input_restored?: boolean | null;
+            reboot: components["schemas"]["RebootAdvice"];
+            /** Format: int64 */
+            started_at: number;
+            state: components["schemas"]["CalibrationState"];
+            /** Format: int32 */
+            sysid: number;
+            vehicle_said?: string | null;
+        };
         /** @description One device that beaconed. */
         Candidate: {
             device_id: string;
@@ -206,6 +240,16 @@ export interface components {
             /** @description What the operator can do next. `null` when there is no one thing to do. */
             hint_code?: string | null;
             id: string;
+        };
+        CompassView: {
+            /** Format: float */
+            fitness?: number | null;
+            /** Format: int32 */
+            id: number;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            /** @description The vehicle's MAG_CAL_STATUS without its prefix, such as `success` or `failed_radius`. */
+            status?: string | null;
         };
         /** @description One push to one vehicle. */
         ConfigJob: components["schemas"]["JobState"] & {
@@ -347,6 +391,71 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        /** @description The closest two vehicles come. */
+        FleetApproach: {
+            a: string;
+            at: components["schemas"]["PlanPoint"];
+            b: string;
+            conflict: boolean;
+            /** Format: double */
+            horizontal_m: number;
+            /** Format: double */
+            vertical_m: number;
+        };
+        /** @description Two vehicles whose survey stretches come within the horizontal minimum, separated in time. */
+        FleetBoundaryTiming: {
+            /** @description Index of the vehicle that passes first. */
+            first: number;
+            ok: boolean;
+            second: number;
+            /**
+             * Format: int64
+             * @description The gap left at worst: flight times off by 30 % and launches 120 s apart.
+             */
+            worst_gap_s: number;
+        };
+        FleetChecks: {
+            /** @description Each pair of vehicles' closest approach, closest first. */
+            approaches: components["schemas"]["FleetApproach"][];
+            boundary_timings: components["schemas"]["FleetBoundaryTiming"][];
+            coverage: components["schemas"]["FleetCoverage"];
+            /**
+             * Format: double
+             * @description The least horizontal gap between two vehicles' paths outside 50 m of the homes. `null`
+             *     for one vehicle.
+             */
+            horizontal_margin_m?: number | null;
+            /**
+             * Format: double
+             * @description Survey route length more than 1 m outside the area.
+             */
+            outside_area_m: number;
+            /** Format: double */
+            soft_zone_m: number;
+        };
+        FleetCoverage: {
+            /**
+             * Format: double
+             * @description Area samples seen by at least five photos.
+             */
+            multi_view_pct: number;
+            /** Format: int32 */
+            photos: number;
+            /**
+             * Format: double
+             * @description Area samples seen by at least one photo.
+             */
+            seen_once_pct: number;
+        };
+        /** @description A point of a vehicle's flight, altitude above its home. */
+        FleetFlightPoint: {
+            /** Format: double */
+            alt_m: number;
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
+        };
         /** @description Fleet changes, sent when they happen and once when a client connects. */
         FleetMessage: {
             data: components["schemas"]["CandidateList"];
@@ -374,6 +483,118 @@ export interface components {
             teams: components["schemas"]["TeamReadiness"][];
             /** @description Registered vehicles in no team, by sysid. */
             unassigned: components["schemas"]["VehicleReadiness"][];
+        };
+        /** @description A refusal and the facts that explain it. */
+        FleetRejection: {
+            code: components["schemas"]["FleetRejectionCode"];
+            params: Record<string, unknown>;
+        };
+        /**
+         * @description Why no plan came out.
+         * @enum {string}
+         */
+        FleetRejectionCode: "survey_request_invalid" | "survey_vehicle_count" | "survey_homes_too_close" | "survey_home_too_far" | "survey_area_invalid" | "survey_zone_invalid" | "survey_area_all_excluded" | "survey_altitude_out_of_range" | "survey_camera_invalid" | "survey_transit_layers_short" | "survey_no_allocation" | "survey_no_feasible_plan" | "survey_boundary_time_gap_short" | "survey_battery_exceeded" | "survey_terrain_incomplete" | "survey_terrain_clearance" | "survey_terrain_ceiling" | "survey_cross_pass_items" | "survey_cross_pass_conflict";
+        /** @description A checked automatic survey plan. */
+        FleetSurveyPlan: {
+            /** Format: double */
+            alt_m: number;
+            candidates_considered: number;
+            checks: components["schemas"]["FleetChecks"];
+            /**
+             * Format: double
+             * @description The speed the times assume; the plan sets it before the survey (PX4's default 5 m/s took
+             *     twice as long as a 10 m/s plan).
+             */
+            cruise_speed_ms: number;
+            engine_version: string;
+            /**
+             * Format: double
+             * @description The fastest plan that passed every check, before the separation objective chose.
+             */
+            fastest_feasible_s: number;
+            /** Format: double */
+            gsd_m_per_px: number;
+            /** @description SHA-256 of the engine version, the request and the terrain window. */
+            input_hash: string;
+            landing_order: number[];
+            launch_order: number[];
+            /** Format: double */
+            launch_spread_s: number;
+            line_count: number;
+            /** Format: double */
+            line_spacing_m: number;
+            /** Format: double */
+            makespan_s: number;
+            /** Format: double */
+            sweep_deg: number;
+            terrain: components["schemas"]["FleetTerrainCheck"];
+            /** @description The operator must launch every vehicle within `launch_spread_s` of the first. */
+            time_separated_boundary: boolean;
+            /** Format: double */
+            trigger_distance_m: number;
+            vehicles: components["schemas"]["FleetVehiclePlan"][];
+        };
+        /**
+         * @description Whether the plan was checked against the ground. Unchecked is never reported as clear: the
+         *     plan then assumes flat ground and says so.
+         */
+        FleetTerrainCheck: {
+            /** @enum {string} */
+            kind: "checked";
+            /** Format: double */
+            min_clearance_m: number;
+            source: string;
+            surface_kind: string;
+        } | {
+            /** @enum {string} */
+            kind: "not_checked";
+            reason: components["schemas"]["FleetTerrainGap"];
+        };
+        /**
+         * @description Why the plan was not checked against the ground.
+         * @enum {string}
+         */
+        FleetTerrainGap: "no_data" | "too_large";
+        /** @description One vehicle's share. */
+        FleetVehiclePlan: {
+            basis?: components["schemas"]["SurveyBasis"] | null;
+            cells: number;
+            /**
+             * @description The sweep lines it flies, from 1. An expanding square puts the spiral piece (from the
+             *     inside, 1) in both.
+             */
+            first_line: number;
+            /** @description Home to home, altitudes above this vehicle's home. */
+            flight_path: components["schemas"]["FleetFlightPoint"][];
+            /** Format: double */
+            flight_s: number;
+            /**
+             * Format: double
+             * @description Its home's ground above the first vehicle's home's ground; 0 without terrain.
+             */
+            home_offset_m: number;
+            index: number;
+            last_line: number;
+            /**
+             * Format: double
+             * @description Its transit layer above its home.
+             */
+            layer_m: number;
+            name: string;
+            /** @description The line end nearest its home. */
+            rally: components["schemas"]["PlanPoint"];
+            /** @description Whether it leaves and rejoins the layer on a slope rather than straight up and down. */
+            slope_in: boolean;
+            slope_out: boolean;
+            /**
+             * Format: double
+             * @description Length flown inside avoid zones.
+             */
+            soft_zone_m: number;
+            /** Format: double */
+            survey_length_m: number;
+            /** @description The survey stretch at the survey altitude. */
+            survey_route: components["schemas"]["PlanPoint"][];
         };
         /** @description One vehicle's state and what the registry calls it. */
         FrameVehicle: components["schemas"]["Vehicle"] & {
@@ -407,6 +628,8 @@ export interface components {
             /** @enum {string} */
             type: "records";
         };
+        /** @enum {string} */
+        Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
             /** @enum {string} */
             state: "unknown";
@@ -844,10 +1067,20 @@ export interface components {
             /** @enum {string} */
             type: "basemap_download";
         } | {
+            /** @description The newest automatic survey run, after it moved. */
+            data: components["schemas"]["SurveyRun"];
+            /** @enum {string} */
+            type: "survey_run";
+        } | {
             /** @description One vehicle's parameter fetch, after it moved. */
             data: components["schemas"]["ParamFetchView"];
             /** @enum {string} */
             type: "param_fetch";
+        } | {
+            /** @description One vehicle's newest calibration session, after it moved, at most 4 times a second. */
+            data: components["schemas"]["CalibrationView"];
+            /** @enum {string} */
+            type: "calibration";
         };
         /** @description `unknown` is never a pass. */
         OutcomeView: {
@@ -959,9 +1192,18 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @enum {string} */
+        ParamFirmware: "ardupilot" | "px4";
         Pending: {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;
+        };
+        /** @description A WGS84 position. */
+        PlanPoint: {
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
         };
         /** @description WGS84 degrees. */
         Position: {
@@ -988,6 +1230,16 @@ export interface components {
             /** @description Services the agent offers to restart (`link`, `ntrip`). */
             services?: string[];
         };
+        RcChannelView: {
+            /** Format: int32 */
+            channel: number;
+            /** Format: int32 */
+            current: number;
+            /** Format: int32 */
+            max: number;
+            /** Format: int32 */
+            min: number;
+        };
         /** @description Every vehicle's readiness, by sysid. */
         ReadinessList: {
             vehicles: components["schemas"]["ReadinessView"][];
@@ -1001,6 +1253,8 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @enum {string} */
+        RebootAdvice: "none" | "advised" | "required";
         /** @description Flight record jobs, sent when they move. */
         RecordsMessage: {
             /** @description A retrieval job whose state changed, whole. `verified` means the sortie is indexed now. */
@@ -1197,6 +1451,70 @@ export interface components {
             /** @enum {string} */
             outcome: "not_started";
         };
+        SurveyBasis: {
+            camera?: components["schemas"]["SurveyCamera"] | null;
+            /** Format: double */
+            front_overlap: number;
+            georeferencing: components["schemas"]["Georeferencing"];
+            /** Format: double */
+            gimbal_pitch_deg: number;
+            /**
+             * Format: int32
+             * @description The lines this plan flies, from 1, inclusive.
+             */
+            line_first: number;
+            /** Format: int32 */
+            line_last: number;
+            /** Format: int32 */
+            line_total: number;
+            /** Format: double */
+            side_overlap: number;
+            survey_id: string;
+            /** Format: double */
+            target_gsd_m_per_px: number;
+            /** Format: double */
+            trigger_distance_m: number;
+        };
+        SurveyCamera: {
+            /** Format: double */
+            focal_length_mm: number;
+            /** Format: int32 */
+            image_height_px: number;
+            /** Format: int32 */
+            image_width_px: number;
+            label: string;
+            /** Format: double */
+            sensor_height_mm: number;
+            /** Format: double */
+            sensor_width_mm: number;
+        };
+        /** @description One automatic survey run. */
+        SurveyRun: {
+            /** @description Asked to stop; the workers stop at their next check. */
+            cancel_requested: boolean;
+            /** @description Progress within the stage. */
+            done: number;
+            /** Format: int64 */
+            finished_at?: number | null;
+            id: string;
+            plan?: components["schemas"]["FleetSurveyPlan"] | null;
+            rejection?: components["schemas"]["FleetRejection"] | null;
+            stage: components["schemas"]["SurveyRunStage"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            status: components["schemas"]["SurveyRunStatus"];
+            total: number;
+        };
+        /**
+         * @description Where a run is.
+         * @enum {string}
+         */
+        SurveyRunStage: "input" | "terrain" | "search" | "check" | "coverage";
+        /** @enum {string} */
+        SurveyRunStatus: "running" | "done" | "rejected" | "cancelled" | "failed";
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
         /** @description A random lowercase UUID, never reused. */

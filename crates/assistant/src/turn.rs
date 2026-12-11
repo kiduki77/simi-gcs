@@ -7,6 +7,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::cards::AssistantCard;
 use crate::evidence::{DroppedPart, EvidenceGuess, EvidenceProblem, EvidenceRow};
 use crate::facts::FactCard;
 use crate::fast_path::Refusal;
@@ -187,6 +188,9 @@ pub struct TurnReply {
     pub dropped: Vec<DroppedPart>,
     /// Every row of this turn.
     pub evidence: Vec<EvidenceRow>,
+    /// The approval cards this turn drafted, pending until their owner approves them. They show
+    /// even when the check hid the reply.
+    pub cards: Vec<AssistantCard>,
 }
 
 const EXPLAIN_WORDS: &[&str] = &[
