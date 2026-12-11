@@ -81,6 +81,69 @@
         ],
         "type": "object"
       },
+      "ArchiveCheckProgress": {
+        "description": "What the stream sends of a running check.",
+        "properties": {
+          "bytes_hashed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deferred_by": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "depth": {
+            "$ref": "#/components/schemas/CheckDepth"
+          },
+          "found": {
+            "$ref": "#/components/schemas/CheckCounts"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restored_marker": {
+            "type": "boolean"
+          },
+          "sorties_checked": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sorties_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckState"
+          }
+        },
+        "required": [
+          "id",
+          "depth",
+          "state",
+          "deferred_by",
+          "restored_marker",
+          "sorties_total",
+          "sorties_checked",
+          "bytes_total",
+          "bytes_hashed",
+          "found"
+        ],
+        "type": "object"
+      },
       "ArmedBasis": {
         "description": "An arm or disarm ACK shows at once; the next telemetry wins.",
         "enum": [
@@ -166,6 +229,54 @@
         ],
         "type": "object"
       },
+      "CacheFill": {
+        "properties": {
+          "cleared_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "deferred_by": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "derived": {
+            "description": "Derived since the last clear or start.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Failed since the last clear or start.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending": {
+            "description": "(sortie, step) pairs the filler still lacks.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FillState"
+          }
+        },
+        "required": [
+          "state",
+          "pending",
+          "derived",
+          "failed",
+          "deferred_by"
+        ],
+        "type": "object"
+      },
       "Candidate": {
         "description": "One device that beaconed.",
         "properties": {
@@ -244,6 +355,62 @@
             "type": "object"
           }
         ]
+      },
+      "CheckCounts": {
+        "properties": {
+          "changed": {
+            "description": "Rows that changed between the read and the write. Nothing was written for them.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files_missing": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hash_mismatch": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "not_held": {
+            "description": "Chosen keys the archive does not hold.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "files_missing",
+          "hash_mismatch",
+          "changed",
+          "not_held"
+        ],
+        "type": "object"
+      },
+      "CheckDepth": {
+        "enum": [
+          "quick",
+          "full"
+        ],
+        "type": "string"
+      },
+      "CheckState": {
+        "enum": [
+          "running",
+          "deferred",
+          "done",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
       },
       "CheckView": {
         "allOf": [
@@ -716,6 +883,15 @@
         "enum": [
           "complete",
           "partial"
+        ],
+        "type": "string"
+      },
+      "FillState": {
+        "description": "Where the filler is, for `GET /archive/cache` and the stream.",
+        "enum": [
+          "idle",
+          "filling",
+          "deferred"
         ],
         "type": "string"
       },
@@ -3270,6 +3446,66 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "A sortie an admin deleted from the archive, once per connection.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SortieDeleted",
+                "description": "A sortie an admin deleted from the archive, once per connection."
+              },
+              "type": {
+                "enum": [
+                  "sortie_deleted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A running archive check, at most every `FRAME_EVERY`, and once with its final state.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ArchiveCheckProgress",
+                "description": "A running archive check, at most every `FRAME_EVERY`, and once with its final state."
+              },
+              "type": {
+                "enum": [
+                  "archive_check"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The derived cache fill, on change, at most every `FRAME_EVERY`.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/CacheFill",
+                "description": "The derived cache fill, on change, at most every `FRAME_EVERY`."
+              },
+              "type": {
+                "enum": [
+                  "cache_fill"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -3402,7 +3638,8 @@
           "link_lost",
           "newer_generation",
           "task_failed",
-          "not_on_vehicle"
+          "not_on_vehicle",
+          "sortie_deleted"
         ],
         "type": "string"
       },
@@ -3672,6 +3909,36 @@
       "SiteProfileId": {
         "description": "A random UUID, so an id is never reused after a delete.",
         "type": "string"
+      },
+      "SortieDeleted": {
+        "description": "A deleted sortie, as the app stream sends it.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "generation"
+        ],
+        "type": "object"
       },
       "SourceKind": {
         "enum": [
