@@ -455,6 +455,19 @@ pub(crate) async fn move_store(
     State(models): State<FleetModels>,
     request: Result<Json<ModelStoreMoveRequest>, JsonRejection>,
 ) -> Response {
+    // Between the start and the spawned copy, the move's state, write guard, created folders
+    // and audit row live in this request; a client that leaves must not drop them.
+    let task = tokio::spawn(answer_move(actor, closer, models, request));
+    task.await
+        .unwrap_or_else(|_| ModelsError::Storage.into_response())
+}
+
+async fn answer_move(
+    actor: Actor,
+    closer: AuditCloser,
+    models: FleetModels,
+    request: Result<Json<ModelStoreMoveRequest>, JsonRejection>,
+) -> Response {
     let Json(request) = match request {
         Ok(request) => request,
         Err(rejection) => {
