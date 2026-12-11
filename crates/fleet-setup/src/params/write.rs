@@ -18,7 +18,7 @@ use ops_api::{
     ArmedGuard, BlockReason, GuardDecision, GuardScope, GuardSite, LinkEpoch, LinkUnavailable,
     ParamError, ParamName, ParamReading, Sysid, SysidSet,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, DomainError, EventKind, record_audit};
 use simi_mavlink::{Firmware, ParamConvention, ParamEncodeError, ParamType, ParamValue};
@@ -297,7 +297,7 @@ pub(crate) fn as_f64(value: ParamValue) -> f64 {
 }
 
 /// The descriptions of `name` for the list's firmware and version.
-fn described(list: &ParamList, name: &ParamName) -> Option<&'static ParamMeta> {
+pub(crate) fn described(list: &ParamList, name: &ParamName) -> Option<&'static ParamMeta> {
     let choice = metadata::choose(list.firmware, list.version);
     metadata::set(choice.set).parameters.get(name.as_str())
 }
@@ -491,8 +491,20 @@ impl ParamWrites {
     ) -> Result<Batch, WriteError> {
         let inner = Arc::clone(&self.inner);
         run_to_end(async move {
+            let source = Source {
+                site: GuardSite::ParamWrite,
+                kind: BATCH,
+                context: Map::new(),
+            };
             inner
-                .apply(sysid, &changes, &digest, confirm_out_of_range, actor)
+                .apply_at(
+                    source,
+                    sysid,
+                    &changes,
+                    &digest,
+                    confirm_out_of_range,
+                    actor,
+                )
                 .await
         })
         .await
@@ -629,8 +641,8 @@ impl Inner {
     }
 
     /// Checks the guard and the epoch right before the write, sends it, and reads the parameter
-    /// back. `Err` only when nothing was sent. `site` must be a literal at every caller, so each
-    /// place that writes names its appendix B site.
+    /// back. `Err` only when nothing was sent. `site` must be a literal at every caller, or come
+    /// from a [`Source`] built with one, so each place that writes names its appendix B site.
     pub(crate) async fn land(
         &self,
         site: GuardSite,
@@ -875,43 +887,17 @@ impl Inner {
         if support != MetadataSupport::Supported {
             return Err(WriteError::MetadataUnverified(support));
         }
-        let mut wanted: BTreeMap<&ParamName, f64> = BTreeMap::new();
-        for change in changes {
-            if wanted.insert(&change.name, change.value).is_some() {
-                return Err(WriteError::DuplicateParam(change.name.clone()));
-            }
-        }
-        let mut rows = Vec::new();
-        let mut unchanged = Vec::new();
-        for (name, value) in wanted {
-            let target = Target::of(sysid, &current, name)?;
-            let value = target.checked(current.list.firmware, value)?;
-            if value == target.previous {
-                unchanged.push(name.clone());
-                continue;
-            }
-            let meta = described(&current.list, name);
-            rows.push(PlanRow {
-                name: name.clone(),
-                ty: target.ty,
-                previous: target.previous,
-                value,
-                range: RangeCheck::of(meta, as_f64(value)),
-            });
-        }
-        let digest = digest(sysid, &current.list, &rows);
-        Ok((
-            Plan {
-                digest,
-                rows,
-                unchanged,
-            },
-            current,
-        ))
+        let plan = plan_on(sysid, &current, changes)?;
+        Ok((plan, current))
     }
 
-    async fn apply(
+    /// Writes the batch whose plan has `digest`, in name order, passing `ArmedGuard` at the
+    /// source's site before each row and stopping at the first row that does not land as asked.
+    /// The batch is kept for a revert and audited with the source's kind and context, even when
+    /// its first row was refused before anything was sent.
+    pub(crate) async fn apply_at(
         &self,
+        source: Source,
         sysid: Sysid,
         changes: &[Change],
         digest: &str,
@@ -944,7 +930,7 @@ impl Inner {
                     ty: row.ty,
                     previous: row.previous,
                 };
-                let outcome = match self.land(GuardSite::ParamWrite, &target, row.value).await {
+                let outcome = match self.land(source.site, &target, row.value).await {
                     Ok(landed) => RowOutcome::Landed(landed),
                     Err(error) => RowOutcome::Failed(error),
                 };
@@ -974,7 +960,7 @@ impl Inner {
             batches.kept.push_back(batch.clone());
             batch
         };
-        let audited = json!({
+        let mut audited = json!({
             "sysid": sysid.get(),
             "batch_id": batch.id,
             "plan_digest": plan.digest,
@@ -988,7 +974,17 @@ impl Inner {
                 audited
             }).collect::<Vec<_>>(),
         });
-        audit(&self.store, actor, BATCH, params_target(sysid), audited).await;
+        if let Value::Object(fields) = &mut audited {
+            fields.extend(source.context);
+        }
+        audit(
+            &self.store,
+            actor,
+            source.kind,
+            params_target(sysid),
+            audited,
+        )
+        .await;
         Ok(batch)
     }
 
@@ -1055,6 +1051,55 @@ impl Inner {
         audit(&self.store, actor, REVERT, params_target(sysid), audited).await;
         Ok(reverted)
     }
+}
+
+/// Where a batch comes from: the appendix B site each of its rows passes, and the audit kind and
+/// fields its audit row carries besides the rows.
+pub(crate) struct Source {
+    pub site: GuardSite,
+    pub kind: EventKind,
+    pub context: Map<String, Value>,
+}
+
+/// The batch `changes` would write to `current`, refusing only what cannot be planned: rows that
+/// name no parameter of the list, the same parameter twice, or a value its type cannot hold.
+pub(crate) fn plan_on(
+    sysid: Sysid,
+    current: &Current,
+    changes: &[Change],
+) -> Result<Plan, WriteError> {
+    if changes.len() > MAX_BATCH_ROWS {
+        return Err(WriteError::TooManyChanges);
+    }
+    let mut wanted: BTreeMap<&ParamName, f64> = BTreeMap::new();
+    for change in changes {
+        if wanted.insert(&change.name, change.value).is_some() {
+            return Err(WriteError::DuplicateParam(change.name.clone()));
+        }
+    }
+    let mut rows = Vec::new();
+    let mut unchanged = Vec::new();
+    for (name, value) in wanted {
+        let target = Target::of(sysid, current, name)?;
+        let value = target.checked(current.list.firmware, value)?;
+        if value == target.previous {
+            unchanged.push(name.clone());
+            continue;
+        }
+        let meta = described(&current.list, name);
+        rows.push(PlanRow {
+            name: name.clone(),
+            ty: target.ty,
+            previous: target.previous,
+            value,
+            range: RangeCheck::of(meta, as_f64(value)),
+        });
+    }
+    Ok(Plan {
+        digest: digest(sysid, &current.list, &rows),
+        rows,
+        unchanged,
+    })
 }
 
 /// The refusal when `error` means the write never left the GCS.

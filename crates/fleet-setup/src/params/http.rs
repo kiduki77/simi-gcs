@@ -246,7 +246,7 @@ impl From<ParamType> for ParamTypeName {
 
 /// A float32 as the shortest decimal that reads back as the same float32, so 0.1 shows as 0.1
 /// rather than 0.10000000149011612.
-pub(super) fn number(value: ParamValue) -> Option<serde_json::Number> {
+pub(crate) fn number(value: ParamValue) -> Option<serde_json::Number> {
     match value {
         ParamValue::Int(int) => Some(int.into()),
         ParamValue::Real(real) => real

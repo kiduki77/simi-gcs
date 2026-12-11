@@ -172,6 +172,7 @@ mod tests {
         ("fleet_get_rtk", "rtk_profile_not_found"),
         ("fleet_get_site", "site_profile_not_found"),
         ("fleet_get_work_profile", "work_profile_not_found"),
+        ("fleet_param_compare", "params_not_loaded"),
         ("fleet_param_metadata", "metadata_unavailable"),
         ("fleet_roi_preview", "work_profile_not_found"),
         ("fleet_run_get", "unknown_run"),
