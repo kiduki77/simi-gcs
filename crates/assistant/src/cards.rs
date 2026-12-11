@@ -954,6 +954,8 @@ mod tests {
         let found = |value: Value| has_confirmation(value.as_object().unwrap());
         assert!(found(json!({ "confirm": false })));
         assert!(found(json!({ "a": [{ "b": { "confirm_x": 1 } }] })));
+        assert!(found(json!({ "a": [[{ "confirm": true }]] })));
+        assert!(found(json!({ "a": [{ "b": [[[{ "confirm_x": 1 }]]] }] })));
         assert!(!found(json!({ "confirmed": true, "name": "confirm_x" })));
     }
 
