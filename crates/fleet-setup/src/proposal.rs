@@ -242,8 +242,8 @@ pub(crate) async fn proposal_apply(
     let linked = setup.linked(vehicle.sysid).await?.map(|(linked, _)| linked);
     if linked.as_ref() != Some(&proposal.design) {
         return Err(SetupError::ProposalDesignMismatch {
-            linked,
-            proposal: proposal.design,
+            linked: linked.map(Box::new),
+            proposal: Box::new(proposal.design),
         });
     }
     let firmware = firmware_of(&proposal);

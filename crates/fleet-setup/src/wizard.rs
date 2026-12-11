@@ -451,7 +451,7 @@ fn rule_candidate<'a>(
 pub(crate) fn is_safety_param(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let names = &bank().safety_parameters;
-    names.names.iter().any(|blocked| *blocked == upper)
+    names.names.contains(&upper)
         || names
             .prefixes
             .iter()
@@ -550,7 +550,7 @@ impl Prefill {
         }
     }
 
-    fn to_confirm(self) -> Prefill {
+    fn needing_confirmation(self) -> Prefill {
         Prefill {
             needs_confirmation: true,
             ..self
@@ -610,7 +610,8 @@ fn gps(vehicle: &Vehicle) -> Option<(usize, Vec<Evidence>)> {
 /// Whether an optical flow or vision source is configured. `None` when the list lacks the
 /// parameters that tell.
 fn other_position_aids(vehicle: &Vehicle) -> Option<(bool, Vec<Evidence>)> {
-    let (names, aided): ([&str; 2], fn(f64, f64) -> bool) = match vehicle.firmware() {
+    type Aided = fn(f64, f64) -> bool;
+    let (names, aided): ([&str; 2], Aided) = match vehicle.firmware() {
         Firmware::ArduPilot => (["FLOW_TYPE", "EK3_SRC1_POSXY"], |flow, source| {
             flow != 0.0 || source != 3.0
         }),
@@ -637,7 +638,7 @@ fn navigation_source(vehicle: &Vehicle, gps: Option<&(usize, Vec<Evidence>)>) ->
         evidence.extend(aid_evidence.iter().cloned());
     }
     if aided == Some(true) {
-        return Some(Prefill::vehicle("mixed", evidence).to_confirm());
+        return Some(Prefill::vehicle("mixed", evidence).needing_confirmation());
     }
     let rtk = vehicle
         .snapshot
@@ -738,8 +739,8 @@ fn vehicle_prefills(vehicle: &Vehicle) -> BTreeMap<&'static str, Prefill> {
         found.insert("battery_source", prefill);
     }
     if let (Some(cells), Some(voltage)) = (cell_count(vehicle.firmware(), voltage), voltage) {
-        let prefill =
-            Prefill::vehicle(&cells.to_string(), vec![Evidence::voltage(voltage)]).to_confirm();
+        let prefill = Prefill::vehicle(&cells.to_string(), vec![Evidence::voltage(voltage)])
+            .needing_confirmation();
         found.insert("battery_cells", prefill);
     }
     found
@@ -1512,8 +1513,8 @@ pub enum SetupError {
     BaselineHasSafetyRows(Vec<String>),
     ProposalInvalid(String),
     ProposalDesignMismatch {
-        linked: Option<VehicleDesignRef>,
-        proposal: VehicleDesignRef,
+        linked: Option<Box<VehicleDesignRef>>,
+        proposal: Box<VehicleDesignRef>,
     },
     ProposalFirmwareMismatch {
         vehicle: Firmware,
