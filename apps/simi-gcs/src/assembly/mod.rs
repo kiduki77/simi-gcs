@@ -165,6 +165,12 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
+    let calibrations = fleet_setup::calibration::Calibrations::new(
+        param_writes.clone(),
+        ops.guard.clone(),
+        Arc::new(SystemClock),
+        ops.manager.subscribe_frames(),
+    );
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(ASSISTANT_API, assistant.routes())
         .nest(AUTH_API, accounts.routes())
@@ -188,6 +194,7 @@ pub fn assemble(
                     video: video.subscribe(),
                     basemap: basemap.subscribe(),
                     param_fetches: params.subscribe(),
+                    calibrations: calibrations.subscribe(),
                     retrievals: retrievals.subscribe(),
                 },
             ),
@@ -240,6 +247,7 @@ pub fn assemble(
         .nest(FLEET_API, agent.provisioning_routes(ops.guard.clone()))
         .nest(FLEET_API, params.routes())
         .nest(FLEET_API, param_writes.routes())
+        .nest(FLEET_API, calibrations.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
             OPS_API,
