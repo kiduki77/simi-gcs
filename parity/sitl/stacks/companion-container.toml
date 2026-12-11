@@ -6,6 +6,8 @@ description = "dx-sky_drone simulator companion: dxsky_container supervising the
 # controller: the scenario sends the recorder heartbeats on udp 127.0.0.1:18767, which is the
 # evidence the provisioner's own flight guard reads. Services that read other MAVLink endpoints
 # restart in a loop, which the agent and the provisioner do not need.
+# DXSKY_VIDEO_INPUT starts the video unit on a test pattern: the agent's AI deploy preflight fails
+# every deploy while no video unit has published since boot (ai_deploy.py).
 # The stack names no `agent`, so the general agent scenarios leave it alone; config_push waits for it.
 [services.agent]
 image = "drone"
@@ -21,3 +23,4 @@ DXSKY_DISK_FLOOR_MB = "256"
 DXSKY_COLLECT_LINK = "dedicated"
 DXSKY_RECORD_MAVLINK_ENDPOINT = "udpin:0.0.0.0:14600"
 DXSKY_COLLECT_ENDPOINT = "udpin:0.0.0.0:14601"
+DXSKY_VIDEO_INPUT = "testsrc"

@@ -31,6 +31,8 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
+import onnx
 import pytest
 from config_push import (  # noqa: F401  gcs_exe is a fixture
     AGENT,
@@ -40,14 +42,14 @@ from config_push import (  # noqa: F401  gcs_exe is a fixture
     _free_port,
     gcs_exe,
 )
+from onnx import TensorProto, helper, numpy_helper
 from pymavlink import mavutil
 
-from parity.sitl.cli import REPO, open_pairing, selected_stack_names
+from parity.sitl.cli import open_pairing, selected_stack_names
 
 STACKS = [n for n in selected_stack_names() if n == "companion-container"]
 PASSWORD = "correct horse battery staple"
 WORKLOAD = "camera.detection"
-VECTORS = REPO / "crates" / "simi-wire" / "vectors" / "vectors-ai.json"
 STATE_ROOT = "/var/lib/dx-sky-drone"
 # Reads of the agent's job the GCS makes while the switch is held: 2 s apart (design §6).
 HELD_POLLS = 3
@@ -62,22 +64,70 @@ def _wait(predicate: Callable[[], bool], what: str) -> None:
         time.sleep(0.5)
 
 
-def _package() -> tuple[bytes, bytes]:
-    """A `.dxmodel` built as the drone's own tests build one, from the shared AI vectors. Returns
-    the package and its `model.onnx`."""
-    data = json.loads(VECTORS.read_text(encoding="utf-8"))
-    onnx = data["blob"]["bytes_utf8"].encode()
-    entries = {
-        "model.onnx": onnx,
-        "manifest.json": data["release"]["manifest_pretty_utf8"].encode("utf-8"),
-        "labels.txt": data["release"]["labels_txt"].encode(),
+def _onnx_model() -> bytes:
+    """A tiny real graph, built as the drone's own tests build one (`tests/ai_helpers.py`
+    `rfdetr_model`): it reads `images` [1, 3, 32, 32] float32 and answers fixed RF-DETR outputs."""
+    outputs = {
+        "dets": np.array([[[0.5, 0.5, 0.2, 0.4], [0.1, 0.1, 0.05, 0.05], [0.25, 0.25, 0.1, 0.1]]], dtype=np.float32),
+        "labels": np.array([[[3.0, -3.0], [-5.0, -5.0], [-3.0, 1.0]]], dtype=np.float32),
     }
-    entries.update({name: item["bytes_utf8"].encode() for name, item in data["test_assets"].items()})
+    nodes = [
+        helper.make_node("ReduceMean", ["images"], ["mean"], keepdims=0),
+        helper.make_node("Mul", ["mean", "zero"], ["nothing"]),
+    ]
+    initializers = [numpy_helper.from_array(np.array(0.0, dtype=np.float32), "zero")]
+    graph_outputs = []
+    for index, (name, value) in enumerate(outputs.items()):
+        initializers.append(numpy_helper.from_array(value, f"const{index}"))
+        nodes.append(helper.make_node("Add", [f"const{index}", "nothing"], [name]))
+        graph_outputs.append(helper.make_tensor_value_info(name, TensorProto.FLOAT, list(value.shape)))
+    graph = helper.make_graph(
+        nodes,
+        "tiny",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        graph_outputs,
+        initializer=initializers,
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    return model.SerializeToString()
+
+
+def _package() -> tuple[bytes, bytes]:
+    """A `.dxmodel` the agent installs for real, with the drone's own test manifest (`tests/ai_helpers.py`
+    `manifest`). It carries no test assets, so the agent's test stage runs one frame through the
+    graph and the adapter. Returns the package and its `model.onnx`."""
+    onnx_bytes = _onnx_model()
+    manifest = {
+        "schema_version": "1.0",
+        "model_id": "tiny-detector",
+        "version": "0.0.1",
+        "capability": WORKLOAD,
+        "input": {
+            "modality": "rgb_camera",
+            "tensor": "images",
+            "shape": [1, 3, 32, 32],
+            "dtype": "float32",
+            "layout": "NCHW",
+            "color": "RGB",
+            "resize": "stretch",
+            "normalization": {"scale": 1 / 255},
+        },
+        "runtime_contract": "dx-detection-v1",
+        "output_adapter": "rfdetr-v1",
+        "supported_backends": ["onnxruntime"],
+    }
+    entries = {
+        "model.onnx": onnx_bytes,
+        "manifest.json": json.dumps(manifest, indent=4).encode("utf-8"),
+        "labels.txt": b"person\ncar\n",
+    }
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, content in entries.items():
             archive.writestr(name, content)
-    return out.getvalue(), onnx
+    return out.getvalue(), onnx_bytes
 
 
 def _gateway(stack) -> str:
